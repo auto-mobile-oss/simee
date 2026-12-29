@@ -471,16 +471,18 @@ fn undo_owner() -> String {
 /// simee, until this goes.
 pub(crate) struct UndoLease {
     key: String,
+    /// Whose call it undoes.
+    acting: Acting,
     /// Taken for the undo, so given up after it; else the caller's own.
     taken: bool,
 }
 
 impl UndoLease {
-    /// Holds it for another [`UNDO_TTL_MS`].
-    pub(crate) fn keep(&self) {
-        if self.taken {
-            let _ = with_table(|t| t.acquire(&self.key, &undo_owner(), None, UNDO_TTL_MS, now_ms()).map(drop));
-        }
+    /// Holds it for another [`UNDO_TTL_MS`], also when the caller has given its own lease up since; `Err`
+    /// says who has it now.
+    pub(crate) fn keep(&mut self) -> Result<(), String> {
+        self.taken |= hold(&self.key, &self.acting)?;
+        Ok(())
     }
 }
 
@@ -497,25 +499,30 @@ impl Drop for UndoLease {
 /// lease ([`acting`]) is enough, extended to last the undo.
 pub(crate) fn hold_for_undo(platform: sim_core::platform::Platform, id: &str) -> Result<UndoLease, String> {
     let key = if platform == sim_core::platform::Platform::Ios { id.to_ascii_lowercase() } else { id.to_owned() };
-    let (conn, owner) = acting_now();
+    let acting = acting_now();
+    let taken = hold(&key, &acting)?;
+    Ok(UndoLease { key, acting, taken })
+}
+
+/// Holds `key` for the undo of a call of `acting`: whether it was taken for that.
+fn hold(key: &str, (conn, owner): &Acting) -> Result<bool, String> {
     let me = undo_owner();
-    let taken = with_table(|t| {
+    with_table(|t| {
         let now = now_ms();
-        match t.status(&key, now).holder {
+        match t.status(key, now).holder {
             Some(h) if h.owner != me => {
-                if owner.as_deref() != Some(h.owner.as_str()) && (h.conn.is_none() || h.conn != conn) {
+                if owner.as_deref() != Some(h.owner.as_str()) && (h.conn.is_none() || h.conn != *conn) {
                     return Err(format!("`{}` holds its lease", h.owner));
                 }
                 if h.expires_ms < now.saturating_add(UNDO_TTL_MS) {
-                    let _ = t.renew(&key, &h.owner, UNDO_TTL_MS, now);
+                    let _ = t.renew(key, &h.owner, UNDO_TTL_MS, now);
                 }
                 Ok(false)
             }
-            _ => t.acquire(&key, &me, None, UNDO_TTL_MS, now).map(|_| true).map_err(|r| r.message(&key)),
+            _ => t.acquire(key, &me, None, UNDO_TTL_MS, now).map(|_| true).map_err(|r| r.message(key)),
         }
     })
-    .map_err(|e| format!("who holds its lease can't be told ({e})"))??;
-    Ok(UndoLease { key, taken })
+    .map_err(|e| format!("who holds its lease can't be told ({e})"))?
 }
 
 /// What a mutating call holds while it runs: its place in its device's queue, if it has one.
@@ -614,9 +621,9 @@ mod tests {
             with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table")
         };
         // Nobody's: held until the undo ends, so nobody takes it in between.
-        let undo = hold_for_undo(Android, "undo-free").expect("free");
+        let mut undo = hold_for_undo(Android, "undo-free").expect("free");
         assert!(act("acquire", "undo-free", "b").expect_err("held").starts_with("device_owned_by_other: "));
-        undo.keep();
+        undo.keep().expect("still");
         drop(undo);
         act("acquire", "undo-free", "b").expect("free again");
         // Another's: left to it, whatever case an iOS UDID is written in.
@@ -627,8 +634,17 @@ mod tests {
         // The caller's own, named on the call or on the one it is inside of: kept by it after the undo.
         let _outer = acting(None, Some("b"));
         let _inner = acting(None, None);
-        drop(hold_for_undo(Android, "undo-free").expect("its own"));
+        let mut undo = hold_for_undo(Android, "undo-free").expect("its own");
         assert_eq!(holder("undo-free").as_deref(), Some("b"));
+        // One given up while the undo goes on is held by it, unless somebody else was first.
+        act("release", "undo-free", "b").expect("given up");
+        undo.keep().expect("held");
+        assert!(act("acquire", "undo-free", "c").is_err());
+        drop(undo);
+        let mut undo = hold_for_undo(Ios, "undo-ios").expect("its own");
+        act("release", "undo-ios", "b").expect("given up");
+        act("acquire", "undo-ios", "c").expect("free");
+        assert_eq!(undo.keep(), Err("`c` holds its lease".to_owned()));
     }
 
     #[test]

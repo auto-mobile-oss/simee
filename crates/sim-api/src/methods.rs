@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_core::boot_watch::Undo;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::error_detail::coded;
 use sim_core::form_factor::{FormFactor, Kind, matrix};
@@ -6543,7 +6544,7 @@ trait Booter: Send + Sync + 'static {
 }
 
 /// How the boot of a device its canceled call undoes ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ended {
     /// It failed: nothing is left to shut down.
     Off,
@@ -6551,12 +6552,15 @@ enum Ended {
     CameUp,
     /// It was up already as its call was canceled: one shutdown does.
     WasUp,
+    /// Its emulator couldn't be stopped: why.
+    Left(String),
 }
 
 impl Ended {
     fn of(error: Option<&str>) -> Ended {
         match error {
             None => Ended::CameUp,
+            Some(e) if e.contains(sim_android::MAY_STILL_RUN) => Ended::Left(e.to_owned()),
             Some(e) if e.starts_with(crate::settle::CANCELED_BOOTING) => Ended::CameUp,
             Some(e) if e.starts_with(crate::settle::CANCELED_SETTLING) || e.starts_with(crate::settle::CANCELED_READING) => Ended::WasUp,
             Some(_) => Ended::Off,
@@ -6571,6 +6575,8 @@ enum Undone {
     /// Another owner has leased it since (who, in words): it runs on.
     Theirs(String),
     Failed(String),
+    /// The call's time to undo it was up ([`UNDO_LIMIT`]).
+    Slow,
 }
 
 impl std::fmt::Display for Undone {
@@ -6579,67 +6585,163 @@ impl std::fmt::Display for Undone {
             Undone::Down => f.write_str("this call had started it, so it was shut down"),
             Undone::Theirs(who) => write!(f, "this call had started it, but {who}, so it was left running"),
             Undone::Failed(why) => write!(f, "this call had started it, and shutting it down failed ({why})"),
+            Undone::Slow => {
+                let s = UNDO_LIMIT.as_secs();
+                write!(f, "this call had started it, and it is still being shut down after {s} s, so it may be left running")
+            }
         }
     }
 }
 
 /// Whether `error`, a canceled `boot`'s, says that nothing is left of it to undo: the device is off,
-/// or not this call's.
+/// being shut down, or not this call's.
 pub(crate) fn boot_undid_itself(error: &str) -> bool {
-    ["so it was shut down", "so it was left", "nothing was done", "nothing was booted"].iter().any(|said| error.contains(said))
+    ["so it was shut down", "still being shut down", "so it was left", "nothing was done", "nothing was booted"]
+        .iter()
+        .any(|said| error.contains(said))
 }
 
 /// How often a shutdown that failed, or found nothing to stop yet, is tried again while the device's
 /// boot still runs.
 const SHUT_DOWN_AGAIN: Duration = Duration::from_secs(1);
 
+/// How long a canceled call waits for what it undoes, then answers with what may be left: less than a
+/// server that shuts down gives its calls ([`crate::DRAIN`]).
+const UNDO_LIMIT: Duration = Duration::from_secs(7);
+
+/// The pause between two looks at whether a canceled boot is over.
+const UNDO_LOOK: Duration = Duration::from_millis(20);
+
+/// The boots a canceled call undoes, as [`undo_boots`] needs them.
+trait Boots: Send + Sync + 'static {
+    /// Whether the devices may be shut down yet: not while one is being parked.
+    fn ready(&self) -> bool {
+        true
+    }
+    /// How the boot of `id` ended; `None` while it runs.
+    fn ended(&self, id: &str) -> Option<Ended>;
+    /// Tells the boot of `id` what becomes of the device, which its backend alone may be able to stop.
+    fn tell(&self, _id: &str, _undo: Undo) {}
+}
+
+/// Boots that were over before the call was canceled.
+struct Over;
+
+impl Boots for Over {
+    fn ended(&self, _: &str) -> Option<Ended> {
+        Some(Ended::WasUp)
+    }
+}
+
+/// The boots of a canceled [`boot_window`].
+struct WindowBoots<B: Booter> {
+    job: crate::progress::Left,
+    window: std::sync::Arc<Window<B>>,
+    /// The devices done as it was canceled.
+    then: Vec<Option<Value>>,
+    /// With every device done, the backend may be parking spares: a device half frozen can't be shut
+    /// down. It stops before the next one, and before any when a device was still booting.
+    parking: bool,
+}
+
+impl<B: Booter> Boots for WindowBoots<B> {
+    fn ready(&self) -> bool {
+        !self.parking || self.job.ended()
+    }
+
+    fn ended(&self, id: &str) -> Option<Ended> {
+        let i = self.window.ids.iter().position(|t| t == id)?;
+        if self.then[i].is_some() {
+            return Some(Ended::WasUp);
+        }
+        // Looked at first: a job that has ended has said what it had to.
+        let over = self.job.ended();
+        match &self.window.state().done[i] {
+            Some(d) => Some(Ended::of(d["error"].as_str())),
+            None => over.then_some(Ended::Off),
+        }
+    }
+
+    fn tell(&self, id: &str, undo: Undo) {
+        if let Some(i) = self.window.ids.iter().position(|t| t == id) {
+            self.window.state().undo[i] = Some(undo);
+        }
+    }
+}
+
 /// Shuts down the devices `ids`, which a canceled call started, and returns once each one's boot has
-/// `ended` (`None` while it runs), so that nothing of the call touches a device after it (#6042). One that
-/// another owner has leased since is left running. The rest are held meanwhile
-/// ([`crate::lease::hold_for_undo`]): nobody takes one between the look at its lease and its shutdown.
-fn undo_boots(fleet: &impl Booter, platform: Platform, ids: &[String], ended: &dyn Fn(&str) -> Option<Ended>) -> Vec<Undone> {
-    let held: Vec<_> = ids.iter().map(|id| crate::lease::hold_for_undo(platform, &fleet.device_id(id))).collect();
-    let mut undone: Vec<Undone> =
-        held.iter().map(|h| h.as_ref().map_or_else(|theirs| Undone::Theirs(theirs.clone()), |_| Undone::Down)).collect();
-    let mut stopped = vec![false; ids.len()];
-    let mut stop = |which: &[usize], undone: &mut [Undone]| {
-        let names: Vec<String> = which.iter().map(|i| ids[*i].clone()).collect();
-        for (i, r) in which.iter().zip(fleet.shut_down(platform, &names)) {
-            stopped[*i] = r == Ok(true);
-            undone[*i] = r.map_or_else(Undone::Failed, |_| Undone::Down);
-        }
-        // Those with nothing stopped yet.
-        which.iter().copied().filter(|i| !stopped[*i]).collect::<Vec<_>>()
-    };
-    let mut waiting: Vec<usize> = (0..ids.len()).filter(|i| held[*i].is_ok()).collect();
-    let mut again = stop(&waiting, &mut undone);
-    let mut tried = std::time::Instant::now();
-    while !waiting.is_empty() {
-        let mut up = Vec::new();
-        waiting.retain(|i| {
-            match ended(&ids[*i]) {
-                None => return true,
-                Some(Ended::CameUp) => up.push(*i),
-                Some(Ended::Off) => undone[*i] = Undone::Down,
-                Some(Ended::WasUp) => {}
+/// ended, so that nothing of the call touches a device after it (#6042), or at `until`. One that another
+/// owner has leased since is left running. The rest are held meanwhile
+/// ([`crate::lease::hold_for_undo`]): nobody takes one between the look at its lease and its shutdown, nor
+/// before a shutdown that goes on after `until` is over.
+fn undo_boots(
+    fleet: &std::sync::Arc<impl Booter>,
+    platform: Platform,
+    ids: &[String],
+    until: std::time::Instant,
+    boots: &std::sync::Arc<impl Boots>,
+) -> Vec<Undone> {
+    let mut undone: Vec<Option<Undone>> = vec![None; ids.len()];
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, id) in ids.iter().enumerate() {
+        match crate::lease::hold_for_undo(platform, &fleet.device_id(id)) {
+            Err(theirs) => {
+                boots.tell(id, Undo::Leave);
+                undone[i] = Some(Undone::Theirs(theirs));
             }
-            false
-        });
-        if !up.is_empty() {
-            stop(&up, &mut undone);
+            Ok(held) => {
+                let (tx, fleet, boots, id) = (tx.clone(), fleet.clone(), boots.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let done = undo_boot(&*fleet, platform, &id, held, &*boots);
+                    let _ = tx.send((i, done));
+                });
+            }
         }
-        if waiting.is_empty() {
-            break;
+    }
+    drop(tx);
+    while let Ok((i, done)) = rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+        undone[i] = Some(done);
+    }
+    undone.into_iter().map(|u| u.unwrap_or(Undone::Slow)).collect()
+}
+
+/// [`undo_boots`] for one device, `held` until it is over.
+fn undo_boot(fleet: &impl Booter, platform: Platform, id: &str, mut held: crate::lease::UndoLease, boots: &impl Boots) -> Undone {
+    let stop = || {
+        let answer = fleet.shut_down(platform, std::slice::from_ref(&id.to_owned())).pop();
+        answer.unwrap_or_else(|| Err("no answer".into()))
+    };
+    let said = |stopped: Result<bool, String>| stopped.map_or_else(Undone::Failed, |_| Undone::Down);
+    while !boots.ready() {
+        std::thread::sleep(UNDO_LOOK);
+    }
+    let mut stopped = stop();
+    if stopped != Ok(true) {
+        // Not up far enough to be shut down: its backend stops what it launched.
+        boots.tell(id, Undo::Stop);
+    }
+    let mut tried = std::time::Instant::now();
+    loop {
+        match boots.ended(id) {
+            None => {}
+            // Somebody else's by now, where the caller had given its lease up.
+            Some(Ended::CameUp) => return held.keep().map_or_else(Undone::Theirs, |()| said(stop())),
+            Some(Ended::Off) => return Undone::Down,
+            Some(Ended::Left(why)) => return Undone::Failed(why),
+            Some(Ended::WasUp) => return said(stopped),
         }
         if tried.elapsed() >= SHUT_DOWN_AGAIN {
-            held.iter().flatten().for_each(crate::lease::UndoLease::keep);
-            again.retain(|i| waiting.contains(i));
-            again = stop(&again, &mut undone);
+            if let Err(theirs) = held.keep() {
+                boots.tell(id, Undo::Leave);
+                return Undone::Theirs(theirs);
+            }
+            if stopped != Ok(true) {
+                stopped = stop();
+            }
             tried = std::time::Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(UNDO_LOOK);
     }
-    undone
 }
 
 /// Shuts down what a `boot_many` whose client has gone had booted (`tally.ours`): nobody reads which
@@ -6649,7 +6751,8 @@ fn undo_for_nobody(fleet: &std::sync::Arc<Fleet>, tally: &mut Tally, result: &mu
         return;
     }
     let ours = std::mem::take(&mut tally.ours);
-    let undone = undo_boots(&**fleet, tally.platform, &ours, &|_| Some(Ended::WasUp));
+    let until = tally.undo_until.unwrap_or_else(|| std::time::Instant::now() + UNDO_LIMIT);
+    let undone = undo_boots(fleet, tally.platform, &ours, until, &std::sync::Arc::new(Over));
     let mut failed = 0;
     for d in result["devices"].as_array_mut().into_iter().flatten() {
         let at = ours.iter().position(|id| d["device"] == id.as_str() || d["device"] == fleet.device_id(id).as_str());
@@ -6766,11 +6869,13 @@ struct Tally {
     platform: Platform,
     /// The devices this call booted, which run.
     ours: Vec<String>,
+    /// When a canceled call answers, whatever is left to undo.
+    undo_until: Option<std::time::Instant>,
 }
 
 impl Default for Tally {
     fn default() -> Tally {
-        Tally { done: 0, failed: 0, total: 0, place: None, platform: Platform::Ios, ours: Vec::new() }
+        Tally { done: 0, failed: 0, total: 0, place: None, platform: Platform::Ios, ours: Vec::new(), undo_until: None }
     }
 }
 
@@ -6807,6 +6912,8 @@ struct WindowState {
     /// meanwhile, or one that ran already, never is.
     ours: Vec<bool>,
     done: Vec<Option<Value>>,
+    /// What becomes of a device still booting, once the call is canceled.
+    undo: Vec<Option<Undo>>,
     stop: Option<String>,
     /// Steps of the backend's work after its window ([`BootHook::step`]), not yet told.
     steps: Vec<(String, String)>,
@@ -6869,6 +6976,10 @@ impl<B: Booter> BootHook for Window<B> {
         Ok(())
     }
 
+    fn undo(&self, i: usize) -> Option<Undo> {
+        self.state().undo.get(i).copied().flatten()
+    }
+
     fn finished(&self, i: usize, device: &Value) {
         if let Some(d) = self.state().done.get_mut(i) {
             *d = Some(device.clone());
@@ -6915,6 +7026,7 @@ fn boot_window(
             started: vec![false; n],
             ours: vec![false; n],
             done: vec![None; n],
+            undo: vec![None; n],
             stop: None,
             steps: Vec::new(),
         }),
@@ -6969,36 +7081,23 @@ fn boot_window(
     let (started, ours, then, (done, failed)) = {
         let mut st = window.state();
         st.stop = Some("not started: boot_many was canceled".into());
+        // The ones this call didn't launch aren't its to stop.
+        let ours = st.ours.clone();
+        st.undo.iter_mut().zip(ours).filter(|(_, ours)| !ours).for_each(|(u, _)| *u = Some(Undo::Leave));
         (st.started.clone(), st.ours.clone(), st.done.clone(), st.counts())
     };
-    let wait_for_job = || {
-        while !job.ended() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    // With every device done, the backend may be parking spares: a device half frozen can't be shut
-    // down. It stops before the next one, and before any when a device was still booting.
-    if gone && then.iter().all(Option::is_some) {
-        wait_for_job();
-    }
+    let until = std::time::Instant::now() + UNDO_LIMIT;
+    tally.undo_until = Some(until);
     let undo: Vec<usize> = (0..n).filter(|i| ours[*i] && (then[*i].is_none() || (gone && up(&then[*i])))).collect();
     let undo_ids: Vec<String> = undo.iter().map(|i| targets[*i].udid.clone()).collect();
-    let undone = undo_boots(&**fleet, platform, &undo_ids, &|id| {
-        let i = targets.iter().position(|t| t.udid == id)?;
-        if then[i].is_some() {
-            return Some(Ended::WasUp);
-        }
-        // Looked at first: a job that has ended has said what it had to.
-        let over = job.ended();
-        match &window.state().done[i] {
-            Some(d) => Some(Ended::of(d["error"].as_str())),
-            None => over.then_some(Ended::Off),
-        }
-    });
+    let boots = std::sync::Arc::new(WindowBoots { job, window: window.clone(), parking: gone && then.iter().all(Option::is_some), then });
+    let undone = undo_boots(fleet, platform, &undo_ids, until, &boots);
+    let then = &boots.then;
     // A clone still being made isn't one to shut down, but its caller deletes what was made: all of it is by then.
-    if fleet.makes_devices() {
-        wait_for_job();
+    while fleet.makes_devices() && !boots.job.ended() && std::time::Instant::now() < until {
+        std::thread::sleep(UNDO_LOOK);
     }
+    let unmade = if boots.job.ended() { "" } else { "; it was still being made, so it may be left behind" };
     let devices: Vec<Value> = targets
         .iter()
         .enumerate()
@@ -7008,7 +7107,8 @@ fn boot_window(
                 (Some(u), None, _) => json!({"device": t.udid, "error": format!("canceled while booting: {u}")}),
                 (Some(u), Some(_), _) => json!({"device": t.udid, "error": format!("canceled: its client has gone; {u}")}),
                 (None, Some(d), _) => d.clone(),
-                (None, None, true) if fleet.makes_devices() => json!({"device": t.udid, "error": "canceled before it was booted"}),
+                (None, None, true) if fleet.makes_devices() => json!({"device": t.udid,
+                    "error": format!("canceled before it was booted{unmade}")}),
                 (None, None, true) => json!({"device": t.udid,
                     "error": "canceled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
                 (None, None, false) => json!({"device": t.udid, "error": "not started: boot_many was canceled"}),
@@ -7030,7 +7130,8 @@ fn boot_window(
 /// A watched `boot` of `udid`, which wasn't running when it was admitted: the boot runs on a
 /// thread of its own, and a cancel fails the call and shuts the device down at once if this call
 /// booted it (the backend found it off and launched it), never if another caller had since. The call
-/// then ends once that thread has: a retry of it may boot the same device.
+/// then ends once that thread has: a retry of it may boot the same device. Past [`UNDO_LIMIT`] it answers
+/// all the same, and the device stays leased to the undo until that is over.
 fn boot_watched(s: &mut Session, p: &Value, udid: String, platform: Platform) -> Result<Value, String> {
     // Camera links are saved first, on this session, as `dispatch` would; the boot reads them.
     crate::camera::before_boot(s, p)?;
@@ -7054,8 +7155,20 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     struct Launch {
         canceled: bool,
         launched: bool,
+        /// What becomes of the device while it still boots, once canceled.
+        undo: Option<Undo>,
         /// How the boot ended, once its caller had left.
         ended: Option<Ended>,
+    }
+    struct One(crate::progress::Left, std::sync::Arc<std::sync::Mutex<Launch>>);
+    impl Boots for One {
+        fn ended(&self, _: &str) -> Option<Ended> {
+            // Its thread has said how the boot did before it ends.
+            self.0.ended().then(|| lock(&self.1).ended.clone().unwrap_or(Ended::Off))
+        }
+        fn tell(&self, _: &str, undo: Undo) {
+            lock(&self.1).undo = Some(undo);
+        }
     }
     fn lock(m: &std::sync::Mutex<Launch>) -> std::sync::MutexGuard<'_, Launch> {
         m.lock().unwrap_or_else(|e| e.into_inner())
@@ -7070,6 +7183,10 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
         "boot",
         move |h: &Handoff<Result<Value, String>>| {
             let _acting = crate::lease::acting(conn, owner.as_deref());
+            let undo = {
+                let ask = ask.clone();
+                move || lock(&ask).undo
+            };
             let hook = {
                 let ask = ask.clone();
                 move || {
@@ -7081,7 +7198,9 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
                     Ok(())
                 }
             };
-            let r = crate::progress::with_relay(steps, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)));
+            let r = crate::progress::with_relay(steps, || {
+                crate::progress::with_undo_hook(undo, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)))
+            });
             if let Some(late) = h.give(r) {
                 lock(&ask).ended = Some(Ended::of(late.as_ref().err().map(String::as_str)));
             }
@@ -7096,13 +7215,16 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     let launched = {
         let mut st = lock(&launch);
         st.canceled = true;
+        if !st.launched {
+            st.undo = Some(Undo::Leave);
+        }
         st.launched
     };
     let after = crate::settle::round(start.elapsed().as_secs_f64());
     if launched {
-        // Until its thread has ended, which says first how the boot did.
-        let ended = |_: &str| job.ended().then(|| lock(&launch).ended.unwrap_or(Ended::Off));
-        let undone = undo_boots(&**fleet, platform, std::slice::from_ref(&udid), &ended);
+        let until = std::time::Instant::now() + UNDO_LIMIT;
+        let boots = std::sync::Arc::new(One(job, launch));
+        let undone = undo_boots(fleet, platform, std::slice::from_ref(&udid), until, &boots);
         let said = undone.first().map(Undone::to_string).unwrap_or_default();
         Err(format!("boot was canceled after {after} s, while {udid} was booting; {said}"))
     } else {
@@ -11361,7 +11483,9 @@ pub(crate) mod tests {
         assert!(errors[2].contains("shut down") && errors[3].contains("shut down"), "{errors:?}");
         assert_eq!(errors[4..], ["not started: boot_many was canceled"; 2]);
         // The ones this call started that were still booting are shut down at once; d5 isn't touched.
-        assert_eq!(*fleet.shut.lock().expect("shut"), ["d4", "d6", "d7"]);
+        let mut shut = fleet.shut.lock().expect("shut").clone();
+        shut.sort();
+        assert_eq!(shut, ["d4", "d6", "d7"]);
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
         assert_eq!((last.phase.as_str(), last.done, last.total), ("canceled", 4, Some(10)));
         assert_eq!(last.message, "canceled with 4 of 10 done; shut down 3 it was booting");
@@ -11557,6 +11681,31 @@ pub(crate) mod tests {
         assert!(since.elapsed() < Duration::from_secs(20), "it didn't wait for the boot to end: {:?}", since.elapsed());
     }
 
+    #[test]
+    fn a_canceled_boot_answers_in_time_and_keeps_the_device_leased_until_it_is_off() {
+        assert!(UNDO_LIMIT + Duration::from_secs(2) <= crate::DRAIN, "a server that shuts down waits for it");
+        // Its shutdown finds nothing until the boot is let go, which is after the call's time is up.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], deaf: true, ..Default::default() });
+        let hooks = canceling_after(&std::sync::Arc::default(), &fleet, &["d00000"]);
+        let since = std::time::Instant::now();
+        let boot = || boot_one(&fleet, json!({"device": "d00000"}), "d00000".into(), Platform::Android);
+        let err = with_call_hooks(hooks, boot).expect_err("canceled");
+        assert!(since.elapsed() < UNDO_LIMIT + Duration::from_secs(5), "{:?}", since.elapsed());
+        assert!(err.contains("d00000") && err.ends_with("so it may be left running") && boot_undid_itself(&err), "{err}");
+        // Until the late shutdown is over nobody else takes the device, so it is nobody's it stops.
+        assert!(crate::lease::table_test_acquire(Platform::Android, "d00000").is_err());
+        fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
+        let free = || crate::lease::table_test_acquire(Platform::Android, "d00000").is_ok();
+        while !free() {
+            assert!(since.elapsed() < Duration::from_secs(30), "never given up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!fleet.shut.lock().expect("shut").is_empty());
+        boot().expect("the retry boots");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(fleet.live.lock().expect("live").contains("d00000"), "and keeps it");
+    }
+
     /// `boot_many` of two devices on `fleet`, whose client goes as `at` begins.
     fn gone_at(fleet: &std::sync::Arc<FakeFleet>, at: &'static str) -> Value {
         let begun = |fleet: &std::sync::Arc<FakeFleet>| {
@@ -11584,7 +11733,9 @@ pub(crate) mod tests {
     fn a_client_that_goes_while_spares_are_parked_has_them_shut_down_after_the_park() {
         let fleet = std::sync::Arc::new(FakeFleet { parks: Some(Default::default()), ..Default::default() });
         let r = gone_at(&fleet, "parking d0");
-        assert_eq!(*fleet.shut.lock().expect("shut"), ["d0", "d1"], "{r}");
+        let mut shut = fleet.shut.lock().expect("shut").clone();
+        shut.sort();
+        assert_eq!(shut, ["d0", "d1"], "{r}");
         assert!(!fleet.begun.lock().expect("begun").iter().any(|b| b == "parking d1"), "none is parked after the cancel");
     }
 

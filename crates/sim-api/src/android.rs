@@ -1035,6 +1035,10 @@ impl sim_android::BootHook for Outcomes<'_> {
         self.0.launching(i)
     }
 
+    fn undo(&self, i: usize) -> Option<sim_core::boot_watch::Undo> {
+        self.0.undo(i)
+    }
+
     fn finished(&self, i: usize, outcome: &sim_android::BootOutcome) {
         self.0.finished(i, &outcome_json(outcome));
     }
@@ -1871,7 +1875,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
                 crate::android_screen_lock::forget(&d);
             }
-            let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
+            let note = d.boot_canceling(&android, timeout, audio, &flags, &crate::progress::launching, &crate::progress::undo_asked)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {

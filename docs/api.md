@@ -275,7 +275,8 @@ started, never one another call booted, nor one that another owner has leased si
 `session_open`): that one runs on, and the error says so. With its client gone, `boot_many` also shuts
 down the devices that had already booted, and deletes the clones it made. While a device is shut down
 this way its lease is held by `simee-undo-<pid>`, so another call for it is refused with
-`device_owned_by_other` for those few seconds. Every other method runs to its end.
+`device_owned_by_other` for those few seconds. The call answers within about 7 s of the cancel; a device
+that isn't off by then is named in the error, and keeps that lease until it is. Every other method runs to its end.
 
 A `session_open` with a `request_id` may be asked again on a new connection: it waits for the
 canceled one to undo itself, then opens the session. On Windows a pipe doesn't say that its client has

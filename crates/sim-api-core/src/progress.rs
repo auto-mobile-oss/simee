@@ -13,6 +13,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use sim_core::boot_watch::Undo;
+
 /// One thing a call says about how far it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
@@ -165,6 +167,11 @@ pub trait BootHook: Sync {
     /// to shut down if canceled; `Err(why)` boots it not (`why` is its error). Never asked for a
     /// device that was booted or booting when its turn came: the call only waits on that one.
     fn launching(&self, i: usize) -> Result<(), String>;
+    /// Asked while device `i` boots: once the call is canceled, and where the backend alone can stop what
+    /// it launched, what becomes of it. The wait ends then.
+    fn undo(&self, _i: usize) -> Option<Undo> {
+        None
+    }
     /// Device `i` finished, booted or not: its entry in `boot_many`'s `devices`.
     fn finished(&self, i: usize, device: &serde_json::Value);
     /// A step of the backend's work after its boot window (Android's settling and parking of
@@ -217,6 +224,30 @@ pub fn with_launch_hook<R>(hook: impl Fn() -> Result<(), String> + 'static, f: i
 /// not. Without a hook (an unwatched boot) it boots.
 pub fn launching() -> Result<(), String> {
     LAUNCH.with(|h| h.borrow().as_ref().map_or(Ok(()), |hook| hook()))
+}
+
+type UndoHook = Box<dyn Fn() -> Option<Undo>>;
+
+thread_local! {
+    static UNDO: RefCell<Option<UndoHook>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` (a single `boot` on this thread) with `hook` as what [`undo_asked`] asks; the previous one
+/// comes back after.
+pub fn with_undo_hook<R>(hook: impl Fn() -> Option<Undo> + 'static, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<UndoHook>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNDO.with(|h| *h.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(UNDO.with(|h| h.borrow_mut().replace(Box::new(hook))));
+    f()
+}
+
+/// [`BootHook::undo`] for a single `boot` on this thread; `None` without a hook.
+pub fn undo_asked() -> Option<Undo> {
+    UNDO.with(|h| h.borrow().as_ref().and_then(|hook| hook()))
 }
 
 /// How often a call whose work runs on another thread looks at its caller's cancel flag.

@@ -87,6 +87,7 @@ pub use emu_avd::bundle;
 pub use emu_avd::state_dir;
 use emu_avd::{NewAvd, Running};
 use emu_proto::vhal;
+use sim_core::boot_watch::Undo;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -153,6 +154,12 @@ pub const PASTE_SETTLE: Duration = Duration::from_millis(500);
 /// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+/// The same for one whose boot was canceled: its call answers within a few seconds (#6042).
+const CANCEL_GRACE: Duration = Duration::from_secs(4);
+
+/// In the error of a canceled boot that couldn't stop its emulator.
+pub const MAY_STILL_RUN: &str = "may still be running";
+
 /// How [`stop_child`] asks a child to stop before the backstop kills it.
 #[derive(Debug, PartialEq, Eq)]
 enum StopRequest {
@@ -180,8 +187,17 @@ fn stop_request(os: sim_core::exe::Os, console: Option<u16>, pid: u32) -> StopRe
 /// console's `kill` on Windows when `console` names its port), waits up to `grace` for it to
 /// exit, then kills it (SIGKILL, `TerminateProcess` on Windows); reaped either way.
 fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<(), String> {
-    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+    if ask_to_stop(child, grace, console)? {
         return Ok(());
+    }
+    child.kill().map_err(|e| e.to_string())?;
+    child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// [`stop_child`] but for the kill: whether the child quit within `grace`.
+fn ask_to_stop(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<bool, String> {
+    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+        return Ok(true);
     }
     // The grace starts before the ask: a console that accepts and then hangs spends it, rather
     // than adding its own timeouts in front of it.
@@ -201,12 +217,11 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         sleep(Duration::from_millis(50));
     }
-    child.kill().map_err(|e| e.to_string())?;
-    child.wait().map(|_| ()).map_err(|e| e.to_string())
+    Ok(false)
 }
 
 /// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
@@ -1074,7 +1089,7 @@ impl Android {
                         let started = Instant::now();
                         let result = loop {
                             let r = d
-                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i))
+                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i), &|| hook.undo(i))
                                 .map(|note| (started.elapsed(), note));
                             match r {
                                 Err(e) if e.contains(emu_avd::PORT_TAKEN) && tries < PORT_RETRIES => {
@@ -1171,6 +1186,11 @@ pub trait BootHook: Sync {
     /// was running (or starting under another caller) when its turn came: the window only waits
     /// on that one, so only an AVD this says yes to is the caller's own.
     fn launching(&self, i: usize) -> Result<(), String>;
+    /// Asked while AVD `i` boots: once the call is canceled, what becomes of the emulator the window
+    /// launched for it. The wait ends then.
+    fn undo(&self, _i: usize) -> Option<Undo> {
+        None
+    }
     /// AVD `i` finished, booted or not.
     fn finished(&self, i: usize, outcome: &BootOutcome);
 }
@@ -2078,6 +2098,20 @@ impl Device {
         flags: &[&str],
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
+        self.boot_canceling(android, timeout, audio, flags, launching, &|| None)
+    }
+
+    /// [`boot_asking_with`](Self::boot_asking_with), with `undo` asked while it waits: once it says so, the
+    /// emulator this boot launched is stopped or left to run, and the wait ends with an error.
+    pub fn boot_canceling(
+        &self,
+        android: &Android,
+        timeout: Duration,
+        audio: bool,
+        flags: &[&str],
+        launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
+    ) -> Result<Option<String>, String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
@@ -2088,7 +2122,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        d.boot_launching(android, timeout, command, &launching)
+        d.boot_launching(android, timeout, command, &launching, undo)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
@@ -2100,7 +2134,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        self.boot_launching(android, timeout, command, &launching).map(drop)
+        self.boot_launching(android, timeout, command, &launching, &|| None).map(drop)
     }
 
     /// Whether emu would start this AVD as [`Device::boot_with_flags`] would with `port` and
@@ -2179,7 +2213,7 @@ impl Device {
     /// [`boot_launching`](Self::boot_launching) asking nothing.
     #[cfg(all(test, unix))]
     fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<Option<String>, String> {
-        self.boot_launching(android, timeout, || cmd, &|| Ok(()))
+        self.boot_launching(android, timeout, || cmd, &|| Ok(()), &|| None)
     }
 
     /// [`boot_asking`](Self::boot_asking) with the launch command given, built only for a launch
@@ -2194,6 +2228,7 @@ impl Device {
         timeout: Duration,
         cmd: impl FnOnce() -> Command,
         launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
     ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
@@ -2243,6 +2278,12 @@ impl Device {
         // Whether the emulator found running, not launched here, was heard from.
         let mut answered = false;
         loop {
+            if let Some(undo) = undo() {
+                let Some(c) = child.take() else {
+                    return Err(format!("the boot was canceled; {} was started by another call and left as it was", self.info.name));
+                };
+                return Err(self.cancel_boot(c, undo, find, &watch));
+            }
             // It can have been on its way out: a killed process keeps its PID until the kernel has
             // taken it down, and one told to stop still writes out its disks (#5618).
             if tail.is_none() && self.running.as_ref().is_some_and(|r| !r.alive()) && find().is_none() {
@@ -2299,7 +2340,8 @@ impl Device {
                                     let poll = TEST_ANR_POLL.get().unwrap_or(settle::BOOT_ANR_POLL);
                                     #[cfg(not(test))]
                                     let poll = settle::BOOT_ANR_POLL;
-                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, poll)
+                                    // A canceled boot waits for no dialog.
+                                    settle::wait_out_anr(|| if undo().is_some() { Some(None) } else { anr_dialog(&r, adb) }, wait, poll)
                                 }
                                 None => Ok(None),
                             };
@@ -2355,6 +2397,32 @@ impl Device {
                 });
             }
             sleep(BOOT_POLL);
+        }
+    }
+
+    /// Ends the canceled boot of `child`, which hasn't come up: stopped within [`CANCEL_GRACE`] by the PID
+    /// it was started with, unless it is to be left, or is writing its disks out. The boot's error.
+    fn cancel_boot(&self, mut child: std::process::Child, undo: Undo, find: impl Fn() -> Option<Running>, watch: &loss::Watch) -> String {
+        let (name, pid) = (&self.info.name, child.id());
+        let theirs = |r: &Running| u32::try_from(r.pid).is_ok_and(|p| p == pid);
+        if undo == Undo::Leave {
+            reap_when_done(child, watch.clone());
+            return format!("the boot was canceled; {name}'s emulator (PID {pid}) runs on");
+        }
+        let console = cfg!(windows).then(&find).flatten().filter(theirs).map(|r| r.console_port);
+        let left = match ask_to_stop(&mut child, CANCEL_GRACE, console) {
+            Ok(true) => None,
+            Ok(false) if find().filter(theirs).is_some_and(|r| r.writing_out()) => Some("it is writing its disks out".to_owned()),
+            // It had its time to quit.
+            Ok(false) => stop_child(&mut child, Duration::ZERO, console).err(),
+            Err(e) => Some(e),
+        };
+        match left {
+            None => format!("the boot was canceled; {name}'s emulator (PID {pid}) was stopped"),
+            Some(why) => {
+                reap_when_done(child, watch.clone());
+                format!("the boot was canceled; {name}'s emulator (PID {pid}) {MAY_STILL_RUN}: {why}")
+            }
         }
     }
 
@@ -5745,6 +5813,45 @@ esac
         // Gone and reaped: a zombie would still answer signal 0.
         let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().expect("kill -0");
         assert!(!alive.success(), "pid {pid} is still there");
+    }
+
+    #[test]
+    fn a_canceled_boot_stops_an_emulator_that_never_comes_up_or_leaves_it() {
+        // `trap`: one that ignores the ask is killed.
+        for (undo, script) in
+            [(Undo::Stop, "exec sleep 60"), (Undo::Stop, "trap '' INT; while :; do sleep 0.05; done"), (Undo::Leave, "exec sleep 60")]
+        {
+            let f = fixture("canceled");
+            f.android.create("held", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+            let d = f.android.device("held").expect("stopped");
+            let pid_file = f.root.join("held.pid");
+            let pid = || std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<i32>().ok());
+            let t = Instant::now();
+            let err = d
+                .boot_launching(
+                    &f.android,
+                    Duration::from_secs(60),
+                    || {
+                        sh(&format!(
+                            "{}; echo $$ > {}; {script}",
+                            if script.starts_with("trap") { "trap '' INT" } else { ":" },
+                            pid_file.display()
+                        ))
+                    },
+                    &|| Ok(()),
+                    &|| pid().map(|_| undo),
+                )
+                .expect_err("canceled");
+            assert!(t.elapsed() < CANCEL_GRACE + Duration::from_secs(5), "{:?}", t.elapsed());
+            let pid = pid().expect("pid").to_string();
+            let alive = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().expect("kill -0").success();
+            let said = if undo == Undo::Stop { "was stopped" } else { "runs on" };
+            assert!(err.contains(&pid) && err.ends_with(said), "{err}");
+            assert_eq!(alive, undo == Undo::Leave, "{err}");
+            if alive {
+                let _ = Command::new("kill").arg(&pid).status();
+            }
+        }
     }
 
     #[test]
