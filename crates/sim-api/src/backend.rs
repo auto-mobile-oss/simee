@@ -640,6 +640,7 @@ mod tests {
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
                         include_str!("ios/resources.rs"),
+                        include_str!("ios/push_readiness.rs"),
                         include_str!("prototype.rs")
                     )
                 }
@@ -654,6 +655,7 @@ mod tests {
                         include_str!("android_app_ops.rs"),
                         include_str!("android_background.rs"),
                         include_str!("android_media_session.rs"),
+                        include_str!("android_push_readiness.rs"),
                         include_str!("android_screen_lock.rs"),
                         include_str!("android_ctrlproxy.rs"),
                         include_str!("android_haptics.rs"),
