@@ -86,6 +86,8 @@ jobs:
     timeout-minutes: 210
     strategy:
       fail-fast: false
+      # Pull requests share the account's runners.
+      max-parallel: 3
       matrix:
         n: ${{ fromJSON(inputs.runners == '6' && '[1,2,3,4,5,6]' || inputs.runners == '3' && '[1,2,3]' || inputs.runners == '2' && '[1,2]' || '[1]') }}
     steps:
