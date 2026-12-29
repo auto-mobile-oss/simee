@@ -3139,7 +3139,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
          an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on \
          an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), \
-         all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's",
+         all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning \
+         when it didn't); the others answer unsupported. Errors as observe's",
     ),
     (
         "hit_test",
