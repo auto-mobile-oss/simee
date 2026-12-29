@@ -122,19 +122,12 @@ pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
 }
 
 /// The writes that make the guest's graphics driver sleep while it waits for the host (`vendor_fix::SLEEPING_WAITS`), over
-/// `system_img`. Empty when the image has no build they are for, and the image isn't read when none is for its API level. Empty
-/// too on an EROFS vendor (Play Store images), whose unused blocks don't hold the driver uncompressed (#5968).
-pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, String> {
+/// `system_img` with `laid` over it. Empty when the image has no build they are for, and the image isn't read when none is for its
+/// API level. On an EROFS vendor (Play Store images), whose unused blocks don't hold the driver uncompressed, the compressed
+/// clusters are changed where they are, and a library whose clusters have no room for it stays as it is (#5968).
+pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Result<Patch, String> {
     let mut fixes = vendor_fix::SLEEPING_WAITS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
-    if fixes.peek().is_none() {
-        return Ok(Patch::default());
-    }
-    let mut erofs = false;
-    in_vendor(system_img, &[], |_, fs| {
-        erofs = matches!(fs, Vendor::Erofs { .. });
-        Ok(Patch::default())
-    })?;
-    if erofs { Ok(Patch::default()) } else { patch(system_img, &[], fixes) }
+    if fixes.peek().is_none() { Ok(Patch::default()) } else { patch_by(system_img, laid, fixes, true) }
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`
@@ -142,6 +135,17 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, Stri
 /// image has it, is skipped, and so is every fix when the vendor is neither ext4 nor EROFS or the disk's layout isn't
 /// one this reads (no GPT, a vendor in pieces): nothing is written, and no error is reported.
 pub fn patch<'a>(system_img: &Path, laid: &[Write], fixes: impl IntoIterator<Item = &'a VendorFix>) -> Result<Patch, String> {
+    patch_by(system_img, laid, fixes, false)
+}
+
+/// [`patch`], where on EROFS `in_place` changes the compressed file where it is (`Editor::edit_in_place`), and skips a fix that
+/// has no room there, instead of writing a new file.
+fn patch_by<'a>(
+    system_img: &Path,
+    laid: &[Write],
+    fixes: impl IntoIterator<Item = &'a VendorFix>,
+    in_place: bool,
+) -> Result<Patch, String> {
     let image = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
     in_vendor(system_img, laid, |base, mut fs| {
         let mut out = Patch::default();
@@ -155,6 +159,11 @@ pub fn patch<'a>(system_img: &Path, laid: &[Write], fixes: impl IntoIterator<Ite
             let Some(edits) = contents.as_ref().and_then(|c| vendor_fix::edits(fix, c)) else { continue };
             match &mut fs {
                 Vendor::Ext4(fs) => out.add(base, fs, fix.path, &edits)?,
+                Vendor::Erofs { now, .. } if in_place => {
+                    if !now.edit_in_place(fix.path, &edits).map_err(|e| format!("{}: {e}", fix.path))? {
+                        continue;
+                    }
+                }
                 Vendor::Erofs { now, .. } => {
                     let fail = |e| format!("{}: {e}", fix.path);
                     let mut data = now.read(fix.path).map_err(fail)?;
@@ -368,12 +377,49 @@ mod tests {
 
     /// #4729: a Play Store image's vendor, with every patch of a boot laid over the ones before.
     #[test]
+    fn a_fix_goes_into_a_compressed_file_where_it_is_or_not_at_all() {
+        let dir = scratch("erofs-in-place");
+        let data: Vec<u8> = (0..6 * 4096u32).map(|i| (i / 9 % 200) as u8).collect();
+        let img = crate::testing::vendor_image_erofs(&dir, PATH, &data, true);
+        let fix = |at: usize, after: Vec<u8>, what| {
+            let before = Box::leak(data[at..at + after.len()].to_vec().into_boxed_slice());
+            let edits = Box::leak(Box::new([Edit { at: at as u64, before, after: Box::leak(after.into_boxed_slice()) }]));
+            VendorFix { api: 35, path: PATH, sha256: sha(&data), edits, what }
+        };
+        // Bytes with no pattern don't fit into a cluster of 4 KiB.
+        let mut x = 1u32;
+        let noise = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        });
+        let (small, big, later) =
+            (fix(100, vec![1, 2, 3, 4], "small"), fix(9000, noise.take(6000).collect(), "big"), fix(20_000, vec![9; 4], "later"));
+        let done = patch_by(&img, &[], [&small, &big], true).expect("in place");
+        assert_eq!(done.fixed, ["small"]);
+        let mut laid = done.writes;
+        assert!(laid.iter().map(|w| w.1.len()).sum::<usize>() <= 4096, "one cluster");
+        laid.extend(patch_by(&img, &laid, [&later], true).expect("over the first").writes);
+        let mut want = data.clone();
+        want[100..104].copy_from_slice(&[1, 2, 3, 4]);
+        want[20_000..20_004].fill(9);
+        let f = File::options().read(true).write(true).open(&img).expect("open");
+        for (off, bytes) in &laid {
+            f.write_all_at(bytes, *off).expect("apply");
+        }
+        let (base, len) = partition(&f, "vendor", false).expect("vendor");
+        assert_eq!(Editor::open(&f, base, len, 0..0).expect("still EROFS").read(PATH).expect("read"), want);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn patches_of_an_erofs_vendor_add_up() {
         let dir = scratch("erofs");
         // Zeros at the end: a new block that is the same as the empty one below it has to be written all the same.
         let mut data: Vec<u8> = (0..2 * 4096).map(|i| (i * 7 % 251) as u8).collect();
         data.resize(5 * 4096, 0);
-        let img = crate::testing::vendor_image_erofs(&dir, PATH, &data);
+        let img = crate::testing::vendor_image_erofs(&dir, PATH, &data, false);
         let before = |at: usize| -> &'static [u8] { Box::leak(data[at..at + 4].to_vec().into_boxed_slice()) };
         let fix = |at: usize, after: &'static [u8], what| {
             let edits = Box::leak(Box::new([Edit { at: at as u64, before: before(at), after }]));

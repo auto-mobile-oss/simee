@@ -208,7 +208,7 @@ fn directory_blocks_pack_and_parse_alike() {
 #[test]
 fn a_directory_inode_in_block_zero_keeps_the_superblock_checksum() {
     let size = 1 << 20;
-    let (path, file, used) = fs_with("block0", 2, size, Opts { meta_in_block0: true, capability: false });
+    let (path, file, used) = fs_with("block0", 2, size, Opts { meta_in_block0: true, ..Opts::default() });
     assert!(sb_checksum_ok(&file));
     let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
     let root = ed.lookup("/").expect("root");
@@ -227,7 +227,7 @@ fn a_directory_inode_in_block_zero_keeps_the_superblock_checksum() {
 #[test]
 fn a_new_file_copies_only_the_selinux_label() {
     let size = 1 << 20;
-    let (path, file, used) = fs_with("caps", 2, size, Opts { meta_in_block0: false, capability: true });
+    let (path, file, used) = fs_with("caps", 2, size, Opts { capability: true, ..Opts::default() });
     let mut ed = Editor::open(&file, 0, size as u64, used..size as u64).expect("open");
     let sibling = xattrs_of(&ed, &format!("{STORE}/00000000.0"));
     assert!(sibling.windows(10).any(|w| w == b"capability"), "the sibling has a capability xattr");
@@ -402,5 +402,72 @@ fn a_files_bytes_are_where_they_are_said_to_be() {
     assert!(ed.byte_runs("/big", 8291, 2).is_err(), "past the end");
     assert!(ed.byte_runs("/", 0, 1).is_err(), "a directory");
     assert_eq!(ed.byte_runs("/none", 0, 1).expect_err("missing").kind(), ErrorKind::NotFound);
+    let _ = std::fs::remove_file(path);
+}
+
+/// `/lib.so` holding `data`, compressed, in a filesystem with no free block.
+fn compressed(tag: &str, data: &[u8]) -> (PathBuf, File, u64) {
+    let tree = Node::Dir("u:object_r:rootfs:s0", vec![("lib.so".into(), Node::File("u:object_r:vendor_file:s0", data.to_vec()))]);
+    let (img, used) = image_with(tree, 1 << 20, Opts { compressed: true, ..Opts::default() });
+    let path = std::env::temp_dir().join(format!("emu-ext4-erofs-{tag}-{}", std::process::id()));
+    std::fs::write(&path, &img).expect("write");
+    (path.clone(), File::open(&path).expect("open"), used as u64)
+}
+
+#[test]
+fn a_compressed_file_takes_a_small_edit_where_it_is() {
+    let mut data: Vec<u8> = (0..5 * 4096 + 700u32).map(|i| (i / 9 % 200) as u8).collect();
+    let (path, file, used) = compressed("in-place", &data);
+    let mut ed = Editor::open(&file, 0, used, used..used).expect("open");
+    assert_eq!(ed.read("/lib.so").expect("read"), data);
+    assert_eq!(ed.byte_runs("/lib.so", 0, 1).map_err(|e| e.kind()), Err(ErrorKind::Unsupported), "it is compressed");
+    // One over the border of two clusters, one in the last, and one that is there already.
+    let edits = [(8190u64, vec![1, 2, 3, 4]), (data.len() as u64 - 2, vec![5, 6]), (10, data[10..14].to_vec())];
+    assert!(ed.edit_in_place("/lib.so", &edits).expect("edit"));
+    for (at, bytes) in &edits {
+        data[*at as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+    assert_eq!(ed.read("/lib.so").expect("read"), data);
+    // A second edit of the same cluster sees the first.
+    assert!(ed.edit_in_place("/lib.so", &[(20, vec![7; 3])]).expect("again"));
+    data[20..23].fill(7);
+    assert!(
+        ed.writes().iter().all(|(off, block)| off + block.len() as u64 <= used && *off >= 4096),
+        "no new block, and not the superblock's"
+    );
+    let (out, patched) = applied(&path, &ed.writes());
+    assert!(sb_checksum_ok(&patched));
+    assert_eq!(Editor::open(&patched, 0, used, used..used).expect("open").read("/lib.so").expect("read"), data);
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
+}
+
+#[test]
+fn an_edit_that_does_not_fit_where_it_was_changes_nothing() {
+    let data: Vec<u8> = (0..4 * 4096u32).map(|i| (i / 9 % 200) as u8).collect();
+    let (path, file, used) = compressed("no-room", &data);
+    let mut ed = Editor::open(&file, 0, used, used..used).expect("open");
+    let mut x = 1u32;
+    let noise: Vec<u8> = std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    })
+    .take(6000)
+    .collect();
+    // The first cluster would take its edit, the second won't.
+    assert!(!ed.edit_in_place("/lib.so", &[(5, vec![1]), (9000, noise)]).expect("no room"));
+    assert!(ed.writes().is_empty());
+    assert!(ed.edit_in_place("/lib.so", &[(4 * 4096 - 1, vec![0, 0])]).is_err(), "past its end");
+    assert_eq!(ed.read("/lib.so").expect("read"), data);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_file_that_is_not_compressed_is_not_edited_in_place() {
+    let (path, file, used) = fs("flat-in-place", 1, 1 << 20);
+    let mut ed = Editor::open(&file, 0, 1 << 20, used..(1 << 20)).expect("open");
+    assert!(!ed.edit_in_place("/system/etc/init/logd.rc", &[(0, b"S".to_vec())]).expect("flat"));
+    assert!(ed.writes().is_empty());
     let _ = std::fs::remove_file(path);
 }
