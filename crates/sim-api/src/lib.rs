@@ -55,6 +55,7 @@ mod android_motion;
 mod android_net;
 mod android_notify;
 mod android_park;
+mod android_push_readiness;
 mod android_resources;
 mod android_screen_lock;
 mod android_settings;

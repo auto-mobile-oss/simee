@@ -1,0 +1,38 @@
+SERVICE com.google.android.gms/.gcm.GcmService 793aa82 pid=1444 user=0
+  Client:
+    DeviceID: null
+    Not connected
+
+    Reconnect Scheduler Alarm: in PT3.34S
+    Global backoff: PT10S
+    Next backoff interval per network:
+      GcmNetwork{100 Cell(0)}, PT10S
+
+    Fallback mode: FALLBACK_NONE
+    Supports restricted networks: true
+    Is client connected: false
+    Network Status:
+      Active:           GcmNetwork{100 Cell(0)}
+      Preferred:        GcmNetwork{100 Cell(0)}
+      In-use by client: GcmNetwork{100 Cell(0)}
+
+    ConnectivityManagerVariantImplAsync
+     active: GcmNetwork{100 Cell(0)}
+     available:
+      GcmNetwork{100 Cell(0)}
+
+    12-29 09:14:59.851 net=-1: Skipping connect attempt since there is no active network.
+    12-29 09:15:00.884 net=-1: Active network is now GcmNetwork{100 Cell(0)}
+    12-29 09:15:00.915 net=0: Connecting using McsConnection{GcmNetwork{100 Cell(0)}, type=0}
+    12-29 09:15:00.953 net=0: Failed connection err:31
+    12-29 09:15:04.870 net=0: Connecting using McsConnection{GcmNetwork{100 Cell(0)}, type=0}
+    12-29 09:15:04.890 net=0: Failed connection err:31
+
+    Apps supporting client queue:
+
+    Affinity Scores:
+
+    High priority quota usage:
+
+    Queued messages:
+    For scheduler stats see SchedulerService dump.
