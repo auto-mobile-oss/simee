@@ -5,6 +5,7 @@
 //! description or accessibility focus; `docs/research/a11y-tree.md` has the numbers and the
 //! decision. The parsing is `sim_a11y::uiautomator`.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sim_a11y::uiautomator_wire::{self, Printed};
@@ -77,16 +78,45 @@ impl Adb {
         shared_tree(&crate::ui::version(), || self.ui_running_server(), || self.ui_connect()?.observe(), || self.a11y_tree())
     }
 
-    /// [`Adb::screen_tree`] with the windows it is made of, to tell what covers what. A dump lists none:
-    /// its layers are its own trees and the keyboard over them, as the window manager says (API 30 and
-    /// up); `None` when that can't be read.
-    pub fn screen_layers(&self) -> Result<Screen, String> {
-        let (tree, source, layers) = self.screen_windows()?;
-        let layers = layers.or_else(|| {
-            let (_, text) = self.run(&["exec-out", uiautomator_wire::window_read()], AROUND_DUMP).ok()?;
-            dump_layers(&tree, &text)
-        });
-        Ok((tree, source, layers))
+    /// [`Adb::a11y_tree`]'s dump with what covers what. A dump lists no windows: its layers are its own
+    /// trees and the keyboard over them, as the window manager says (API 30 and up); `None` when that
+    /// can't be read.
+    pub fn dump_layers(&self) -> Result<Screen, String> {
+        let tree = self.a11y_tree()?;
+        let layers = self.layers_over(&tree);
+        Ok((tree, SOURCE_DUMP, layers))
+    }
+
+    fn layers_over(&self, tree: &A11yNode) -> Option<Vec<Layer>> {
+        let (_, text) = self.run(&["exec-out", uiautomator_wire::window_read()], AROUND_DUMP).ok()?;
+        dump_layers(tree, &text)
+    }
+
+    /// The screen's tree with the windows it is made of, through simee's UI server only: the one that runs, which is left
+    /// running, or one started for this read and stopped after it, so that `uiautomator` and
+    /// instrumentation can connect once this returns. A caller holds off the device's other readers
+    /// meanwhile: one that connects to the server started here loses it.
+    pub fn screen_once(&self, sdk_root: Option<&Path>) -> Result<Screen, String> {
+        self.read_once(sdk_root).map_err(Unread::into_message)
+    }
+
+    /// [`Adb::screen_once`], or a dump when that server can't be started or read (an API level it
+    /// doesn't run on, another client on the connection), with why. `layers` asks a dump for
+    /// what covers what ([`Adb::dump_layers`]). A server of another simee build is refused, not dumped
+    /// around: it holds the connection, so the dump would be killed.
+    pub fn screen_auto(&self, sdk_root: Option<&Path>, layers: bool) -> Result<(Screen, Option<String>), String> {
+        let dump = || if layers { self.dump_layers() } else { self.a11y_tree().map(|tree| (tree, SOURCE_DUMP, None)) };
+        else_dump(self.read_once(sdk_root), dump)
+    }
+
+    fn read_once(&self, sdk_root: Option<&Path>) -> Result<Screen, Unread> {
+        read_once(
+            &crate::ui::version(),
+            || self.ui_running_server(),
+            || self.ui_start(sdk_root),
+            || self.ui_connect()?.observe(),
+            || self.ui_stop(),
+        )
     }
 }
 
@@ -111,18 +141,78 @@ fn shared_tree(
 ) -> Result<Screen, String> {
     if let Ok(Some((api, running))) = running() {
         if running != version {
-            return Err(format!(
-                "simee's UI server on the device is another simee build's (version {running}, this one's is {version}), \
-                 whose read lacks fields this tree needs: run `observe_stop`; the next `observe` starts this build's server"
-            ));
+            return Err(another_build(&running, version));
         }
         if let Ok(frame) = observe() {
-            // AutoMobile's rules depend on the API level (wrapper pruning from API 30); 0 is unknown.
-            let (tree, layers) = frame.a11y_layers(0, (api > 0).then_some(api));
-            return Ok((tree, SOURCE_SERVER, Some(layers)));
+            return Ok(server_screen(&frame, api));
         }
     }
     dump().map(|tree| (tree, SOURCE_DUMP, None))
+}
+
+/// A server's `frame` as a [`Screen`]. AutoMobile's rules depend on the API level (wrapper pruning
+/// from API 30); 0 is unknown.
+fn server_screen(frame: &sim_a11y::wire::ObserveFrame, api: u32) -> Screen {
+    let (tree, layers) = frame.a11y_layers(0, (api > 0).then_some(api));
+    (tree, SOURCE_SERVER, Some(layers))
+}
+
+fn another_build(running: &str, version: &str) -> String {
+    format!(
+        "simee's UI server on the device is another simee build's (version {running}, this one's is {version}), \
+         whose read lacks fields this tree needs: run `observe_stop`; the next `observe` starts this build's server"
+    )
+}
+
+/// Why [`read_once`] has no tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unread {
+    /// A server of another simee build runs, and keeps the connection.
+    AnotherBuild(String),
+    /// The server couldn't be started or read.
+    Failed(String),
+}
+
+impl Unread {
+    fn into_message(self) -> String {
+        match self {
+            Unread::AnotherBuild(why) | Unread::Failed(why) => why,
+        }
+    }
+}
+
+/// [`Adb::screen_auto`] over its two reads.
+fn else_dump(read: Result<Screen, Unread>, dump: impl FnOnce() -> Result<Screen, String>) -> Result<(Screen, Option<String>), String> {
+    match read {
+        Ok(screen) => Ok((screen, None)),
+        Err(Unread::AnotherBuild(why)) => Err(why),
+        Err(Unread::Failed(why)) => match dump() {
+            Ok(screen) => Ok((screen, Some(format!("native failed: {why}")))),
+            Err(stock) => Err(format!("native failed: {why}; then stock failed: {stock}")),
+        },
+    }
+}
+
+/// [`Adb::screen_once`] over its steps. Only a server `start` launched is stopped, whatever the read
+/// answered. A stop that fails doesn't take the tree away: the server then stays, as after an
+/// `observe`, and the next caller that needs the connection is told who holds it.
+fn read_once(
+    version: &str,
+    running: impl FnOnce() -> Result<Option<(u32, String)>, String>,
+    start: impl FnOnce() -> Result<crate::ui::UiServer, String>,
+    observe: impl FnOnce() -> Result<sim_a11y::wire::ObserveFrame, String>,
+    stop: impl FnOnce() -> Result<bool, String>,
+) -> Result<Screen, Unread> {
+    let (api, ours) = match running().map_err(Unread::Failed)? {
+        Some((_, running)) if running != version => return Err(Unread::AnotherBuild(another_build(&running, version))),
+        Some((api, _)) => (api, false),
+        None => start().map(|server| (server.api, !server.reused)).map_err(Unread::Failed)?,
+    };
+    let frame = observe();
+    if ours {
+        let _ = stop();
+    }
+    frame.map(|frame| server_screen(&frame, api)).map_err(Unread::Failed)
 }
 
 /// What a dump prints when another UiAutomation client (simee's UI reader, a running uiautomator
@@ -513,6 +603,56 @@ cat "$d/answer-$n"
         let older = || Ok(Some((36, "v0".to_owned())));
         let why = shared_tree("v1", older, || panic!("not read"), || panic!("not dumped")).expect_err("refused");
         assert!(why.contains("version v0") && why.contains("observe_stop"), "{why}");
+    }
+
+    /// `backend: native`: a server started for the read is stopped after it, also when the read
+    /// failed; one that ran before, or that another caller started meanwhile, is left running.
+    #[test]
+    fn one_read_stops_only_the_server_it_started() {
+        use crate::ui::UiServer;
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
+        let log = std::cell::RefCell::new(Vec::new());
+        let read = |running: Option<&str>, reused: bool, reads: bool| {
+            log.borrow_mut().clear();
+            let out = read_once(
+                "v1",
+                || Ok(running.map(|v| (36, v.to_owned()))),
+                || {
+                    log.borrow_mut().push("start");
+                    Ok(UiServer { pid: 7, api: 36, reused })
+                },
+                || {
+                    log.borrow_mut().push("read");
+                    if reads { sim_a11y::wire::ObserveFrame::from_value(&json) } else { Err("no answer".into()) }
+                },
+                || {
+                    log.borrow_mut().push("stop");
+                    Err("didn't exit".into())
+                },
+            );
+            (out.map(|(_, source, layers)| (source, layers.is_some())), log.borrow().clone())
+        };
+        let ok = Ok((SOURCE_SERVER, true));
+        assert_eq!(read(None, false, true), (ok.clone(), vec!["start", "read", "stop"]), "a failed stop keeps the tree");
+        assert_eq!(read(None, false, false), (Err(Unread::Failed("no answer".into())), vec!["start", "read", "stop"]));
+        assert_eq!(read(None, true, true), (ok.clone(), vec!["start", "read"]));
+        assert_eq!(read(Some("v1"), false, true), (ok, vec!["read"]));
+        let (out, steps) = read(Some("v0"), false, true);
+        assert!(matches!(out, Err(Unread::AnotherBuild(e)) if e.contains("version v0")) && steps.is_empty(), "{steps:?}");
+    }
+
+    /// `backend: auto`: the dump stands in for a server that couldn't be read, with why, but never
+    /// runs against one of another build, which would have it killed.
+    #[test]
+    fn a_dump_stands_in_for_a_server_that_cannot_be_read() {
+        let screen = |source| (uiautomator::parse(FORM).expect("dump"), source, None);
+        let source = |out: Result<(Screen, Option<String>), String>| out.map(|((_, source, _), why)| (source, why));
+        assert_eq!(source(else_dump(Ok(screen(SOURCE_SERVER)), || panic!("not dumped"))), Ok((SOURCE_SERVER, None)));
+        let failed = || Err(Unread::Failed("API 28".into()));
+        assert_eq!(source(else_dump(failed(), || Ok(screen(SOURCE_DUMP)))), Ok((SOURCE_DUMP, Some("native failed: API 28".into()))));
+        assert_eq!(source(else_dump(failed(), || Err("held".into()))), Err("native failed: API 28; then stock failed: held".into()));
+        assert_eq!(source(else_dump(Err(Unread::AnotherBuild("v0".into())), || panic!("not dumped"))), Err("v0".into()));
     }
 
     #[test]

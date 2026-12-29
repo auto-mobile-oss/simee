@@ -629,10 +629,12 @@ impl State {
         self.devices = scan.devices;
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
-        self.scan_error = scan.error.is_some() || scan.ios_unknown;
+        // A device set nothing has made yet is an empty list, not a failure (#6071).
+        let failed = scan.error.as_ref().filter(|e| e.cause != scan::ScanCause::NoSet).cloned();
+        self.scan_error = failed.is_some() || scan.ios_unknown;
         // What the last scan said is over, or said differently below.
         let said = self.scan.error.as_ref().map(|e| e.message.clone());
-        if said.is_some() && scan.error.is_none() && self.status == said {
+        if said.is_some() && failed.is_none() && self.status == said {
             self.status = None;
         }
         let error_changed = self.scan.error != scan.error;
@@ -651,7 +653,7 @@ impl State {
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
         let waiting = scan.error.as_ref().is_some_and(|e| e.cause == scan::ScanCause::Waiting);
-        if let Some(e) = scan.error {
+        if let Some(e) = failed {
             self.status = Some(e.message);
         }
         if std::mem::take(&mut self.scan.resolve_pending) {

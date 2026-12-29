@@ -332,8 +332,8 @@ The last three run on an iPhone or iPad. iOS has no `back` or other global actio
 and later, `dumpsys window displays` cut by `grep` to the lines the insets read (#4568; the same call, no
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
-(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (half of
+it `uiautomator` starting, half the wait for a still screen and the read); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
 still and simee tries three times, so a screen that keeps moving fails after about 34 s.
 `stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
 ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
@@ -385,6 +385,20 @@ over: `observe`, `act` and `system_alert` with `backend: "stock"` stop the reade
 the hand-off and answers its next poll with `reset: true` and the restarted reader's frame, then
 streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
 the reader's restart, about 1 to 2 s on top of the dump.
+
+`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. By default (`auto`, native first)
+they read through the reader whether or not one runs: with none, they start one, read, and stop it,
+so `uiautomator` and instrumentation can connect afterwards; one that ran is left running. An
+`observe` or a new `watch` in the same process waits for such a read; one in another process that
+connects during it loses its connection when the reader stops (`observe` starts another). When the
+reader can't be started or read, `auto` dumps and says why (`fallback_reason`); a test that holds
+UiAutomation is left alone, and both reads then fail and name it. `stock` is the dump, with the
+hand-off above. The reader reads at once, where the dump first waits for the screen to be still: call
+`wait_idle` before a read that must not catch an animation halfway.
+
+Until simee 0.7.0 `auto` dumped unless a reader ran. The two trees differ (below), so element ids
+from a dump don't fit the reader's tree, and an `a11y_audit` baseline recorded from a dump may
+report new findings: record it again, or audit with `backend: "stock"`.
 
 ### The tree read through the reader
 

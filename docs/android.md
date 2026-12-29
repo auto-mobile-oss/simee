@@ -3570,6 +3570,16 @@ and compared in the host's and the guest's pictures (`scripts/android-decode-che
 
 They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
 
+Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. One first boot each on a GitHub runner, 2026-12-29
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
+
+| Image | Boot |
+|---|---|
+| API 36 `ai-glasses` | 62 s |
+| API 33 `google_apis` | 94 s |
+| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+
 - **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
   keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.
 - **Composition** is Vulkan's on Linux, where a Mac uses GL for these guests because Vulkan's drew their videos solid green (#1542).
