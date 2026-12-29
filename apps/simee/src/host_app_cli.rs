@@ -1,9 +1,11 @@
 //! `simee host-app` (#4487, experimental): the `host_app` method (docs/host-app.md). An APK's activity started on
-//! host ART with no emulator, steps done in it, and a line for each with what the screen says. What only a stand-in
-//! answered is listed after the step that first used it, but for the reviewed harmless ones; the command exits
-//! non-zero unless every step was done. `--json` prints the method's answer instead.
+//! host ART with no emulator, or an iOS app built for the simulator started with none booted, steps done in it, and a
+//! line for each with what the screen says. What only a stand-in answered is listed after the step that first used it,
+//! but for the reviewed harmless ones; the command exits non-zero unless every step was done. `--json` prints the
+//! method's answer instead.
 
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
@@ -11,9 +13,19 @@ use serde_json::{Value, json};
 /// `simee host-app`'s arguments.
 #[derive(clap::Args)]
 pub struct HostAppArgs {
-    /// The app's APK, or its bundle: an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits.
-    pub apk: String,
-    /// The activity's class (default: the launcher's).
+    /// The app. Android: its APK, or its bundle (an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits). iOS: the
+    /// `.app` that Xcode built for the simulator, only one of your own.
+    pub app: String,
+    /// iOS: the version to run on, such as 26.5 (default: the newest installed one that host_app was walked on).
+    #[arg(long)]
+    pub runtime: Option<String>,
+    /// iOS: run on a version nobody walked, where screens may be wrong or missing. Lifts nothing else.
+    #[arg(long)]
+    pub force: bool,
+    /// iOS: let the app use the network. It stays in the sandbox otherwise.
+    #[arg(long)]
+    pub network: bool,
+    /// Android: the activity's class (default: the launcher's).
     #[arg(long)]
     pub activity: Option<String>,
     /// A step (repeat): `observe`, `screenshot [PATH]`, `tap TEXT` or `tap X,Y`, `hold ...`, `swipe X,Y X,Y [MS]`, `text TEXT`, `back`.
@@ -22,30 +34,35 @@ pub struct HostAppArgs {
     /// A file of steps, one a line, done before the `--step`s; empty lines and those that start with # are passed over.
     #[arg(long)]
     pub steps_file: Option<String>,
-    /// A permission the app starts with (repeat), as if you had given it before, such as android.permission.MANAGE_EXTERNAL_STORAGE.
+    /// Android: a permission the app starts with (repeat), as if you had given it before, such as android.permission.MANAGE_EXTERNAL_STORAGE.
     #[arg(long)]
     pub grant: Vec<String>,
-    /// End the run at the first stand-in that isn't on the reviewed list.
+    /// Android: end the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
-    /// Run the app's code as you, with your files and network: only for an app of your own.
+    /// Android: run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
-    /// Fetch the pinned host ART runtime and layoutlib's natives if they aren't installed.
+    /// Android: fetch the pinned host ART runtime and layoutlib's natives if they aren't installed.
     #[arg(long)]
     pub install: bool,
-    /// The system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
+    /// Android: the system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
     #[arg(long)]
     pub system_image: Option<String>,
-    /// auto or native (host ART); there is no stock path yet.
+    /// auto or native; there is no stock path yet.
     #[arg(long)]
     pub backend: Option<String>,
     /// Print the method's JSON answer.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Whether `path` names an iOS app: a directory called `X.app`.
+fn is_ios(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))
 }
 
 /// The method's parameters from the flags: paths are named from this shell's directory, since the server may run
@@ -64,7 +81,8 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             *step = format!("screenshot {}", abs(path));
         }
     }
-    let mut p = json!({"apk": abs(&a.apk)});
+    let kind = if is_ios(&a.app) { "app" } else { "apk" };
+    let mut p = json!({kind: abs(&a.app)});
     if !steps.is_empty() {
         p["steps"] = json!(steps);
     }
@@ -76,10 +94,13 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             p[k] = json!(v);
         }
     }
+    if let Some(r) = &a.runtime {
+        p["runtime"] = json!(r);
+    }
     if let Some(s) = a.timeout_s {
         p["timeout_s"] = json!(s);
     }
-    for (k, v) in [("strict", a.strict), ("install", a.install)] {
+    for (k, v) in [("strict", a.strict), ("install", a.install), ("force", a.force), ("network", a.network)] {
         if v {
             p[k] = json!(true);
         }
@@ -113,6 +134,8 @@ fn write_stood_in(v: &Value, out: &mut dyn Write) -> std::io::Result<()> {
 pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     if let (Some(package), Some(activity)) = (r["package"].as_str(), r["activity"].as_str()) {
         writeln!(out, "{package} {activity} started in {} ms", r["start_ms"])?;
+    } else if let (Some(id), Some(ms)) = (r["bundle_id"].as_str(), r["start_ms"].as_u64()) {
+        writeln!(out, "{id} started in {ms} ms on iOS {}, pid {}", r["runtime"]["release"].as_str().unwrap_or("?"), r["pid"])?;
     }
     write_stood_in(r, out)?;
     for s in r["steps"].as_array().into_iter().flatten() {
@@ -138,7 +161,10 @@ mod tests {
 
     fn args() -> HostAppArgs {
         HostAppArgs {
-            apk: "app.apk".into(),
+            app: "app.apk".into(),
+            runtime: None,
+            force: false,
+            network: false,
             activity: None,
             steps: vec![],
             steps_file: None,
@@ -175,6 +201,19 @@ mod tests {
         assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
+    }
+
+    #[test]
+    fn a_directory_called_app_is_an_ios_app() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let a = HostAppArgs { app: "X.app".into(), runtime: Some("26.5".into()), force: true, network: true, ..args() };
+        assert_eq!(params(&a).expect("params"), json!({"app": cwd.join("X.app"), "runtime": "26.5", "force": true, "network": true}));
+        let r = json!({"status": "done", "ok": true, "bundle_id": "a.b", "start_ms": 700, "duration_ms": 900, "exact": false, "pid": 7,
+            "runtime": {"release": "26.5"}, "steps": [], "stood_in": []});
+        let mut out = Vec::new();
+        run(a, &mut |_, _| Ok(r.clone()), &mut out).expect("done");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.starts_with("a.b started in 700 ms on iOS 26.5, pid 7\n"), "{text}");
     }
 
     #[test]

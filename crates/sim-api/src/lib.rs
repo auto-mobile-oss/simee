@@ -133,6 +133,7 @@ pub mod frames;
 mod gym_check;
 mod highlight;
 mod host_app;
+mod host_app_ios;
 mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
@@ -153,6 +154,7 @@ mod ios;
 mod kill_profile;
 mod last_action;
 mod lease;
+mod left;
 mod places;
 mod plan_run;
 mod plan_runs;

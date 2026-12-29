@@ -868,3 +868,24 @@ fn a_gradle_failure_says_why_bazel_was_not_used() {
     assert!(e.starts_with("test-dex: gradle failed") && e.contains("neither bazel nor bazelisk"), "{e}");
     assert_eq!(after_bazel("boom".into(), None), "boom");
 }
+
+/// Nobody else can have made it before, or read what is in it.
+#[test]
+fn a_work_folder_is_new_and_this_users_alone() {
+    let root = dir("work");
+    let (a, b) = (WorkDir::new(&root.join("made")).expect("one"), WorkDir::new(&root.join("made")).expect("another"));
+    assert_ne!(a.0, b.0);
+    assert!(WorkDir::is_of(&a.0, std::process::id()) && !WorkDir::is_of(&a.0, 1));
+    let part = a.0.to_string_lossy().rsplit('-').next().map(str::len);
+    assert_eq!(part, Some(16), "a random part: {}", a.0.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&a.0).expect("it").permissions().mode() & 0o777, 0o700);
+        std::os::unix::fs::symlink(&*root, root.join("link")).expect("a link");
+        assert!(WorkDir::at(root.join("link")).is_err());
+    }
+    let there = root.join("there");
+    std::fs::create_dir(&there).expect("a folder");
+    assert!(WorkDir::at(there.clone()).is_err() && there.is_dir());
+}
