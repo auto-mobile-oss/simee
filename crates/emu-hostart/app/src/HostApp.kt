@@ -139,6 +139,8 @@ object HostApp {
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
     providers.get()
     val thread = Spans.of("bind_application") { bind(app, config, disabledChanges(File(resources).parentFile!!, app.info.targetSdkVersion)) { stack.thread = it } }
+    // The host has them checked once only (`mapped::checked`).
+    File(work, "opened.txt").writeText(app.opened().joinToString("\n"))
     if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
