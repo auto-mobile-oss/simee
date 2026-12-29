@@ -19,7 +19,8 @@
 //!
 //! A worker thread serves the ports, but output that only goes to a log ([`PortBackend::output_only`]:
 //! the kernel's console, `logcat`) is taken on the vCPU that wrote it: Linux's `hvc` driver holds the
-//! port's lock and spins until each write is used, and a boot writes tens of thousands of them.
+//! port's lock and spins until each write is used, and a boot writes tens of thousands of them. A log on a
+//! plain port ([`LogPort`]) is the worker's: nothing waits for it.
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -87,6 +88,18 @@ impl PortBackend for Writer {
     }
     fn output_only(&self) -> bool {
         true
+    }
+}
+
+/// [`Writer`] for a port that is no terminal ([`Console::with_log_port`]). The driver of those doesn't wait for its writes to
+/// be used, so the worker takes them: the writing vCPU has only to tell it, and not even that while it is busy with the ones
+/// before.
+pub struct LogPort(pub Spool);
+
+impl PortBackend for LogPort {
+    fn guest_data(&mut self, data: &[u8]) -> Vec<u8> {
+        self.0.send(data);
+        Vec::new()
     }
 }
 
@@ -391,9 +404,21 @@ fn queue_reply(pending: &mut VecDeque<u8>, reply: Vec<u8>) -> bool {
     true
 }
 
+/// How the guest gets a port.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// As a console, by its name, or both ([`PortSpec`]).
+    Spec,
+    /// Neither: by its number only.
+    Plain,
+    /// Not at all: a number no port has.
+    Not,
+}
+
 struct Port {
     name: String,
     backend: Box<dyn PortBackend>,
+    shown: Shown,
     guest_open: bool,
     /// Bytes waiting for the guest to open the port or post receive buffers.
     pending: VecDeque<u8>,
@@ -418,12 +443,26 @@ struct Running {
 impl Console {
     /// `ports[0]` is the console port; the rest are named. Returns one handle per port.
     pub fn new(ports: Vec<PortSpec>) -> (Console, Vec<PortHandle>) {
+        Console::with_log_port(ports, None)
+    }
+
+    /// [`Console::new`] with one more port, `log`'s, at its number, which has to be past `ports`: no console and without a
+    /// name, for a guest program that is told `/dev/vportNp<number>`. The guest never hears of the numbers between.
+    pub fn with_log_port(ports: Vec<PortSpec>, log: Option<(u32, LogPort)>) -> (Console, Vec<PortHandle>) {
         let (tx, rx) = channel();
+        let handles = (0..ports.len() as u32).map(|port| PortHandle { tx: tx.clone(), port }).collect();
+        let port = |name, backend, shown| Port { name, backend, shown, guest_open: false, pending: VecDeque::new() };
+        let mut ports: Vec<Port> = ports.into_iter().map(|p| port(p.name, p.backend, Shown::Spec)).collect();
+        if let Some((number, log)) = log {
+            debug_assert!(number as usize >= ports.len(), "port {number} is taken");
+            while ports.len() < number as usize {
+                ports.push(port(String::new(), Box::new(Sink), Shown::Not));
+            }
+            ports.push(port(String::new(), Box::new(log), Shown::Plain));
+        }
         let nr_ports = ports.len() as u32;
-        let output = (0..nr_ports).filter(|&p| ports[p as usize].backend.output_only()).map(tx_queue).collect();
-        let handles = (0..nr_ports).map(|port| PortHandle { tx: tx.clone(), port }).collect();
-        let ports =
-            ports.into_iter().map(|p| Port { name: p.name, backend: p.backend, guest_open: false, pending: VecDeque::new() }).collect();
+        let output =
+            (0..nr_ports).zip(&ports).filter(|(_, p)| p.shown != Shown::Not && p.backend.output_only()).map(|(n, _)| tx_queue(n)).collect();
         (Console { ports: Some(ports), nr_ports, output, tx, rx: Some(rx), worker: None }, handles)
     }
 
@@ -643,13 +682,13 @@ impl Worker {
         let value = u16::from_le_bytes([m[6], m[7]]);
         match event {
             ctl::DEVICE_READY if value == 1 => {
-                for port in 0..self.ports.len() as u32 {
+                for (port, _) in (0..).zip(&self.ports).filter(|(_, p)| p.shown != Shown::Not) {
                     self.ctl_out.push_back(ctl_msg(port, ctl::DEVICE_ADD, 0, &[]));
                 }
             }
             ctl::PORT_READY if value == 1 => {
                 let Some(p) = self.ports.get(id as usize) else { return };
-                if p.name.is_empty() || p.backend.console() {
+                if p.shown == Shown::Spec && (p.name.is_empty() || p.backend.console()) {
                     self.ctl_out.push_back(ctl_msg(id, ctl::CONSOLE_PORT, 1, &[]));
                 }
                 if !p.name.is_empty() {
@@ -1008,6 +1047,67 @@ mod tests {
         }
     }
 
+    /// A log on a plain port doesn't hold the vCPU that wrote it: the worker takes it, in order. The guest is told of the port
+    /// alone: no numbers before it, no console, no name.
+    #[test]
+    fn a_log_on_a_plain_port_is_the_workers() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
+        let log = Shared::default();
+        let mut tapped = log.clone();
+        let spool = Spool::tap_only(Box::new(move |b| tapped.write_all(b).expect("tap")));
+        let (mut dev, host) =
+            Console::with_log_port(vec![PortSpec { name: String::new(), backend: Box::new(Sink) }], Some((3, LogPort(spool))));
+        assert_eq!((host.len(), dev.num_queues()), (1, 10));
+        assert_eq!(
+            (0..10).filter(|&n| dev.serves_inline(n)).collect::<Vec<_>>(),
+            [tx_queue(0) as u16],
+            "the kernel may complete the log's"
+        );
+        let mut q: Vec<Driver> = (0..10).map(|i| Driver::at(RAM_BASE + 0x1000 + i * 0x2000, 16)).collect();
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let features = dev.features();
+        dev.activate(Activation { mem: mem.clone(), irq, queues: q.iter().map(|d| Some(d.cfg)).collect(), features }).expect("activate");
+        let mut say = |q: &mut Vec<Driver>, at: u64, m: &[u8]| {
+            mem.write(at, m).expect("control");
+            q[CTL_TX].push(&mem, &[(at, m.len() as u32, false)]);
+            dev.notify(CTL_TX as u16);
+        };
+        for b in 0..8u64 {
+            q[CTL_RX].push(&mem, &[(RAM_BASE + 0x30_0000 + b * 64, 64, true)]);
+        }
+        say(&mut q, RAM_BASE + 0x31_0000, &ctl_msg(0, ctl::DEVICE_READY, 1, &[]));
+        say(&mut q, RAM_BASE + 0x31_0040, &ctl_msg(3, ctl::PORT_READY, 1, &[]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while q[CTL_RX].used_idx(&mem) < 3 {
+            assert!(Instant::now() < deadline, "the guest never heard of its ports");
+            std::thread::yield_now();
+        }
+        let heard: Vec<(u32, u16)> = (0..u64::from(q[CTL_RX].used_idx(&mem)))
+            .map(|b| {
+                let mut m = [0u8; 8];
+                mem.read(RAM_BASE + 0x30_0000 + b * 64, &mut m).expect("message");
+                (u32::from_le_bytes([m[0], m[1], m[2], m[3]]), u16::from_le_bytes([m[4], m[5]]))
+            })
+            .collect();
+        assert_eq!(heard, [(0, ctl::DEVICE_ADD), (3, ctl::DEVICE_ADD), (3, ctl::PORT_OPEN)]);
+        let mut want = Vec::new();
+        for i in 0..12u64 {
+            let at = RAM_BASE + 0x20_0000 + i * 0x100;
+            let line = format!("line {i:02}\n");
+            mem.write(at, line.as_bytes()).expect("tx");
+            q[tx_queue(3)].push(&mem, &[(at, line.len() as u32, false)]);
+            dev.notify(tx_queue(3) as u16);
+            want.extend_from_slice(line.as_bytes());
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while q[tx_queue(3)].used_idx(&mem) != 12 {
+            assert!(Instant::now() < deadline, "the worker never took the log");
+            std::thread::yield_now();
+        }
+        dev.reset();
+        assert_eq!(*log.0.lock().expect("log"), want);
+    }
+
     /// A guest that sleeps until its output is used gets its interrupt, a moment late.
     #[test]
     fn output_is_followed_by_the_interrupt_the_guest_asked_for() {
@@ -1039,7 +1139,8 @@ mod tests {
     #[test]
     fn output_the_guest_has_seen_used_costs_it_no_interrupt() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
-        let ports = vec![Port { name: String::new(), backend: Box::new(Sink), guest_open: false, pending: VecDeque::new() }];
+        let ports =
+            vec![Port { name: String::new(), backend: Box::new(Sink), shown: Shown::Spec, guest_open: false, pending: VecDeque::new() }];
         let mut q = Driver::at(RAM_BASE + 0x3000, 16);
         let queues = vec![None, Some(Queue::new(q.cfg, true))];
         let line = Arc::new(TestLine::default());
@@ -1074,7 +1175,13 @@ mod tests {
     fn a_write_as_kicks_come_back_on_is_still_taken() {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let ports = vec![Port { name: "modem".into(), backend: Box::new(Modem(log.clone())), guest_open: false, pending: VecDeque::new() }];
+        let ports = vec![Port {
+            name: "modem".into(),
+            backend: Box::new(Modem(log.clone())),
+            shown: Shown::Spec,
+            guest_open: false,
+            pending: VecDeque::new(),
+        }];
         let tx = Arc::new(std::sync::Mutex::new(Driver::at(RAM_BASE + 0x3000, 16)));
         let txcfg = tx.lock().expect("tx").cfg;
         let mut txq = Queue::new(txcfg, true);

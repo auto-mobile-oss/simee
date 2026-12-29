@@ -5,7 +5,9 @@
 //! Two things are waited for, and the ticket says which. An open that needs the host's room to boot
 //! holds back every boot queued behind it, as a waiting boot does. One whose matches are all held
 //! waits for those devices by name: the opens behind it leave them alone, and nothing else waits
-//! for it, so an open that waits an hour for a busy phone doesn't stop the host's boots.
+//! for it, so an open that waits an hour for a busy phone doesn't stop the host's boots. When it
+//! would also take a device made for it, its ticket says so, and the opens behind it that wait for
+//! the same devices leave it the next one made ([`Ahead::another`], #5918).
 
 use std::path::Path;
 use std::time::Duration;
@@ -27,12 +29,15 @@ pub(super) const LOOK_AGAIN: Duration = Duration::from_secs(2);
 #[cfg(test)]
 pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(1);
 
+/// Ends the subject of an open that has only the host's room to wait for to be made a device.
+const OR_ANOTHER: &str = ", or a new one";
+
 /// Why an open got no device this time.
 pub(super) enum Halt {
     /// It never will: the refusal.
     Refused(String),
-    /// It may later, once one of `devices` is free or, with a host code, the host has room.
-    Busy { code: Code, why: String, devices: Vec<String> },
+    /// It may later, once one of `devices` is free or, with a host code, the host has room. `another`: also once it has room to make one.
+    Busy { code: Code, why: String, devices: Vec<String>, another: bool },
 }
 
 impl From<String> for Halt {
@@ -48,6 +53,8 @@ pub(super) struct Ahead {
     pub choosing: bool,
     /// The devices opens ahead are to have.
     pub devices: Vec<String>,
+    /// The held devices of the opens ahead that make another as soon as the host has room.
+    pub another: Vec<String>,
     /// Why this one may not boot yet: one ahead boots, or waits for the host's room to.
     pub boots: Option<String>,
 }
@@ -86,12 +93,16 @@ impl Turn {
             code: Code::HostHold,
             why: format!("the queue can't be read: {e}"),
             devices: Vec::new(),
+            another: false,
         })
     }
 
     /// Says what this open waits for now: `devices`, or with `code` a host one, room to boot one of them.
-    pub fn waiting(&mut self, code: Code, devices: Vec<String>) {
+    /// `another`: or room to make one.
+    pub fn waiting(&mut self, code: Code, devices: Vec<String>, another: bool) {
         if let Some(t) = &mut self.0 {
+            let subject = t.entry().subject.trim_end_matches(OR_ANOTHER).to_owned();
+            let _ = t.is_for(&if another { subject + OR_ANOTHER } else { subject });
             // A ticket that can't be rewritten still holds its place.
             let _ = if code == Code::DeviceCap { t.wait_for_devices(devices) } else { t.wait_for_host(devices) };
         }
@@ -122,6 +133,7 @@ fn ahead_of(queue: &[Queued]) -> Ahead {
     Ahead {
         choosing: opens().any(|q| q.for_devices && q.devices.is_empty()),
         devices: opens().flat_map(|q| q.devices.iter().cloned()).collect(),
+        another: opens().filter(|q| q.for_devices && q.subject.ends_with(OR_ANOTHER)).flat_map(|q| q.devices.iter().cloned()).collect(),
         boots: boots.first().map(|first| {
             let of = if first.devices.is_empty() { String::new() } else { format!(" of {}", first.devices.join(", ")) };
             format!("queue: {} ahead of this one (first: pid {}'s {}{of}, {})", boots.len(), first.pid, first.method, first.state)

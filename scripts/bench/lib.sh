@@ -37,6 +37,11 @@ BENCH_ROUNDS=3
 BENCH_QUICK=0
 BENCH_OUT=${BENCH_OUT:-$BENCH_REPO/bench/results}
 BENCH_ROUND=0
+# 1: the rounds' medians must also lie within the noise budget of each other (summarize.py's
+# --round-range). For a benchmark that times one command many times in each round.
+BENCH_ROUND_RANGE=0
+# A glob over metrics given as a range, for every arm, when one arm's is noisy (--or-range).
+BENCH_OR_RANGE=""
 # The result file once bench_checkpoint has named it; bench_finish writes there.
 BENCH_RESULT=""
 BENCH_ARGS="$*"
@@ -154,6 +159,17 @@ load1() {
 ncpu() { getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu; }
 median() {
   grep -E '^-?[0-9.]+$' | sort -n | awk '{ v[NR] = $1 } END { if (NR % 2) print v[(NR + 1) / 2]; else if (NR) printf "%.3f\n", (v[NR / 2] + v[NR / 2 + 1]) / 2 }'
+}
+
+# hyperfine_median_ms FILE DIGITS: the median run of the one command in hyperfine's JSON export, in ms.
+# hyperfine 2 lists each run in `measurements`, in place of 1's `times`.
+hyperfine_median_ms() {
+  python3 -I -c '
+import json, statistics, sys
+r = json.load(open(sys.argv[1]))["results"][0]
+times = r.get("times") or [m["time_wall_clock"]["value"] for m in r["measurements"]]
+print("%.*f" % (int(sys.argv[2]), statistics.median(times) * 1000))
+' "$1" "$2"
 }
 
 # bench_target ID...: devices this run measures that were already running.
@@ -282,7 +298,8 @@ bench_finish() {
   [ -s "$BENCH_WORK/renderers.tsv" ] && gfx_args=(--renderers "$BENCH_WORK/renderers.tsv")
   python3 -I "$BENCH_DIR/summarize.py" finish --name "$BENCH_NAME" --samples "$BENCH_SAMPLES" \
     ${gfx_args[@]+"${gfx_args[@]}"} --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
-    --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}"
+    --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}" --round-range "$BENCH_ROUND_RANGE" \
+    --or-range "$BENCH_OR_RANGE"
 }
 
 # bench_checkpoint [ARMS [NOTE]]: writes the result of the rounds finished so far, to the file

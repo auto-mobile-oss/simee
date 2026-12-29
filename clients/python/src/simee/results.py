@@ -835,6 +835,7 @@ class BootManyResult(_BootManyResult, total=False):
     admission: Admission
     canceled: bool
     cloned: List[BootManyResultClonedItem]
+    concurrency_why: str
     pacing: Pacing
     parked: float
 
@@ -1748,6 +1749,56 @@ class _DeviceTypesResultItem(TypedDict):
 
 class DeviceTypesResultItem(_DeviceTypesResultItem, total=False):
     families: List[str]
+
+
+class DevicesPartialResult(TypedDict):
+    devices: List[DevicesPartialResultDevicesItem]
+    missing: List[DevicesPartialResultMissingItem]
+
+
+class _DevicesPartialResultDevicesItem(TypedDict):
+    available: bool
+    device_type_id: str
+    form_factor: Optional[str]
+    name: str
+    platform: Literal["ios", "android"]
+    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runtime_id: str
+    state: str
+    sub_platform: Optional[str]
+    udid: str
+
+
+class DevicesPartialResultDevicesItem(_DevicesPartialResultDevicesItem, total=False):
+    boot_blocker: str
+    displays: List[DevicesPartialResultDevicesItemDisplaysItem]
+    golden: DevicesPartialResultDevicesItemGolden
+    lease: Optional[Lease]
+    links: List[Dict[str, Any]]
+    parked: bool
+    parked_since: Optional[str]
+    remote: bool
+
+
+class DevicesPartialResultDevicesItemDisplaysItem(TypedDict):
+    height: Optional[float]
+    kind: str
+    name: str
+    on: bool
+    scale: Optional[float]
+    width: Optional[float]
+
+
+class DevicesPartialResultDevicesItemGolden(TypedDict):
+    created_unix: float
+    runtime: str
+    runtime_build: str
+    xcode: Optional[str]
+
+
+class DevicesPartialResultMissingItem(TypedDict):
+    error: str
+    platform: Literal["ios", "android"]
 
 
 class _DevicesResultItem(TypedDict):
@@ -6281,6 +6332,7 @@ class RequirementResolveResult(_RequirementResolveResult, total=False):
     device: str
     refusal: RequirementResolveResultRefusal
     requirement: Dict[str, Any]
+    runtimes: List[RequirementResolveResultRuntimesItem]
 
 
 class RequirementResolveResultCreate(TypedDict, total=False):
@@ -6312,6 +6364,15 @@ class _RequirementResolveResultRefusal(TypedDict):
 
 class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=False):
     retry_after_ms: float
+
+
+class _RequirementResolveResultRuntimesItem(TypedDict):
+    runtime: str
+
+
+class RequirementResolveResultRuntimesItem(_RequirementResolveResultRuntimesItem, total=False):
+    api_level: float
+    release: str
 
 
 class _ResetResult(TypedDict):
@@ -6367,6 +6428,31 @@ class RotateResult(TypedDict, total=False):
     shown: str
     user_rotation: Optional[float]
     via: str
+
+
+class RuntimesPartialResult(TypedDict):
+    missing: List[RuntimesPartialResultMissingItem]
+    runtimes: List[RuntimesPartialResultRuntimesItem]
+
+
+class RuntimesPartialResultMissingItem(TypedDict):
+    error: str
+    platform: Literal["ios", "android"]
+
+
+class _RuntimesPartialResultRuntimesItem(TypedDict):
+    available: bool
+    build: str
+    identifier: str
+    name: str
+    platform: str
+    version: str
+
+
+class RuntimesPartialResultRuntimesItem(_RuntimesPartialResultRuntimesItem, total=False):
+    availability_error: str
+    availability_fix: str
+    supported_device_types: List[str]
 
 
 class _RuntimesResultItem(TypedDict):

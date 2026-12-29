@@ -570,8 +570,15 @@ timeout of its own (`create`, `install`) isn't cut short, so the refusal can com
 goes back as it was found: apps the open installed uninstalled, a device it booted shut down, one it
 created deleted. The lease is taken for the deadline and then kept by the session's rules, whose windows start when the device is ready.
 
-- **Created**: only when no device matches at all (every match held stays `device_cap`), under the
-  host's verdict. `sim_core::broker::requirement::provision` picks the device type and runtime from
+- **Created**: when no device matches at all, or when others hold every match and the host has room for one
+  more (#5918), under the host's verdict, the farm's ceiling and its caps. Every match held stays `device_cap` on a host
+  that doesn't admit another, for a client that may not make one, for a requirement that names an app by id or a
+  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Two opens at the same moment don't pass a limit
+  together: each takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
+  devices of earlier tickets that don't run yet, for each limit in what it counts (an AVD that is off counts as 4 vCPUs, as in
+  `farm_status`). Boots outside a session (`boot`, `boot_many`, a pool's pass) take none and can still race an open. With `admission: wait`, the first of
+  the opens waiting for the same devices gets the one made. A device that is made and fails is deleted, and the
+  open waits for the held ones as before, without making a second. `sim_core::broker::requirement::provision` picks the device type and runtime from
   what is installed. Without a defaults source an omitted `os` is the newest installed release that
   fits, not "never the newest" as above. The device is tagged `created_by: broker`. It isn't deleted at close: the next open of the
   requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
