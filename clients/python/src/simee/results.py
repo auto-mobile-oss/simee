@@ -144,8 +144,10 @@ class ActResult(_ActResult, total=False):
     ax_error: int
     backend_used: str
     custom_actions: List[str]
+    gesture: str
     link: Optional[str]  # None or absent: no value
     no_tap: str
+    note: str
     secure: bool
     settle: Dict[str, Any]
     system_alerts: Dict[str, Any]

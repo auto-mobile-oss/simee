@@ -312,6 +312,12 @@ fn an_observation_says_whether_automation_mode_was_on() {
     assert_eq!(observe(KEYBOARD).automation, None);
 }
 
+#[test]
+fn an_observation_says_whether_voiceover_was_switched_on() {
+    let with = |v: Value| observe(&json!({"t": "observe", "v": 1, "processes": [], "voiceover": v}).to_string()).voiceover;
+    assert_eq!((with(json!(true)), with(json!(false)), with(Value::Null)), (Some(true), Some(false), None));
+}
+
 /// A read of SpringBoard (pid 1) and the apps `apps` (pid, bundle), in that order, one window each.
 fn apps_on_screen(apps: &[(i32, &str)]) -> Observation {
     let window = |label: &str| {

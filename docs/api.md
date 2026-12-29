@@ -1147,8 +1147,9 @@ nothing is tapped: it stays, TalkBack on or off, until `tap {selector}` or `act`
 With either reader on, drive it as its user does with [`screen_reader_nav`](api/methods/screen_reader_nav.md) (below): a `tap`
 only moves the reader to what is under the finger. `observe`'s `a11y_focus` is the
 element TalkBack is on, and `act` works on a node whatever the reader does: `accessibility_focus` moves TalkBack there, `click`
-presses. On iOS, though, `act` sends one tap when the app refuses the click action (`via: hid` in its answer), and with VoiceOver on
-that only selects: move there and use `activate`. `accessibility_reset` turns either reader off.
+presses. On iOS, when the app refuses the click action, `act` presses the element itself (`via: hid` in its answer): one tap, or with
+VoiceOver on its double tap (`gesture: double_tap`), its focus put on the element first. Where that can't be sent the answer is
+`accepted: false` with `no_tap` saying why. `tap {selector}` still sends one tap, which with either reader on only selects. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
 Android settings above (API-gated ones only where the API has them), takes TalkBack out of the services and writes

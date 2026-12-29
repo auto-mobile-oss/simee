@@ -179,6 +179,16 @@ pub struct Stop {
     element: Option<String>,
 }
 
+impl Stop {
+    /// iOS: the identity of the element, which a rebuilt one doesn't keep.
+    pub fn element(&self) -> Option<&str> {
+        self.element.as_deref()
+    }
+}
+
+/// Why VoiceOver's focus isn't in a read though an element said it has it: a tap elsewhere moves it.
+pub const LEFT_OUT: &str = "VoiceOver's focus is on an element the read left out";
+
 pub fn stop(frame: &ObserveFrame) -> Option<Stop> {
     let element = |n: &Node| n.native.get(ELEMENT).and_then(Value::as_str).map(str::to_owned);
     focused(frame).map(|(w, n)| Stop { window: w.id, key: n.key.clone(), label: n.label.clone(), element: element(n) })
