@@ -15,7 +15,7 @@ use emu_elfmath::{Segment, mapped_entry};
 
 use crate::plan::{Headers, bytes};
 use crate::sys;
-use crate::thunk::{self, EACH, Unit};
+use crate::thunk::{EACH, Unit};
 
 /// Pages of this process that nobody else knows, given back when it is dropped.
 #[derive(Debug)]
@@ -249,9 +249,9 @@ impl<'a> Image<'a> {
             let place = i * EACH / 4;
             let (from, to) = (base + site.at(), base + room + 4 * place as u64);
             let code = match what {
-                Foreign::Read(n) => thunk::read(n, key, slow, to, from),
-                Foreign::Caches(n) => thunk::caches(n, to, from),
-                Foreign::Call => thunk::kernel(crate::bionic::kernel::entry as *const () as u64, to, from),
+                Foreign::Read(n) => crate::thunk::read(n, key, slow, to, from),
+                Foreign::Caches(n) => crate::thunk::caches(n, to, from),
+                Foreign::Call => crate::thunk::kernel(crate::bionic::kernel::entry as *const () as u64, to, from),
                 Foreign::Write => Some(stop()),
             };
             let (Some(code), Some(jump)) = (code, branch(from, to)) else { return Err("a branch doesn't reach".into()) };

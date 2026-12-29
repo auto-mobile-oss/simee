@@ -87,6 +87,10 @@ mod wide;
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod android;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod assets;
@@ -103,6 +107,10 @@ mod jni;
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 #[forbid(unsafe_code)]
 mod library;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
@@ -113,11 +121,19 @@ mod looper;
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod memory;
 #[cfg(all(
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
 ))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod thread;

@@ -400,13 +400,13 @@ __fe_dfl_env	ours	no	-	read	data with Android's own layout: no glibc symbol
 AndroidBitmap_getInfo	ours	no	-	read	bitmap.rs
 AndroidBitmap_lockPixels	ours	no	-	read	bitmap.rs
 AndroidBitmap_unlockPixels	ours	no	-	read	bitmap.rs
-fgetc	same	yes	-	read	
-rewind	same	yes	-	read	
-clearerr	same	yes	-	read	
-getline	same	yes	-	read	
+fgetc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+rewind	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+clearerr	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+getline	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fopen64	same	yes	-	read	
-fseeko64	same	yes	off_t off64_t	measured	
-ftello64	same	yes	off_t off64_t	measured	
+fseeko64	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+ftello64	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 putchar	same	yes	-	read	
 setenv	same	yes	-	read	
 unsetenv	same	yes	-	read	
@@ -593,37 +593,37 @@ getpwnam	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never 
 getpwnam_r	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
 getpwuid	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
 getpwuid_r	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
-__sF	missing	no	-	read	a library built for API < 23 indexes it and passes `&__sF[n]` to every FILE function; no glibc object to point at until each of those translates it
+__sF	ours	no	-	read	the three places that older libraries take standard input, output and error from; the FILE functions turn each into glibc's stream (stdio.rs)
 stderr	same	yes	-	read	
 stdin	same	yes	-	read	
 _ctype_	ours	no	-	read	data with Android's own layout: no glibc symbol
 environ	same	yes	-	read	
 __progname	shim	yes	-	read	the process's name as Android has it (o::name), not glibc's
 stdout	same	yes	-	read	
-fclose	same	yes	-	read	
+fclose	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fdopen	same	yes	-	read	
-feof	same	yes	-	read	
-ferror	same	yes	-	read	
-fflush	same	yes	-	read	
-fgets	same	yes	-	read	
-fileno	same	yes	-	read	
+feof	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+ferror	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fflush	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fgets	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fileno	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
-fputc	same	yes	-	read	
-fputs	same	yes	-	read	
+fputc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fputs	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fputwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
-fread	same	yes	-	read	
-fseek	same	yes	-	read	
-fseeko	same	yes	off_t off64_t	measured	
-ftell	same	yes	-	read	
-ftello	same	yes	off_t off64_t	measured	
-fwrite	same	yes	-	read	
-getc	same	yes	-	read	
+fread	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fseek	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fseeko	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+ftell	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+ftello	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+fwrite	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+getc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 getwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
 puts	same	yes	-	read	
 funopen	shim	no	-	read	BSD's funopen: glibc's fopencookie has other arguments
-setbuf	same	yes	-	read	
-setvbuf	same	yes	#stdio	measured	
-ungetc	same	yes	-	read	
+setbuf	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+setvbuf	shim	yes	#stdio	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+ungetc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 ungetwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
 asprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 fprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
@@ -718,10 +718,10 @@ AMEDIAFORMAT_KEY_*	ours	no	-	read	data.rs: names of NDK media keys, strings only
 SL_IID_*	ours	no	-	read	data.rs: OpenSL ES interface ids, data only
 zlib:*	missing	no	-	read	libz.so: the Mac links its own zlib; on Linux the host may have none, and nothing here is bundled
 ctime	same	yes	-	read	
-flockfile	same	yes	-	read	
-funlockfile	same	yes	-	read	
-getc_unlocked	same	yes	-	read	
-putc_unlocked	same	yes	-	read	
+flockfile	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+funlockfile	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+getc_unlocked	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
+putc_unlocked	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 lfind	same	yes	-	read	
 tsearch	same	yes	-	read	
 tfind	same	yes	-	read	

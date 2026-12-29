@@ -5,7 +5,6 @@
 use super::guard;
 use super::made::*;
 use crate::library::{File, Library, Source};
-use crate::sys;
 
 /// One library alone, with nothing but Android's own to look in.
 pub fn alone(bytes: &[u8]) -> Result<Library, String> {

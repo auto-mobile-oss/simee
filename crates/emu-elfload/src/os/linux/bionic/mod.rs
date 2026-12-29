@@ -20,6 +20,7 @@ use crate::sys;
 
 pub(crate) mod loaded;
 mod printf;
+mod stdio;
 mod threads;
 
 /// What a name is on this host, as `abi/names.tsv` says.
@@ -91,10 +92,14 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return None }
         };
     }
-    use {printf as f, threads as p};
+    use {printf as f, stdio as s, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
+    }
+    // Data: the place that older libraries take standard input, output and error from.
+    if name == b"__sF" {
+        return Some(&raw const stdio::FIRST as u64);
     }
     Some(names! {
         b"__assert2" => assert2, b"__cxa_atexit" => cxa_atexit, b"__cxa_finalize" => cxa_finalize,
@@ -104,6 +109,12 @@ fn written(name: &[u8]) -> Option<u64> {
         b"vasprintf" => f::vasprintf, b"vfprintf" => f::vfprintf, b"vsnprintf" => f::vsnprintf, b"vsprintf" => f::vsprintf,
         b"__vsnprintf_chk" => f::vsnprintf_chk, b"__vsprintf_chk" => f::vsprintf_chk,
         b"strtold" => f::strtold,
+        b"fclose" => s::fclose, b"fflush" => s::fflush, b"fileno" => s::fileno, b"ferror" => s::ferror, b"feof" => s::feof,
+        b"clearerr" => s::clearerr, b"rewind" => s::rewind, b"fseek" => s::fseek, b"fseeko" => s::fseeko, b"fseeko64" => s::fseeko64,
+        b"ftell" => s::ftell, b"ftello" => s::ftello, b"ftello64" => s::ftello64, b"fgets" => s::fgets, b"fgetc" => s::fgetc,
+        b"getc" => s::getc, b"getc_unlocked" => s::getc_unlocked, b"fputc" => s::fputc, b"putc_unlocked" => s::putc_unlocked,
+        b"fputs" => s::fputs, b"fread" => s::fread, b"fwrite" => s::fwrite, b"ungetc" => s::ungetc, b"getline" => s::getline,
+        b"setbuf" => s::setbuf, b"setvbuf" => s::setvbuf, b"flockfile" => s::flockfile, b"funlockfile" => s::funlockfile,
         b"pthread_mutex_destroy" => p::mutex_destroy, b"pthread_mutex_init" => p::mutex_init, b"pthread_mutex_lock" => p::mutex_lock,
         b"pthread_mutex_trylock" => p::mutex_trylock, b"pthread_mutex_unlock" => p::mutex_unlock,
         b"pthread_cond_broadcast" => p::cond_broadcast, b"pthread_cond_destroy" => p::cond_destroy, b"pthread_cond_init" => p::cond_init,
@@ -168,7 +179,8 @@ mod tests {
         assert_eq!(class("snprintf"), Some(Class::Shim));
         assert_eq!(class("pthread_mutex_lock"), Some(Class::Struct));
         assert_eq!(class("__cxa_atexit"), Some(Class::Ours));
-        assert_eq!(class("__sF"), Some(Class::Missing));
+        assert_eq!(class("__sF"), Some(Class::Ours));
+        assert_eq!(class("__gnu_h_errno_location"), None);
         assert_eq!(class("no_such_function"), None);
     }
 
@@ -180,8 +192,15 @@ mod tests {
     }
 
     #[test]
+    fn what_glibc_has_in_its_math_library_is_found_when_the_process_has_that() {
+        // `dlsym` finds what the process has loaded and no more: nothing here asks the system to map another library,
+        // which a sandbox that allows no executable file mapping would refuse.
+        let sin = find(c"sin").expect("this process has libm");
+        assert_eq!(Some(sin), sys::symbol(c"sin").map(|at| at as u64));
+    }
+
+    #[test]
     fn a_missing_name_stays_missing() {
-        assert_eq!(find(c"__sF"), None, "the table calls it missing");
         assert_eq!(find(c"no_such_function"), None, "the table doesn't have it");
         // A `shim` that nothing here writes yet is missing too, and does not answer 0.
         assert_eq!(find(c"strtold_l"), None);

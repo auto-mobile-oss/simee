@@ -74,3 +74,65 @@ fn what_no_library_says_is_refused() {
     assert_eq!(refused(&|m| m.tag(6, NAMES + 4)), "its symbols can't be counted");
     assert!(refused(&|m| m.put(m.header(1) + 48, 0x800)).contains("aligned to 2048"), "no page is that small");
 }
+
+/// Built by the NDK for x86-64 (`tests/x86_64/build.sh`): both hosts read what it says of itself.
+const X86_64: &[u8] = include_bytes!("tests/x86_64/libfixture.so");
+
+#[test]
+fn an_x86_64_library_is_read_on_any_host() {
+    let headers = Headers::read(X86_64, Machine::X86_64).unwrap();
+    assert!(headers.x86);
+    // Built for 4 KB pages, as an NDK before r28 does: moved up in the image.
+    assert!(headers.shift > 0 && headers.shift % 4096 == 0);
+    let image = Layout::new(&headers.segments, X86_64.len() as u64).unwrap();
+    let t = Tables::read(X86_64, &headers, image).unwrap();
+    assert_eq!(t.needed.iter().filter_map(|&n| t.name(n)).collect::<Vec<_>>(), [c"libdl.so", c"libc.so"]);
+    let targets = |table| relocations(table, true).map(|r| r.target).collect::<Vec<_>>();
+    // R_X86_64_RELATIVE, and R_X86_64_64 of two symbols; then a procedure linkage entry of each function it calls.
+    let plain = targets(t.rela);
+    assert_eq!(plain.iter().filter(|t| **t == Target::Image).count(), 8);
+    assert_eq!(plain.iter().filter(|t| matches!(t, Target::Symbol(_))).count(), 2);
+    assert!(targets(t.plt).iter().all(|t| matches!(t, Target::Symbol(_))));
+}
+
+#[test]
+fn a_library_of_the_other_machine_is_refused_by_its_name() {
+    assert_eq!(Headers::read(X86_64, Machine::Arm64).unwrap_err(), "not an arm64 library");
+    assert_eq!(Headers::read(&Made::new().bytes, Machine::X86_64).unwrap_err(), "not an x86-64 library");
+    assert_eq!(Headers::read(b"", Machine::X86_64).unwrap_err(), "not an x86-64 library");
+}
+
+#[test]
+fn x86_64_relocation_types_are_read_by_their_numbers() {
+    let entry = |at: u64, symbol: u64, kind: u64, addend: u64| [at, symbol << 32 | kind, addend].map(u64::to_le_bytes).concat();
+    // RELATIVE, 64, GLOB_DAT, JUMP_SLOT, DTPMOD64, DTPOFF64, then NONE, PC32, TPOFF64, TLSDESC, IRELATIVE and one that no
+    // x86-64 library has.
+    let kinds = [8, 1, 6, 7, 16, 17, 0, 2, 18, 36, 37, 1027];
+    let table: Vec<u8> = kinds.iter().enumerate().flat_map(|(i, &k)| entry(0x100 * i as u64, 3, k, 5)).collect();
+    let got: Vec<Target> = relocations(&table, true).map(|r| r.target).collect();
+    assert_eq!(
+        got,
+        [
+            Target::Image,
+            Target::Symbol(3),
+            Target::Symbol(3),
+            Target::Symbol(3),
+            Target::Module(3),
+            Target::Offset(3),
+            Target::Unknown(0),
+            Target::Unknown(2),
+            Target::Unknown(18),
+            Target::Unknown(36),
+            Target::Unknown(37),
+            Target::Unknown(1027),
+        ]
+    );
+    // The same numbers are other things for arm64: 1027 is RELATIVE there, and 8 is nothing.
+    let arm: Vec<Target> = relocations(&table, false).map(|r| r.target).collect();
+    assert_eq!((arm[0], arm[11]), (Target::Unknown(8), Target::Image));
+    for n in [0, 2, 18, 36, 37, 1027] {
+        assert!(crate::plan::refused(n, true).starts_with(&format!("relocation type {n}")));
+    }
+    assert!(crate::plan::refused(18, true).contains("TPOFF64") && crate::plan::refused(37, true).contains("IRELATIVE"));
+    assert_eq!(crate::plan::refused(9999, true), "relocation type 9999");
+}

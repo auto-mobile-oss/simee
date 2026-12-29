@@ -162,8 +162,8 @@ unsafe fn print(to: *mut c_char, size: usize, format: *const c_char, list: &mut 
 unsafe fn print_to(file: *mut c_void, format: *const c_char, list: &mut Arguments) -> c_int {
     // SAFETY: a format that ends, and its arguments.
     let Some(made) = (unsafe { render(CStr::from_ptr(format).to_bytes(), list) }) else { return -1 };
-    // SAFETY: the caller's `FILE`, and bytes of ours.
-    unsafe { fwrite(made.as_ptr().cast(), 1, made.len(), file) };
+    // SAFETY: the caller's `FILE`, glibc's or one of `__sF`, and bytes of ours.
+    unsafe { fwrite(made.as_ptr().cast(), 1, made.len(), super::stdio::file(file)) };
     c_int::try_from(made.len()).unwrap_or(-1)
 }
 

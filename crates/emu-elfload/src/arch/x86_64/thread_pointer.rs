@@ -33,7 +33,7 @@ fn slot(offset: u64) -> Option<&'static str> {
         "BIONIC_TLS",
         "NATIVE_BRIDGE_GUEST_STATE",
     ];
-    if offset % 8 == 0 { SLOTS.get((offset / 8) as usize).copied() } else { None }
+    if offset.is_multiple_of(8) { SLOTS.get((offset / 8) as usize).copied() } else { None }
 }
 
 /// Why `%fs:[base + index * scale + disp]` isn't one of the two places that are the same on both sides, or `None` when it is.
@@ -55,8 +55,7 @@ pub fn scan(code: &[u8], at: u64) -> Result<(), String> {
     let model = Model::EVERY;
     let mut done = 0;
     while done < code.len() {
-        let mut reader = Reader::new(&model, &code[done..], at + done as u64);
-        while let Some(insn) = reader.next() {
+        for insn in Reader::new(&model, &code[done..], at + done as u64) {
             if let Some(mem) = insn.mem().filter(|m| m.seg == Reg::FS) {
                 let indexed = mem.base.is_some() || mem.index.is_some() || mem.rip_relative;
                 if let Some(why) = refusal(indexed, mem.disp) {
@@ -86,6 +85,7 @@ pub fn check(layout: Layout<'_>, file: &[u8], headers: &Headers) -> Result<(), S
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
