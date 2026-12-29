@@ -605,6 +605,9 @@ fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
 
 /// A guest that writes to each page of a new mapping stops at each of them; not where the VM has filled
 /// it first. And the spare vCPU that takes leaves the guest's clock as good as it was.
+///
+/// Where KVM has no accessed bits the guest still stops at each, as on some of GitHub's machines, and the VM
+/// says it can't (#5591).
 #[test]
 #[ignore = "needs /dev/kvm (x86_64)"]
 fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
@@ -616,7 +619,7 @@ fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
     let exits = |ready: bool| {
         let (vm, mut vcpus, ram) = long_mode_vm(1, &FILL, |vm| vm.split_irqchip().expect("irqchip"));
         if ready {
-            assert!(vm.can_make_ready(), "Linux 6.11 or newer");
+            assert_eq!(vm.can_make_ready(), crate::ready::accessed_bits(), "Linux 6.11 or newer");
             let kvm = crate::open().expect("open");
             let spare = vm.create_vcpu(crate::SPARE_VCPU).expect("spare");
             spare.set_cpuid(&kvm.supported_cpuid().expect("cpuid"), 0, 1, kvm.tsc_deadline()).expect("cpuid");
@@ -648,7 +651,9 @@ fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
     };
     let ((without, clock), (with, clock_with)) = (exits(false), exits(true));
     assert!(without >= 256, "{without} exits");
-    assert!(with < 64, "{with} exits with the pages there, {without} without");
+    let accessed_bits = crate::ready::accessed_bits();
+    let as_expected = if accessed_bits { with < 64 } else { with >= 256 };
+    assert!(as_expected, "{with} exits with the pages there, {without} without; accessed bits: {accessed_bits}");
     assert_eq!(clock_with, clock, "whether kvm-clock is steady");
 }
 
