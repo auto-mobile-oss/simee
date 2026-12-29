@@ -105,6 +105,10 @@ pub fn leeway(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) ->
     if wraps(insn, first) {
         return Some(WRAPS);
     }
+    // The first piece's page or the last one's segment. An EPYC 9V45 said the page for an fbld where the interpreter says the segment.
+    if accesses(case, insn, first).iter().any(|a| a.leaves_the_top(case, first)) {
+        return Some("an operand in pieces that goes past the top of a segment that grows down");
+    }
     // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
     let past = insn.mem().is_some_and(|m| m.addr_size == 2)
         && accesses(case, insn, first).iter().any(|a| a.offset <= 0xffff && a.offset + a.size > 0x1_0000);
@@ -282,6 +286,21 @@ mod tests {
         assert_eq!(why("32 user code=df27 rdi=fffffff8", RAN, fault(GP), back), ALL);
         assert_eq!(why("32 user code=df27 rdi=fffffff0", RAN, fault(GP), back), NOBODY);
         assert_eq!(why("32 user code=dd07 rdi=fffffffc", RAN, fault(GP), back), NOBODY);
+    }
+
+    #[test]
+    fn an_operand_may_fault_at_either_end_where_a_segment_that_grows_down_ends() {
+        // fbld [edx+edx*8] at fffffff7, as an EPYC 9V45 and the interpreter ended it; and which page or fault else
+        let past = "16 user code=67df24d2 rdx=ffffffff ds=73";
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(GP), same), ALL);
+        assert_eq!(why(past, page(4, 0xffff_f000), fault(GP), same), NOBODY);
+        assert_eq!(why(past, page(6, 0xffff_fff7), fault(GP), same), NOBODY, "it doesn't write");
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(SS), same), NOBODY);
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(GP), |o| o.gpr[0] = 1), NOBODY, "and a register");
+        // fbld [edi] up to the last byte, and below the segment; fld qword [edi], which is one piece
+        assert_eq!(why("32 user code=df27 rdi=fffffff6 ds=73", page(4, 0xffff_fff6), fault(GP), same), NOBODY);
+        assert_eq!(why("32 user code=df27 rdi=4ffc ds=73", page(4, 0x4ffc), fault(GP), same), NOBODY);
+        assert_eq!(why("32 user code=dd07 rdi=fffffffc ds=73", page(4, 0xffff_fffc), fault(GP), same), NOBODY);
     }
 
     #[test]
