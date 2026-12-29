@@ -9,6 +9,33 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [0.7.0] - 2026-12-28
 
+### Highlights
+
+- **A Go client.** `go get simee.dev/go`: a typed call for every API method. On macOS and Linux it can also install and start simee itself (#4126, #5622). A Python client is written, but isn't on PyPI yet.
+- **No QEMU on x86_64 Linux.** `emu` runs Android on simee's own board, with KVM or on simee's own x86-64 CPU. A few hosts can do neither and stay on 0.6.0 (#5252).
+- **What an Android app has synced to its disk survives a power cut or a crash of the host**, by default, once the device's first boot is over (#3273). Making a device on Linux stays as fast as before (#5786).
+- **iOS simulators can move to another drive** with `simee relocate`; they get a new UDID (#5613).
+- **Sound recordings made in a busy Android guest keep their sound**, a known limit of 0.6.0 (#5683).
+- **Notifications:** wait for one, or follow them as a feed, on Android and iOS (#5630). On iOS each has a stable `key`, a locked simulator is listed too, and `unlock: true` unlocks it first (#5632, #5633).
+- **Prototypes without a device:** `prototype` with `device: host-art` runs a spec's app on this Mac and updates it while it runs (#5769).
+
+### Before you update
+
+- x86_64 Linux: unset `EMU_X86_BOARD=qemu` and `EMU_QEMU`, or `emu` ends with an error.
+- Android disks now write to the drive when the guest asks for it. `-disk-cache unsafe` or `SIMEE_DISK_CACHE=unsafe` brings the old behavior back.
+- macOS: if you installed the service with `simee service install --launchd` for an account other than root, install it again. It said it started, but never ran (#4280).
+- iOS: the answers of `notifications` and `notification {action: find}` no longer have `time` and `stacked`; `posted_ms` says when a notification came (#5632).
+- Intel Macs: simee's files for them are now built with the macOS 26.5 SDK instead of 15.5 (#5897).
+- Homebrew users who saw "Failed changing dylib ID" with 0.6.0 no longer need the `0.6.0_1` rebuild (#5807).
+
+### Known limits
+
+- `host_app` is experimental, and on a Mac it has only been run with System Integrity Protection off (#4487).
+- Android XR on x86_64 Linux: the system interface can still crash and start again on a warm start on hosts before Linux 6.11, and where `/sys/module/kvm_intel/parameters/eptad` says `N`: Intel CPUs before 2013 and some cloud VMs (#5900).
+- iOS 26.5: `act` can refuse parts of an open Notification Center while an app is in front; `notification` works (#5850).
+- Android disks: power cuts were tested on Linux, not on a Mac (#3273).
+- x86_64 Linux without KVM: a few interrupts in millions still wait 1 to 3 ms (#4837).
+
 ### Added
 
 - Prototypes: under `theme.design: platform`, the adaptive layout and the video player's controls follow iOS's own look (#4074).
