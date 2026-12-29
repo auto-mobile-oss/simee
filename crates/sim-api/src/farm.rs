@@ -8,10 +8,11 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, Profile, verdict_name};
-use sim_host::farm::{Booting, Caps, Farm, MAX_CEILING, Queued, Running, Ticket};
+use sim_host::farm::{Booting, Caps, Farm, MAX_CEILING, Pending, Queued, Running, Ticket};
 use std::io;
 
 use crate::methods::Session;
+use crate::places::{self, Coming, Place};
 
 pub const METHODS: &[&str] = &["farm_status", "farm_ceiling"];
 
@@ -36,6 +37,19 @@ pub(crate) fn farm(s: &Session) -> Option<Farm> {
     {
         let _ = s;
         crate::state_dir().map(|d| Farm::at(d.join("farm")))
+    }
+}
+
+/// The places boots and sessions take for devices that don't run yet (#5922).
+fn place_book(s: &Session) -> Option<Farm> {
+    #[cfg(test)]
+    {
+        s.fake_state_dir.as_ref().map(|d| places::book(d))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = s;
+        crate::state_dir().map(|d| places::book(&d))
     }
 }
 
@@ -93,11 +107,21 @@ fn running_rated(s: &mut Session) -> Vec<Value> {
     running_from(s, || sim_host::global().usage())
 }
 
+/// The devices a test says run.
+#[cfg(test)]
+fn fake_running(s: &Session) -> Option<Vec<Value>> {
+    #[cfg(unix)]
+    if let Some(boots) = &s.fake_boots {
+        return Some(boots.running());
+    }
+    s.fake_running.clone()
+}
+
 /// [`running`] over the usage report `report` reads.
 fn running_from(s: &mut Session, report: impl FnOnce() -> sim_host::usage::Report) -> Vec<Value> {
     #[cfg(test)]
-    if let Some(r) = &s.fake_running {
-        return r.clone();
+    if let Some(rows) = fake_running(s) {
+        return rows;
     }
     let report = report();
     if report.available {
@@ -139,10 +163,84 @@ pub(crate) fn cap(s: &mut Session, items: &[Item], a: &mut Admission) {
     apply(a, items, &kinds(&rows), rows.len(), ceiling, &caps);
 }
 
-/// The boots in progress the boots caps count. Ones that can't be read are none, said on stderr.
-fn booting(s: &Session) -> Booting {
+/// A boot of `items`, whose devices are `devices` beside them.
+#[derive(Clone, Copy)]
+pub(crate) struct Boot<'a> {
+    pub method: &'a str,
+    pub items: &'a [Item],
+    pub devices: &'a [String],
+}
+
+/// A place for `boot`'s devices, taken before what runs is read, so that no two callers take the last
+/// one together (#5922). `None` with no ceiling and no cap set, or when it can't be written (said on
+/// stderr): the boot is then judged as if nothing else were on its way.
+pub(crate) fn place(s: &Session, boot: Boot<'_>) -> Option<Place> {
+    if boot.devices.is_empty() || (ceiling(s).is_none() && caps(s).is_empty()) {
+        return None;
+    }
+    let book = place_book(s)?;
+    Place::take(&book, boot.method, boot.items.iter().map(Running::from).collect(), boot.devices.to_vec())
+        .map_err(|e| {
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!("simee: can't take a place in {} ({e}); booting without one", book.dir().display()),
+            )
+        })
+        .ok()
+}
+
+/// The devices on their way that a boot of `devices` counts: those before its `place`, or with none yet
+/// all of them. Ones that can't be read are none, said on stderr.
+fn on_their_way(s: &Session, devices: &[String], place: Option<&Place>) -> Vec<Coming> {
+    let Some(book) = place_book(s) else { return Vec::new() };
+    place.map_or_else(|| places::taken(&book, devices), Place::before).unwrap_or_else(|e| {
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: the places in {} can't be read ({e}); judging without them", book.dir().display()),
+        );
+        Vec::new()
+    })
+}
+
+/// [`cap`] for a boot of `items`, `devices` beside them: what is on its way counts as running, and the
+/// caps on boots in progress apply too. Answers what is on its way, for [`start`].
+pub(crate) fn cap_boot(s: &mut Session, items: &[Item], devices: &[String], place: Option<&Place>, a: &mut Admission) -> Vec<Coming> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let (ceiling, caps) = (ceiling(s), caps(s));
+    if ceiling.is_none() && caps.is_empty() {
+        return Vec::new();
+    }
+    // Before what runs: a device that starts running in between is found among both and counts once.
+    let mut coming = on_their_way(s, devices, place);
+    let rows = running(s);
+    coming.retain(|c| !places::runs(&rows, c));
+    let mut kinds = kinds(&rows);
+    kinds.extend(coming.iter().map(|c| c.kind));
+    let before = a.reasons.len();
+    apply(a, items, &kinds, rows.len() + coming.len(), ceiling, &caps);
+    if !coming.is_empty() {
+        let held = a.reasons.len() - before;
+        for reason in &mut a.reasons[..held] {
+            reason.push_str(&format!("; {} counted don't run yet: other callers make or boot them", coming.len()));
+        }
+    }
+    if items.iter().any(|i| caps.boots(i.platform).is_some()) {
+        sim_host::farm::apply_boot_caps(a, items, booting(s, &coming), &caps);
+    }
+    coming
+}
+
+/// `coming` as the boots caps count it.
+fn pending(coming: &[Coming]) -> Vec<Pending> {
+    coming.iter().map(|c| (c.kind.platform, c.device.clone())).collect()
+}
+
+/// The boots in progress the boots caps count, with those of `coming`. Ones that can't be read are none, said on stderr.
+fn booting(s: &Session, coming: &[Coming]) -> Booting {
     let Some(farm) = farm(s) else { return Booting::default() };
-    farm.booting().unwrap_or_else(|e| {
+    farm.booting_beside(&pending(coming)).unwrap_or_else(|e| {
         sim_core::serve_log::warn(
             "sim_api",
             &format!("simee: the boots in progress in {} can't be read ({e}); judging without them", farm.dir().display()),
@@ -151,31 +249,16 @@ fn booting(s: &Session) -> Booting {
     })
 }
 
-/// `a`, the verdict on booting `items`, with the caps on boots in progress applied, when any is set.
-pub(crate) fn cap_boots(s: &Session, items: &[Item], a: &mut Admission) {
-    let caps = caps(s);
-    if items.iter().any(|i| caps.boots(i.platform).is_some()) {
-        sim_host::farm::apply_boot_caps(a, items, booting(s), &caps);
-    }
-}
-
-/// Counts the boot of `items` (one platform's, `want` of them at once) as in progress until the
-/// ticket drops, under that platform's boots cap: how many may boot at once, and the ticket. With
+/// Counts `boot` (one platform's, `want` devices at once) as in progress until the ticket drops, under
+/// that platform's boots cap and beside the boots of `coming`: how many may boot at once, and the ticket. With
 /// no cap set (or none that can be written, said on stderr) that is `want` and no ticket. With no
 /// place free it is 0 and `a` is held, unless `over` (`admission: "ignore"`), which boots one anyway.
-pub(crate) fn start(
-    s: &Session,
-    method: &str,
-    items: &[Item],
-    devices: Vec<String>,
-    want: usize,
-    over: bool,
-    a: &mut Admission,
-) -> (usize, Option<Ticket>) {
-    let caps = caps(s);
+pub(crate) fn start(s: &Session, boot: Boot<'_>, coming: &[Coming], want: usize, over: bool, a: &mut Admission) -> (usize, Option<Ticket>) {
+    let (caps, items) = (caps(s), boot.items);
     let Some((platform, cap)) = items.first().and_then(|i| Some((i.platform, caps.boots(i.platform)?))) else { return (want, None) };
     let Some(farm) = farm(s) else { return (want, None) };
-    match farm.start(sim_host::farm::entry(method, items, devices), platform, want, cap, over) {
+    let entry = sim_host::farm::entry(boot.method, items, boot.devices.to_vec());
+    match farm.start_beside(entry, platform, want, cap, over, &pending(coming)) {
         Ok(Some(t)) => (t.boots(), Some(t)),
         Ok(None) => {
             // Taken since `a` was judged.
@@ -357,7 +440,7 @@ fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[Running]
 /// names (`set`, else the environment's); `None` when they can't be listed.
 fn booted_devices(s: &mut Session, platform: Platform, set: Option<&Value>) -> Option<(Vec<Value>, Vec<Value>)> {
     #[cfg(test)]
-    if let Some(rows) = &s.fake_running {
+    if let Some(rows) = fake_running(s) {
         let booted = |r: &Value| json!({"udid": r["id"], "state": "Booted", "platform": r["platform"], "form_factor": r["form_factor"], "available": true});
         return Some((rows.iter().filter(|r| r["platform"] == json!(platform)).map(booted).collect(), Vec::new()));
     }
@@ -392,7 +475,7 @@ fn status(s: &mut Session, p: &Value) -> Result<Value, String> {
     #[cfg(not(test))]
     let state = crate::state_dir();
     let kinds = kinds(&devices);
-    let booting = booting(s);
+    let booting = booting(s, &[]);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
     let mut listed: Vec<_> = platforms.iter().map(|&platform| (platform, booted_devices(s, platform, p.get("set")))).collect();
