@@ -162,6 +162,8 @@ says which it was in `template.name`. `scripts/ondevice-build.sh android` builds
 
 Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
 `map` one. The app stamped from a template is about its size.
+Stamping one takes 20 ms with `base` and 47 ms with `map` on an M3 Max
+([benchmarks.md](benchmarks.md#prototypes-stamping-an-app)).
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
 `base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
