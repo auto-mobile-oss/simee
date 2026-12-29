@@ -4241,7 +4241,7 @@ pub struct Session {
     #[cfg(test)]
     pub(crate) fake_running: Option<Vec<Value>>,
     /// Boots its devices instead of the backends, and says which run.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fake_boots: Option<std::sync::Arc<FakeBoots>>,
     /// The state directory homes are recorded in. Under test the real one is never used, so a
     /// test that creates devices can't append its temp homes to the user's tooling registry
@@ -4271,17 +4271,17 @@ pub struct Session {
 }
 
 /// The boots of the sessions that share it, and the devices that run.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct FakeBoots {
     pub running: std::sync::Mutex<Vec<Value>>,
     /// What booting a device does, before it runs or fails to.
     pub boot: FakeBoot,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 type FakeBoot = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl FakeBoots {
     pub fn running(&self) -> Vec<Value> {
         self.running.lock().expect("running").clone()
@@ -4336,6 +4336,7 @@ impl Default for Session {
             fake_env_set: None,
             fake_farm_dir: None,
             fake_running: None,
+            #[cfg(unix)]
             fake_boots: None,
             fake_state_dir: None,
             sets_noted: Default::default(),
@@ -6442,7 +6443,7 @@ pub(crate) struct Fleet {
     check_guest: bool,
     /// `boot_many {clone_from}`'s planned clones, which its iOS boot slots make (#2733).
     clones: Option<std::sync::Arc<crate::ios::ClonePlan>>,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fake_boots: Option<std::sync::Arc<FakeBoots>>,
 }
 
@@ -6453,7 +6454,7 @@ impl Fleet {
             ios_set: s.ios.set(),
             check_guest: s.android.check_guest,
             clones: None,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             fake_boots: s.fake_boots.clone(),
         })
     }
@@ -6466,7 +6467,7 @@ impl Fleet {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
         s.android.check_guest = self.check_guest;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         {
             s.fake_boots = self.fake_boots.clone();
         }
@@ -6480,7 +6481,7 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         if let Some(b) = &self.fake_boots {
             return Ok(b.many(p, hook));
         }
@@ -7162,7 +7163,7 @@ fn shot_time(method: &str, result: Result<Value, String>) -> Result<Value, Strin
 }
 
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if let ("boot", Some(b)) = (method, s.fake_boots.clone()) {
         return b.one(str_param(p, "device").unwrap_or_default()).map(|()| json!({"boot_s": 1.0}));
     }
