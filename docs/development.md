@@ -1952,8 +1952,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
 - `checks` and `script-tests`: the same rules, in a job of their own, `checks-host` (`mek-route.sh` with `MEK_ROUTE=checks`), so that
   they never wait for mek's slower Rust jobs. It starts only when `MEK_JOBS` names one of the two. First it runs what mek has no function for
-  (`checks.sh`'s `repo` and `dex` lanes, and the links), then it waits for mek's `checks-*` and `script-tests` reports. mek's pipeline doesn't have those now
-  (below), so naming the jobs in `MEK_JOBS` runs them on GitHub, a little later than without: put the reports back first.
+  (`checks.sh`'s `repo` and `dex` lanes, and the links), then it waits for mek's `checks-*` and `script-tests` reports.
 
 The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and `ondevice-android`, and no other machine job.
 The jobs, for the `MEK_JOBS` switch:
@@ -1967,15 +1966,14 @@ The jobs, for the `MEK_JOBS` switch:
   `linux-host` green whenever mek answered `linux`. When a test starts to need a program mek doesn't have, add its module there.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
+- `checks`: `together` runs the `checks-*` reports on one machine: spelling, the shell and workflow linters, the formatters, the three other
+  lockfiles, and the Python and Go clients. `script-tests`: `shellTest` runs the same two lists as `script-tests.sh`. Before the switch both
+  gave GitHub's verdict on all 92 pull request commits compared (2026-12-29).
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
-Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
-website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `kvm-arm64-smoke`, and
+Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
-(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). Most of `checks` and all but one of
-`script-tests` ran on mek again beside `ci.yml`'s jobs on 2026-12-29: each verdict was GitHub's on all 92 pull request commits
-compared, in a median of 143 s (`checks`, GitHub 114 s) and 107 s (`script-tests`, GitHub 121 s). `test-dex-names.sh` needs a JDK, so it is a
-step of its own in `ci.yml`'s `script-tests`. **Don't name one of the others in `MEK_JOBS`, nor
+(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
 `all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it.
 
 ## Fly runners

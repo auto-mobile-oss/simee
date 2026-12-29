@@ -162,6 +162,11 @@ impl AxElement {
 /// scrolled out of a list marked `visible: false` ([`mark_hidden`], and [`mark_clipped`] where the
 /// tree names the list).
 pub fn convert(root: &AxElement, scale: f64) -> A11yNode {
+    convert_by(root, (scale, scale))
+}
+
+/// [`convert`] with the pixels per point across and down, which differ a little under Display Zoom.
+pub fn convert_by(root: &AxElement, scale: (f64, f64)) -> A11yNode {
     let mut node = node(root, scale);
     finish(&mut node, false);
     mark_clipped(&mut node);
@@ -216,12 +221,12 @@ fn text(s: &Option<String>) -> Option<String> {
     s.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "(null)").map(str::to_string)
 }
 
-fn bounds(f: &AxFrame, scale: f64) -> Option<Bounds> {
+fn bounds(f: &AxFrame, (across, down): (f64, f64)) -> Option<Bounds> {
     if ![f.x, f.y, f.width, f.height].iter().all(|v| v.is_finite()) {
         return None;
     }
-    let px = |v: f64| (v * scale).round() as i32;
-    Some(Bounds::from_corners(px(f.x), px(f.y), px(f.x + f.width), px(f.y + f.height)))
+    let px = |v: f64, scale: f64| (v * scale).round() as i32;
+    Some(Bounds::from_corners(px(f.x, across), px(f.y, down), px(f.x + f.width, across), px(f.y + f.height, down)))
 }
 
 fn checked(value: &str) -> Option<bool> {
@@ -232,7 +237,7 @@ fn checked(value: &str) -> Option<bool> {
     }
 }
 
-fn node(e: &AxElement, scale: f64) -> A11yNode {
+fn node(e: &AxElement, scale: (f64, f64)) -> A11yNode {
     let role = role_for(&e.role, e.subrole.as_deref());
     let mut n = A11yNode::new(role);
     n.label = text(&e.label);

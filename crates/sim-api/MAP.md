@@ -220,4 +220,5 @@ the JSON-lines unix socket API:
 - `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates)
 - `ui_uikit.rs` (`ui_updates {source: "uikit"}` on iOS, #741: one `log stream --signpost` of the app attached around the window, native through CoreSimulator or stock through `simctl spawn`, its UIKit update cycles and Core Animation commits summed by `sim_core::uikit_updates` into the shared result shape)
 - `video.rs` (a device's live H.264 for a viewer in this process, #1175: a short-queued subscription to the device's shared encoder, an IDR first)
+- `work_dir.rs` (the folder of one run on host ART: removed when the run ends, also what its app closed or locked, and what killed processes left)
 - `xctrace.rs` (running xctrace with a deadline, and a recording its caller ends, killed when dropped)
