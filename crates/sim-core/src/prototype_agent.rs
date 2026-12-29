@@ -140,7 +140,8 @@ pub fn parse_hello_result(line: &str) -> Result<Handshake, String> {
 /// that serves the call: a running `simee serve`'s, not the CLI's) alone when given, else
 /// `prototype-agent/` beside the simee executable or one directory up (`target/prototype-agent`
 /// for `target/{debug,release}/simee`), then the checkout's `ondevice/out/ios/prototype-agent/`,
-/// where `scripts/ondevice-build.sh` writes it, for a simee run from `target/<profile>/`.
+/// where `scripts/ondevice-build.sh` writes it, for a simee run from `target/<profile>/`. A simee run
+/// through a link is looked around in both places ([`crate::exe::invoked_and_linked`]).
 pub fn candidates(explicit: Option<PathBuf>, exe: Option<&Path>) -> Vec<PathBuf> {
     if let Some(path) = explicit {
         return vec![path];
@@ -154,9 +155,13 @@ pub fn viewer_candidates(explicit: Option<PathBuf>, exe: Option<&Path>) -> Vec<P
 }
 
 fn built(dir: &str, name: &str, exe: Option<&Path>) -> Vec<PathBuf> {
-    let mut up = exe.into_iter().flat_map(Path::ancestors).skip(1);
-    let beside: Vec<PathBuf> = up.by_ref().take(2).map(|d| d.join(dir).join(name)).collect();
-    beside.into_iter().chain(up.next().map(|root| root.join("ondevice/out/ios").join(dir).join(name))).collect()
+    let around = |exe: PathBuf| {
+        let mut up = exe.ancestors().skip(1);
+        let mut found: Vec<PathBuf> = up.by_ref().take(2).map(|d| d.join(dir).join(name)).collect();
+        found.extend(up.next().map(|root| root.join("ondevice/out/ios").join(dir).join(name)));
+        found
+    };
+    exe.map(crate::exe::invoked_and_linked).unwrap_or_default().into_iter().flat_map(around).collect()
 }
 
 /// Which of the built agents found (each with its modification time) to insert: the newest, so a

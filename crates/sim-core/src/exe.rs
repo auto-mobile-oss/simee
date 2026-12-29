@@ -60,6 +60,21 @@ pub fn in_dir(dir: &Path, name: &str, os: Os) -> PathBuf {
     dir.join(file_name(name, os))
 }
 
+/// The paths whose directories hold what came with the program at `exe`: `exe` as it was invoked, then
+/// what it links to when that is in another directory (a release unpacked in a versioned directory and
+/// linked from a `bin/`). macOS's `current_exe` answers the link; Linux's its target.
+pub fn invoked_and_linked(exe: &Path) -> Vec<PathBuf> {
+    let mut out = vec![exe.to_owned()];
+    if let Ok(real) = std::fs::canonicalize(exe) {
+        // Compared resolved: a link higher up (`/tmp` on macOS) leaves the two in one directory.
+        let dir = exe.parent().and_then(|d| std::fs::canonicalize(d).ok());
+        if dir.as_deref() != real.parent() {
+            out.push(real);
+        }
+    }
+    out
+}
+
 /// The directories of a `PATH` value, in order, empty entries dropped. On Windows an entry may be
 /// quoted (`"C:\Program Files\x";C:\y`), as `cmd.exe` allows; the quotes are not part of it.
 pub fn split_path(path: &str, os: Os) -> Vec<PathBuf> {
@@ -109,6 +124,32 @@ pub fn find(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6027: what came with a linked program is beside the link's target; around a link further up
+    /// the path there is one directory, looked in once.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_program_is_looked_for_beside_the_link_then_beside_its_target() {
+        let root = crate::scratch::Scratch::new("simee-6027");
+        let root = root.canonicalize().unwrap();
+        for dir in ["v1", "bin"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let (real, link) = (root.join("v1/simee"), root.join("bin/simee"));
+        std::fs::write(&real, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(root.join("v1"), root.join("current")).unwrap();
+        assert_eq!(invoked_and_linked(&link), [link.clone(), real.clone()]);
+        assert_eq!(invoked_and_linked(&real), std::slice::from_ref(&real));
+        assert_eq!(invoked_and_linked(&root.join("current/simee")), [root.join("current/simee")]);
+        assert_eq!(invoked_and_linked(&root.join("gone")), [root.join("gone")]);
+        // The iOS agent and the Android template, which come in a directory of their own.
+        let agents = crate::prototype_agent::candidates(None, Some(&link));
+        assert!(agents.iter().any(|p| p.starts_with(root.join("bin"))) && agents.iter().any(|p| p.starts_with(root.join("v1"))));
+        let kind = crate::prototype_template::choose(&[]).unwrap();
+        let templates = crate::prototype_template::candidates(kind, None, Some(&link));
+        assert!(templates.contains(&root.join("v1/prototype-template").join(kind.apk)), "{templates:?}");
+    }
 
     #[test]
     fn ending_a_process_is_kill_on_unix_and_taskkill_on_windows() {

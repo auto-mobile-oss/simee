@@ -1887,7 +1887,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); \
          required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. \
          Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, \
-         reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error",
+         reason}], package, version_code, version_name}: read `not_checked` before trusting `nothing_found`. The versions are the base's; \
+         `version_name` is null when the manifest has none, or names a resource (then `not_checked` says so). An `install` the package manager refuses has the matching findings in its error",
     ),
     (
         "uninstall",
@@ -5577,6 +5578,18 @@ fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
 /// one a call naming no set uses, and the one a camera's `device:` source is found in.
 pub(crate) fn environment_set(s: &Session) -> Result<Option<String>, String> {
     device_set(s, &Value::Null)
+}
+
+/// Refuses the iOS device set `set` when nothing has made it. `devices` answers that such a set has no
+/// devices (#6025); what decides from the list that a session's or a pool's device is gone, or makes
+/// another, asks this too: the set may be mistyped, or on a volume that isn't mounted.
+pub(crate) fn set_made(set: &Result<Option<String>, String>) -> Result<(), String> {
+    match set {
+        Ok(Some(set)) if !std::path::Path::new(set).is_dir() => {
+            Err(format!("invalid argument: {}", sim_core::device::missing_device_set(set)))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How a lifecycle call heeds the admission verdict (#275).

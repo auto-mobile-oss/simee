@@ -639,7 +639,9 @@ fn a_device_named_like_the_hardware_is_not_that_hardware() {
 fn session_open_makes_only_the_namespaces_own_device_set() {
     let dir = state_dir("own-set");
     let resolved = |p: &Path| crate::params::device_set_with(&json!({"set": p.to_str()}), None).expect("a set").expect("named");
-    let own = PathBuf::from(resolved(&dir.join("ios-set")));
+    let own = PathBuf::from(resolved(&dir.join("ios-set.noindex")));
+    // What an older simee called it, for a server that has it in its environment.
+    assert!(is_own_set(&dir, own.to_str().expect("utf-8")) && is_own_set(&dir, &resolved(&dir.join("ios-set"))));
     let p = json!({"requirements": {"platform": "ios", "hardware": {"exact": "iPhone18,3"}}});
     let ios = |set: &Path| {
         let mut t = Fake::new(&[]);
@@ -1011,9 +1013,9 @@ fn requirement_resolve_lists_the_runtimes_its_hardware_runs_on() {
 fn requirement_resolve_answers_before_a_namespaces_set_is_made() {
     let dir = state_dir("resolve-set");
     let mut t = Fake::new(&[]);
-    (t.platform, t.set) = ("ios", Some(dir.join("ios-set")));
+    let set = sim_core::namespace::device_set(&dir).path;
+    (t.platform, t.set) = ("ios", Some(set.clone()));
     let p = json!({"requirements": {"platform": "ios"}});
-    let set = dir.join("ios-set");
     std::fs::create_dir_all(&*dir).expect("state");
     let named = crate::params::device_set_with(&json!({"set": set}), None).expect("set").expect("a set");
     assert!(lacks_own_set(&dir, &named, &p));

@@ -347,6 +347,9 @@ fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, 
         Platform::Ios => "ios",
     };
     let v = t.call("devices", &json!({"platform": platform, "brief": true})).map_err(|e| format!("devices: {e}"))?;
+    if platform == "ios" {
+        crate::methods::set_made(&crate::default_device_set()).map_err(|e| format!("devices: {e}"))?;
+    }
     Ok(v.as_array().into_iter().flatten().filter_map(Listed::new).collect())
 }
 
@@ -477,7 +480,7 @@ fn check(req: &Requirement) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes the namespace's own device set, `<state>/ios-set`, when an iOS open finds it is the
+/// Makes the namespace's own device set ([`sim_core::namespace::device_set`]) when an iOS open finds it is the
 /// environment's `set` and nothing has made it (#5505). Any other missing set stays refused: only
 /// `create` makes a set somebody named, so a mistyped one fails (#409).
 fn make_own_set(state: &Path, set: Option<&str>, p: &Value) -> Result<(), String> {
@@ -491,10 +494,12 @@ fn lacks_own_set(state: &Path, set: &str, p: &Value) -> bool {
     ios && is_own_set(state, set) && !Path::new(set).is_dir()
 }
 
-/// Whether `set`, as a call resolves it, is the one a namespace with this state directory derives.
+/// Whether `set`, as a call resolves it, is one a namespace with this state directory derives, now or
+/// in an older simee.
 fn is_own_set(state: &Path, set: &str) -> bool {
-    let own = state.join(sim_core::namespace::DEVICE_SET);
-    own.to_str().is_some_and(|own| crate::params::device_set_with(&json!({"set": own}), None).is_ok_and(|own| own.as_deref() == Some(set)))
+    use sim_core::namespace::{DEVICE_SET, OLD_DEVICE_SET};
+    let resolved = |name| crate::params::device_set_with(&json!({"set": state.join(name).to_str()?}), None).ok().flatten();
+    [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(|name| resolved(name).as_deref() == Some(set))
 }
 
 /// The profile key receipts group by: the requirement as the device must be, without its apps.

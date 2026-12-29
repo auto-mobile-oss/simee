@@ -89,8 +89,22 @@ fn claim_ports(name: &str, tmp: &Path) -> Result<std::ops::RangeInclusive<u16>> 
 /// `SIMEE_NAMESPACE` and the applied marker ([`rerun_with`]).
 pub fn rerun(name: &str, derived: &ns::Derived) -> Result<std::convert::Infallible> {
     let mut vars = derived.env(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    if vars.iter().any(|(k, _)| *k == sim_core::device::DEVICE_SET_ENV)
+        && let Some(other) = ns::device_set(&derived.state_dir).other
+    {
+        eprintln!("simee: the namespace `{name}` {}", two_sets(&derived.device_set, &other));
+    }
     vars.extend([(ns::ENV, name.into()), (ns::APPLIED_ENV, "1".into())]);
     rerun_with(vars, "in the namespace")
+}
+
+/// What to say when an older simee's device set and this one's both have devices ([`ns::device_set`]).
+fn two_sets(used: &Path, other: &Path) -> String {
+    format!(
+        "has devices in two iOS device sets: this uses {}; --set {} (or SIMEE_IOS_DEVICE_SET) reaches the others",
+        used.display(),
+        other.display()
+    )
 }
 
 /// The directory flags (`--state-dir`, `--cache-dir`, `--avd-dir` and the others), each with its
@@ -139,13 +153,19 @@ pub fn rerun_with(vars: Vec<(&'static str, OsString)>, why: &str) -> Result<std:
 /// The namespace's resolved values, for `doctor`: what a command here would use.
 pub fn describe(name: &str) -> Vec<(String, String)> {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
-    vec![
+    let mut rows = vec![
         ("namespace".into(), name.to_owned()),
         ("socket".into(), var("SIMEE_SOCKET")),
         ("state dir".into(), var("SIMEE_STATE_DIR")),
         ("console ports".into(), var("SIMEE_EMU_PORTS")),
         ("iOS device set".into(), var("SIMEE_IOS_DEVICE_SET")),
-    ]
+    ];
+    let used = std::path::PathBuf::from(var("SIMEE_IOS_DEVICE_SET"));
+    let sets = used.parent().map(ns::device_set).filter(|sets| sets.path == used);
+    if let Some(other) = sets.and_then(|sets| sets.other) {
+        rows.push(("another set".into(), format!("{} has devices too: --set reaches them", other.display())));
+    }
+    rows
 }
 
 /// The guard for a command that would use `socket`: refuses when a namespace or `SIMEE_STATE_DIR`
