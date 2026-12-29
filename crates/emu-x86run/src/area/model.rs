@@ -300,15 +300,14 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                         std::array::from_fn::<_, 4, _>(|way| (table, first ^ way))
                     };
                     let [first, other] = [line(pc, false), line(pc, true)];
-                    let there = |k: &&(Option<usize>, usize)| then.jumps.get(k).is_some_and(|[va, _]| *va == pc);
-                    let empty = |k: &&(Option<usize>, usize)| !then.jumps.contains_key(k);
-                    let to = first.iter().chain(&other).find(there).or_else(|| first.iter().find(empty)).copied();
+                    let there = first.iter().chain(&other).find(|k| then.jumps.get(k).is_some_and(|[va, _]| *va == pc));
+                    let to = there.or_else(|| first.iter().find(|k| !then.jumps.contains_key(k))).copied();
                     let to = to.unwrap_or_else(|| {
                         *dropped.entry(("a jump", "full line")).or_default() += 1;
                         let from = first[roll(&mut dice)];
                         let (was, moves) = (then.jumps[&first[0]], then.jumps[&from]);
                         let other = line(moves[0], true);
-                        let to = other.iter().find(empty).copied().unwrap_or_else(|| {
+                        let to = other.iter().find(|k| !then.jumps.contains_key(k)).copied().unwrap_or_else(|| {
                             *dropped.entry(("a jump", "full other line")).or_default() += 1;
                             other[roll(&mut dice)]
                         });
