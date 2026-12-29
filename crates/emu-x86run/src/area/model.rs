@@ -542,10 +542,11 @@ fn a_page_goes_from_whichever_way_it_is_in() {
     }
 }
 
-/// Of 16,384 pages in turn, with so many misses of the first tables for each: only where most need a walk is the second table larger.
+/// Of 16,384 pages in turn, with so many calls of the miss stub for each, two of them for the walk itself: only where many need a walk is the
+/// second table larger.
 #[test]
 fn the_second_table_grows_only_for_misses_that_mostly_walk() {
-    for (misses, sets) in [(1, MOST_SETS), (2, MOST_SETS), (3, SETS), (10, SETS)] {
+    for (misses, sets) in [(2, MOST_SETS), (3, MOST_SETS), (4, SETS), (10, SETS)] {
         let mut area = Area::new(&Model::ANDROID).expect("an area");
         area.select(1);
         let insert = |area: &mut Area, i: u64| {
@@ -556,7 +557,7 @@ fn the_second_table_grows_only_for_misses_that_mostly_walk() {
         };
         let pages = (MOST_SETS * WAYS) as u64;
         (0..2 * pages).for_each(|i| insert(&mut area, i % pages));
-        assert_eq!((area.second.sets(), area.get32(own::SETS) as usize), (sets, (sets - 1) * 128), "{misses} misses a walk");
+        assert_eq!((area.second.sets(), area.get32(own::SETS) as usize), (sets, (sets - 1) * 128), "{misses} calls a walk");
         // A larger one has all of them now, and is as it was at first once all is dropped.
         let has = tables(&area).second.iter().flatten().count();
         assert_eq!(has, sets * WAYS);

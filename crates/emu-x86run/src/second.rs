@@ -180,15 +180,17 @@ impl Second {
         if lower(va) { set ^ self.turn_of(space) } else { set }
     }
 
-    /// Whether a larger table would spare the guest walks. `misses` is how often the first tables had nothing so far. While more than two
-    /// in five of those end with an entry put out of a full set here, the guest uses more pages than there is room for: random loads in 64 MiB
-    /// are at three in four. Others miss the first tables far more often than this one.
+    /// Whether a larger table would spare the guest walks. `misses` is how often the miss stub was called so far: once for a page that is
+    /// here, and twice for one that isn't, as the access runs again after the walk. While more than two in five of those accesses put an
+    /// entry out of a full set here, the guest uses more pages than there is room for: random loads in 32 MiB are at about a half, in 64 MiB at
+    /// three in four. Others miss the first tables far more often than this one.
     pub fn is_too_small(&mut self, misses: u64) -> bool {
         if self.put_out < WINDOW {
             return false;
         }
         let since = misses.wrapping_sub(self.misses);
-        let mostly = since * 2 < u64::from(self.put_out) * 5;
+        let put_out = u64::from(self.put_out);
+        let mostly = put_out * 5 > since.saturating_sub(put_out) * 2;
         (self.put_out, self.misses) = (0, misses);
         mostly && self.sets < MOST_SETS
     }
