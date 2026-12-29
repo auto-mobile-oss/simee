@@ -7,7 +7,8 @@
 //! waits for those devices by name: the opens behind it leave them alone, and nothing else waits
 //! for it, so an open that waits an hour for a busy phone doesn't stop the host's boots. When it
 //! would also take a device made for it, its ticket says so, and the opens behind it that wait for
-//! the same devices leave it the next one made ([`Ahead::another`], #5918).
+//! the same devices leave it the next one made ([`Ahead::another`], #5918). The ticket then says when
+//! it last looked too, and a boot behind it that finds room lets it look once more first (#5922).
 
 use std::path::Path;
 use std::time::Duration;
@@ -98,13 +99,14 @@ impl Turn {
     }
 
     /// Says what this open waits for now: `devices`, or with `code` a host one, room to boot one of them.
-    /// `another`: or room to make one.
-    pub fn waiting(&mut self, code: Code, devices: Vec<String>, another: bool) {
+    /// `another`: or room to make one, which it last looked for from this moment on.
+    pub fn waiting(&mut self, code: Code, devices: Vec<String>, another: Option<u64>) {
         if let Some(t) = &mut self.0 {
             let subject = t.entry().subject.trim_end_matches(OR_ANOTHER).to_owned();
-            let _ = t.is_for(&if another { subject + OR_ANOTHER } else { subject });
+            let _ = t.is_for(&if another.is_some() { subject + OR_ANOTHER } else { subject });
             // A ticket that can't be rewritten still holds its place.
             let _ = if code == Code::DeviceCap { t.wait_for_devices(devices) } else { t.wait_for_host(devices) };
+            let _ = t.looked(another);
         }
     }
 
