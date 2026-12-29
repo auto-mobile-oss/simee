@@ -82,11 +82,10 @@ The counts include the root package.
 ### DTLS backends
 
 str0m needs a crypto backend for DTLS. sim-rtc uses CryptoKit (`str0m-apple-crypto`) on Apple
-targets, which builds no C. On Linux the pure-Rust backend (`--features rust-crypto`) still
-generates its certificate with `rcgen`, which builds aws-lc's C; that would break
-`cargo clippy --target x86_64-unknown-linux-gnu` from macOS (no C cross toolchain), so it's
-opt-in. Without it, `Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end
-tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
+targets, which builds no C. Elsewhere it uses str0m's RustCrypto backend, in every build: behind a feature, it was missing from the
+release builds, which couldn't stream (#3657). It still generates its certificate with `rcgen`, which builds aws-lc's C, so
+the cross-lints from a host with no C compiler for the target (`--cfg simee_no_cross_c`) leave it out. There
+`Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
 
 ### Tests
 
@@ -129,15 +128,14 @@ MediaMTX's `MTX_*` environment overrides instead.
   the log path; `stop` kills the recorded PID; `status` reports it. `MEDIAMTX_STATE` moves its
   state dir. Like the Rust tests, the script exits 3 with a message when there is no binary.
 
-Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx` (on Linux add
-`--features rust-crypto`, or the publisher tests skip for lack of DTLS; the harness test still runs).
+Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx`.
 
 #### In CI
 
-CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
-`--features rust-crypto` against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
-the fake server, the input channel, MediaMTX) run on Linux; the `linux` job builds without a DTLS
-backend, where they skip. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
+CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests
+against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
+the fake server, the input channel, MediaMTX) run on Linux; the `linux` job has no MediaMTX, so the tests
+that need it skip there. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
 and the SHA-256 of each release archive, taken from the release's `checksums.sha256`.
 
 | Archive | SHA-256 |
@@ -158,7 +156,7 @@ The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome
 
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
-(`rust-crypto` compiles aws-lc) is cached by `rust-cache` like the others, saved from `main`.
+is cached by `rust-cache` like the others, saved from `main`.
 The macOS `lint-test` job fetches the darwin arm64 pin the same way and runs the same MediaMTX tests (simee-rtc is one of the crates it tests; on a pull request, when the change can reach it), with `SIMEE_REQUIRE_MEDIAMTX` set; no extra macOS job. The `mediamtx` job's Rust build restores the `linux` job's cache and saves none of its own (the Actions cache is over its limit).
 
 What the first real run (v1.19.2, Linux amd64) settled:
@@ -514,7 +512,7 @@ unless a build asks for it. Whether to ship an encoder built from source, or to 
 *Why a feature, off by default.* The OpenH264 build needs a C++ compiler for the target, and
 `scripts/check.sh` lints the Linux target from macOS with no C++ cross toolchain: with the
 feature on, `cargo clippy --target x86_64-unknown-linux-gnu` from a Mac stops in `openh264-sys2`'s
-build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked here by linting
+build script. Checked here by linting
 `aarch64-unknown-linux-gnu` from an x86_64 host: it passes without the feature and fails with
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
 Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
@@ -951,12 +949,12 @@ time (a process-wide lock for `cargo test`, a test group of one in `.config/next
 
 ```bash
 export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh) CHROME_BIN=$(scripts/chrome-fetch.sh)
-cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264 and the DTLS backend
+cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264
 cargo test -p simee-whep-tests                       # macOS: VideoToolbox and CryptoKit
 ```
 
-On Linux the `openh264` feature turns on `simee-encode`'s OpenH264 and `simee-rtc`'s `rust-crypto`
-(both C builds, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
+On Linux the `openh264` feature turns on `simee-encode`'s OpenH264
+(a C++ build, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
 skip and the crate's unit tests (the DevTools message routing, the fake display's frames, stage
 percentiles, freeze detection) still run.
 
@@ -1012,8 +1010,8 @@ observations and not [benchmarks](benchmarks.md) rows):
   endpoint from, or `local_ip`); no server-reflexive or relay candidates, and the `Link` headers
   of RFC 9725 §4.6 (ICE servers) are not read. Trickle ICE is in the client but the publisher
   doesn't need it with host candidates gathered up front.
-- **Linux in CI.** The `linux` job tests without `rust-crypto`, so the publisher's end-to-end
-  tests skip there; the `mediamtx` job runs them with it, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
+- **Linux in CI.** The `linux` job runs the publisher's end-to-end tests but those that need MediaMTX;
+  the `mediamtx` job runs them all, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
 - **Reconnects.** A publisher reports `Disconnected`; publishing again is a new publisher with a
   new WHIP resource. A stream whose peer disconnects ends (`state: "ended"`); starting it again is
   the client's `stream_start`.

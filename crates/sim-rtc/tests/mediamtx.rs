@@ -3,7 +3,7 @@
 //! with an H264 track whose profile (from the SPS MediaMTX parsed) is the fixture's. Also pins
 //! what MediaMTX does with the `simee-input` data channel offer: it refuses it.
 //! Skipped, with the reason printed, when no MediaMTX is on PATH or in `MEDIAMTX_BIN`, and when
-//! this build has no DTLS backend (Linux needs `--features rust-crypto`); with
+//! this build has no DTLS backend (only the cross-lints); with
 //! `SIMEE_REQUIRE_MEDIAMTX` set (CI) either is a failure instead.
 
 mod common;
@@ -26,7 +26,7 @@ fn json_number(body: &str, key: &str) -> Option<u64> {
 /// source, one H264 track whose SPS profile is `mediamtx_profile`, and bytes received.
 fn publishes_and_is_ready(fixture: &[u8], profile: ProfileLevelId, name: &str, mediamtx_profile: &str) {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let Some(bin) = MediaMtx::find_or_skip() else { return };
@@ -104,7 +104,7 @@ fn json_number_reads_a_field_wherever_it_is() {
 #[test]
 fn mediamtx_takes_the_stream_without_the_input_channel() {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let Some(bin) = MediaMtx::find_or_skip() else { return };
