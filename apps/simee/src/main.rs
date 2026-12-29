@@ -1525,7 +1525,12 @@ enum Cmd {
         confirm: bool,
     },
     /// What `session-open` would do with a requirement (JSON), as JSON: the device it would take or create, or why none.
-    RequirementResolve { requirements: String },
+    RequirementResolve {
+        requirements: String,
+        /// Whether the open may make a device: `auto` (the default) or `never`.
+        #[arg(long, value_parser = ["auto", "never"])]
+        create: Option<String>,
+    },
     /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
     /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
     SessionOpen {
@@ -1539,6 +1544,9 @@ enum Cmd {
         /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
         #[arg(long, value_parser = ["wait", "refuse"])]
         admission: Option<String>,
+        /// Whether a device may be made when none matches or others hold every match: `auto` (the default) or `never`.
+        #[arg(long, value_parser = ["auto", "never"])]
+        create: Option<String>,
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
@@ -5628,12 +5636,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::RequirementResolve { requirements } => {
+        Cmd::RequirementResolve { requirements, create } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
-            let found = call("requirement_resolve", json!({"requirements": requirements}))?;
+            let found = call("requirement_resolve", json!({"requirements": requirements, "create": create}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
         }
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, create, label, system_alert_policy, request_id } => {
             let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
@@ -5643,7 +5651,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "system_alert_policy": policy, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "create": create, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?

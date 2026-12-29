@@ -102,7 +102,7 @@ pub(super) struct Ready {
 }
 
 /// Whether an entry of `apps` is a file to install rather than an id that must be installed.
-fn is_file(app: &str) -> bool {
+pub(super) fn is_file(app: &str) -> bool {
     app.contains(['/', '\\'])
 }
 
@@ -161,15 +161,14 @@ pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, 
         .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))
 }
 
-/// Creates the device `req` asks for, named after the session, and returns its `devices` row.
-pub(super) fn create(t: &mut dyn Methods, req: &Requirement, session: &str) -> Result<Listed, String> {
-    let plan = plan(t, req)?;
-    let mut p = json!({"name": session, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
-    let (hardware, runtime) = match req.platform {
+/// Creates the device `plan` says, named after the session, and returns its `devices` row.
+pub(super) fn create(t: &mut dyn Methods, platform: Platform, plan: &Provision, session: &str) -> Result<Listed, String> {
+    let mut p = json!({"name": session, "platform": platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
+    let (hardware, runtime) = match platform {
         Platform::Ios => ("device_type", "runtime"),
         Platform::Android => ("device", "system_image"),
     };
-    if let Some(h) = plan.hardware {
+    if let Some(h) = &plan.hardware {
         p[hardware] = json!(h);
     }
     p[runtime] = json!(plan.runtime);
