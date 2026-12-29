@@ -137,15 +137,7 @@ pub fn read_from(file: &mut (impl Read + Seek)) -> Option<Signature> {
             LC_CODE_SIGNATURE => {
                 signature = signature.or(Some((u64::from(le32(&cmds, at + 8)?), u64::from(le32(&cmds, at + 12)?))));
             }
-            LC_SEGMENT_64 if cmds.get(at + 8..at + 24).is_some_and(|n| n.starts_with(b"__TEXT\0")) => {
-                let nsects = le32(&cmds, at + 64)? as usize;
-                for i in 0..nsects.min(256) {
-                    let s = at + 72 + i * 80;
-                    if cmds.get(s..s + 16).is_some_and(|n| n.starts_with(b"__entitlements\0")) {
-                        entitlements = entitlements.or(Some((u64::from(le32(&cmds, s + 48)?), le64(&cmds, s + 40)?)));
-                    }
-                }
-            }
+            LC_SEGMENT_64 => entitlements = entitlements.or(entitlements_section(&cmds, at)),
             _ => {}
         }
         at = at.checked_add(size)?;
@@ -157,6 +149,47 @@ pub fn read_from(file: &mut (impl Read + Seek)) -> Option<Signature> {
         sig.entitlements_xml = Some(text);
     }
     Some(sig)
+}
+
+/// The offset and length of the `__TEXT,__entitlements` section, when the `LC_SEGMENT_64` at `at` has it.
+fn entitlements_section(cmds: &[u8], at: usize) -> Option<(u64, u64)> {
+    cmds.get(at + 8..at + 24).filter(|n| n.starts_with(b"__TEXT\0"))?;
+    let nsects = le32(cmds, at + 64)? as usize;
+    let s = (0..nsects.min(256))
+        .map(|i| at + 72 + i * 80)
+        .find(|s| cmds.get(*s..s + 16).is_some_and(|n| n.starts_with(b"__entitlements\0")))?;
+    Some((u64::from(le32(cmds, s + 48)?), le64(cmds, s + 40)?))
+}
+
+/// Puts `xml` in the place of the entitlements a simulator build carries in its `__TEXT,__entitlements`
+/// section (#4052), which keeps its size: the rest is filled with line ends. The file's signature no
+/// longer matches it, so it is signed again after this. A file for one architecture only.
+pub fn replace_entitlements(file: &mut [u8], xml: &str) -> Result<(), String> {
+    let commands = || -> Option<Vec<(usize, u32)>> {
+        let mut all = Vec::new();
+        let mut at = 32usize;
+        for _ in 0..le32(file, 16)?.min(4096) {
+            all.push((at, le32(file, at)?));
+            at = at.checked_add(le32(file, at + 4).filter(|size| *size >= 8)? as usize)?;
+        }
+        Some(all)
+    };
+    if le32(file, 0) != Some(MH_MAGIC_64) {
+        return Err("it isn't an executable for one 64-bit architecture".into());
+    }
+    let commands = commands().ok_or("its load commands are damaged")?;
+    let (off, len) = commands
+        .iter()
+        .find_map(|(at, cmd)| (*cmd == LC_SEGMENT_64).then(|| entitlements_section(file, *at))?)
+        .ok_or("it has no __entitlements section")?;
+    let range = usize::try_from(off).ok().zip(usize::try_from(off.saturating_add(len)).ok());
+    let section = range.and_then(|(from, to)| file.get_mut(from..to)).ok_or("its __entitlements section is outside the file")?;
+    if xml.len() > section.len() {
+        return Err(format!("its __entitlements section has room for {} bytes, not {}", section.len(), xml.len()));
+    }
+    section.fill(b'\n');
+    section[..xml.len()].copy_from_slice(xml.as_bytes());
+    Ok(())
 }
 
 /// The property list in `bytes`, trailing NULs dropped.
@@ -316,6 +349,25 @@ mod tests {
     use super::*;
 
     const ENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>"#;
+
+    #[test]
+    fn a_sections_entitlements_are_replaced_in_place() {
+        let long = format!("{ENT}{}", " ".repeat(40));
+        let mut file = macho(&superblob(&[]), Some(&long));
+        let size = file.len();
+        let other = ENT.replace("get-task-allow", "application-identifier-x");
+        replace_entitlements(&mut file, &other).expect("replaced");
+        assert_eq!((file.len(), read(&file).expect("mach-o").entitlements_xml), (size, Some(other)));
+        assert!(replace_entitlements(&mut file, &long.repeat(2)).expect_err("too long").contains("room for"));
+        assert!(replace_entitlements(&mut macho(&superblob(&[]), None), ENT).expect_err("none").contains("no __entitlements"));
+        assert!(replace_entitlements(&mut universal(&file), ENT).expect_err("fat").contains("one 64-bit architecture"));
+        // Damaged: a section past the end, commands past the end, nothing at all.
+        file.truncate(200);
+        assert!(replace_entitlements(&mut file, ENT).is_err());
+        file.truncate(40);
+        assert!(replace_entitlements(&mut file, ENT).expect_err("cut").contains("damaged"));
+        assert!(replace_entitlements(&mut [], ENT).is_err());
+    }
 
     #[test]
     fn a_team_signature_with_its_cdhash_identifier_and_entitlements() {

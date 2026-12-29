@@ -34,6 +34,8 @@ pub(crate) struct Fake {
     pub(crate) cancel_at: Option<u32>,
     /// Reads fail with this.
     pub(crate) fail: Option<String>,
+    /// Only the first read fails with this.
+    pub(crate) fail_first: Option<String>,
     /// How long the first read takes: a reader being started.
     pub(crate) first_read_ms: u64,
     /// How long the second does: a busy app.
@@ -61,6 +63,9 @@ impl Io for Fake {
         }
         if self.reads == 2 {
             self.now += self.second_read_ms;
+        }
+        if let Some(e) = self.fail_first.take() {
+            return Err(e);
         }
         if let Some(e) = &self.fail {
             return Err(e.clone());

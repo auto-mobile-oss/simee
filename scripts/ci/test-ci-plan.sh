@@ -33,7 +33,7 @@ win='{"windows":"true"}'
 p=$(plan pull_request "" "$none")
 expect "a docs-only pull request skips lint-test" "$p" lint-test false
 expect "a docs-only pull request skips windows" "$p" windows false
-expect "a pull request always runs checks" "$p" checks true
+expect "checks may be skipped on a pull request: --verify judges it" "$p" checks false
 expect "a pull request always runs kvm-arm64-smoke (it scopes itself)" "$p" kvm-arm64-smoke true
 expect "a pull request leaves lock-rules to mek" "$p" lock-rules missing
 expect "a pull request skips lint-intel" "$p" lint-intel false
@@ -111,7 +111,8 @@ check "the plan names the jobs ci-ok needs" "$([[ $needs == "$rows" ]] && echo o
 # only when mek has no answer (`mek-route.sh --verify` judges their skips); another scoped one stays planned (it
 # starts and skips its steps); a push plans them as before.
 p=$(MEK_JOBS=checks,linux-lint plan pull_request "" "$mac")
-expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
+expect "MEK_JOBS=checks: checks may be skipped" "$p" checks false
+expect "checks-host is judged by --verify, not by the plan" "$p" checks-host false
 expect "a job mek-route waits for may be skipped" "$p" linux-lint false
 expect "mek-route itself is judged by --verify, not by the plan" "$p" mek-route false
 expect "so are its jobs with MEK_JOBS empty: it may have been set when mek-route ran" "$(plan pull_request "" "$mac")" linux-lint false
@@ -122,9 +123,8 @@ expect "a push plans linux" "$(MEK_JOBS=linux plan push "" "$mac")" linux true
 expect "mek-route is not planned with MEK_JOBS empty" "$(plan pull_request "" "$mac")" mek-route false
 expect "a push plans the jobs mek-route waits for" "$(MEK_JOBS=linux-lint plan push "" "$mac")" linux-lint true
 expect "a push doesn't plan mek-route" "$(MEK_JOBS=linux-lint plan push "" "$mac")" mek-route false
-expect "MEK_JOBS=checks plans script-tests out too (it was a step of checks)" "$p" script-tests false
-expect "MEK_JOBS=script-tests plans it out and leaves checks" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" checks true
-expect "MEK_JOBS=script-tests plans script-tests out" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" script-tests false
+expect "a push plans script-tests" "$(MEK_JOBS=script-tests plan push "" "$mac")" script-tests true
+expect "MEK_JOBS=script-tests: script-tests may be skipped" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" script-tests false
 expect "a job MEK_JOBS doesn't name stays" "$(MEK_JOBS=checks plan pull_request "" "$mac")" lint-test true
 expect "MEK_JOBS=all plans out lint-test" "$(MEK_JOBS=all plan pull_request "" "$mac")" lint-test false
 expect "MEK_JOBS=all plans out windows" "$(MEK_JOBS=all plan pull_request "" "$mac")" windows false
@@ -143,13 +143,16 @@ has() {
   b=$(block "$1")
   grep -qF -- "$2" <<<"$b"
 }
-for j in checks script-tests lint-test windows windows-openh264; do
+for j in lint-test windows windows-openh264; do
   check "$j's if: lets mek own it on a pull request" "$(has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',$j,')" && has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',all,')" && echo ok || echo missing)"
 done
 # The jobs mek-route waits for: ci.yml holds each back until mek-route is done, and starts it unless mek answered.
 while read -r j; do
   check "$j waits for mek-route" "$(grep -qE '^    needs: (\[mac-route, mek-route\]|mek-route)$' <<<"$(block "$j")" && has "$j" "if: \${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',$j,')" && echo ok || echo missing)"
 done < <(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n')
+while read -r j; do
+  check "$j waits for checks-host, which starts when MEK_JOBS names it" "$(grep -qE '^    needs: checks-host$' <<<"$(block "$j")" && has "$j" "if: \${{ !cancelled() && !contains(needs.checks-host.outputs.done, ',$j,')" && has checks-host "contains(format(',{0},', vars.MEK_JOBS), ',$j,')" && has checks-host 'MEK_ROUTE: checks' && echo ok || echo missing)"
+done < <(sed -n 's/^routed_checks=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n')
 check "ci-ok verifies the jobs mek-route held back" "$(has ci-ok 'bash scripts/ci/mek-route.sh --verify' && has ci-ok '            scripts/ci/mek-route.sh' && echo ok || echo missing)"
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
 for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do

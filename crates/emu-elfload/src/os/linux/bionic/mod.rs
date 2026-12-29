@@ -19,7 +19,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use crate::sys;
 
 pub(crate) mod events;
-mod java;
+mod files;
+pub(crate) mod java;
 mod log;
 mod printf;
 mod stdio;
@@ -94,7 +95,7 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {crate::dl as d, log as l, printf as f, stdio as s, threads as p};
+    use {crate::dl as d, files as o, log as l, printf as f, stdio as s, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
@@ -130,6 +131,11 @@ fn written(name: &[u8]) -> Option<u64> {
         b"putc_unlocked" => s::putc_unlocked,
         b"fputs" => s::fputs, b"fread" => s::fread, b"fwrite" => s::fwrite, b"ungetc" => s::ungetc, b"getline" => s::getline,
         b"setbuf" => s::setbuf, b"setvbuf" => s::setvbuf, b"flockfile" => s::flockfile, b"funlockfile" => s::funlockfile,
+        // Files: those that answer a phone's font paths themselves.
+        b"open" => o::open, b"open64" => o::open, b"openat" => o::openat, b"openat64" => o::openat,
+        b"__open_2" => o::open_2, b"__openat_2" => o::openat_2, b"fopen" => o::fopen, b"fopen64" => o::fopen, b"freopen" => o::freopen,
+        b"stat" => o::stat, b"stat64" => o::stat, b"lstat" => o::lstat, b"lstat64" => o::lstat,
+        b"fstatat" => o::fstatat, b"fstatat64" => o::fstatat, b"access" => o::access, b"faccessat" => o::faccessat,
         b"pthread_mutex_destroy" => p::mutex_destroy, b"pthread_mutex_init" => p::mutex_init, b"pthread_mutex_lock" => p::mutex_lock,
         b"pthread_mutex_trylock" => p::mutex_trylock, b"pthread_mutex_unlock" => p::mutex_unlock,
         b"pthread_cond_broadcast" => p::cond_broadcast, b"pthread_cond_destroy" => p::cond_destroy, b"pthread_cond_init" => p::cond_init,

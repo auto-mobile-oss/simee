@@ -197,6 +197,8 @@ struct Answer {
     #[serde(default)]
     automation: Option<bool>,
     #[serde(default)]
+    screen: Option<LiveScreen>,
+    #[serde(default)]
     processes: Vec<RawProcess>,
     #[serde(default)]
     card_hits: Vec<CardHit>,
@@ -327,6 +329,43 @@ pub struct Screen {
     pub height_px: u32,
 }
 
+/// The main display as the helper found it at a read: its size in pixels and in points, and the
+/// scale it is drawn at. Under Display Zoom that isn't the device type's: a zoomed iPhone 17 draws
+/// 320x693 points at 3x and stretches them over 1206x2622 pixels (iOS 27.2).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+struct LiveScreen {
+    px: [f64; 2],
+    pt: [f64; 2],
+    scale: f64,
+}
+
+impl LiveScreen {
+    /// How the points of `screen` become its pixels. `None` for another screen (an iPhone Duo's
+    /// inner one, which its panel converts) and for numbers no screen has.
+    fn on(self, screen: Screen) -> Option<Stretch> {
+        let sorted = |[a, b]: [f64; 2]| if a <= b { (a, b) } else { (b, a) };
+        let ((pw, ph), (w, h)) = (sorted(self.px), sorted([screen.width_px.into(), screen.height_px.into()]));
+        let points = sorted(self.pt);
+        let stretch = Stretch { across: pw / points.0, along: ph / points.1, points, canvas_scale: self.scale };
+        let sane = |v: f64| (0.5..=8.0).contains(&v);
+        ((pw - w).abs() < 1.0 && (ph - h).abs() < 1.0 && [stretch.across, stretch.along, self.scale].into_iter().all(sane))
+            .then_some(stretch)
+    }
+}
+
+/// How a screen's points become its pixels: the pixels per point across its short side (what
+/// `UIScreen.nativeScale` says) and along its long one. Display Zoom makes them differ a little: a
+/// zoomed iPhone 17's are 1206/320 = 3.769 and 2622/693 = 3.784, and iOS draws each axis by its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stretch {
+    across: f64,
+    along: f64,
+    /// The screen in points, its short side first.
+    points: (f64, f64),
+    /// The scale iOS draws at before it stretches the picture over the screen.
+    canvas_scale: f64,
+}
+
 /// What a window is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -409,6 +448,10 @@ pub struct Observation {
     /// What shows at points of the cards of an app with several windows on an iPad (`ios_windows`).
     #[serde(skip)]
     pub card_hits: Vec<CardHit>,
+    /// The main screen's pixels per point at the read, which the boxes were converted by (Display
+    /// Zoom changes it); `None` from a helper that doesn't say: the device type's was used.
+    #[serde(skip)]
+    pub scale: Option<f64>,
 }
 
 /// The window context drawn at one point of the screen, and the cards of SpringBoard's switcher
@@ -481,6 +524,7 @@ pub fn parse(body: &[u8], screen: Screen) -> Result<Reply, String> {
 }
 
 fn observation(answer: Answer, screen: Screen) -> Observation {
+    let live = answer.screen.and_then(|s| s.on(screen));
     let mut windows = Vec::new();
     let mut errors = Vec::new();
     let apps: HashMap<i32, String> = answer.processes.iter().filter_map(|p| Some((p.pid, p.bundle.as_deref().and_then(clean)?))).collect();
@@ -502,7 +546,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             let n = per_class.entry(class.clone().unwrap_or_default()).or_insert(0);
             let key = format!("{}/{}[{n}]", escape(&prefix), escape(class.as_deref().unwrap_or("window")));
             *n += 1;
-            let mut win = window(w, p.pid, bundle_id.clone(), springboard, key, screen);
+            let mut win = window(w, p.pid, bundle_id.clone(), springboard, key, (screen, live));
             if !cut.is_empty() {
                 win.root.native.insert("truncation".into(), json!(cut));
             }
@@ -526,6 +570,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         helper_ms: answer.ms,
         turn: None,
         card_hits: answer.card_hits,
+        scale: live.map(|s| s.across),
     }
 }
 
@@ -686,7 +731,7 @@ pub fn springboard_hosted(bundle_id: &str) -> bool {
     bundle_id.starts_with("com.apple.chrono.WidgetRenderer") || bundle_id == "com.apple.DocumentManager.DockFolderViewService"
 }
 
-fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, key: String, screen: Screen) -> Window {
+fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, key: String, on: (Screen, Option<Stretch>)) -> Window {
     let kind = if is_alert(&raw) {
         WindowKind::Alert
     } else if is_keyboard(&raw) {
@@ -696,7 +741,7 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     } else {
         WindowKind::Application
     };
-    let scale = window_scale(&raw, screen);
+    let scale = window_scale(&raw, on);
     let class = raw.class.as_deref().and_then(clean);
     let mut root = node(&raw, pid, scale, key, false);
     ios_dupes::apply(&mut root);
@@ -705,13 +750,27 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     Window { pid, bundle_id, kind, class, bounds: root.bounds, focused: false, root }
 }
 
-/// Pixels per point in a window: 1 when its frame is the whole screen in pixels.
-fn window_scale(raw: &RawNode, screen: Screen) -> f64 {
-    let Some([_, _, w, h]) = raw.frame else { return screen.scale };
+/// Pixels per point in a window, across and down: 1 when its frame is the whole screen in pixels.
+/// A window as large as the screen, either way up, is stretched as the screen is; one drawn in
+/// pixels under Display Zoom (the picture iOS stretches over the screen) by what is left to stretch.
+fn window_scale(raw: &RawNode, (screen, live): (Screen, Option<Stretch>)) -> (f64, f64) {
+    let plain = live.map_or(screen.scale, |s| s.across);
+    let Some([_, _, w, h]) = raw.frame else { return (plain, plain) };
     let (sw, sh) = (f64::from(screen.width_px), f64::from(screen.height_px));
-    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
-    let in_pixels = (near(w, sw) && near(h, sh)) || (near(w, sh) && near(h, sw));
-    if screen.scale > 1.0 && in_pixels { 1.0 } else { screen.scale }
+    let is = |a: f64, b: f64| ((w - a).abs() < 1.0 && (h - b).abs() < 1.0) || ((w - b).abs() < 1.0 && (h - a).abs() < 1.0);
+    if plain > 1.0 && is(sw, sh) {
+        return (1.0, 1.0);
+    }
+    let Some(s) = live else { return (plain, plain) };
+    let axes = |by: f64| if w > h { (s.along / by, s.across / by) } else { (s.across / by, s.along / by) };
+    let (pw, ph) = s.points;
+    if is(pw, ph) {
+        axes(1.0)
+    } else if s.canvas_scale > 1.0 && is(pw * s.canvas_scale, ph * s.canvas_scale) {
+        axes(s.canvas_scale)
+    } else {
+        (plain, plain)
+    }
 }
 
 fn any(n: &RawNode, pred: &dyn Fn(&RawNode) -> bool) -> bool {
@@ -1087,14 +1146,14 @@ pub fn mask_secure(value: Option<&str>, placeholder: Option<&str>) -> Option<Str
     value.filter(|v| !v.is_empty() && placeholder != Some(*v)).map(|v| "\u{2022}".repeat(v.graphemes(true).count()))
 }
 
-fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
+fn bounds(f: [f64; 4], (across, down): (f64, f64)) -> Option<Bounds> {
     if !f.iter().all(|v| v.is_finite()) {
         return None;
     }
     // `round` is half away from zero, on each edge.
-    let px = |v: f64| (v * scale).round() as i32;
+    let px = |v: f64, scale: f64| (v * scale).round() as i32;
     let [x, y, w, h] = f;
-    Some(Bounds::from_corners(px(x), px(y), px(x + w), px(y + h)))
+    Some(Bounds::from_corners(px(x, across), px(y, down), px(x + w, across), px(y + h, down)))
 }
 
 fn checked(role: Role, value: Option<&str>) -> Option<bool> {
@@ -1122,7 +1181,7 @@ fn actions(role: Role, traits: u64) -> Vec<String> {
     out
 }
 
-fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool) -> A11yNode {
+fn node(raw: &RawNode, window_pid: i32, scale: (f64, f64), key: String, in_remote: bool) -> A11yNode {
     let traits = raw.traits.unwrap_or(0);
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
@@ -1200,7 +1259,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
         native.insert("remote_view".into(), json!(true));
     }
     if let Some([dx, dy]) = raw.remote_offset {
-        native.insert("remote_offset".into(), json!([(dx * scale).round() as i64, (dy * scale).round() as i64]));
+        native.insert("remote_offset".into(), json!([(dx * scale.0).round() as i64, (dy * scale.1).round() as i64]));
     }
     let below = in_remote || raw.remote_frame.is_some();
     n.children =
