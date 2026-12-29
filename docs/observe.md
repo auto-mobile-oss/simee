@@ -319,8 +319,8 @@ from one):
 | --- | --- |
 | `home` | The Home button (every Apple device that has one) |
 | `recents` | The Home button twice, as AutoMobile opens the App Switcher on a simulator; nothing when it is already up. The answer's `showing` says whether the switcher came up within 4 s, with a `warning` when it didn't (no app open, or the press wasn't taken) |
-| `notifications` | A swipe down from the top edge, left of the middle |
-| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button |
+| `notifications` | A swipe down from the top edge, left of the middle; nothing when it is already up, and once more when it isn't up 2 s later. `showing` says whether it came up, with a `warning` when it didn't (the device is locked, or something took the swipe) |
+| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button. Checked and tried again as `notifications` is |
 
 The last three run on an iPhone or iPad. iOS has no `back` or other global action: those answer
 `unsupported`. `accepted` means the input was delivered.

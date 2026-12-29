@@ -1682,7 +1682,7 @@ class Methods:
         return self.call("act", {k: v for k, v in params.items() if v is not None})
 
     def global_action(self, *, action: Literal["back", "home", "recents", "notifications", "quick_settings", "power_dialog", "toggle_split_screen", "lock_screen", "take_screenshot", "keycode_headsethook", "accessibility_button", "accessibility_button_chooser", "accessibility_shortcut", "accessibility_all_apps", "dismiss_notification_shade", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "dpad_center", "menu", "media_play_pause"], device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.GlobalActionResult:
-        """Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's Platforms: Android, iOS."""
+        """Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning when it didn't); the others answer unsupported. Errors as observe's Platforms: Android, iOS."""
         params: Dict[str, Any] = {"action": action, "device": device, "platform": platform, "set": set}
         params.update(extra)
         return self.call("global_action", {k: v for k, v in params.items() if v is not None})
@@ -2941,7 +2941,7 @@ METHOD_HASHES: Dict[str, int] = {
     "watch": 0x0745b555c5d403f0,
     "observe_stop": 0x072741d45f9d83d0,
     "act": 0x435a10f27cfe8319,
-    "global_action": 0xbd2b27ba615eb732,
+    "global_action": 0x1474daf94af8ea3c,
     "hit_test": 0xe46215eba4f1a7e3,
     "wait_for": 0xdd06f478b2e9edd0,
     "nav_graph": 0x0f9333e94926c8ca,

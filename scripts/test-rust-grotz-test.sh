@@ -18,7 +18,7 @@ check() {
 
 mkdir -p "$work/scripts" "$work/bin" "$work/home/.config/simee" "$work/nobazel"
 cp "$here/rust-grotz-test.sh" "$work/scripts/"
-echo 'print("-p simee-core -p simee-whep-tests -p simee")' >"$work/scripts/bazel-gen.py"
+echo 'print("-p simee-core -p simee-whep-tests -p simee -p xtask")' >"$work/scripts/bazel-gen.py"
 cat >"$work/bin/bazel" <<'STUB'
 #!/bin/sh
 echo "bazel $*" >>"$FAKE_LOG"
@@ -27,7 +27,7 @@ STUB
 cat >"$work/bin/cargo" <<'STUB'
 #!/bin/sh
 case $1 in
-  metadata) echo '{"packages":[{"name":"simee-core"},{"name":"simee"},{"name":"simee-whep-tests"},{"name":"simee-emu-vmm"}]}' ;;
+  metadata) echo '{"packages":[{"name":"simee-core"},{"name":"simee"},{"name":"simee-whep-tests"},{"name":"simee-emu-vmm"},{"name":"xtask"}]}' ;;
   nextest) [ "$2" = --version ] || { echo "cargo $*" >>"$FAKE_LOG"; exit "${FAKE_CARGO_EXIT:-0}"; } ;;
 esac
 STUB
@@ -55,7 +55,7 @@ run() { # [VAR=value...] [-- ARG...]
     bash "$work/scripts/rust-grotz-test.sh" "$@" >"$work/out" 2>"$work/err"
   code=$?
 }
-names_the_rest() { grep -q '2 of 4 packages' "$work/out" && grep -q '^  simee-emu-vmm simee-whep-tests$' "$work/out"; }
+names_the_rest() { grep -q '3 of 5 packages' "$work/out" && grep -q '^  simee-emu-vmm simee-whep-tests xtask$' "$work/out"; }
 
 echo 'build:rbe --remote_executor=grpcs://nowhere.invalid' >"$rc"
 run

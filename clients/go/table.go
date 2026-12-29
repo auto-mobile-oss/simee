@@ -283,7 +283,7 @@ var methodHashes = [...]uint64{
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
 	0x435a10f27cfe8319, // act
-	0xbd2b27ba615eb732, // global_action
+	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
 	0x0f9333e94926c8ca, // nav_graph

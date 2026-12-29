@@ -176,6 +176,11 @@ fn a_launch_right_after_a_home_press_shows_the_app() {
     let r: serde_json::Value = serde_json::from_str(&ok(&["global-action", &udid, "recents"])).expect("json");
     assert_eq!(r["showing"], true, "{r}");
     ok(&["button", &udid, "home"]);
+    for panel in ["notifications", "quick_settings"] {
+        let r: serde_json::Value = serde_json::from_str(&ok(&["global-action", &udid, panel])).expect("json");
+        assert_eq!(r["showing"], true, "{panel}: {r}");
+        ok(&["button", &udid, "home"]);
+    }
 }
 
 /// Refuses the system prompt over the screen, if there is one: once Maps may use the location

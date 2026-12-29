@@ -1128,6 +1128,9 @@ fn control_center_is_above_the_app_and_covers_it() {
     let c = covered_by(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0));
     assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
+    assert!(crate::ios_ax::control_center_open(&o) && !crate::ios_ax::notification_center_open(&o));
+    o.windows.pop();
+    assert!(!crate::ios_ax::control_center_open(&o), "closed");
 }
 
 /// An open cover sheet over an app iOS 26.5 still lists (#5850): above the app, under the keyboard a
@@ -1155,6 +1158,10 @@ fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
     let c = covered_by(press(&o, 0, &o.windows[0].root.children[0].children[0]));
     assert_eq!(c.label.as_deref(), Some("Order, Ready"), "{c:?}");
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(sheet));
+    assert!(crate::ios_ax::notification_center_open(&o) && !crate::ios_ax::control_center_open(&o));
+    let mut locked = o.clone();
+    let indicator = locked.windows[0].root.children[0].identifier.insert("proud-lock".into()).clone();
+    assert!(!crate::ios_ax::notification_center_open(&locked), "the lock screen, with {indicator}");
 
     let keyboard = Window { kind: WindowKind::Keyboard, ..o.windows[0].clone() };
     o.windows.push(keyboard);
@@ -1164,6 +1171,7 @@ fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
     assert!(crate::ios_ax::focus(&mut o.windows).is_some_and(|f| f.window == sheet && f.key.is_some()), "the reply's field");
 
     let mut o = with_sheet("", false);
+    assert!(!crate::ios_ax::notification_center_open(&o), "closed");
     assert!(place(&o, 0) < place(&o, sheet), "a closed one is under the app");
     assert!(press(&o, 0, &o.windows[0].root.children[0].children[0]).is_ok());
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));

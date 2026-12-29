@@ -917,6 +917,22 @@ pub fn covers_apps(w: &Window) -> bool {
     control_center(w) || cover_sheet(w)
 }
 
+/// Whether Control Center is open.
+pub fn control_center_open(o: &Observation) -> bool {
+    o.windows.iter().any(control_center)
+}
+
+/// Whether Notification Center is open: a cover sheet that isn't the lock screen, which has the lock.
+pub fn notification_center_open(o: &Observation) -> bool {
+    fn lock(n: &A11yNode) -> bool {
+        n.identifier.as_deref() == Some(LOCK_INDICATOR) || n.children.iter().any(lock)
+    }
+    o.windows.iter().any(cover_sheet) && !o.windows.iter().any(|w| lock(&w.root))
+}
+
+/// The lock screen's lock, which may sit in a window beside the cover sheet's.
+pub const LOCK_INDICATOR: &str = "proud-lock";
+
 /// Control Center, which is over the keyboard too.
 pub(crate) fn control_center(w: &Window) -> bool {
     w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")

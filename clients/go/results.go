@@ -2676,7 +2676,9 @@ type GetpropResult struct {
 type GlobalActionResult struct {
 	Accepted bool    `json:"accepted"`
 	Action   string  `json:"action"`
+	Showing  *bool   `json:"showing,omitzero"`
 	Via      *string `json:"via,omitzero"`
+	Warning  *string `json:"warning,omitzero"`
 }
 
 // Golden is part of a result.
