@@ -375,12 +375,11 @@ fn an_app_draws_in_its_own_surfaces() {
 }
 
 /// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
+/// An app's native libraries load on a Mac only so far.
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
 fn an_app_draws_with_opengl() {
-    if cfg!(not(target_os = "macos")) {
-        return eprintln!("skipped: an app's native libraries load on a Mac only so far");
-    }
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-opengl");
     let apk = dir.join("opengl.apk");
     if broadcasts(&apk).is_none() {
@@ -402,6 +401,7 @@ fn an_app_draws_with_opengl() {
 }
 
 /// What opengl.c says, as on an Android 16 emulator.
+#[cfg(target_os = "macos")]
 const OPENGL: &[&str] = &[
     "initialize: 1",
     "config: 1 1",
