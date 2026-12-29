@@ -129,6 +129,14 @@ def outside_files(pkg_dir):
     return found
 
 
+def package_of(path):
+    """The nearest directory above `path`, below the root, with a BUILD file of its own; else None."""
+    while path := os.path.dirname(path):
+        if os.path.isfile(os.path.join(ROOT, path, "BUILD.bazel")):
+            return path
+    return None
+
+
 def main():
     check = "--check" in sys.argv
     m = metadata()
@@ -189,7 +197,7 @@ def main():
                 inner = f[len(pkg_dir[owner]) + 1:]
                 if owner in seen and not (inner.startswith("src/") and inner.endswith(".rs")):
                     data.add(f"//{pkg_dir[owner]}:testdata")
-            elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "tear", "target"):
+            elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "tear", "target") or f.startswith("ondevice/out"):
                 continue
             elif f.endswith("/*"):
                 top.add(f'glob(["{f}"])')
@@ -197,6 +205,9 @@ def main():
                 # docs/ holds images no test reads.
                 ex = ', exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]' if f.startswith("docs") else ""
                 top.add(f'glob(["{f}/**"]{ex})')
+            elif home := package_of(f):
+                # Another package's file, which that package exports.
+                top.add(f'"//{home}:{f[len(home) + 1:]}"')
             else:
                 top.add(f'"{f}"')
         # A file or directory under a directory already listed is in its glob (Bazel refuses duplicates).
