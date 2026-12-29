@@ -11,6 +11,9 @@ struct PrototypeVideoPicture: Equatable {
     /// Playback began since the player was loaded, so the poster is over.
     var started = false
     var note: String?
+    /// The id of the caption track that is on, or empty, and its text at this position.
+    var captionTrack = ""
+    var caption: String?
 }
 
 /// One `videoPlayer` node on screen. It names a declared player, or carries a source for a player that
@@ -112,6 +115,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         var declaredLoop: Bool?
         /// Playing when the app left the foreground, so it goes on when it is back.
         var interrupted = false
+        /// The tracks of the node that drew it last, and the cues of the one that is on.
+        var captions: [JSONValue] = []
+        var cues: [PrototypeCaptions.Cue] = []
         /// The status and `playing` last reported.
         var reported = ("idle", false)
 
@@ -201,6 +207,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             }
             if entry.player == nil, entry.error == nil, held < Self.decoders { _ = hold(entry) }
         }
+        entries.forEach(followCaptions)
         configured = true
         let nodes = waiting
         waiting = []
@@ -230,6 +237,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             return
         }
         entry.slot = slot
+        entry.captions = video.captions
+        followCaptions(entry)
         if let muted = video.muted { entry.muted = muted }
         if let loop = video.loop { setLoop(entry, loop) }
         if entry.picture.positionMs == 0, !entry.picture.started, video.startMs > 0 {
@@ -425,6 +434,48 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         entry.player?.setLoop(loop)
     }
 
+    // MARK: Captions
+
+    /// Turns the track `id` on, or captions off when it is empty. Returns why it can't, or nil.
+    private func choose(_ entry: Entry, _ id: String) -> PlatformCallResult? {
+        let track = Self.track(entry, id)
+        guard track != nil || id.isEmpty else { return .failure(.invalidArgs, "unknown_track: \(id)") }
+        guard let cues = track.map(self.cues) ?? [] else {
+            return .failure(
+                .unavailable,
+                "the captions '\(id)' can't be read: an upload must be WebVTT, and data an array of cues"
+            )
+        }
+        entry.picture.captionTrack = id
+        entry.cues = cues
+        return nil
+    }
+
+    /// Ids are told apart by their code units, as Kotlin and the contract do; Swift's `==` takes the
+    /// two spellings of an accented letter for one.
+    private static func track(_ entry: Entry, _ id: String) -> JSONValue? {
+        entry.captions.first { trackId($0)?.utf16.elementsEqual(id.utf16) == true }
+    }
+
+    private static func trackId(_ track: JSONValue) -> String? { track.objectFields?["id"]?.stringValue }
+
+    private func cues(_ track: JSONValue) -> [PrototypeCaptions.Cue]? {
+        let source = track.objectFields?["source"]?.objectFields
+        if let path = source?["data"]?.stringValue {
+            return PrototypeCaptions.cues(PrototypeDataWrite.pointer(ofPath: path)
+                .flatMap { PrototypeDataPointer.resolve(data, pointer: $0) })
+        }
+        return source?["asset"]?.stringValue.flatMap(library.captions).flatMap(PrototypeCaptions.webVtt)
+    }
+
+    /// The tracks or `/data` changed: the one that is on is read again, or goes off with its track.
+    private func followCaptions(_ entry: Entry) {
+        guard !entry.picture.captionTrack.isEmpty else { return }
+        let track = Self.track(entry, entry.picture.captionTrack)
+        if track == nil { entry.picture.captionTrack = "" }
+        entry.cues = track.flatMap(cues) ?? []
+    }
+
     // MARK: State and events
 
     /// Reports `media.statusChanged` if the status or `playing` moved since it last did.
@@ -452,6 +503,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     private func publish() {
         for entry in entries {
             report(entry)
+            entry.picture.caption = PrototypeCaptions.shown(entry.cues, at: entry.picture.positionMs)
             if let slot = entry.slot, slot.picture != entry.picture { slot.picture = entry.picture }
         }
         guard ticker == nil, let interval, entries.contains(where: \.picture.playing) else { return }
@@ -494,7 +546,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
                 "durationMs": .number(Double(entry.picture.durationMs)),
                 "buffering": .bool(entry.buffering),
                 "status": .string(entry.picture.status),
-                "captionTrack": .string(""),
+                "captionTrack": .string(entry.picture.captionTrack),
                 "rate": .number(entry.rate),
             ]
             if let error = entry.error { fields["error"] = .string(error.rawValue) }
@@ -518,6 +570,16 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     func seek(_ slot: PrototypeVideoSlot, to positionMs: Int) {
         guard let entry = entries.first(where: { $0.slot === slot }) else { return }
         seek(entry, positionMs)
+        settle()
+    }
+
+    /// The next caption track that can be read, then off, then the first again.
+    func nextCaptions(_ slot: PrototypeVideoSlot) {
+        guard let entry = entries.first(where: { $0.slot === slot }) else { return }
+        let ids = entry.captions.compactMap(Self.trackId)
+        let now = ids.firstIndex { $0.utf16.elementsEqual(entry.picture.captionTrack.utf16) }
+        let next = ids[(now.map { $0 + 1 } ?? 0)...]
+        if !next.contains(where: { choose(entry, $0) == nil }) { _ = choose(entry, "") }
         settle()
     }
 
@@ -565,6 +627,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         case "media.setLoop":
             guard case let .bool(loop)? = args["loop"] else { return Self.missing("loop") }
             setLoop(entry, loop)
+        case "media.setCaptions":
+            guard let track = args["track"]?.stringValue else { return Self.missing("track") }
+            if let refusal = choose(entry, track) { return refusal }
         default: return .failure(.unsupported, "\(call) isn't supported here yet")
         }
         entry.player?.setVolume(entry.loudness)
