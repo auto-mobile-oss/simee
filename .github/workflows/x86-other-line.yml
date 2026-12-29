@@ -1,0 +1,53 @@
+name: x86 other line
+# Throwaway (#4837): the version of the pull request on an Intel CPU, as only an EPYC has measured it. The first Intel machine of up to 8 tries counts.
+# Rule, before the run, on medians of 7 alternated rounds: with 8 addresses in one line at most 40 ns a call, and no case of at most 4 addresses,
+# and no miss case (1 place, 3 pages), over 1.05 of before. This run counts, whatever it says.
+on:
+  push:
+    branches: [x86-scaling/other-line-6]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - id: cpu
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          lscpu | grep 'Model name'
+          measured=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[].steps[]? | select(.name == "Measure" and .conclusion == "success")] | length')
+          if grep -q GenuineIntel /proc/cpuinfo && [ "$measured" = 0 ]; then echo go=yes >> "$GITHUB_OUTPUT"; fi
+      - if: steps.cpu.outputs.go
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - if: steps.cpu.outputs.go
+        uses: ./.github/actions/rust-toolchain
+      - name: Measure
+        if: steps.cpu.outputs.go
+        shell: bash
+        run: |
+          lscpu | grep 'Model name'
+          build() {
+            touch crates/emu-x86run/src/*.rs crates/emu-x86gen/src/*.rs
+            cp "$(cargo test --locked --release -p simee-emu-x86soft --test speed --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "speed").executable')" "speed-$1"
+          }
+          build fixed
+          git checkout -q e056f46dd1c3594804a70048146151dfa56e04fa -- crates/emu-x86run/src crates/emu-x86gen/src
+          build main
+          if cmp speed-main speed-fixed; then exit 1; fi
+          speed() { "./speed-$1" --ignored --exact --nocapture --test-threads=1 speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep -o '[^.]*: [0-9.]* ns a call.*' | sed "s/^/SPEED $1 $2: /"; }
+          for n in 1 2 3 4 5 6 7; do
+            if [ $((n % 2)) = 1 ]; then speed fixed "$n"; speed main "$n"; else speed main "$n"; speed fixed "$n"; fi
+          done
