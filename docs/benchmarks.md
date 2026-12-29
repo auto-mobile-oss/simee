@@ -2531,7 +2531,8 @@ at tag v0.6.0 (later ones have no `emu` arm) `scripts/bench/linux-kvm.sh --arms 
 
 **The frame rows compare two software renderers more than two boards.** These runners have no GPU, so every arm draws on the CPU. The SDK emulator's
 own choice is `lavapipe` for Vulkan and `swangle` for GLES, and Android's UI there draws with GLES, so its frames come from ANGLE on SwiftShader. emu's
-guest draws its UI with Vulkan, on simee's lavapipe (`lavapipe-26.2.8-12`), on both of its boards. With a GPU the frame rows may look different.
+guest draws its UI with Vulkan, on simee's lavapipe (`lavapipe-26.2.8-12`), on both of its boards. With a GPU the frame rows may look different, and with
+both on SwiftShader the lead is gone ([below](#both-on-swiftshader)).
 The renderers are from the logs of [run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), with the same releases and
 image; this run kept none.
 
@@ -2611,6 +2612,57 @@ are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 o
 | Compose scroll: frames rendered | 1,215 | 630 | 647 | +89% (+70 to +110) | +86% (+65 to +110) | 18 |
 
 Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
+
+#### Both on SwiftShader
+
+The same comparison with both emulators told to draw with SwiftShader (`-gpu swiftshader_indirect`), so that the renderer is no longer what differs most
+([#3286](https://github.com/auto-mobile-oss/simee/issues/3286)). simee 0c1837b (main's e056f46dd and this suite) and the SDK emulator 37.3.10, 2026-12-29, 18 pairs on 6 other runners of the same
+image (shared VMs, 4 vCPUs): 2 EPYC 9V45, 1 EPYC 9V74, 1 EPYC 7763, 1 Xeon Platinum 8573C and 1 Xeon Platinum 8370C. The Android image, AVD and method
+are those above, with no failed boot and no dropped pair.
+[Run 52571015959](https://github.com/auto-mobile-oss/simee/actions/runs/52571015959), by
+`gh workflow run bench-linux.yml -f suite=one-device-swiftshader -f runners=6 -f rounds=3`; the changes are from `scripts/bench/paired.py`.
+
+**On one renderer simee's lead in frame times is gone.** It came from the renderer, simee's lavapipe, and not from the board. Boot times, memory and idle
+CPU stay lower on simee's board. Two differences are left. Android's UI still draws with Vulkan on simee's board and with GLES on the SDK emulator, as
+each sets its guest up, so SwiftShader's Vulkan driver is compared with its GLES one. And the SDK emulator raises its guest to 2560 MB, 512 MB more, which
+its memory rows include.
+
+| Measure | simee's board | SDK emulator | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Cold boot: until booted, s | 16.2 | 39.9 | -63% (-68 to -57) | 18 |
+| Cold boot: until adb lists the device, s | 9 | 20.1 | -59% (-66 to -49) | 18 |
+| Cold boot: peak RSS, MB | 2,184 | 3,185 | -32% (-33 to -32) | 18 |
+| Warm boot: until booted, s | 8.4 | 30.6 | -76% (-79 to -72) | 18 |
+| Warm boot: until adb lists the device, s | 2.96 | 11.4 | -76% (-82 to -67) | 18 |
+| Warm boot: peak RSS, MB | 1,745 | 2,298 | -25% (-27 to -23) | 18 |
+| Memory: RSS, MB | 2,212 | 2,928 | -25% (-25 to -24) | 18 |
+| Memory: PSS, MB | 2,189 | 2,922 | -25% (-26 to -25) | 18 |
+| Idle: KVM exits per second, all | 1,088 | 1,213 | -12% (-17 to -7) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 13 | -13 per second (-19 to -7.9) | 18 |
+| Idle: KVM exits per second, MMIO | 17 | 35.5 | -55% (-59 to -50) | 18 |
+| Idle: KVM exits per second, halt | 265 | 308 | -15% (-19 to -10) | 18 |
+| Idle: KVM exits per second, host interrupt | 34.5 | 36.5 | -19% (-31 to -5) | 18 |
+| Idle host CPU over 60 s, % of one core | 3.35 | 5.1 | -40% (-47 to -31) | 18 |
+| Screenshot via adb: p50, ms | 487 | 406 | no clear change (-11 to +42) | 18 |
+| Screenshot via adb: p95, ms | 497 | 425 | no clear change (-12 to +43) | 18 |
+| Launcher swipes: janky frames, % | 67.6 | 58.9 | +9% (+3 to +15) | 18 |
+| Launcher swipes: frame time p50, ms | 59 | 48 | no clear change (-10 to +63) | 18 |
+| Launcher swipes: frame time p90, ms | 136 | 99 | +28% (+4 to +57) | 18 |
+| Launcher swipes: frame time p99, ms | 150 | 200 | -18% (-29 to -6) | 18 |
+| Launcher swipes: frames rendered | 321 | 338 | no clear change (-16 to +25) | 18 |
+| Compose scroll: KVM exits per second, all | 20,547 | 18,556 | no clear change (-5 to +31) | 18 |
+| Compose scroll: KVM exits per second, port I/O | 0 | 32 | -32 per second (-38 to -27) | 18 |
+| Compose scroll: KVM exits per second, MMIO | 792 | 13,010 | -94% (-95 to -93) | 18 |
+| Compose scroll: KVM exits per second, halt | 5,562 | 1,542 | +268% (+229 to +311) | 18 |
+| Compose scroll: KVM exits per second, host interrupt | 982 | 656 | +41% (+29 to +54) | 18 |
+| Compose scroll: janky frames, % | 3.83 | 3.64 | no clear change (-7.4 to +17) | 18 |
+| Compose scroll: frame time p50, ms | 13.5 | 16 | no clear change (-74 to +36) | 18 |
+| Compose scroll: frame time p90, ms | 17.5 | 16 | no clear change (-66 to +69) | 18 |
+| Compose scroll: frame time p99, ms | 46.5 | 31 | no clear change (-56 to +61) | 18 |
+| Compose scroll: frames rendered | 1,187 | 1,196 | no clear change (-191 to +228) | 18 |
+
+Worse on simee's board: more janky frames and a longer 90th percentile frame in the launcher, and about 3.7 times the halt exits and 41% more host
+interrupt exits during the Compose scroll, where the total has no clear change. The median screenshot through adb is slower too, without a clear change.
 
 ### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, two devices at once
 
