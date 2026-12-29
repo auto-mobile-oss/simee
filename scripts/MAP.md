@@ -106,6 +106,7 @@
 - `ondevice-test-failures.py` (the failed tests of a Bazel run of the on-device modules, their stacks and each target's counts, from the `test.xml` reports; `ondevice-build.sh --test` runs it when a run fails, since Bazel drops a log past 1 MB) (#5027)
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
+- `plan-screens-check.sh` (a recording as a regression test on a device, #5476: stamps one small app twice with one text changed, records it, plays it back 10 times against its screens, and wants exit code 4 from the changed build)
 - `pool-check.sh` (device pools on real devices, #2466: per platform a pool of 4 it creates is warmed, loses two members, serves a session, is reaped, drained and deleted, under a state directory of its own)
 - `post-merge-verify.sh` (run by hand: rebuilds `origin/main` in a worktree of its own, runs `check.sh --quick` with every test, then restarts what `start NAME CMD` runs from that build; docs/development.md "What runs after a merge")
 - `prototype-goldens.py` (records and compares the reference pictures of prototypes' platform look in `ondevice/goldens/prototype/`, on a device behind a running `simee serve`; #4074)

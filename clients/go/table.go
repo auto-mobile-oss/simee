@@ -127,12 +127,12 @@ var methodHashes = [...]uint64{
 	0x1a98cfe97339f6e4, // screenshot_compare
 	0x3490c19137b3076c, // screen_compare
 	0x3984f2a0f936cf69, // gym_check
-	0x8bf3639c3e070507, // plan_run
+	0x5577fb03155bfc6f, // plan_run
 	0x4f0372fdf58b4c82, // plan_suite
 	0xe07c74368fb793fd, // plan_list
 	0x24ff6d9841ffd8f8, // plan_status
 	0xcf5e3a65ee496af9, // plan_runs
-	0x6dd07827f2d0eb8e, // record_calls
+	0x68e4eccc9ae1a9b1, // record_calls
 	0xadc81aaf2e51f4db, // plan_cancel
 	0x90a76beaac983bb6, // sdk_capabilities
 	0xe4faea32f747e099, // sdk_request

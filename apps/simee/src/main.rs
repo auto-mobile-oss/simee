@@ -1398,6 +1398,13 @@ enum Cmd {
         /// Capture nothing when a step fails.
         #[arg(long)]
         no_screenshots: bool,
+        /// Compare the screen after each step with the ones this folder holds (`record-calls --screens` or
+        /// `--write-screens` makes it), and exit 4 at the first that differs.
+        #[arg(long, value_name = "DIR", conflicts_with = "write_screens")]
+        screens: Option<String>,
+        /// Write the screen after each step to this folder, when the plan passes. Its `ignore` rules stay.
+        #[arg(long, value_name = "DIR")]
+        write_screens: Option<String>,
         /// Look every selector up as plans did before AutoMobile's rules became the default: the first
         /// node whose own text or id equals it, case-sensitively, with no ranking or clickable-owner tap.
         #[arg(long)]
@@ -1466,6 +1473,9 @@ enum Cmd {
         /// With `begin`, on Android: also what a person does on the device's own screen.
         #[arg(long)]
         touches: bool,
+        /// With `begin`: also keep the screen each call leaves, in this new folder, for `plan-run --screens`.
+        #[arg(long, value_name = "DIR")]
+        screens: Option<String>,
         /// With `end`: the file to write the plan to.
         #[arg(long, short)]
         output: Option<std::path::PathBuf>,
@@ -5583,9 +5593,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"dir": dir, "recursive": recursive, "filter": filter});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_list", p)?)?)?
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, recursive, filter, fail_fast, report, suite }
-            if plan != "-" && std::path::Path::new(&plan).is_dir() =>
-        {
+        Cmd::PlanRun {
+            device,
+            plan,
+            params,
+            no_screenshots,
+            screens,
+            write_screens,
+            exact,
+            run,
+            recursive,
+            filter,
+            fail_fast,
+            report,
+            suite,
+        } if plan != "-" && std::path::Path::new(&plan).is_dir() => {
+            if screens.is_some() || write_screens.is_some() {
+                anyhow::bail!("--screens and --write-screens are for one plan: each has its own folder");
+            }
             if run.is_some() {
                 anyhow::bail!("--run names one plan's run; name a directory's suite with --suite");
             }
@@ -5615,7 +5640,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             plan_suite_exit(&r)?;
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, .. } => {
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, screens, write_screens, .. } => {
             let mut values = serde_json::Map::new();
             for kv in &params {
                 let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
@@ -5639,6 +5664,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(run) = run {
                 p["run"] = json!(run);
             }
+            for (dir, mode) in [(screens, "check"), (write_screens, "write")] {
+                if let Some(dir) = dir {
+                    p["screens"] = json!(std::path::absolute(&dir).with_context(|| dir.clone())?);
+                    p["screens_mode"] = json!(mode);
+                }
+            }
             let r = call("plan_run", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             if let Some(note) = plan_run_exit(&r)? {
@@ -5650,8 +5681,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
         }
-        Cmd::RecordCalls { device, action, name, touches, output } => {
-            let r = call("record_calls", json!({"device": device, "action": action, "name": name, "touches": touches.then_some(true)}))?;
+        Cmd::RecordCalls { device, action, name, touches, screens, output } => {
+            let screens = screens.map(|d| std::path::absolute(&d).with_context(|| d.clone())).transpose()?;
+            let touches = touches.then_some(true);
+            let r =
+                call("record_calls", json!({"device": device, "action": action, "name": name, "touches": touches, "screens": screens}))?;
             let Some(plan) = r["plan"].as_str() else {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
@@ -7221,12 +7255,19 @@ fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `plan-run --screens`'s exit code when a step left another screen than the recorded one (#5476).
+const DIVERGED: i32 = 4;
+
 /// How `plan-run` ends for a record: an error for any status but passed, except `skipped`: a plan
 /// whose `requires:` the device doesn't meet is no failure, so it exits 0 with a note.
 fn plan_run_exit(r: &Value) -> anyhow::Result<Option<String>> {
     match r["status"].as_str() {
         Some("passed") => Ok(None),
         Some("skipped") => Ok(Some(format!("the plan was skipped: {}", text(&r["error"])))),
+        // CI tells a screen that differs from a step that couldn't run.
+        Some("failed") if r["diverged_step"].is_u64() => {
+            Err(perf_cli::CheckExit { code: DIVERGED, message: format!("the plan failed: {}", text(&r["error"])) }.into())
+        }
         _ => anyhow::bail!("the plan {}", text(&r["status"])),
     }
 }
@@ -8209,6 +8250,10 @@ mod tests {
         assert_eq!(super::plan_run_exit(&json!({"status": "passed"})).unwrap(), None);
         let note = super::plan_run_exit(&json!({"status": "skipped", "error": "the plan requires platform ios"})).unwrap();
         assert_eq!(note.as_deref(), Some("the plan was skipped: the plan requires platform ios"));
+        let diverged = json!({"status": "failed", "error": "step 2 `tapOn`: the screen isn't the recorded one", "diverged_step": 2});
+        let e = super::plan_run_exit(&diverged).unwrap_err().downcast::<super::perf_cli::CheckExit>().expect("its own exit code");
+        assert_eq!(e.code, 4);
+        assert!(e.message.contains("step 2"), "{}", e.message);
         for status in ["failed", "canceled", "interrupted"] {
             let e = super::plan_run_exit(&json!({"status": status})).unwrap_err();
             assert_eq!(e.to_string(), format!("the plan {status}"));

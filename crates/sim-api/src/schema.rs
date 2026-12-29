@@ -51,6 +51,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
         "panel" | "target" | "find" if method == "devtools" => Str,
         "touches" if method == "record_calls" => Bool,
+        // plan_run and record_calls (#5476): the folder of a recording's screens, and whether to check or write it.
+        "screens" if matches!(method, "plan_run" | "record_calls") => Str,
+        "screens_mode" if method == "plan_run" => Str,
         "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.

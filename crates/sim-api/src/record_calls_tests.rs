@@ -4,6 +4,7 @@ use super::*;
 /// Puts a recording under way on `device`, as `begin` does once it found the device.
 fn begin(device: &str) {
     let live = Live {
+        screens: None,
         recorder: Recorder::new(None, PlanPlatform::Android),
         follow: None,
         calling: 0,
@@ -32,6 +33,9 @@ fn an_action_is_named_and_a_name_goes_with_two_of_them() {
         (json!({"action": "stop"}), "not `stop`"),
         (json!({"action": "end", "touches": true}), "goes with `begin`"),
         (json!({"action": "status", "name": "a"}), "`begin` or `end`"),
+        (json!({"action": "end", "screens": "/tmp/a"}), "`screens` goes with `begin`"),
+        (json!({"action": "begin", "screens": "a"}), "absolute path"),
+        (json!({"action": "begin", "screens": "/tmp/a", "touches": true}), "leave out `touches`"),
     ] {
         assert!(parse(&p).unwrap_err().contains(why), "{p}");
     }
@@ -60,9 +64,9 @@ fn a_call_that_failed_or_ran_inside_another_is_no_step() {
     begin(device);
     let pending = || Some(Pending { device: device.into(), screen: Some((100, 200)) });
     let tap = json!({"device": device, "x": 50, "y": 50});
-    after(pending(), "tap", &tap, false);
-    after(None, "tap", &tap, true);
-    after(pending(), "tap", &tap, true);
+    after(&mut Session::default(), pending(), "tap", &tap, false);
+    after(&mut Session::default(), None, "tap", &tap, true);
+    after(&mut Session::default(), pending(), "tap", &tap, true);
     let live = end(device);
     assert_eq!((live.recorder.calls(), live.recorder.steps()), (1, 1));
     let out = state(device, &live);
