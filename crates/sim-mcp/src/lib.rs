@@ -27,6 +27,8 @@ pub mod audit;
 pub mod backend;
 mod bind;
 #[cfg(test)]
+mod client_examples;
+#[cfg(test)]
 mod client_gen;
 #[cfg(test)]
 mod client_go;

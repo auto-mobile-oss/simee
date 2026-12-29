@@ -10,4 +10,7 @@ simee_library(
         "//crates/emu-blockmath:simee-emu-blockmath",
         "//crates/emu-erofsmath:simee-emu-erofsmath",
     ],
+    integration = {
+        "e2fsck": "tests/e2fsck.rs",
+    },
 )

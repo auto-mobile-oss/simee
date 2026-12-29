@@ -11,4 +11,7 @@ simee_library(
         "//crates/emu-hvf:simee-emu-hvf",
         "//crates/sim-core:simee-core",
     ],
+    integration = {
+        "exports": "tests/exports.rs",
+    },
 )

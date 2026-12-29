@@ -116,6 +116,8 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   threads of one process; CI's `cargo nextest` gives each test a process. Tests that hold a file
   lock or a port while another test spawns a child can flake under threads
   (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`.
+- **Integration tests.** Each file of `tests/` is a target, `:test_<name>`, for the crates in `INTEGRATION` in
+  `scripts/bazel-gen.py`, which also says what is left to Cargo and why. The check's `cargo test` runs none of them.
 - **Crate names.** A crate's Bazel `crate_name` is the name the workspace uses for it (`sim_core`),
   not the package name (`simee_core`).
 - **Features.** A library and its tests build with the features Cargo turns on for the whole
@@ -143,11 +145,11 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
 - **Not the same as Cargo's profile.** Cargo's `[profile.dev]` settings (16 codegen units, line
   tables, opt-level 2 or 3 for a few hot dependencies) aren't carried over: Bazel builds
   `fastbuild` with rules_rust's defaults. Crates whose tests need optimized code are in `OPTIMIZED` in
-  `scripts/bazel-gen.py` (the x86 decoder and code generator: unoptimized, the generator's sweeps ran past Bazel's
-  300 s on grotz); they keep debug assertions and overflow checks.
+  `scripts/bazel-gen.py` (the x86 translator's: unoptimized, the generator's sweeps ran past Bazel's 300 s on grotz, and guests
+  past their tests' time limit); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need KVM or a GPU, macOS-only code, integration
-tests, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
+Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need KVM or a GPU, macOS-only code, the
+integration tests that run a program Cargo builds first, Chromium or a Mac, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS
 

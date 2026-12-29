@@ -114,7 +114,7 @@ func (s *fakeServer) requests(method string) []request {
 
 func connect(t *testing.T, s *fakeServer) *Client {
 	t.Helper()
-	c, err := Connect(t.Context(), Options{Endpoint: s.path, Heartbeat: 5 * time.Millisecond})
+	c, err := Connect(t.Context(), Options{Endpoint: s.path, Heartbeat: 5 * time.Millisecond, SkipTableCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}

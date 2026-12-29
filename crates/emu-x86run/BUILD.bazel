@@ -6,6 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-x86run",
     crate_name = "emu_x86run",
+    optimized = True,
     deps = [
         "//crates/emu-hvf:simee-emu-hvf",
         "//crates/emu-x86cache:simee-emu-x86cache",
@@ -18,4 +19,13 @@ simee_library(
     dev_deps = [
         "//crates/emu-x86interp:simee-emu-x86interp",
     ],
+    integration = {
+        "chain": "tests/chain.rs",
+        "generated": "tests/generated.rs",
+        "groups": "tests/groups.rs",
+        "run": "tests/run.rs",
+        "serialize": "tests/serialize.rs",
+        "speed": "tests/speed.rs",
+        "vector": "tests/vector.rs",
+    },
 )

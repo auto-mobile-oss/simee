@@ -6,4 +6,5 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-x86math",
     crate_name = "emu_x86math",
+    optimized = True,
 )

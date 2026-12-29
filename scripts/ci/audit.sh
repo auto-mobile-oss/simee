@@ -4,9 +4,10 @@
 #   scripts/ci/audit.sh [LOCKFILE...]
 #
 # With no argument it finds every tracked Cargo.lock (`git ls-files`): the root's, desktop/, website/
-# and tear/. Each runs `cargo deny --locked --manifest-path DIR/Cargo.toml --config deny.toml check
-# advisories` (`--config` goes before `check`; after it cargo-deny rejects the flag). The result of
-# each lockfile is one of:
+# and tear/. Each runs `cargo deny --locked --all-features --manifest-path DIR/Cargo.toml --config
+# deny.toml check advisories` (the flags go before `check`; after it cargo-deny rejects them).
+# `--all-features`: without it cargo-deny leaves out the optional crates, the codecs among them. The
+# result of each lockfile is one of:
 #   clean       exit 0
 #   advisories  cargo-deny failed and its JSON diagnostics name at least one advisory
 #   not checked cargo-deny failed with no advisory named: a config or tool failure (a bad deny.toml,
@@ -38,7 +39,7 @@ summary=()
 for lock in "${lockfiles[@]}"; do
   dir=$(dirname "$lock")
   out=$(mktemp "${TMPDIR:-/tmp}/audit.XXXXXX")
-  cargo deny --locked --manifest-path "$dir/Cargo.toml" --config "$config" --format json \
+  cargo deny --locked --all-features --manifest-path "$dir/Cargo.toml" --config "$config" --format json \
     check advisories >"$out" 2>&1
   rc=$?
   # Diagnostics are JSON lines; the ones for advisories carry `fields.advisory.id` and `.package`.
