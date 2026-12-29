@@ -126,6 +126,8 @@ mod configuration;
 ))]
 mod dl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod film;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod gl;
 #[cfg(all(
     any(in_process, test),
