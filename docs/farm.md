@@ -304,8 +304,8 @@ like a stock device, and `slim` where boot time or density matters more. Things 
   (135 times in 90 s), and stopping PosterBoard itself makes it load the whole gallery anew.
 - `pluginkit -e ignore` doesn't help: PosterBoard ignores it.
 - A device that had `slim` before keeps PosterBoard off until that profile is undone.
-- Measured on iOS 27.2 only. iOS 26.5's gallery is about the same size (above), but stopping it there
-  is untested.
+- The table is iOS 27.2 only. Stopping the extensions works the same way on iOS 26.5, checked once: 16
+  wallpaper processes become 2 and stay 2 through the same steps, with the wallpaper drawn each time.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
@@ -894,7 +894,7 @@ simee call farm_status                     # the ceiling, devices running, the q
   others too. `ignore` and `refuse` don't queue.
 - **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
   the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
-  matching devices are all held makes another when the host admits it at one of its looks (#5918; not with `create: never`; the boots queued behind it don't wait for that), and meanwhile waits for those devices only: `devices` names them, later sessions leave
+  matching devices are all held makes another when the host admits it at one of its looks (#5918; not with `create: never`; a boot queued behind it that finds room lets it look once more before it takes the room itself, which is a look of 2 s and never more than 10 s (#5922)), and meanwhile waits for those devices only: `devices` names them, later sessions leave
   them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
   without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A

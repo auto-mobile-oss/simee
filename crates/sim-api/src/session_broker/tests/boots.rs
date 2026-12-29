@@ -496,3 +496,34 @@ fn a_waiting_boot_and_a_waiting_open_both_get_their_turn() {
         assert_eq!((host.running(), host.places().len(), most), (0, 0, 1));
     }
 }
+
+/// Room that comes free goes to the session that waited first, and to the boot behind it only once the
+/// session has looked and left it. A session that would have no other made holds back no boot.
+#[test]
+fn a_queued_boot_lets_the_waiting_session_ahead_look_first() {
+    let req = sim_core::broker::requirement::Requirement::new(DevicePlatform::Android);
+    for makes in [true, false] {
+        let host = Host::new(&format!("looks-first-{makes}"), &["a", "b"], &["x"], &json!({"ceiling": 2}));
+        let mut session = super::super::queue::Turn::join(&host.state, &waiting(60), &req).expect("joins");
+        session.waiting(Code::DeviceCap, vec!["a".into()], makes.then_some(1));
+        std::thread::scope(|scope| {
+            let boot = scope.spawn(|| {
+                TEST_ADMISSION_POLL.set(Some(Duration::from_millis(5)));
+                host.call("boot", json!({"device": "x", "admission": "wait", "admission_timeout_s": 60}))
+            });
+            host.stop("b");
+            if makes {
+                std::thread::sleep(Duration::from_millis(200));
+                let begun = host.how.0.lock().expect("boots").begun.clone();
+                // It has looked, and doesn't take the room.
+                session.waiting(Code::DeviceCap, vec!["a".into()], Some(sim_host::farm::now_ms()));
+                assert_eq!(begun, Vec::<String>::new());
+            }
+            // Well before the boot would stop letting it look.
+            let since = Instant::now();
+            boot.join().expect("no panic").expect("boots");
+            assert!(since.elapsed() < Duration::from_secs(8), "{:?}", since.elapsed());
+        });
+        assert_eq!(host.running(), 2);
+    }
+}
