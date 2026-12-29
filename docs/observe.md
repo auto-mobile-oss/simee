@@ -376,6 +376,15 @@ the hand-off and answers its next poll with `reset: true` and the restarted read
 streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
 the reader's restart, about 1 to 2 s on top of the dump.
 
+`a11y_tree`, `a11y_element` and `a11y_audit` take `backend` too. `auto` starts no reader: it reads
+through the one that runs, else dumps (`backend_used: "stock"`, with the reason). `native` reads
+through the reader whether or not one runs: with none, it starts one, reads, and stops it, so
+`uiautomator` and instrumentation can connect afterwards; one that ran is left running. An `observe`
+or a new `watch` in the same process waits for such a read; one in another process that connects
+during it loses its connection when the reader stops (`observe` starts another). `stock` is the dump,
+with the hand-off above. `auto` stays with the dump because the two trees differ (below): element ids
+and an audit's baseline from one don't fit the other.
+
 ### The tree read through the reader
 
 Owner decision (#2114): the tree read through the reader keeps what AutoMobile's CtrlProxy keeps,

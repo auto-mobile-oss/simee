@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::backend::Requested;
 use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
@@ -1229,29 +1230,75 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671), or, while
-/// `observe` or `watch` holds the device's one UiAutomation connection, one read through simee's
-/// UI server (#2114), so neither reader is stopped for the other.
+/// `a11y_tree` and `a11y_element` on an AVD, by the `backend` asked for. `auto`: `uiautomator dump`
+/// over adb (#671), or, while `observe` or `watch` holds the device's one UiAutomation connection,
+/// one read through simee's UI server (#2114), so neither reader is stopped for the other.
+/// `native`: always that server, started for the read and stopped after it when none runs.
+/// `stock`: always the dump, a running server stopped for it and started again.
 struct A11yTarget<'a> {
     android: &'a sim_android::Android,
     d: &'a sim_android::Device,
+    udid: &'a str,
+    reader: Requested,
+}
+
+impl A11yTarget<'_> {
+    /// The screen; `layers` also asks a dump for what covers what.
+    fn screen(&self, layers: bool) -> Result<sim_android::a11y::Screen, String> {
+        let adb = self.d.adb(self.android)?;
+        let sdk = self.android.env.sdk_root.clone();
+        let bare = |(tree, source)| (tree, source, None);
+        match (self.reader, layers) {
+            (Requested::Auto, true) => adb.screen_layers(),
+            (Requested::Auto, false) => adb.screen_tree().map(bare),
+            (Requested::Native, _) => crate::observe::android_screen_once(self.udid, &adb, sdk.as_deref()),
+            (Requested::Stock, true) => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.dump_layers()),
+            (Requested::Stock, false) => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.a11y_tree())
+                .map(|tree| bare((tree, sim_android::a11y::SOURCE_DUMP))),
+        }
+    }
+}
+
+/// Runs an accessibility method by its `backend`. `auto` starts and stops no reader: it reads with
+/// what has the connection, and the report says which that was.
+fn a11y_by(method: &str, p: &Value, read: impl Fn(Requested) -> Result<Value, String>) -> Result<Value, String> {
+    if Requested::parse(str_param(p, "backend"))? == Requested::Auto {
+        return read(Requested::Auto).map(a11y_report);
+    }
+    crate::backend::run(
+        method,
+        sim_core::platform::Platform::Android,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Native)),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Stock)),
+    )
+}
+
+/// The `backend_used` of an `auto` read, from the `source` that answered.
+fn a11y_report(answer: Value) -> Value {
+    use sim_core::backend::{Path, Report};
+    let dumped = answer["source"] == sim_android::a11y::SOURCE_DUMP;
+    let why = "simee's UI reader isn't running; backend native starts it for one read";
+    let report = Report { used: if dumped { Path::Stock } else { Path::Native }, fallback_reason: dumped.then(|| why.to_owned()) };
+    report.stamp(answer)
 }
 
 impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
+        let (mut tree, source, _) = self.screen(false)?;
         crate::a11y::select_app(&mut tree, app)?;
         Ok(crate::a11y::Reading { tree, source, scale: None, covered: None })
     }
 }
 
-/// `a11y_audit` on an AVD: `a11y_tree`'s dump and `contrast_check`'s screenshot, at the density's dp.
+/// `a11y_audit` on an AVD: `a11y_tree`'s reader and `contrast_check`'s screenshot, at the density's dp.
 struct AuditTarget<'a>(A11yTarget<'a>);
 
 impl crate::a11y_audit::Target for AuditTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let adb = self.0.d.adb(self.0.android)?;
-        let (mut tree, source, layers) = adb.screen_layers()?;
+        let (mut tree, source, layers) = self.0.screen(true)?;
         // Before an app's windows are picked: what covers them is another's.
         let covered = layers.map(|layers| sim_core::a11y_contrast::covered(&tree, &layers));
         crate::a11y::select_app(&mut tree, app)?;
@@ -2210,14 +2257,11 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
         "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "a11y_tree" | "a11y_element" => {
-            // One path on Android (`uiautomator dump`): a caller who named one is told.
-            crate::backend::refuse_on_bypass(method, p, "on Android")?;
-            crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p)
+            a11y_by(method, p, |reader| crate::a11y::run(&mut A11yTarget { android: &android, d: &d, udid, reader }, method, p))
         }
-        "a11y_audit" => {
-            crate::backend::refuse_on_bypass(method, p, "on Android")?;
-            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d }), p)
-        }
+        "a11y_audit" => a11y_by(method, p, |reader| {
+            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d, udid, reader }), p)
+        }),
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
             // Read once, before either path: a bad request is refused alike on both.
@@ -6947,6 +6991,25 @@ mod tests {
         );
         let families: std::collections::BTreeSet<&str> = types.iter().filter_map(|t| t["form_factor"].as_str()).collect();
         assert_eq!(families, ["auto", "foldable", "phone", "tablet", "tv", "vision", "watch"].into_iter().collect());
+    }
+
+    /// `auto` starts no reader, so its answer says which one it found, and how to get the other.
+    #[test]
+    fn an_auto_accessibility_read_says_which_reader_answered() {
+        let dumped = a11y_report(json!({"source": "uiautomator"}));
+        assert_eq!(dumped["backend_used"], "stock");
+        assert!(dumped["fallback_reason"].as_str().is_some_and(|w| w.contains("backend native")), "{dumped}");
+        assert_eq!(a11y_report(json!({"source": "uiautomation"})), json!({"source": "uiautomation", "backend_used": "native"}));
+        let asked = std::cell::Cell::new(None);
+        let read = |r| {
+            asked.set(Some(r));
+            Ok(json!({}))
+        };
+        for (backend, want) in [("native", Requested::Native), ("stock", Requested::Stock), ("auto", Requested::Auto)] {
+            a11y_by("a11y_tree", &json!({"backend": backend}), read).expect(backend);
+            assert_eq!(asked.take(), Some(want));
+        }
+        assert!(a11y_by("a11y_tree", &json!({"backend": "adb"}), read).is_err() && asked.take().is_none());
     }
 
     #[test]

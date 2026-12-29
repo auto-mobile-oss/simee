@@ -3994,4 +3994,11 @@ over it. Empty layout views are dropped. Against the translator it lists every n
 screen, plus the containers and scroll bars the translator folds away; a cell is a `list_item` where the
 translator may say `button`. `backend: stock` reads the translator (`source: "ax"`), and `auto` falls
 back to it when the helper can't be started.
+
+On Android `backend: native` reads through observe's UI server (`source: "uiautomation"`), started for
+the call and stopped after it when none runs; `stock` is `uiautomator dump`; `auto` dumps unless that
+server already runs. The server's tree has every window on the display and `heading`, so its ids and
+`total` aren't the dump's ([observe.md](observe.md#the-tree-read-through-the-reader)): keep to one
+backend for an `a11y_audit` baseline.
+
 The resident readers behind `observe` and `watch`, and their wire format: [observe.md](observe.md).

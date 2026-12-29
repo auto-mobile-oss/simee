@@ -278,11 +278,16 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // helper (the device's kept one, or one started for the call), the front app's windows and
     // SpringBoard's alerts over it (`sim_core::foreground::ios_front_tree`). Stock: the host's
     // accessibility translator (AccessibilityPlatformTranslation, what idb reads; about 1 to 3 s
-    // the first time in a process). Measured side by side in `docs/research/a11y-tree.md`. Android has
-    // one path (`uiautomator dump`) and refuses `backend`.
+    // the first time in a process). Measured side by side in `docs/research/a11y-tree.md`. Android's native
+    // is observe's UI server, the running one or one started for the call and stopped after it;
+    // stock is `uiautomator dump`. `auto` there starts no server: it reads through one that runs, else dumps
+    // (`android.rs`'s `a11y_by`), since the two trees differ (#2114).
+    ("a11y_tree", Platform::Android, Support::All, Support::All),
     ("a11y_tree", Platform::Ios, Support::All, Support::All),
+    ("a11y_element", Platform::Android, Support::All, Support::All),
     ("a11y_element", Platform::Ios, Support::All, Support::All),
-    // `a11y_audit` (#672) reads the tree as `a11y_tree` does, with the same two readers on iOS (and one on Android).
+    // `a11y_audit` (#672) reads the tree as `a11y_tree` does, with the same two readers on each platform.
+    ("a11y_audit", Platform::Android, Support::All, Support::All),
     ("a11y_audit", Platform::Ios, Support::All, Support::All),
     // `act` on iOS: its text edits (#2434; native: a tap, key chords and typing through simee's HID,
     // read back through observe's accessibility helper) and its node actions (#2429; native: the
@@ -706,11 +711,14 @@ mod tests {
             // `keyboard.rs` serves its methods through one call per platform, given the method's name.
             let keyboard =
                 crate::keyboard::is_method(m) && include_str!("keyboard.rs").contains("crate::backend::run(\n                method,");
-            // iOS's `a11y_tree` and `a11y_element` run through one call, given the method's name.
+            // `a11y_tree` and `a11y_element` run through one call per platform, given the method's name.
             let a11y = matches!(*m, "a11y_tree" | "a11y_element" | "a11y_audit")
-                && *platform == Platform::Ios
-                && include_str!("ios.rs")
-                    .contains("crate::backend::run(\n            method,\n            sim_core::platform::Platform::Ios,");
+                && match platform {
+                    Platform::Ios => include_str!("ios.rs")
+                        .contains("crate::backend::run(\n            method,\n            sim_core::platform::Platform::Ios,"),
+                    Platform::Android => include_str!("android.rs")
+                        .contains("crate::backend::run(\n        method,\n        sim_core::platform::Platform::Android,"),
+                };
             // `highlight` is host drawing, the same on both platforms: one call in its own module.
             let highlight =
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
@@ -790,16 +798,16 @@ mod tests {
 
     /// iOS's accessibility tree (#2746): native is observe's in-device helper, stock the host's
     /// accessibility translator; `auto` reads through the helper and falls back to the translator
-    /// (a read, so a failed act may fall back too). Android has one path and refuses `backend`.
+    /// (a read, so a failed act may fall back too). Android has its UI server and the dump.
     #[test]
-    fn ios_a11y_reads_through_the_helper_with_the_translator_behind_backend() {
+    fn a11y_reads_by_two_paths_on_each_platform() {
         for m in ["a11y_tree", "a11y_element"] {
-            let d = declared(m, Platform::Ios).unwrap_or_else(|| panic!("{m} has two paths on iOS"));
-            assert_eq!((d.native, d.stock, d.mutating), (Support::All, Support::All, false), "{m}");
-            assert_eq!(declared(m, Platform::Android), None, "{m}: uiautomator is Android's one path");
-            assert_eq!(help(m), Some(json!({"ios": {"native": "all", "stock": "all"}})), "{m}");
-            let e = refuse_on_bypass(m, &json!({"backend": "stock"}), "on Android").expect_err("one path on Android");
-            assert!(e.contains("on Android"), "{e}");
+            for platform in [Platform::Android, Platform::Ios] {
+                let d = declared(m, platform).unwrap_or_else(|| panic!("{m} has two paths on {}", platform.as_str()));
+                assert_eq!((d.native, d.stock, d.mutating), (Support::All, Support::All, false), "{m}");
+            }
+            let both = json!({"native": "all", "stock": "all"});
+            assert_eq!(help(m), Some(json!({"android": both, "ios": both})), "{m}");
         }
         let read = |p: &Value| {
             run(

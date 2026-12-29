@@ -18,6 +18,12 @@ lacks the heading flag, state description, pane title and accessibility focus. I
 simee installs and talks to over adb is the real fix for speed and for those fields. Until then the
 fields are null and `docs/api.md` says so.
 
+Since #5160, `backend: native` on `a11y_tree`, `a11y_element` and `a11y_audit` reads through observe's
+UiAutomation server (`native/SimeeUi.java`, #2104), started for the call and stopped after it when none
+runs: a program in `/data/local/tmp`, no APK and no accessibility service. The default, `auto`, is unchanged:
+it dumps, unless `observe` or `watch` has the server running. The two trees differ in their windows, node
+ids and audit findings.
+
 ## TalkBack
 
 A running TalkBack stays enabled across a dump, but its focus ring resets to the first element. This

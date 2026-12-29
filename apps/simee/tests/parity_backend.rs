@@ -1748,6 +1748,41 @@ fn observe_native_and_stock_agree_on_android() {
     call("observe_stop", json!({"device": avd})).expect("stop");
 }
 
+/// `a11y_tree` both ways on Settings' home (#5160): what a selector reads (role, label, value,
+/// identifier, bounds) is in the reader's tree for every element of the dump that has a name. The
+/// reader's has more: the other windows, so ids and `total` differ by design.
+#[test]
+#[ignore = "needs a booted AVD in SIMEE_E2E_AVD"]
+fn a11y_tree_native_has_every_named_element_of_stock_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    close_settings(&mut session, &avd);
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    call("observe_stop", json!({"device": avd})).expect("no reader left running");
+    call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
+    call("wait_idle", json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
+    let mut read = |backend: &str| {
+        let tree =
+            call("a11y_tree", json!({"device": avd, "backend": backend, "flat": true, "app": "com.android.settings"})).expect(backend);
+        assert_eq!(tree["backend_used"], backend, "{tree}");
+        let named: Vec<Value> = tree["elements"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .filter(|e| ["label", "value", "identifier"].iter().any(|k| !e[*k].is_null()))
+            .map(|e| json!([e["role"], e["label"], e["value"], e["identifier"], e["bounds"]]))
+            .collect();
+        named
+    };
+    let (native, stock) = (read("native"), read("stock"));
+    eprintln!("a11y_tree parity on {avd}: {} named elements native, {} stock", native.len(), stock.len());
+    let missing: Vec<&Value> = stock.iter().filter(|e| !native.contains(e)).collect();
+    assert!(stock.len() > 10 && missing.is_empty(), "{} of {} aren't in the reader's tree: {missing:#?}", missing.len(), stock.len());
+}
+
 /// The alert window in an observe frame, if one is up.
 fn alert_window(frame: &Value) -> Option<Value> {
     frame["windows"].as_array()?.iter().find(|w| w["kind"] == "alert").cloned()
