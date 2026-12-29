@@ -134,9 +134,11 @@ fn check(area: &Area, now: &Tables, groups: &Groups) {
         assert!(page & flag::GLOBAL != 0 || table.map_or(&area.kernel, |view| &area.views[view].code).local);
     }
     for ((table, i), [va, _]) in &now.jumps {
-        // Anywhere in its line, but once.
-        assert_eq!(area::jump_offset(*va) / 64, *i / 4);
-        assert!((0..4).all(|way| i ^ way == *i || now.jumps.get(&(*table, i ^ way)).is_none_or(|[other, _]| other != va)));
+        // Anywhere in its two lines, but once.
+        let first = area::jump_offset(*va) / 16;
+        let places: Vec<usize> = [0, area::jump_other(*va) / 16].iter().flat_map(|l| (0..4).map(move |way| first ^ l ^ way)).collect();
+        assert!(places.contains(i), "{va:#x} at {i}");
+        assert!(places.iter().all(|at| at == i || now.jumps.get(&(*table, *at)).is_none_or(|[other, _]| other != va)));
         let slot = (*table, area::page_offset(*va) / 4);
         let mut pages = [now.pages.get(&slot), now.aside.get(&slot)].into_iter().flatten();
         assert!(pages.any(|(page, _)| (page ^ va) & PAGE_MASK == 0), "a jump to {va:#x}, whose page has no number");
@@ -279,21 +281,37 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 if let Some((page, _)) = gone {
                     then.jumps.retain(|(t, _), [va, _]| *t != table || (*va ^ page) & PAGE_MASK != 0);
                 }
-                // Now and then more than a line has room for.
-                let (many, one_line) = if r.one_in(8) { (8, true) } else { (r.next(4), false) };
+                // Now and then more than two lines have room for, of which each is the other one for some addresses of the other.
+                let (many, two_lines) = if r.one_in(8) { (24, true) } else { (r.next(4), false) };
+                let low = r.next(64);
                 for _ in 0..many {
-                    let pc = if one_line { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
+                    let pc = if two_lines {
+                        let line = if r.one_in(2) { 0 } else { area::jump_other(low) as u64 };
+                        (va & !63 | if r.one_in(3) { low } else { r.next(64) }) ^ line
+                    } else {
+                        va & PAGE_MASK | r.next(4096)
+                    };
                     let block = Block { of, id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    // To where it is, or the first empty place, or the first, whose address then has any place but that.
-                    let ways = [0, 1, 2, 3].map(|way| (table, (area::jump_offset(pc) / 16) ^ way));
-                    let there = |k: &&(Option<usize>, usize)| then.jumps.get(k).is_some_and(|[va, _]| *va == pc);
-                    let to = ways.iter().find(there).or_else(|| ways.iter().find(|k| !then.jumps.contains_key(k)));
-                    let to = to.copied().unwrap_or_else(|| {
+                    // To where it is, or an empty place of its first line, or the first. Then one of that line goes to the other of its lines, and
+                    // what was in the first place to where that was.
+                    let line = |first: usize| std::array::from_fn::<_, 4, _>(|way| (table, first ^ way));
+                    let first = area::jump_offset(pc) / 16;
+                    let [first, other] = [line(first), line(first ^ (area::jump_other(pc) / 16))];
+                    let there = first.iter().chain(&other).find(|k| then.jumps.get(k).is_some_and(|[va, _]| *va == pc));
+                    let to = there.or_else(|| first.iter().find(|k| !then.jumps.contains_key(k))).copied();
+                    let to = to.unwrap_or_else(|| {
                         *dropped.entry(("a jump", "full line")).or_default() += 1;
-                        let was = then.jumps[&ways[0]];
-                        then.jumps.insert(ways[roll(&mut dice)], was);
-                        ways[0]
+                        let from = first[roll(&mut dice)];
+                        let (was, moves) = (then.jumps[&first[0]], then.jumps[&from]);
+                        let other = line(from.1 ^ (area::jump_other(moves[0]) / 16));
+                        let to = other.iter().find(|k| !then.jumps.contains_key(k)).copied().unwrap_or_else(|| {
+                            *dropped.entry(("a jump", "full other line")).or_default() += 1;
+                            other[roll(&mut dice)]
+                        });
+                        then.jumps.insert(to, moves);
+                        then.jumps.insert(from, was);
+                        first[0]
                     });
                     then.jumps.insert(to, [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
                 }
@@ -486,7 +504,7 @@ fn an_area_drops_what_a_plain_model_drops() {
     let page = kinds.map(|kind| ("flush a page", kind));
     let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
     let aside = ["aside", "back", "put out", "alone"].map(|kind| ("a page", kind));
-    let others = others.into_iter().chain([("a jump", "full line")]).chain(aside);
+    let others = others.into_iter().chain([("a jump", "full line"), ("a jump", "full other line")]).chain(aside);
     let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry"), ("grow", "entry")];
     // Whatever takes an entry takes the groups that used it, and most of the others go on.
     let groups =

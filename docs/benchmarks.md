@@ -2736,7 +2736,9 @@ memory; a bytecode interpreter whose operations are close together. On one of th
 
 This build doesn't have copied blocks ([#5526](https://github.com/auto-mobile-oss/simee/pull/5526)), which came after it and are about the first two of those, nor
 the larger table of pages for programs that use much memory (#4835), about the third: random loads in 64 MiB took 0.56 of the time before it
-([run 52555752370](https://github.com/auto-mobile-oss/simee/actions/runs/52555752370), a Xeon 6975P-C, medians of 3 alternated rounds). Neither has
+([run 52555752370](https://github.com/auto-mobile-oss/simee/actions/runs/52555752370), a Xeon 6975P-C, medians of 3 alternated rounds), nor
+the second line that an address has in the jump cache (#4837), about the fourth: a call to one of 8 addresses in the same 64 bytes took 15 ns in place of 109
+([run 52571411833](https://github.com/auto-mobile-oss/simee/actions/runs/52571411833), a Xeon 6975P-C, medians of 7 alternated rounds). None of them has
 been measured against QEMU by these rules.
 
 ## Not yet measured

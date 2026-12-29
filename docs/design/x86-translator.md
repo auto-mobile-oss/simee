@@ -382,9 +382,13 @@ Such a block is never copied (section 4): at another address of its page another
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
   The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
-  four in the same 64 bytes, and never two. The first place is looked at first. A page keeps note of its lines, not of its entries, so what
-  drops a page's jumps looks at all four. In a full line the new address gets its first place, and one of the four that were there goes, by
-  chance: four addresses that run then all find places in the end, whatever was there before.
+  four in the same 64 bytes, or of the four in its other line, which follows from its bits 5:0, and never two. The first place is looked at
+  first, and the other line last. A new address goes in its first line. When that is full it gets its first place, and one of the four that
+  were there goes to the other of its own two lines, by chance: the addresses that run then all find places in the end, whatever was there before. A page
+  keeps note of the lines that have had entries of it, not of the entries, so what drops a page's jumps looks at all of those lines.
+  A bytecode interpreter's operations are why: a call to 8 addresses in one line in turn took 123 ns with one line for each, and takes 17,
+  to 5 addresses 71 and 16. Up to 4 addresses in a line took 0.97 to 1.03 of the time before, and an address that has no place at all 164 ns in
+  place of 158 (medians of 7 alternated rounds, EPYC 9V74, run 52565164486, 2026-12-29).
 - **What the four places gained.** Two functions in the same 16 bytes, called in turns through a register: 13.3 ns a call in place of 115. A hit in
   any place and a miss cost what they did. Five addresses or more in one line still put each other out, about as often as before (Xeon 6973P-C,
   `speed_of_calls_into_one_line`, run 51898288344). API 36 with 4 vCPUs, four alternated rounds, 2026-12-26: a first boot looked for 31.5
