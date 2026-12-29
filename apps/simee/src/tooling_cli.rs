@@ -235,9 +235,9 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
-/// `--cache`: a directory made absolute here, an https URL as given.
+/// `--cache`: a directory made absolute here, an address (`https://`, `s3://`) as given.
 fn absolute_cache(cache: &str) -> anyhow::Result<String> {
-    if cache.starts_with("http://") || cache.starts_with("https://") {
+    if cache.contains("://") {
         return Ok(cache.to_owned());
     }
     std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
@@ -264,8 +264,8 @@ pub struct StageArgs {
     /// Xcode license is accepted), then `xcodebuild`.
     #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
     pub source: Option<String>,
-    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
-    /// default `SIMEE_RUNTIME_CACHE`.
+    /// iOS: a shared download cache, a directory (read and filled), or an https mirror or
+    /// `s3://bucket/prefix` (read only; docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
     #[arg(long)]
     pub cache: Option<String>,
     #[arg(long)]
@@ -1941,6 +1941,7 @@ mod tests {
         let c = absolute_cache("rtcache").expect("path");
         assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
         assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
+        assert_eq!(absolute_cache("s3://farm-cache/rt").expect("bucket"), "s3://farm-cache/rt");
     }
 
     #[test]

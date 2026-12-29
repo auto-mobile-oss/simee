@@ -85,7 +85,8 @@ pub struct Source<'a> {
     pub limit: Duration,
 }
 
-fn process_var(key: &str) -> Option<OsString> {
+/// This process's environment, as a [`Var`].
+pub fn process_var(key: &str) -> Option<OsString> {
     std::env::var_os(key)
 }
 

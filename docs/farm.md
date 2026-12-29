@@ -960,8 +960,13 @@ prefix) and let one trusted job fill the bucket.
 A 403 can mean that the object isn't there or that the credentials may not read it: S3 answers the same for
 both when the role can't list the bucket. The message says both.
 
-simee downloads with the system's `curl` and ignores a `.curlrc`: set a proxy with `HTTPS_PROXY`. Addresses go to
-curl on its standard input, and messages show them without the query.
+simee downloads with the system's `curl`. For a bucket it ignores a `.curlrc`: set a proxy with `HTTPS_PROXY`. A mirror
+and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl on its standard input, and messages show them without the query.
+
+**What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
+item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
+fails the check, `native_skipped` says why and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
+`source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
 
 ## Queued boots and the ceiling
 

@@ -217,7 +217,7 @@ fn a_curl_that_only_says_it_is_done_is_an_error() {
     assert!(err.contains("saved nothing") && !err.contains("part=1"), "{err}");
     let args = std::fs::read_to_string(&args).expect("args");
     let (line, input) = args.split_once('\n').expect("a line and the input");
-    assert!(line.starts_with("-q ") && !line.contains("--retry") && !line.contains("https://"), "{line}");
+    assert!(!line.contains("-q ") && !line.contains("--retry") && !line.contains("https://"), "{line}");
     assert_eq!(input, "url = \"https://x/r.dmg?part=1\"\n");
 }
 

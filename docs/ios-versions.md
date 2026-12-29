@@ -67,6 +67,11 @@ step (a failed one with its exit status and reason) and each accepted license (n
 Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
 a 0700 directory).
 
+**Runtimes from a shared cache.** `simee tooling stage --platform ios` can take a runtime from a cache the hosts share
+before it asks Apple: a directory, an https mirror, or a bucket on AWS or a compatible store
+(`--cache s3://bucket/prefix`, #6014), which it reads with the host's own credentials. simee doesn't write to a bucket yet (#6104),
+and the hash it checks is the cache's own, so give hosts a read-only role: [farm.md](farm.md#a-shared-runtime-cache).
+
 **A user without sudo.** A service user that is neither root nor in the `admin` group can't take the
 license, first-launch and `--select` steps, and simee doesn't try `sudo` for one (#6016). The run
 does what needs no root, then ends with `status: needs_admin` and the path of

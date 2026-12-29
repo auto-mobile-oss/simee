@@ -252,6 +252,7 @@ simee tooling stage [--platform android|ios] [items...] [--yes]   # download upd
 simee tooling apply [--platform android|ios] [items...] [--no-prewarm] [--when idle] [--yes]
 simee tooling stage --platform ios ios:24B8118 --yes   # a simulator runtime, named by build (os:build)
 simee tooling stage --platform ios ios:17.5 --cache /Volumes/farm/runtimes --yes   # a release, via the shared cache or Apple's catalog
+simee tooling stage --platform ios ios:24B8118 --cache s3://farm-cache/runtimes --yes   # from a bucket, read with this host's credentials
 simee tooling apply --platform ios --no-prewarm        # add staged runtimes, skip the dyld cache build
 ```
 
@@ -259,7 +260,7 @@ simee tooling apply --platform ios --no-prewarm        # add staged runtimes, sk
 (`ios:24B8118`, `tvos:24K122`); with none, `stage` takes every SDK pairing that is missing a runtime and
 `apply` every staged one. `--source auto|catalog|xcodebuild|cache` picks where a runtime comes from (default `auto`: the `--cache`
 or `SIMEE_RUNTIME_CACHE` cache, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild`); a cache is a
-directory a stage also fills, or a read-only https mirror. With some Xcode versions the `xcodebuild` fallback installs the runtime
+directory a stage also fills, a read-only https mirror, or a read-only bucket, `s3://bucket/prefix` ([farm.md](farm.md#a-shared-runtime-cache)). With some Xcode versions the `xcodebuild` fallback installs the runtime
 directly instead of only downloading it: that item is `installed` and needs no `apply`. `--no-prewarm` (iOS apply only) skips the dyld shared cache build the add
 normally runs, as the API's `prewarm: false`. See `tooling_stage` and `tooling_apply` in
 [docs/api.md](api.md).

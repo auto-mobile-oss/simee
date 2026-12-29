@@ -432,15 +432,16 @@ impl Curl {
     /// The command for one try, without the address and the headers.
     fn command(&self, request: &Request, dest: &Path, max: u64, http1: bool) -> Command {
         let mut curl = Command::new(&self.program);
-        // `-q` counts only as the first argument: no `.curlrc` changes what is asked for.
-        curl.args(["-q", "--silent", "--show-error"]);
         if request.direct {
+            // A signed request is exactly what simee asks for: no `.curlrc`. `-q` counts only as the first argument.
+            curl.arg("-q");
             let proto = if request.url.starts_with("https://") { "=https" } else { "=http" };
             curl.args(["--globoff", "--path-as-is", "--proto", proto, "--write-out", "%{http_code}"]);
         } else {
             // `--proto-redir`: a redirect may only go to https.
             curl.args(["--fail", "--location", "--proto", "=http,https", "--proto-redir", "=https"]);
         }
+        curl.args(["--silent", "--show-error"]);
         // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
         curl.args(http1.then_some("--http1.1"))
             .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
