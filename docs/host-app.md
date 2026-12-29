@@ -212,6 +212,8 @@ on the network and a native library that doesn't load here always make a run ine
 - The phone is one in flight mode, with an app that was installed a moment ago: no network, an empty clipboard, no
   autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
   and that alone doesn't make a run inexact.
+- Animations take their time, and a step waits for them, up to 1.5 s. `--no-animations` (`animations: false`) turns them off as
+  a phone's developer options do: each is at its end at once. An app may behave differently then, and its own delays stay.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused. One that is given in the settings (all files, drawing over other apps) is granted when the app
   opens its screen there. `--grant PERMISSION` (`grant`) starts the app with one, as if you had given it before.
