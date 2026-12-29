@@ -148,6 +148,14 @@ impl Env {
         call!(self, 200, fn(Object, i32, i32, *mut u8) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
         to
     }
+    /// A Java array of those bytes; null, and an exception, when there is no room.
+    pub fn new_bytes(self, from: &[u8]) -> Object {
+        let array = call!(self, 176, fn(i32) -> Object, from.len() as i32);
+        if !array.is_null() {
+            call!(self, 208, fn(Object, i32, i32, *const u8) -> (), array, 0, from.len() as i32, from.as_ptr());
+        }
+        array
+    }
     pub fn vm(self) -> *const c_void {
         let mut vm = std::ptr::null();
         call!(self, 219, fn(*mut *const c_void) -> i32, &mut vm);
@@ -293,7 +301,7 @@ impl Loaded {
 }
 
 /// This thread's environment for a library, with ART's as it is now.
-extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
+pub extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
     let s = state();
     // SAFETY: what is under the key is null or this thread's own list, which only this function and `end` touch, and
     // neither calls anything that comes back here while it has it.

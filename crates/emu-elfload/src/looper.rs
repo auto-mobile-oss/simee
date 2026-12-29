@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::bionic::events::{self, Told};
 use crate::jni::{self, Env, Object};
 
-type Callback = extern "C" fn(c_int, c_int, *mut c_void) -> c_int;
+pub type Callback = extern "C" fn(c_int, c_int, *mut c_void) -> c_int;
 
 /// A file that is watched.
 #[derive(Clone, Copy)]

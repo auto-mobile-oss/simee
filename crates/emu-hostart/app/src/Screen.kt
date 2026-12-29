@@ -201,7 +201,12 @@ class Screen {
     for (w in windows()) {
       if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
       val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
-      c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+      val (under, over) = Surfaces.views(w.view).partition { it.layer < 0 }
+      for (s in under) s.draw(c)
+      val own = Surfaces.ofWindow(w.root)
+      if (own != null) c.drawBitmap(own, null, Rect(at[0], at[1], at[0] + w.view.width, at[1] + w.view.height), null)
+      else c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+      for (s in over) s.draw(c)
     }
     return screen
   }
@@ -234,8 +239,11 @@ class Screen {
       }).orStep { "no window takes a touch at ${x1.toInt()},${y1.toInt()}" }
     val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
     val down = SystemClock.uptimeMillis()
-    fun event(action: Int, x: Float, y: Float) =
-      MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN; offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    val finger = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+    fun event(action: Int, x: Float, y: Float): MotionEvent {
+      val now = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f; size = 1f }
+      return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, finger, arrayOf(now), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0).apply { offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    }
     send(w.root, event(MotionEvent.ACTION_DOWN, x1, y1))
     val moves = if (x1 == x2 && y1 == y2) 0 else (ms / 17).toInt().coerceAtLeast(1)
     for (i in 1..moves) {

@@ -381,6 +381,17 @@ pub fn dlopen(name: &str, only_loaded: bool, from: u64) -> Result<LibId, String>
         return caller.system.get(base).copied().ok_or_else(|| format!("library \"{name}\" not found: no library of an app asks for it"));
     };
     let beside = owner.and_then(|o| caller.loaded.get(&o)).map_or_else(String::new, |l| l.library.path.to_string_lossy().into_owned());
+    open_in(me, held, name, only_loaded, loader, directory(&beside))
+}
+
+/// Opens the library of a NativeActivity, for its app's class loader.
+pub fn open_for(e: Env, path: &str, class_loader: Object) -> Result<LibId, String> {
+    let mut held = lock();
+    let loader = held.get_or_insert_default().class_loader(e, class_loader);
+    open_in(me(), held, path, false, loader, directory(path))
+}
+
+fn open_in(me: ThreadId, mut held: Held, name: &str, only_loaded: bool, loader: LoaderId, beside: &str) -> Result<LibId, String> {
     let first = loop {
         let l = held.get_or_insert_default();
         if only_loaded {
@@ -398,7 +409,7 @@ pub fn dlopen(name: &str, only_loaded: bool, from: u64) -> Result<LibId, String>
         held = CHANGED.wait(held).unwrap_or_else(PoisonError::into_inner);
     };
     drop(held);
-    let opened = open(me, first, directory(&beside));
+    let opened = open(me, first, beside);
     CHANGED.notify_all();
     opened
 }

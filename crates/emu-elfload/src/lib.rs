@@ -72,6 +72,8 @@ mod quad;
 mod wide;
 
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod activity;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod android;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod assets;
@@ -81,7 +83,11 @@ mod bionic;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod bitmap;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod configuration;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod dl;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod input;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod jni;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
@@ -97,6 +103,8 @@ mod memory;
 mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod thread;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod window;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

@@ -14,6 +14,7 @@ import android.view.Display
 import android.view.DisplayInfo
 import android.view.InputDevice
 import android.view.InsetsState
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManagerGlobal
@@ -25,6 +26,9 @@ import java.util.Locale
 const val WIDTH = 1080
 const val HEIGHT = 2400
 const val DPI = 420
+
+/** The framework's end of a window. */
+private fun rootOf(window: Any?) = (WindowManagerGlobal.getInstance().get("mRoots") as List<*>).firstOrNull { it?.get("mWindow") === window }
 
 private val requests = java.util.concurrent.atomic.AtomicInteger()
 
@@ -224,14 +228,21 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
   val windows = Windows(screen)
   val session: Map<String, Answer> =
     mapOf(
-      "addToDisplayAsUser" to { a -> windows.add(a[0], a[1] as WindowManager.LayoutParams); bars(a[7] as InsetsState); WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE or WindowManagerGlobal.ADD_FLAG_APP_VISIBLE },
+      "addToDisplayAsUser" to { a ->
+        rootOf(a[0])?.set("mSurface", WindowSurface())
+        windows.add(a[0], a[1] as WindowManager.LayoutParams)
+        bars(a[7] as InsetsState)
+        WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE or WindowManagerGlobal.ADD_FLAG_APP_VISIBLE
+      },
       "relayout" to { a ->
         val out = a.last() as WindowRelayoutResult
         out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
         for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen)
         bars(out.insetsState)
         out.mergedConfiguration.setConfiguration(config, config)
-        0
+        val frame = out.frames.frame
+        val first = rootOf(a[0])?.let { Surfaces.lay(it, a[4] == View.VISIBLE, frame.width(), frame.height(), (it.get("mWindowAttributes") as WindowManager.LayoutParams).format) }
+        if (first == true) WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME else 0
       },
       "remove" to { a -> windows.remove(a[0]) },
       "updateRequestedVisibleTypes" to { a ->
@@ -405,8 +416,12 @@ fun configuration() =
     touchscreen = Configuration.TOUCHSCREEN_FINGER
     keyboard = Configuration.KEYBOARD_NOKEYS
     navigation = Configuration.NAVIGATION_NONAV
+    // As a phone without keys says: they are hidden, and the keyboard isn't.
+    keyboardHidden = Configuration.KEYBOARDHIDDEN_NO
+    hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES
+    navigationHidden = Configuration.NAVIGATIONHIDDEN_YES
     uiMode = Configuration.UI_MODE_TYPE_NORMAL or Configuration.UI_MODE_NIGHT_NO
-    screenLayout = Configuration.SCREENLAYOUT_SIZE_NORMAL or Configuration.SCREENLAYOUT_LONG_YES or Configuration.SCREENLAYOUT_LAYOUTDIR_LTR
+    screenLayout = Configuration.SCREENLAYOUT_SIZE_NORMAL or Configuration.SCREENLAYOUT_LONG_YES or Configuration.SCREENLAYOUT_LAYOUTDIR_LTR or Configuration.SCREENLAYOUT_ROUND_NO
     val screen = Rect(0, 0, WIDTH, HEIGHT)
     windowConfiguration.setBounds(screen)
     windowConfiguration.setAppBounds(screen)
