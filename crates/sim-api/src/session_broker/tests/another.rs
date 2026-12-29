@@ -322,13 +322,10 @@ impl Methods for Shared {
     }
 }
 
-/// One of two opens at once was refused, for the ceiling. Which code it got depends on when it looked:
-/// `host_hold` while the other's device wasn't there yet, or was and had no lease yet; then `device_cap`,
-/// since every match is held.
-fn refused_for_the_ceiling(answers: &[Result<Value, String>]) {
+/// One of two opens at once was refused, for the ceiling, with one of `codes`.
+fn refused_for_the_ceiling(answers: &[Result<Value, String>], codes: &[&str]) {
     let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("one is refused");
-    let code = refused.starts_with("host_hold: ") || refused.starts_with("device_cap: every matching device is held");
-    assert!(code && refused.contains("farm_ceiling"), "{refused}");
+    assert!(codes.iter().any(|c| refused.starts_with(c)) && refused.contains("farm_ceiling"), "{refused}");
 }
 
 #[test]
@@ -339,16 +336,19 @@ fn two_opens_at_once_never_pass_the_ceiling() {
     let made: Vec<&Value> = answers.iter().filter_map(|a| a.as_ref().ok()).collect();
     assert_eq!((made.len(), host.running()), (1, 2), "{answers:?}");
     assert_eq!(made[0]["created"], true);
-    refused_for_the_ceiling(&answers);
-    // The same without any match, and for two devices that are off.
+    // Whatever moment the other looked at, every match was held (#5960).
+    let held = "device_cap: every matching device is held";
+    refused_for_the_ceiling(&answers, &[held]);
+    // The same without any match, and for two devices that are off: there the other may look before a device is made,
+    // or find one that is free and has no room to boot.
     let host = Shared::new(&[], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-none"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
-    refused_for_the_ceiling(&answers);
+    refused_for_the_ceiling(&answers, &[held, "host_hold: "]);
     let host = Shared::new(&[("x", false), ("y", false)], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-off"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
-    refused_for_the_ceiling(&answers);
+    refused_for_the_ceiling(&answers, &[held, "host_hold: "]);
 }
 
 #[test]
