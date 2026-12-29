@@ -100,7 +100,7 @@ impl AdbKey {
     /// The key in `dir` (`adbkey`), made there first when there is none. A new key's file is
     /// created with mode 0600 and never replaces one another process wrote meanwhile; its
     /// `adbkey.pub` is written too when absent. An adb that was making its own at that moment replaces it, so a new key is
-    /// watched for [`WATCH`], and the answer is the one that is there in the end (#6052).
+    /// watched for 2 seconds, and the answer is the one that is there in the end (#6052).
     pub fn load_or_create(dir: &Path) -> Result<AdbKey, String> {
         AdbKey::load_or_create_with(dir, WATCH, AdbKey::generate)
     }
