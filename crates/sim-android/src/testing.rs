@@ -3371,7 +3371,9 @@ case "$1" in
 exec-out)
   case "$2" in
     screencap) cat "$d/screencap.png";;
-    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script.
+    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script. With `apk-cut`
+    # there, a read of a range ends after 20 bytes, with exit code 0, as when adb loses the device (#5894).
+    "tail -c "*"/data/app/"*"| head -c "*) if [ -e "$d/apk-cut" ]; then n=20; else n=1000000000; fi; sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")" | head -c "$n";;
     "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
@@ -3539,8 +3541,8 @@ case "$1 $2" in
   "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
   "shell dumpsys package "*) cat "$d/dumpsys";;
   "shell am broadcast -a "*) [ -e "$d/slow" ] && sleep "$(cat "$d/slow")"; a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
-  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
-  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace"; [ -e "$d/cut" ] || printf "\nsimee-end\n";;
+  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process"; [ -e "$d/cut-own" ] || printf "\nsimee-end\n";;
   "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
   "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
   "shell rm -rf "*|"shell mkdir -p "*) ;;
@@ -3558,7 +3560,7 @@ case "$1 $2" in
   "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
   "shell am profile start "*) if [ -e "$d/start-said" ]; then cat "$d/start-said"; fi;;
   "shell am profile stop "*) ;;
-  "exec-out cat "*) [ -e "$d/trace" ] && cat "$d/trace" || { echo "cat: No such file or directory" >&2; exit 1; };;
+  "exec-out cat "*) [ -e "$d/trace" ] && cat "$d/trace" || { echo "cat: No such file or directory" >&2; exit 1; }; [ -e "$d/cut" ] || printf "\nsimee-end\n";;
   "shell rm -f "*) ;;
   *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac

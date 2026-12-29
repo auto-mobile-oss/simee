@@ -104,6 +104,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most). Every iOS runtime carries `supported_device_types` (its device type identifiers)",
     ),
     (
+        "devices_partial",
+        "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+        "`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, `links` is absent when an Android device is linked with a simulator. A platform named in `platform` that doesn't answer is an error, as in `devices`",
+    ),
+    (
+        "runtimes_partial",
+        "platform?; iOS: explain?, set?",
+        "`runtimes` when one platform may not answer: always {runtimes, missing}, missing as in `devices_partial`",
+    ),
+    (
         "tooling_inventory",
         "platform?(android|ios), kind?(system_image|renderer|ffmpeg|sdk_emulator|platform_tools|downloads|avd|orphan_avd_dir|golden|xcode|\
          sim_runtime|sim_device|ios_golden), sizes?(true)",
@@ -1549,8 +1559,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
-         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
@@ -1618,24 +1628,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "requirement_resolve",
-        "requirements",
+        "requirements, create?(auto|never)",
         "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), \
          matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), \
-         `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches; `clone_of` names the golden instead) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, \
+         `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches, or all that do are held and the host admits another; `clone_of` names the golden instead; `create: never` as `session_open` takes it) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, \
          `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
     ),
     (
         "session_open",
-        "requirements?, timeout_s?, admission?(wait|refuse), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
+        "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
-         open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): \
+         open of one requirement gets the next device. When no device matches, or every match is held by others and the host's verdict, the farm's ceiling and its caps admit one more (#5918), one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): \
          the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, a release is that of the image's API level). \
          `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id; `{family}` is any generation of one of the `families` `device_types` lists (`iPad mini`, `pixel_pro`, #5566), created as its newest type an installed runtime runs. \
          `os` is `{exact}`, `{major}` or `{minimum}` of a release, or on Android `{api_level}` or `{api_level_min}`, which creates the lowest installed image that satisfies it (#5466). The receipt's `device_type` and `api_level` say what the device is. `apps` are ids that must be installed, or absolute paths of apps to install \
-         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
+         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. `create: never` makes none: only a device that is there is taken, or waited for (`admission: wait`). None is made in place of a held one either when `requirements` names an app by id or a snapshot, which a new device lacks (a golden is cloned, with the apps it has). Refused with a retryable code and `retry_after_ms` when every match is held and no other is made (`device_cap`, which says why), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. \
          What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} \
          says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` \
@@ -4341,7 +4351,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "runtimes",
+    "runtimes_partial",
     "create",
     "delete",
     "boot",
@@ -6753,6 +6765,146 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
     }
 }
 
+/// One platform's side of a list over both. Its failure is the call's when `named` (the caller's
+/// `platform`) asks for that platform alone, and when the caller has no `missing` to put it in
+/// (`devices`, `runtimes`); else it goes there and the other platform's side is still listed.
+fn or_missing<T>(
+    side: Result<T, String>,
+    method: &str,
+    platform: Platform,
+    named: Option<Platform>,
+    missing: &mut Option<&mut Vec<Value>>,
+) -> Result<Option<T>, String> {
+    let e = match side {
+        Ok(v) => return Ok(Some(v)),
+        Err(e) if named.is_some() => return Err(e),
+        Err(e) => e,
+    };
+    match missing {
+        Some(missing) => {
+            missing.push(json!({"platform": platform.as_str(), "error": e}));
+            Ok(None)
+        }
+        None => Err(format!("{e} (`{method}_partial` lists the platform that answers)")),
+    }
+}
+
+/// `devices`, and with `missing` `devices_partial`'s rows.
+fn list_devices(s: &mut Session, p: &Value, mut missing: Option<&mut Vec<Value>>) -> Result<Value, String> {
+    let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
+    let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
+    let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
+    let mut ios_answered = true;
+    let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
+        Vec::new()
+    } else {
+        let listed = crate::ios::call(&mut s.ios, "devices", p);
+        let listed = or_missing(listed, "devices", Platform::Ios, platform, &mut missing)?;
+        ios_answered = listed.is_some();
+        listed.map_or(Ok(Vec::new()), serde_json::from_value).map_err(|e| e.to_string())?
+    };
+    // The AVDs are listed once: their links (below) read each one's file from this listing.
+    let avds = if platform == Some(Platform::Ios) {
+        None
+    } else {
+        let readable = s.android.backend().avds_readable();
+        or_missing(readable, "devices", Platform::Android, platform, &mut missing)?.map(|()| s.android.backend().listed_devices())
+    };
+    // An emulator found gone is an incident (#2469): one failed open for each AVD that is off.
+    s.android.backend().sweep_lost(avds.iter().flatten());
+    for d in avds.iter().flatten() {
+        if !booted || d.info.state == sim_core::device::DeviceState::Booted {
+            list.push(d.info.clone());
+        }
+    }
+    let keep = |d: &DeviceInfo| platform.is_none_or(|x| x == d.platform) && form_factor.is_none_or(|x| d.form_factor == Some(x));
+    let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
+    let booted: Vec<String> =
+        list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
+    // The host's process table is read only when some device has a ledger: the list
+    // watcher of every MCP client polls `devices` each second or two.
+    let any_parked = !brief && crate::park::any_parked();
+    let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
+    // Android's from its records, trusted while the emu that froze it runs: no console is asked.
+    let parked_avds = match &avds {
+        Some(avds) if any_parked => crate::android_park::parked_states(avds),
+        _ => Default::default(),
+    };
+    let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
+    if !brief {
+        // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+        let check = s.android.checks_guest();
+        let blockers: std::collections::HashMap<String, String> = avds
+            .iter()
+            .flatten()
+            .filter(|a| check && a.running.is_none())
+            .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+            .collect();
+        // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+        // Rows of Android alone don't wait for the simulator service, which has the watch pairs. A
+        // link with an iOS member isn't known without it: then no row says `links`, rather than none.
+        let ios_listed = platform != Some(Platform::Android) && ios_answered;
+        let links = match avds {
+            _ if list.is_empty() => None,
+            Some(avds) if !ios_listed => crate::links::android_links_of(s, avds, ios_answered),
+            avds => Some(crate::links::device_links_of(s, avds)),
+        };
+        // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+        let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
+        for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+            if let Some(links) = &links {
+                crate::links::put_links(links, v);
+            }
+            if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                v["boot_blocker"] = json!(why);
+            }
+            if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                put_parked(v, parked_avds.get(&d.udid).copied());
+            }
+            if d.platform == Platform::Ios {
+                put_golden(v, goldens.by_udid(&d.udid));
+                put_parked(v, parked.get(&d.udid).copied());
+                if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                    v["displays"] = displays;
+                }
+            }
+        }
+    }
+    // Hosted devices open broker sessions hold (#4122) are listed, marked `remote`.
+    if platform != Some(Platform::Ios) && form_factor.is_none() {
+        let rows = crate::state_dir().map(|d| crate::session_broker::remote_device_rows(&d)).unwrap_or_default();
+        if let Some(list) = out.as_array_mut() {
+            list.extend(rows);
+        }
+    }
+    let held = crate::lease::all_held();
+    for row in out.as_array_mut().into_iter().flatten() {
+        held.put(row, "udid");
+    }
+    Ok(out)
+}
+
+/// `runtimes`, and with `missing` `runtimes_partial`'s rows.
+fn list_runtimes(s: &mut Session, p: &Value, mut missing: Option<&mut Vec<Value>>) -> Result<Value, String> {
+    let platform = opt_platform(p)?;
+    let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
+        Vec::new()
+    } else {
+        // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
+        let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+        let listed = crate::ios::call(&mut s.ios, "runtimes", &json!({ "explain": explain }));
+        let listed = or_missing(listed, "runtimes", Platform::Ios, platform, &mut missing)?;
+        listed.map_or(Ok(Vec::new()), serde_json::from_value).map_err(|e| e.to_string())?
+    };
+    if platform != Some(Platform::Ios) {
+        let readable = s.android.backend().images_readable();
+        if or_missing(readable, "runtimes", Platform::Android, platform, &mut missing)?.is_some() {
+            list.extend(s.android.backend().runtimes());
+        }
+    }
+    serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The result envelope's opt-in note (#4119): taken off before the method sees its parameters.
     let hint = crate::failure::hint_wanted(p)?;
@@ -6984,94 +7136,18 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 .map(|(_, _, row)| row.clone())
                 .collect())
         }
-        "devices" => {
-            let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
-            let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
-            let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
-            let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
-                Vec::new()
-            } else {
-                serde_json::from_value(crate::ios::call(&mut s.ios, method, p)?).map_err(|e| e.to_string())?
-            };
-            // The AVDs are listed once: their links (below) read each one's file from this listing.
-            let avds = if platform == Some(Platform::Ios) { None } else { Some(s.android.backend().listed_devices()) };
-            // An emulator found gone is an incident (#2469): one failed open for each AVD that is off.
-            s.android.backend().sweep_lost(avds.iter().flatten());
-            for d in avds.iter().flatten() {
-                if !booted || d.info.state == sim_core::device::DeviceState::Booted {
-                    list.push(d.info.clone());
-                }
-            }
-            let keep = |d: &DeviceInfo| platform.is_none_or(|x| x == d.platform) && form_factor.is_none_or(|x| d.form_factor == Some(x));
-            let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
-            let booted: Vec<String> =
-                list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
-            // The host's process table is read only when some device has a ledger: the list
-            // watcher of every MCP client polls `devices` each second or two.
-            let any_parked = !brief && crate::park::any_parked();
-            let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
-            // Android's from its records, trusted while the emu that froze it runs: no console is asked.
-            let parked_avds = match &avds {
-                Some(avds) if any_parked => crate::android_park::parked_states(avds),
-                _ => Default::default(),
-            };
-            let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
-            if !brief {
-                // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
-                let check = s.android.checks_guest();
-                let blockers: std::collections::HashMap<String, String> = avds
-                    .iter()
-                    .flatten()
-                    .filter(|a| check && a.running.is_none())
-                    .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
-                    .collect();
-                // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-                let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
-                // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
-                let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
-                for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
-                    crate::links::put_links(&links, v);
-                    if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
-                        v["boot_blocker"] = json!(why);
-                    }
-                    if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
-                        put_parked(v, parked_avds.get(&d.udid).copied());
-                    }
-                    if d.platform == Platform::Ios {
-                        put_golden(v, goldens.by_udid(&d.udid));
-                        put_parked(v, parked.get(&d.udid).copied());
-                        if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
-                            v["displays"] = displays;
-                        }
-                    }
-                }
-            }
-            // Hosted devices open broker sessions hold (#4122) are listed, marked `remote`.
-            if platform != Some(Platform::Ios) && form_factor.is_none() {
-                let rows = crate::state_dir().map(|d| crate::session_broker::remote_device_rows(&d)).unwrap_or_default();
-                if let Some(list) = out.as_array_mut() {
-                    list.extend(rows);
-                }
-            }
-            let held = crate::lease::all_held();
-            for row in out.as_array_mut().into_iter().flatten() {
-                held.put(row, "udid");
-            }
-            Ok(out)
+        "devices" => list_devices(s, p, None),
+        "runtimes" => list_runtimes(s, p, None),
+        // What answers, and which platform doesn't (#5902).
+        "devices_partial" => {
+            let mut missing = Vec::new();
+            let devices = list_devices(s, p, Some(&mut missing))?;
+            Ok(json!({"devices": devices, "missing": missing}))
         }
-        "runtimes" => {
-            let platform = opt_platform(p)?;
-            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
-                Vec::new()
-            } else {
-                // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
-                let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
-                serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({ "explain": explain }))?).map_err(|e| e.to_string())?
-            };
-            if platform != Some(Platform::Ios) {
-                list.extend(s.android.backend().runtimes());
-            }
-            serde_json::to_value(list).map_err(|e| e.to_string())
+        "runtimes_partial" => {
+            let mut missing = Vec::new();
+            let runtimes = list_runtimes(s, p, Some(&mut missing))?;
+            Ok(json!({"runtimes": runtimes, "missing": missing}))
         }
         // `boot: true` (#2374): create, then boot, so one call goes from nothing to a running device.
         "create" if opt_bool(p, "boot")?.unwrap_or(false) => {
@@ -7951,6 +8027,144 @@ pub(crate) mod tests {
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "x", "form_factor": "tv"})).expect_err("no image fits");
         assert!(err.contains("installed:") && err.contains("emu -provision 36"), "{err}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    fn make_pixel(s: &mut Session) {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        call(s, "create", &json!({"platform": "android", "name": "pixel", "system_image": image})).expect("pixel");
+    }
+
+    /// The simulator service refusing every connection (#5902).
+    #[cfg(target_os = "macos")]
+    fn no_simulator_service(s: &mut Session) {
+        s.fake_env_set = Some(None);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(|_: Option<&str>| Err("the service doesn't answer".to_owned())));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_list_has_the_android_side_when_the_simulator_service_fails() {
+        let (mut s, _root) = android_session("partial-ios");
+        no_simulator_service(&mut s);
+        make_pixel(&mut s);
+        for (method, list) in [("devices", "devices"), ("runtimes", "runtimes")] {
+            let partial = format!("{method}_partial");
+            let r = call(&mut s, &partial, &json!({})).expect("partial");
+            assert_eq!(r["missing"].as_array().map(Vec::len), Some(1), "{r}");
+            assert_eq!(r["missing"][0]["platform"], "ios", "{r}");
+            assert!(r["missing"][0]["error"].as_str().is_some_and(|e| e.contains("doesn't answer")), "{r}");
+            assert!(r[list].is_array(), "{r}");
+            // Without a place to say it, the error names the method that has one.
+            let err = call(&mut s, method, &json!({})).expect_err("the whole list");
+            assert!(err.contains("doesn't answer") && err.contains(&partial), "{err}");
+            // A platform asked for by name that doesn't answer is the call's error.
+            let err = call(&mut s, &partial, &json!({"platform": "ios"})).expect_err("iOS alone");
+            assert!(err.contains("doesn't answer") && !err.contains(&partial), "{err}");
+            let android = call(&mut s, &partial, &json!({"platform": "android"})).expect("Android alone");
+            assert_eq!(android["missing"], json!([]), "{android}");
+        }
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
+        assert_eq!(r["devices"][0]["links"], json!([]), "read from its file alone: {r}");
+    }
+
+    /// Android's rows never wait for the simulator service, their links included (#5902).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_android_devices_leaves_the_simulator_service_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut s, _root) = android_session("android-alone");
+        s.fake_env_set = Some(None);
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("the service doesn't answer".to_owned())
+        }));
+        make_pixel(&mut s);
+        let xr = json!({"platform": "android", "name": "visor", "system_image": "system-images;android-34;google-xr;arm64-v8a"});
+        call(&mut s, "create", &xr).expect("visor");
+        let avds = s.android.backend().listed_devices();
+        let visor = avds.iter().find(|d| d.info.udid == "visor").expect("visor");
+        let dir = visor.state_dir().expect("state dir");
+        asked.store(0, Ordering::SeqCst);
+        let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the service was asked");
+
+        // Linked with a simulator, whose state only the service knows.
+        let link = json!({"links": [{"id": "lnk-0000000a", "kind": "network", "mechanism": "udp", "rev": 1, "members": [
+            {"platform": "android", "device": "visor", "role": "peer"}, {"platform": "ios", "device": "SIM", "role": "peer"}]}]});
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::write(dir.join("links.json"), link.to_string()).expect("links.json");
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert!(asked.load(Ordering::SeqCst) > 0, "the simulator's side needs the service");
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        assert!(r["devices"].as_array().is_some_and(|d| d.len() == 2 && d.iter().all(|d| d.get("links").is_none())), "{r}");
+    }
+
+    /// A service that takes the connection and never answers, under the watchdog real connects run
+    /// under, with a short limit: the Android side comes when the limit is up, and at once while
+    /// the abandoned connect is still stuck.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_list_waits_once_for_a_simulator_service_that_never_answers() {
+        use sim_core::boot_watch::{IfStuck, Watchdog};
+        static W: Watchdog = Watchdog::new();
+        let limit = Duration::from_millis(300);
+        let (mut s, _root) = android_session("partial-hang");
+        make_pixel(&mut s);
+        // Held to the end of the test: the fake service's call returns when it is dropped.
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        s.fake_env_set = Some(None);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            let held = std::sync::Arc::clone(&held);
+            let hang = move || drop(held.lock().map(|h| h.recv()));
+            match W.within("svc", "connect", IfStuck::Refuse, limit, hang) {
+                Ok(()) => Err("the fake service answered".to_owned()),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        }));
+        let mut list = || {
+            let start = std::time::Instant::now();
+            let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+            assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
+            assert_eq!(r["missing"][0]["platform"], "ios", "{r}");
+            (r["missing"][0]["error"].as_str().unwrap_or("").to_owned(), start.elapsed())
+        };
+        let (error, took) = list();
+        assert_eq!(error, "Deadline");
+        assert!(took >= limit, "{took:?}");
+        let (error, _) = list();
+        assert!(error.starts_with("Stuck"), "refused at once, not waited for again: {error}");
+        assert_eq!(W.stuck("svc").len(), 1, "one connect left behind");
+    }
+
+    /// The AVD folder: absent is no AVDs, one broken AVD is its own matter, unreadable is missing.
+    #[test]
+    fn a_partial_list_says_when_the_avd_folder_cannot_be_read() {
+        let (mut s, root) = android_session("partial-avds");
+        let android = json!({"platform": "android"});
+        let home = root.join("avd");
+        std::fs::remove_dir_all(&home).ok();
+        assert_eq!(call(&mut s, "devices", &android).expect("no folder"), json!([]));
+
+        make_pixel(&mut s);
+        std::fs::write(home.join("broken.ini"), "path=/nowhere/broken.avd\n").expect("broken");
+        let rows = call(&mut s, "devices", &android).expect("one broken AVD");
+        assert!(rows.as_array().is_some_and(|r| r.iter().any(|d| d["udid"] == "pixel")), "{rows}");
+
+        // A file in the folder's place can't be listed, whoever runs the test (root reads any mode).
+        std::fs::remove_dir_all(&home).expect("remove");
+        std::fs::write(&home, "").expect("file");
+        let err = call(&mut s, "devices", &android).expect_err("unreadable");
+        assert!(err.contains("can't read the AVD folder"), "{err}");
+        #[cfg(target_os = "macos")]
+        no_simulator_service(&mut s);
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        let platforms: Vec<_> = r["missing"].as_array().into_iter().flatten().filter_map(|m| m["platform"].as_str()).collect();
+        assert_eq!(platforms, if cfg!(target_os = "macos") { vec!["ios", "android"] } else { vec!["android"] }, "{r}");
     }
 
     /// #2374: a bare API level is the default tag on the host's ABI, and `install` leaves an
@@ -10851,6 +11065,8 @@ pub(crate) mod tests {
             ("form_factors", json!({})),
             ("devices", json!({})),
             ("runtimes", json!({"platform": "android"})),
+            ("devices_partial", json!({"platform": "android"})),
+            ("runtimes_partial", json!({"platform": "android"})),
             ("screen", json!({"device": d})),
             ("screenshot", json!({"device": d})),
             ("contrast_check", json!({"device": d})),

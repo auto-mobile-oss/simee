@@ -295,10 +295,11 @@ struct LinkStatusArgs {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List devices.
+    /// List devices. A platform that can't be listed is said on stderr, after the other one's
+    /// devices, and the command fails.
     #[command(visible_alias = "devices")]
     List {
-        /// Print JSON.
+        /// Print JSON: an array, or {devices, missing: [{platform, error}]} when a platform can't be listed.
         #[arg(long)]
         json: bool,
         /// Only booted devices.
@@ -344,8 +345,9 @@ enum Cmd {
         #[arg(long)]
         platform: Option<String>,
     },
-    /// List installed runtimes.
+    /// List installed runtimes, as `list` does devices.
     Runtimes {
+        /// Print JSON: an array, or {runtimes, missing: [{platform, error}]} when a platform can't be listed.
         #[arg(long)]
         json: bool,
     },
@@ -1525,7 +1527,12 @@ enum Cmd {
         confirm: bool,
     },
     /// What `session-open` would do with a requirement (JSON), as JSON: the device it would take or create, or why none.
-    RequirementResolve { requirements: String },
+    RequirementResolve {
+        requirements: String,
+        /// Whether the open may make a device: `auto` (the default) or `never`.
+        #[arg(long, value_parser = ["auto", "never"])]
+        create: Option<String>,
+    },
     /// Open a broker session on a device matching a requirement (JSON), as JSON. It is released, its device
     /// reset, 2 minutes after the last command run with `--owner session:<id>` ends, or `--idle-s` after.
     SessionOpen {
@@ -1539,6 +1546,9 @@ enum Cmd {
         /// With no device free or the host held: `wait` in the farm's queue, or `refuse` (the default).
         #[arg(long, value_parser = ["wait", "refuse"])]
         admission: Option<String>,
+        /// Whether a device may be made when none matches or others hold every match: `auto` (the default) or `never`.
+        #[arg(long, value_parser = ["auto", "never"])]
+        create: Option<String>,
         /// A name to find the session by: `simee sessions --label`.
         #[arg(long)]
         label: Option<String>,
@@ -3942,6 +3952,19 @@ impl std::fmt::Display for CallFailed {
 
 impl std::error::Error for CallFailed {}
 
+/// What `--json` prints of `devices_partial` or `runtimes_partial`: the list alone, as ever, unless
+/// a platform is missing from it (#5902).
+fn whole_or_partial<'a>(r: &'a Value, list: &str) -> &'a Value {
+    if items(&r["missing"]).is_empty() { &r[list] } else { r }
+}
+
+/// Fails, after the output, with each platform `r` has no `what` of and why.
+fn not_missing(r: &Value, what: &str) -> Result<()> {
+    let label = |m: &Value| if m["platform"] == "ios" { "iOS" } else { "Android" };
+    let why: Vec<String> = items(&r["missing"]).iter().map(|m| format!("can't list {} {what}: {}", label(m), text(&m["error"]))).collect();
+    if why.is_empty() { Ok(()) } else { Err(CallFailed(why.join("\n")).into()) }
+}
+
 /// `privacy`'s parameters from its positional words: `SERVICE BUNDLE_ID`, or for `read` alone just
 /// `BUNDLE_ID` (every service). Any other action needs the service.
 fn privacy_params(device: &str, action: &str, target: &[String], backend: Option<&str>) -> Result<Value> {
@@ -4451,15 +4474,17 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
     let mut program_exit = None;
     match command {
         Cmd::List { json, booted, platform, form_factor } => {
-            let devices = call("devices", json!({"booted": booted, "platform": platform, "form_factor": form_factor}))?;
+            let r = call("devices_partial", json!({"booted": booted, "platform": platform, "form_factor": form_factor}))?;
             if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&devices)?)?;
+                writeln!(out, "{}", serde_json::to_string_pretty(whole_or_partial(&r, "devices"))?)?;
             } else {
-                if items(&devices).is_empty() {
+                let devices = &r["devices"];
+                if items(devices).is_empty() && items(&r["missing"]).is_empty() {
                     writeln!(out, "no devices")?;
                 }
-                write!(out, "{}", list_text(&devices)?)?;
+                write!(out, "{}", list_text(devices)?)?;
             }
+            not_missing(&r, "devices")?;
         }
         Cmd::Doctor { json, fix, yes, check } => {
             let mut r = call("doctor", json!({}))?;
@@ -4494,14 +4519,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Runtimes { json } => {
             // A person reading the rows gets each unavailable runtime's fix (#2379); `--json`, which
             // scripts and farms repeat, stays one in-process listing unless nothing is usable.
-            let runtimes = call("runtimes", json!({"explain": !json}))?;
+            let r = call("runtimes_partial", json!({"explain": !json}))?;
             if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&runtimes)?)?;
+                writeln!(out, "{}", serde_json::to_string_pretty(whole_or_partial(&r, "runtimes"))?)?;
             } else {
-                for r in items(&runtimes) {
-                    write!(out, "{}", runtime_text(r))?;
+                for runtime in items(&r["runtimes"]) {
+                    write!(out, "{}", runtime_text(runtime))?;
                 }
             }
+            not_missing(&r, "runtimes")?;
         }
         Cmd::DeviceTypes { platform, json } => {
             let types = call("device_types", platform.map_or_else(|| json!({}), |p| json!({"platform": p})))?;
@@ -5628,12 +5654,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::PoolRun { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pool_run", json!({"name": name}))?)?)?,
         Cmd::PlanCancel { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_cancel", json!({"run": run}))?)?)?,
-        Cmd::RequirementResolve { requirements } => {
+        Cmd::RequirementResolve { requirements, create } => {
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
-            let found = call("requirement_resolve", json!({"requirements": requirements}))?;
+            let found = call("requirement_resolve", json!({"requirements": requirements, "create": create}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&found)?)?
         }
-        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, label, system_alert_policy, request_id } => {
+        Cmd::SessionOpen { requirements, idle_s, timeout_s, admission, create, label, system_alert_policy, request_id } => {
             let policy = system_alert_policy.map(|mode| json!({"mode": mode}));
             let requirements: serde_json::Value = serde_json::from_str(&requirements).context("requirements isn't JSON")?;
             writeln!(
@@ -5643,7 +5669,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     "session_open",
                     one_shot(
                         "session_open",
-                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "label": label, "system_alert_policy": policy, "request_id": request_id})
+                        json!({"requirements": requirements, "idle_s": idle_s, "timeout_s": timeout_s, "admission": admission, "create": create, "label": label, "system_alert_policy": policy, "request_id": request_id})
                     )
                 )?)?
             )?
@@ -8523,6 +8549,22 @@ mod tests {
             list_text(&devices).expect("devices"),
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
+        );
+    }
+
+    #[test]
+    fn a_list_without_one_platform_says_so_and_fails() {
+        let whole = json!({"devices": [{"udid": "A"}], "missing": []});
+        assert_eq!(whole_or_partial(&whole, "devices"), &json!([{"udid": "A"}]), "the array scripts read");
+        not_missing(&whole, "devices").expect("nothing missing");
+
+        let partial = json!({"devices": [{"udid": "p"}], "missing": [{"platform": "ios", "error": "no answer"}]});
+        assert_eq!(whole_or_partial(&partial, "devices"), &partial);
+        assert_eq!(not_missing(&partial, "devices").expect_err("missing").to_string(), "can't list iOS devices: no answer");
+        let both = json!({"runtimes": [], "missing": [{"platform": "ios", "error": "a"}, {"platform": "android", "error": "b"}]});
+        assert_eq!(
+            not_missing(&both, "runtimes").expect_err("both").to_string(),
+            "can't list iOS runtimes: a\ncan't list Android runtimes: b"
         );
     }
 

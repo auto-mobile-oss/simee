@@ -98,7 +98,11 @@ fn the_playgrounds_screens_are_walked() {
         assert_eq!(v["sandboxed"], true);
     }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
-    assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
+    assert!(
+        !listed,
+        "its libraries load on a Mac (arm64-v8a) and on Linux (x86_64), where Android 14 and newer never ask for them: {:#}",
+        v["stood_in"]
+    );
     let picture = std::fs::read(&png).expect("the picture");
     assert!(picture.starts_with(b"\x89PNG") && picture.len() > 20_000, "a drawn screen: {} bytes", picture.len());
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
@@ -118,6 +122,8 @@ fn broadcasts(to: &Path) -> Option<()> {
             ("lib/arm64-v8a/libfixture.so", library),
             ("lib/arm64-v8a/libdrawing.so", fixture().join("libdrawing.so")),
             ("lib/arm64-v8a/libopengl.so", fixture().join("libopengl.so")),
+            // The NativeActivity's library for the other host, which loads where the arm64 one doesn't.
+            ("lib/x86_64/libdrawing.so", fixture().join("libdrawing.x86_64.so")),
         ],
         to,
     )
@@ -351,16 +357,17 @@ fn an_app_draws_in_its_own_surfaces() {
     assert!(shows(&shot, (540, 250), [255, 0, 0]), "the surface is red");
     assert!(shows(&shot, (540, 450), [0, 0, 255]), "the TextureView under it is blue");
 
-    if cfg!(not(target_os = "macos")) {
-        return eprintln!("an app's native libraries load on a Mac only so far");
-    }
     let args = [apk, "--activity", "android.app.NativeActivity", "--step", "tap 200,400", "--step", &screenshot];
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
     let output = v["output"].as_str().unwrap_or_default();
     let mut lines = output.lines().filter_map(|l| l.split_once("simee.drawing: ")).map(|l| l.1);
+    // `ANativeActivity.sdkVersion`, and the configuration's: the platform's SDK version, which is Android 15's on Linux (API 35,
+    // the image CI runs) and Android 16's on a Mac (API 36).
+    let api = if cfg!(target_os = "macos") { 36 } else { 35 };
+    let create = format!("create: sdk {api} saved 0, the configuration's {api}, touch 3");
     for told in [
-        "create: sdk 36 saved 0, the configuration's 36, touch 3",
+        create.as_str(),
         "start",
         "resume",
         "window: 1 1 format 4",
@@ -378,6 +385,40 @@ fn an_app_draws_in_its_own_surfaces() {
         assert!(lines.any(|l| l == told), "{told}, in its order, in {output}");
     }
     assert!(shows(&shot, (540, 1200), [0, 0, 255]), "the window is blue");
+}
+
+/// An app's own library, loaded by `System.loadLibrary` from the APK's `lib/x86_64`, does what JNI lets it: a string each way, an
+/// exception it throws into Java, a C++ exception it catches itself, a thread-local variable, and a thread of its own that
+/// attaches and calls Java with variable arguments. The answers are what a phone's give (JNI's specification, and C++'s and
+/// `thread_local`'s: one count for each thread).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_apps_own_library_loads_and_does_what_jni_lets_it() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-native");
+    let apk = dir.join("native.apk");
+    let library = fixture().join("../../../emu-elfload/src/tests/x86_64/libjnidemo.so");
+    let files = [("classes.dex", fixture().join("Broadcasts.dex")), ("lib/x86_64/libjnidemo.so", library)];
+    if pack(&fixture().join("AndroidManifest.xml"), &files, &apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    let (passed, v) = host_app(&[apk, "--activity", "simee.fixture.broadcasts.Native", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][0]["texts"].to_string();
+    for told in [
+        "greet: hello, simee",
+        "doubled: 42",
+        "exception: caught negative from the library",
+        "cpp: boom from C++",
+        "counter: [1, 2] then [1]",
+        "thread: from a thread 7 2.5",
+    ] {
+        assert!(said.contains(told), "{told} is not in {said}");
+    }
+    // Its library loaded, so it is not among those that stand in for what the host can't load.
+    let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
+    assert!(!listed, "the library loaded: {:#}", v["stood_in"]);
 }
 
 /// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and

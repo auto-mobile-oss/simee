@@ -83,6 +83,7 @@ pub fn is_fleet(tool: &str) -> bool {
         "ready",
         "devices_usage",
         "runtimes",
+        "runtimes_partial",
         "admission_check",
         "requirement_resolve",
         "device_lease",
