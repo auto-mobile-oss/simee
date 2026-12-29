@@ -4335,7 +4335,7 @@ type NotificationsResult2 struct {
 // NotificationsResult2NotificationsItem is part of a result.
 type NotificationsResult2NotificationsItem struct {
 	App        *string `json:"app"`
-	BundleId   string  `json:"bundle_id"`
+	BundleID   string  `json:"bundle_id"`
 	Identifier string  `json:"identifier"`
 	Key        string  `json:"key"`
 	PostedMs   float64 `json:"posted_ms"`
@@ -4422,7 +4422,7 @@ type NotificationsWatchResult2 struct {
 type NotificationsWatchResult2AddedItem struct {
 	Again      bool    `json:"again"`
 	App        *string `json:"app"`
-	BundleId   string  `json:"bundle_id"`
+	BundleID   string  `json:"bundle_id"`
 	Identifier string  `json:"identifier"`
 	Key        string  `json:"key"`
 	PostedMs   float64 `json:"posted_ms"`
@@ -4435,7 +4435,7 @@ type NotificationsWatchResult2AddedItem struct {
 
 // NotificationsWatchResult2RemovedItem is part of a result.
 type NotificationsWatchResult2RemovedItem struct {
-	BundleId *string `json:"bundle_id"`
+	BundleID *string `json:"bundle_id"`
 	Key      string  `json:"key"`
 }
 
