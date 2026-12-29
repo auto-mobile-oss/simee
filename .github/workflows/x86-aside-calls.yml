@@ -20,6 +20,16 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: |
           mkdir bin
+          lscpu | grep 'Model name'
+          speed() { cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --exact --nocapture speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep 'ns a call' | sed "s/^/SPEED $1: /"; }
+          for n in 1 2 3; do
+            speed "fixed $n"
+            for f in area held; do git show 59e397f63:crates/emu-x86run/src/$f.rs > crates/emu-x86run/src/$f.rs; done
+            speed "main $n"
+            git checkout -q -- crates
+            touch crates/emu-x86run/src/*.rs
+          done
+          cargo test --locked --release -p simee-emu-x86run --lib --test run
           cargo build --locked --profile dist -p simee-emu
           cp target/dist/emu bin/fixed
           git show 59e397f63:crates/emu-x86run/src/area.rs > crates/emu-x86run/src/area.rs
