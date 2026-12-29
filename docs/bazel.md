@@ -7,8 +7,8 @@ library's unit tests, and the binary tests of `simee` and `emu`. The question is
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
 
 ```bash
-bazel test //crates/... //apps/...                 # the unit tests, on this machine
-bazel test --config=rbe-rust //crates/... //apps/... # the same, compiled and run on grotz (Linux x86_64)
+bazel test //crates/... //apps/... //xtask/...                 # the tests, on this machine
+bazel test --config=rbe-rust //crates/... //apps/... //xtask/... # the same, compiled and run on grotz (Linux x86_64)
 scripts/bazel-gen.py                               # rewrite the BUILD files after a Cargo change
 ```
 
@@ -69,7 +69,7 @@ scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
 ```
 
 Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
-tests ran and what it left out: the packages Bazel doesn't build (`xtask` and Windows ones), clippy and
+tests ran and what it left out: the packages Bazel doesn't build (`xtask` and the Windows ones), clippy and
 all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
 
 Measured on 2026-12-28 from a busy Mac, once each:
@@ -158,7 +158,7 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   `scripts/bazel-gen.py` (the x86 translator's: unoptimized, the generator's sweeps ran past Bazel's 300 s on grotz, and guests
   past their tests' time limit); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
+Not covered: the other crates (the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
 integration tests that need Chromium or a Mac, examples (`simee-encode`'s `hub_bench` has two tests), features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS

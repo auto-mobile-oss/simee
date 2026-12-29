@@ -199,3 +199,22 @@ filegroup(
     ],
     visibility = ["//crates/sim-whep-tests:__pkg__"],
 )
+
+# Files above crates/ that xtask's tests read.
+filegroup(
+    name = "xtask_repo_files",
+    srcs = [
+        "//ondevice/android/protocol:src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeCapabilityLists.generated.kt",
+        "//ondevice/android/protocol:src/main/kotlin/dev/jasonpearson/automobile/protocol/PrototypeSpecModels.generated.kt",
+        "//ondevice/android/prototype-app-shell/map:src/main/assets/capabilities.json",
+        "//ondevice/android/prototype-app-shell:src/base/assets/capabilities.json",
+        "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift",
+        "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeSpecModels.generated.swift",
+        "clients/go/methods.go",
+        "clients/go/results.go",
+        "clients/methods.json",
+        "clients/python/src/simee/_methods.py",
+        "clients/python/src/simee/results.py",
+    ] + glob(["clients/python/tests/**"]) + glob(["docs/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["scripts/**"]),
+    visibility = ["//xtask:__pkg__"],
+)

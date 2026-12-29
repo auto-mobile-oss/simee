@@ -43,6 +43,7 @@ ROOTS = [
     "simee-emu-x86interp",
     "simee-emu-x86math",
     "simee-emu-x86walk",
+    "xtask",
 ]
 # Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
 # doesn't have.
@@ -87,6 +88,8 @@ SKIP = {
 LOCAL = {
     # sim-rtc's MediaMTX harness, included by `#[path]`, includes tests/mediamtx/mediamtx.yml.
     "simee-whep-tests",
+    # The prototype models' tests include the generated files under ondevice/.
+    "xtask",
 }
 # Files above `crates/` that the scan can't see, by crate: named in files a crate includes from another.
 EXTRA = {
