@@ -39,7 +39,6 @@ simee_library(
         "frame_trace": "tests/frame_trace.rs",
     },
     integration_data = [
-        "//apps/emu:testdata",
         "//crates/sim-camera:testdata",
     ],
 )

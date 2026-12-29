@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_binary(
     name = "simee",
     crate_name = "simee",
-    crate_features = ["inspect", "tls"],
+    crate_features = ["av1", "hevc", "inspect", "openh264", "tls", "vp9"],
     deps = [
         "//crates/sim-a11y:simee-a11y",
         "//crates/sim-android:simee-android",
@@ -25,5 +25,25 @@ simee_binary(
     ],
     test_skip = [
         "tests::every_simee_command_in_an_error_parses",
+    ],
+    integration = {
+        "broken_pipe": "tests/broken_pipe.rs",
+        "cli_android": "tests/cli_android.rs",
+        "cli_call": "tests/cli_call.rs",
+        "cli_failure": "tests/cli_failure.rs",
+        "cli_perf": "tests/cli_perf.rs",
+        "dirs": "tests/dirs.rs",
+        "e2e": "tests/e2e.rs",
+        "e2e_android": "tests/e2e_android.rs",
+        "mcp": "tests/mcp.rs",
+        "namespace": "tests/namespace.rs",
+        "parity_backend": "tests/parity_backend.rs",
+        "serve_log": "tests/serve_log.rs",
+        "signals": "tests/signals.rs",
+        "transport": "tests/transport.rs",
+    },
+    integration_data = [
+        "//crates/sim-api:testdata",
+        "//crates/sim-camera:testdata",
     ],
 )

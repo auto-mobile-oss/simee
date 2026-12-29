@@ -147,7 +147,7 @@ pub const LONG_RUNNING: &[&str] = &[
     "watch",
     // A long poll of up to 60 s (wait_ms) on the SDK channel's event log (#3337).
     "sdk_events",
-    // The first call on a device builds the UI reader (Android: javac and d8; iOS: the accessibility
+    // The first call on a device pushes the UI reader (Android) or builds it (iOS: the accessibility
     // helper, compiled for the runtime's SDK; seconds) and starts it (up to 20 s); a reader that
     // failed is started again, an iOS assert after a one-shot setter run.
     "observe",

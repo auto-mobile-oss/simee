@@ -408,11 +408,22 @@ pub struct StepResult {
     pub activities: Vec<String>,
     /// The app left the screen: a device would show its home screen.
     pub home: bool,
+    /// The screen, as the app has it turned; 0 of a program that didn't say.
+    pub width: u32,
+    pub height: u32,
     /// What the top window says, its texts and descriptions in order.
     pub texts: Vec<String>,
     /// The top window as `uiautomator dump` writes it, for `observe`.
     pub xml: Option<String>,
     pub stood_in: Vec<StoodIn>,
+}
+
+impl StepResult {
+    /// The screen's size: upright, unless the app has it turned.
+    #[must_use]
+    pub fn screen(&self) -> (u32, u32) {
+        if self.width > self.height { (HEIGHT, WIDTH) } else { (WIDTH, HEIGHT) }
+    }
 }
 
 /// How the app came up.

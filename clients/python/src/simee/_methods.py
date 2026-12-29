@@ -1208,7 +1208,7 @@ class Methods:
         return self.call("wear", {k: v for k, v in params.items() if v is not None})
 
     def settings(self, *, action: Literal["get", "put", "delete", "list"], device: str, namespace: Literal["system", "secure", "global"], backend: Optional[Literal["auto", "native", "stock"]] = None, key: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, user: Optional[Any] = None, value: Optional[Any] = None, **extra: Any) -> _r.SettingsResult:
-        """Get, put, delete or list keys of Android's settings provider (the system, secure or global table) for the default user (0) or user (a user id or current). key names the setting for get, put and delete; value (a string, number or boolean, sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it exactly; native keeps each row whole). Not on iOS Platforms: Android."""
+        """Get, put, delete or list keys of Android's settings provider (the system, secure or global table) for the default user (0) or user (a user id or current). key names the setting for get, put and delete; value (a string, number or boolean, sent as its text) is put's. get returns {namespace, key, value} (null: no such key); put and delete read the key back and return the same, a reading that isn't what they did being an error, and delete adds deleted (whether a row was there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, when the agent can't start or the device is older. A value of null reads as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it exactly; native keeps each row whole). Not on iOS Platforms: Android."""
         params: Dict[str, Any] = {"action": action, "device": device, "namespace": namespace, "backend": backend, "key": key, "platform": platform, "user": user, "value": value}
         params.update(extra)
         return self.call("settings", {k: v for k, v in params.items() if v is not None})
@@ -2765,9 +2765,9 @@ METHOD_HASHES: Dict[str, int] = {
     "frame_stats": 0x70f9e968bf03db58,
     "signposts": 0x191df1ab7f6dc5ed,
     "stream_start": 0x233664da7435813f,
-    "stream_status": 0x68d97713c46d54f1,
-    "stream_stop": 0x463c6ebf2657e6e4,
-    "streams": 0xef83586afef1aaa1,
+    "stream_status": 0x2906635dd46655c4,
+    "stream_stop": 0x7b39bc76b3c93c38,
+    "streams": 0x5cd8550fe4f2b46c,
     "record_start": 0xe33bfd3e30c13531,
     "record_stop": 0x0714c82a88eef8aa,
     "record_status": 0xa8b976af371c913e,

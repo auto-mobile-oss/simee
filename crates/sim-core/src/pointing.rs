@@ -94,11 +94,12 @@ impl TwoFingers {
     }
 }
 
-/// Whether a device of `kind` takes two fingers from one pointer: phones and tablets only. A
+/// Whether a device of `kind` takes two fingers from one pointer: phones, foldables and tablets only. A
 /// watch's and a TV's screens take no pinch, and a headset's press is a gaze and a pinch
 /// ([`pointing`]); a device whose kind isn't known keeps its single touch.
 pub fn takes_two_fingers(kind: Option<Kind>) -> bool {
-    matches!(kind, Some(k) if matches!(k.form_factor, FormFactor::Phone | FormFactor::Tablet)) && pointing(kind) == Pointing::Touch
+    matches!(kind, Some(k) if matches!(k.form_factor, FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable))
+        && pointing(kind) == Pointing::Touch
 }
 
 /// `p` held to a screen of `size` pixels.
@@ -157,8 +158,8 @@ mod tests {
     }
 
     #[test]
-    fn only_phones_and_tablets_take_two_fingers() {
-        for (p, f) in [(Platform::Ios, Phone), (Platform::Ios, Tablet), (Platform::Android, Phone), (Platform::Android, Tablet)] {
+    fn only_phones_foldables_and_tablets_take_two_fingers() {
+        for (p, f) in [Platform::Ios, Platform::Android].into_iter().flat_map(|p| [(p, Phone), (p, FormFactor::Foldable), (p, Tablet)]) {
             assert!(takes_two_fingers(kind(p, f)), "{p:?} {f:?}");
         }
         for (p, f) in

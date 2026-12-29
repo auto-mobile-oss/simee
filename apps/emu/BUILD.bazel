@@ -32,4 +32,12 @@ simee_binary(
         "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
         "args::tests::every_emu_command_in_an_error_parses",
     ],
+    integration = {
+        "metal_cache": "tests/metal_cache.rs",
+        "provision": "tests/provision.rs",
+        "renderer_override": "tests/renderer_override.rs",
+        "signals": "tests/signals.rs",
+    },
+    no_harness = ["signals"],
+    program = "emu",
 )

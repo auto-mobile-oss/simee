@@ -69,7 +69,7 @@ scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
 ```
 
 Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
-tests ran and what it left out: the packages Bazel doesn't build (the emulator's, mostly), the integration tests, clippy and
+tests ran and what it left out: the packages Bazel doesn't build (`xtask` and Windows ones), clippy and
 all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
 
 Measured on 2026-12-28 from a busy Mac, once each:
@@ -118,6 +118,16 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`.
 - **Integration tests.** Each file of `tests/` is a target, `:test_<name>`, for the crates in `INTEGRATION` in
   `scripts/bazel-gen.py`, which also says what is left to Cargo and why. The check's `cargo test` runs none of them.
+- **The codecs.** The features are those of CI's `linux` job, the codecs included (`CODECS` in the generator). Their crates
+  are optional dependencies, which crate_universe leaves out, so they come from a manifest of their own,
+  `bazel/codecs/Cargo.toml`, at `Cargo.lock`'s versions (`--check` says when they aren't, and what to run).
+- **ffmpeg.** The crates in `FFMPEG` in the generator get ffmpeg and ffprobe on their tests' `PATH`, the build
+  `scripts/ci/ffmpeg-fetch.sh` pins, and `SIMEE_REQUIRE_FFMPEG`, so that a test without them fails.
+- **Tests that start a program.** `env!("CARGO_BIN_EXE_<name>")` is the program among the test's files, by way of
+  `/proc/self/cwd`: a test that starts it in another directory canonicalizes the path first.
+- **Tests that do nothing on grotz.** Some pass there without testing anything and say so in their output, for want of
+  KVM (`simee-emu-x86diff`, 26), `e2fsck` (`simee-emu-ext4`, 7), `sqlite3` (`simee-api`'s `db::tests`, 6), a camera, clang with lld, or `javac`. CI's other jobs
+  run those.
 - **Crate names.** A crate's Bazel `crate_name` is the name the workspace uses for it (`sim_core`),
   not the package name (`simee_core`).
 - **Features.** A library and its tests build with the features Cargo turns on for the whole
@@ -148,8 +158,8 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   `scripts/bazel-gen.py` (the x86 translator's: unoptimized, the generator's sweeps ran past Bazel's 300 s on grotz, and guests
   past their tests' time limit); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need KVM or a GPU, macOS-only code, the
-integration tests that run a program Cargo builds first, Chromium or a Mac, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
+Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
+integration tests that need Chromium or a Mac, examples (`simee-encode`'s `hub_bench` has two tests), features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS
 
