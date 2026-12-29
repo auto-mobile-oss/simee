@@ -143,6 +143,7 @@ fn plan<'a>(preset: Preset, audio: Option<AudioIn<'a>>) -> Plan<'a> {
         audio,
         sync: "-fps_mode",
         hold: None,
+        fit: None,
     }
 }
 
@@ -678,6 +679,56 @@ fn a_hold_clones_the_last_frame_to_the_end_in_every_pass_and_none_is_no_filter()
         let a = args(&p, pass);
         let at = a.iter().position(|a| a == "-vf").expect("the hold's filter");
         assert_eq!(a[at + 1], "tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,1.967666666)\\,3.500000000/TB\\,PTS)");
+    }
+}
+
+/// An SPS of a `width` by `height` macroblock picture, constrained baseline.
+fn sps(width: u32, height: u32) -> Vec<u8> {
+    fn golomb(bits: &mut Vec<bool>, v: u32) {
+        let len = (v + 1).ilog2();
+        bits.extend((0..len).map(|_| false));
+        bits.extend((0..=len).rev().map(|i| (v + 1) >> i & 1 == 1));
+    }
+    let mut bits = Vec::new();
+    // sps id, log2_max_frame_num, poc type 2, one reference frame, no gaps.
+    [0, 0, 2, 1].into_iter().for_each(|v| golomb(&mut bits, v));
+    bits.push(false);
+    [width - 1, height - 1].into_iter().for_each(|v| golomb(&mut bits, v));
+    // Frames only, direct 8x8, no cropping, no VUI, then the stop bit.
+    bits.extend([true, true, false, false, true]);
+    let bytes = bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i)));
+    [0x67, 0x42, 0xc0, 0x1e].into_iter().chain(bytes).collect()
+}
+
+#[test]
+fn a_picture_of_another_shape_is_fitted_in_the_first_ones_size() {
+    let dir = Temp::new();
+    let init = |name: &str, w: u16, h: u16| {
+        let bytes = fmp4::Fmp4Muxer::new(w * 16, h * 16, 90_000).init(&sps(w.into(), h.into()), &[0x68, 0xce]).unwrap();
+        fs::write(dir.0.join(name), bytes).unwrap();
+    };
+    init("init.mp4", 55, 80);
+    init("init-1.mp4", 80, 55);
+    init("init-2.mp4", 55, 80);
+    let index = |lines: &str| fs::write(dir.0.join("index.jsonl"), lines).unwrap();
+    index("{\"seq\":0}\n{\"seq\":1,\"init\":\"init-1.mp4\"}\n");
+    assert_eq!(fit_for(&dir.0), Some((880, 1280)));
+    index("{\"seq\":0}\n{\"seq\":1,\"init\":\"init-2.mp4\"}\n");
+    assert_eq!(fit_for(&dir.0), None, "another run of the same size needs no filter");
+
+    let mut p = plan(Preset::Size, None);
+    p.fit = Some((880, 1280));
+    p.hold = Some(Hold { last_ns: 0, end_ns: 1_000_000_000 });
+    for pass in 1..=2 {
+        let a = args(&p, pass);
+        let at = a.iter().position(|a| a == "-vf").expect("a filter");
+        assert!(
+            a[at + 1].starts_with("scale=880:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=880:1280:"),
+            "{}",
+            a[at + 1]
+        );
+        assert!(a[at + 1].contains(",setsar=1,tpad="), "then the hold, in one graph: {}", a[at + 1]);
+        assert_eq!(a.iter().filter(|a| *a == "-vf").count(), 1, "ffmpeg takes the last -vf only");
     }
 }
 
