@@ -16,9 +16,7 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 doctest = false
 
 [features]
-# The DTLS backend on Linux: RustCrypto, whose certificate generation (rcgen) builds aws-lc's C.
-# Off by default so the workspace still lints the Linux target from macOS with no C cross
-# toolchain; without it (and off Apple targets) `Publisher::connect` is `Error::Unsupported`.
+# The RustCrypto DTLS backend, on Linux and Windows always on (below), so this changes only the cross-lints that leave it out.
 rust-crypto = ["str0m/rust-crypto"]
 # `https` endpoints: rustls on aws-lc-rs (C) with Mozilla's roots, the workspace's one TLS stack.
 # `simee` and the desktop turn it on; without it an `https` URL is `Error::Unsupported`.
@@ -36,6 +34,12 @@ webpki-roots = { workspace = true, optional = true }
 # (`--cfg simee_no_apple_sdk`) leaves it out and lints the no-backend build.
 [target.'cfg(all(target_vendor = "apple", not(simee_no_apple_sdk)))'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }
+
+# RustCrypto elsewhere, not behind a feature: one that only some builds turned on left the release builds unable to stream
+# (#3657). Its certificate generation (rcgen) builds aws-lc's C, so the cross-lints from a host with no C compiler for the target
+# (`--cfg simee_no_cross_c`) leave it out; there `Publisher::connect` is `Error::Unsupported`.
+[target.'cfg(not(any(target_vendor = "apple", simee_no_cross_c)))'.dependencies]
+str0m = { workspace = true, features = ["rust-crypto"] }
 
 # The tests' fake WHIP server answers with a str0m receiver of its own.
 [dev-dependencies]

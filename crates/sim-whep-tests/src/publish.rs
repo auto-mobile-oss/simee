@@ -26,7 +26,7 @@ pub fn unavailable() -> Option<String> {
         return Some("no H.264 encoder in this build (Linux needs --features openh264)".into());
     }
     if !sim_rtc::crypto_available() {
-        return Some("no DTLS backend in this build (Linux needs --features openh264, which also enables simee-rtc's rust-crypto)".into());
+        return Some("no DTLS backend in this build (a cross-lint cfg left it out)".into());
     }
     None
 }
