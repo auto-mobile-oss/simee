@@ -77,7 +77,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
         // These are `emu-elfload`'s.
         assert_eq!(
             here,
-            !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts", "activities", "openGl", "openGlClasses"].contains(&name),
+            !name.starts_with("missing")
+                && !["loader", "ready", "proc", "threadId", "systemFonts", "activities", "openGl", "openGlClasses"].contains(&name),
             "{name}"
         );
     }

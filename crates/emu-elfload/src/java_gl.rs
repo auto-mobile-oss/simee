@@ -1,5 +1,5 @@
 //! Java's OpenGL ES and EGL (`android.opengl.GLES20`, `EGL14`, `javax.microedition.khronos`): their natives, which are in
-//! Android's own libandroid_runtime, over the functions a library gets (gl.rs). There are about 900 of them, and almost all do
+//! Android's own libandroid_runtime, over the functions a library gets (gl.rs). There are about 1,200 of them, and almost all do
 //! the same: hand over numbers, and where an array, a buffer or a string starts. So one function here answers for them all,
 //! and reads in each one's signature what its arguments are.
 
