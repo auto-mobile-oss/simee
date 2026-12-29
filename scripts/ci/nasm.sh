@@ -32,7 +32,8 @@ case "$(uname -s)" in
     ;;
   MINGW* | MSYS*)
     "$here/fetch-verified.sh" "$releases/win64/nasm-$version-win64.zip" "$win64_sha256" "$work/nasm.zip"
-    unzip -q "$work/nasm.zip" -d "$work"
+    # Windows' own tar reads a zip; Git Bash on the runners has no unzip.
+    "$(cygpath -u "${SYSTEMROOT:?run it on Windows}")/System32/tar.exe" -xf "$(cygpath -w "$work/nasm.zip")" -C "$(cygpath -w "$work")"
     "$work/nasm-$version/nasm.exe" -v
     cygpath -w "$work/nasm-$version" >>"${GITHUB_PATH:?run it in a GitHub Actions job}"
     ;;
