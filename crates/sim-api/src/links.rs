@@ -142,7 +142,7 @@ impl Hosts<'_> {
     /// read from the state directory its description gave, and every simulator.
     fn listing_of(&mut self, avds: Vec<sim_android::Device>) -> Result<Vec<(Dev, Vec<Record>)>, String> {
         let mut out = self.avd_listing(avds);
-        self.add_sims(&mut out)?;
+        out.extend(self.sim_listing()?);
         Ok(out)
     }
 
@@ -162,15 +162,21 @@ impl Hosts<'_> {
     }
 
     /// The iOS side of a listing.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables, clippy::unused_self, clippy::unnecessary_wraps))]
-    fn add_sims(&mut self, out: &mut Vec<(Dev, Vec<Record>)>) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
+    fn sim_listing(&mut self) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        let mut out = Vec::new();
         for sim in crate::ios::link_devices(&mut self.0.ios)? {
             let dev = ios_dev(sim);
             let copy = self.read(&dev).unwrap_or_else(|e| records::skipped(&dev, &e));
             out.push((dev, copy));
         }
-        Ok(())
+        Ok(out)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn sim_listing(&mut self) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        Ok(Vec::new())
     }
 
     /// adb bound to the running Android `dev`.
@@ -396,7 +402,10 @@ pub(crate) fn android_links_of(s: &mut Session, avds: Vec<sim_android::Device>, 
     let links = if !mixed {
         records::views(&mut h, listing).map(|views| link::by_device(&views))
     } else if ask_ios {
-        h.add_sims(&mut listing).and_then(|()| device_links_in(&mut h, listing))
+        h.sim_listing().and_then(|sims| {
+            listing.extend(sims);
+            device_links_in(&mut h, listing)
+        })
     } else {
         return None;
     };
