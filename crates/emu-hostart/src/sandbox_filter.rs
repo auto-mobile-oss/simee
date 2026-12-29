@@ -68,12 +68,17 @@ const FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX, F_SETLEASE, F_NOTIFY, F_SE
 /// The `ioctl` commands a run needs, each with its reason. Every other one answers `ENOTTY`: a command that changes a
 /// file or a folder through a descriptor opened for reading (fs-verity, a file's version, flags and attributes, an
 /// encryption policy, a subvolume) is no check of Landlock's, and a list of those would never be complete.
+///
+/// What a run of the Playground asks for, as `strace -f -e trace=ioctl` saw it (2026-12-29, Linux 7.0, glibc): `FIONREAD`
+/// six times, `UFFDIO_API` once (userfaultfd, which the filter refuses, so ART takes its other collector) and
+/// `F2FS_IOC_GET_FEATURES` once, which a file system that isn't f2fs answers with `ENOTTY` and ART expects to. `host_test`
+/// isn't confined. The other five are the starting list, which the run didn't ask for: its output is a pipe, so no
+/// `isatty` and no terminal size. They are kept so that those calls and the descriptor flags answer as they would.
 const IOCTL_ALLOWED: &[u32] = &[
-    // `isatty`, `tcgetattr` and `tcgetwinsize` on the standard descriptors: how the C library and the runtime decide to
-    // buffer their output.
+    // `isatty`, `tcgetattr` and `tcgetwinsize` on the standard descriptors: how the C library decides to buffer.
     0x5401, // TCGETS
     0x5413, // TIOCGWINSZ
-    // How much a pipe, a socket pair or a file has to read (`available()`), and the descriptor flags the C library sets.
+    // How much a pipe, a socket pair or a file has to read (`available()`), and the descriptor flags.
     0x541B, // FIONREAD
     0x5421, // FIONBIO
     0x5451, // FIOCLEX

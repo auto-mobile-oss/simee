@@ -133,7 +133,12 @@ static int attack(int argc, char **argv) {
     }
     if (!strcmp(a, "exec")) {
         char *args[] = {(char *)x, "started", NULL};
-        execv(x, args);
+        /* A file this test's process has just copied may still be open for writing in a child another test of it forked. */
+        for (int i = 0; i < 100; i++) {
+            execv(x, args);
+            if (errno != ETXTBSY) break;
+            usleep(50000);
+        }
         return result(0, "start a program");
     }
     if (!strcmp(a, "started")) return result(1, "was started");

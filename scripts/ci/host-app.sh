@@ -140,12 +140,6 @@ run() {
   local name
   for name in GH_TOKEN GITHUB_TOKEN GROTZ_KEY; do [[ -z ${!name:-} ]] || die "$name is set"; done
   log=$(mktemp)
-  # TEMPORARY: the ioctls of a run, to choose what the sandbox's filter allows.
-  scripts/ci/apt-install.sh strace
-  strace -f -qq -e trace=ioctl -o /tmp/ioctls.txt target/ci/simee host-app "$(realpath "$apk")" --no-sandbox --json --step 'tap Skip' --step 'tap Continue as Guest' --step 'tap Settings' --step back --step 'tap Demos' --step 'tap Discover' --step 'swipe 540,1900,540,500,1500' >/dev/null 2>&1 || true
-  echo "IOCTLS-BEGIN"
-  sed -E 's/^[0-9]+ +//; s/^ioctl\([0-9]+, ([^,)]*).*\) += (-?[0-9]+( [A-Z]+)?).*/\1 \2/' /tmp/ioctls.txt | sort | uniq -c | sort -rn | head -60
-  echo "IOCTLS-END"
   # The sandbox's own tests, on this kernel, then the Playground in it.
   SIMEE_REQUIRE_SANDBOX=1 timed sandbox cargo test --locked --profile ci -p simee-emu-hostart --lib sandbox -- --nocapture 2>&1 | tee "$log"
   SIMEE_REQUIRE_SANDBOX=1 SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee -a "$log"

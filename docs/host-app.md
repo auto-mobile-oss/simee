@@ -69,7 +69,9 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   a command says) for every other one:** `TCGETS` and `TIOCGWINSZ` (is this a terminal, and how wide), `FIONREAD` (how
   much there is to read), and `FIONBIO`, `FIOCLEX` and `FIONCLEX` (descriptor flags). A command that changes a file or a
   folder through a descriptor opened for reading (fs-verity, a file's version, flags and attributes, an encryption
-  policy, a subvolume) is no check of Landlock's, so the filter names what is allowed and not what isn't.
+  policy, a subvolume) is no check of Landlock's, so the filter names what is allowed and not what isn't. A run of the
+  Playground asked for `FIONREAD` only (seen with `strace -f -e trace=ioctl`, besides one probe of f2fs that is answered
+  the same way and one for `userfaultfd`, which the filter refuses); the other five are the start of the list.
 - **A call the kernel's table doesn't have answers "not implemented" (`ENOSYS`)**, as a kernel that is too old for it
   would, and glibc and ART take that. `sandbox_syscalls_x86_64.tbl` is that table and `sandbox_allowed_x86_64.txt` names
   every call of it that the filter lets through; a test compares them, so a call added to the table shows in review.
