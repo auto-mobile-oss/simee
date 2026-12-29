@@ -55,6 +55,9 @@ with simee.Client() as client:
   response. All are `simee.SimeeError`.
 - A `Client` keeps one connection and serializes calls over it; use one per thread to run calls in
   parallel.
+- A call that passes the client's `timeout` closes the connection. For `boot`, `boot_many`,
+  `golden_ensure` and `session_open` that cancels the call in the server too: the devices it started
+  are shut down. Give the client a timeout that covers the boot, or none (the default).
 
 ## Not yet
 

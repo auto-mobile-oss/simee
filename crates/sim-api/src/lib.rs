@@ -293,6 +293,8 @@ pub use transcode::tear as tear_transcode;
 mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
+#[cfg(unix)]
+pub use sim_api_core::transport::hung_up;
 mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -306,6 +308,7 @@ mod ui_symbols;
 mod ui_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_uikit;
+mod undo;
 mod usage;
 pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.
@@ -532,7 +535,7 @@ pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs, with_unparked};
-pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
+pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
@@ -541,6 +544,7 @@ pub use table_hash::{method_hashes, table_hash};
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
+pub use undo::refuse as refuse_undone;
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every
@@ -826,7 +830,24 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, true, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
+    serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
+}
+
+/// [`serve_stream`] for the API's connections: a client that goes while its call boots devices
+/// cancels it (#6042), as an MCP client's cancel does, so the call stops at its next safe point and
+/// undoes what it made. A client that only finished sending is still there. Every other method
+/// runs to its end, whether or not anyone still listens.
+pub(crate) fn serve_waiting(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
+    let gone: Option<std::rc::Rc<dyn Fn() -> bool>> = transport::gone_check(&stream).map(std::rc::Rc::from);
+    serve_stream(stream, true, |m, p| match &gone {
+        Some(gone) if matches!(m, "boot" | "boot_many" | "golden_ensure" | "session_open") => {
+            let gone = std::rc::Rc::clone(gone);
+            let canceled = std::rc::Rc::clone(&gone);
+            let hooks = CallHooks { canceled: Box::new(move || canceled()), progress: Box::new(|_| {}) };
+            with_client_hooks(hooks, move || gone(), || call(m, p))
+        }
+        _ => call(m, p),
+    });
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own

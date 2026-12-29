@@ -1,5 +1,5 @@
 //! The fork's `simee/exports.txt` (auto-mobile-oss/gfxstream, kept in `exports.txt` with its
-//! provenance) must list exactly the `stream_renderer_*` names `src/lib.rs` looks up: a renderer
+//! provenance) must list exactly the `stream_renderer_*` names `src/lib.rs` and `src/gl_channel.rs` look up: a renderer
 //! release that drops one fails to load, and one that adds one nobody calls is dead weight.
 use std::collections::BTreeSet;
 
@@ -8,9 +8,10 @@ fn exported() -> BTreeSet<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect()
 }
 
-/// The names `sym!(h, "stream_renderer_...")` looks up in `src/lib.rs`.
+/// The names `sym!(h, "stream_renderer_...")` looks up in `src/lib.rs` and `src/gl_channel.rs`.
 fn declared() -> BTreeSet<String> {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs")).expect("src/lib.rs");
+    let read = |file: &str| std::fs::read_to_string(format!("{}/src/{file}", env!("CARGO_MANIFEST_DIR"))).expect(file);
+    let src = read("lib.rs") + &read("gl_channel.rs");
     src.lines()
         .filter_map(|l| l.split_once("sym!(h, \"")?.1.split_once('"'))
         .map(|(name, _)| name.to_owned())

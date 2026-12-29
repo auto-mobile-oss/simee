@@ -529,6 +529,34 @@ fn sigterm_answers_a_held_call_that_the_shutdown_canceled_and_exits_143() {
     assert_eq!(exit_code(&mut mcp.child), Some(143));
 }
 
+/// A client's cancel, not a signal: the emulator the boot started is stopped, though it never came up, and
+/// the device can be booted again at once.
+#[test]
+fn a_canceled_boot_stops_an_emulator_that_never_comes_up_in_time() {
+    let mut e = Env::new("cancel");
+    let held = HeldEmu::install(&mut e);
+    let mut mcp = e.mcp();
+    assert_eq!(create_fold(&mut mcp)["status"], "completed");
+    for round in 0..2 {
+        let id = mcp.next;
+        mcp.next += 1;
+        let params = json!({"name": "boot", "arguments": {"device": "fold"},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": VERSION, "io.modelcontextprotocol/clientCapabilities": {}}});
+        mcp.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
+        held.started();
+        let pid = std::fs::read_to_string(&held.pid_file).expect("pid");
+        mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+        let since = Instant::now();
+        while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().expect("kill -0").success() {
+            assert!(since.elapsed() < Duration::from_secs(10), "round {round}: the emulator still runs");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_file(&held.pid_file).expect("its pid file");
+        // The undo's lease goes just after.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 /// `simee mcp --http` on a free loopback port, without authentication, and the address it says it
 /// serves on.
 fn spawn_http(e: &Env) -> (Child, std::net::SocketAddr) {

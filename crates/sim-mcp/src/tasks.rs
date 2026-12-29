@@ -96,6 +96,8 @@ pub type OnStep = Arc<dyn Fn(&Note) + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Ctl {
     pub canceled: Arc<AtomicBool>,
+    /// The client has gone: nobody reads the call's result.
+    pub gone: Arc<AtomicBool>,
     pub note: Arc<Mutex<Note>>,
     on_step: Vec<OnStep>,
 }
@@ -105,6 +107,19 @@ impl Ctl {
     pub fn on_step(mut self, f: OnStep) -> Ctl {
         self.on_step.push(f);
         self
+    }
+
+    /// Runs `f`, a task's call: what a canceled one had finished is its result, unless the client has gone.
+    pub fn run_task<R>(&self, f: impl FnOnce() -> R) -> R {
+        let gone = self.gone.clone();
+        sim_api::with_client_hooks(self.hooks(), move || gone.load(Ordering::Relaxed), f)
+    }
+
+    /// Runs `f`, a call its request waits for: a canceled request is never answered, so nobody reads
+    /// what it had finished.
+    pub fn run_blocking<R>(&self, f: impl FnOnce() -> R) -> R {
+        let gone = self.canceled.clone();
+        sim_api::with_client_hooks(self.hooks(), move || gone.load(Ordering::Relaxed), f)
     }
 
     /// The hooks that hand this to `sim-api`'s calls on the thread that runs them.
@@ -407,6 +422,23 @@ impl Tasks {
             self.announce(&table, id);
         }
         true
+    }
+
+    /// Cancels every working task: their client has gone.
+    pub fn cancel_all(&self) {
+        let working: Vec<String> = {
+            let table = self.lock();
+            table.entries.values().for_each(|e| e.ctl.gone.store(true, Ordering::Relaxed));
+            table.entries.iter().filter(|(_, e)| matches!(e.state, State::Working)).map(|(id, _)| id.clone()).collect()
+        };
+        for id in working {
+            self.cancel(&id);
+        }
+    }
+
+    /// Whether a task's call still runs, a canceled task's included.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
     }
 
     /// Starts telling `sink` about these tasks, under `subscription`. `acknowledge` is called first

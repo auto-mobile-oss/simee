@@ -1021,19 +1021,32 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
 
 /// A [`crate::progress::BootHook`] as the Android window's hook: each outcome as its `devices` entry.
 /// `blocked[i]` refuses AVD `i`'s launch with why this host can't boot it (#2366), as `boot` does;
-/// one already running is only waited on, so never asked.
-struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>);
+/// one already running is only waited on, so never asked. The third are the AVDs.
+struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>, &'a [String]);
+
+impl Outcomes<'_> {
+    fn not_undone(&self, i: usize) -> Result<(), String> {
+        self.2.get(i).map_or(Ok(()), |avd| crate::undo::refuse(sim_core::platform::Platform::Android, avd))
+    }
+}
 
 impl sim_android::BootHook for Outcomes<'_> {
     fn start(&self, i: usize) -> Result<(), String> {
-        self.0.start(i)
+        self.0.start(i)?;
+        // One that hasn't begun has no outcome of its own to be told.
+        self.not_undone(i).inspect_err(|e| self.0.finished(i, &json!({"device": self.2[i], "error": e})))
     }
 
     fn launching(&self, i: usize) -> Result<(), String> {
         if let Some(why) = self.1.get(i).cloned().flatten() {
             return Err(why);
         }
+        self.not_undone(i)?;
         self.0.launching(i)
+    }
+
+    fn undo(&self, i: usize) -> Option<sim_core::boot_watch::Undo> {
+        self.0.undo(i)
     }
 
     fn finished(&self, i: usize, outcome: &sim_android::BootOutcome) {
@@ -1076,8 +1089,8 @@ fn settle_spares(results: &mut [Value], n: usize, settle: impl Fn(&str) -> Resul
 /// `boot_many {park_spare}`'s work after the boot window: [`settle_spares`], then
 /// [`crate::park::park_spares`]; the number parked.
 /// Each settle and park is told to the caller as a step (`settling`, `parking`), and a caller that
-/// canceled gets no spare parked: a cancel before the settles skips them, one during them skips
-/// the parks (a settle already waiting finishes, it changes nothing), and each spare's entry says
+/// canceled gets no spare parked: a cancel before the settles skips them, one during them ends
+/// them and skips the parks, and each spare's entry says
 /// so in `park_error`.
 fn settle_and_park_spares(
     devices: &mut [Value],
@@ -1151,7 +1164,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked))?;
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked, udids))?;
     let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     if let Some(mib) = balloon.target_mib {
         // Each booted device settles and takes its target on a thread of its own.
@@ -1177,7 +1190,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             &mut devices,
             spares,
             hook,
-            |avd| settle(&android, &android.device(avd)?, &json!({})),
+            |avd| settle_unless(&android, &android.device(avd)?, &json!({}), &|| hook.canceled()),
             // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
             |avd| crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({}))),
         ));
@@ -1328,6 +1341,7 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
 fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
     crate::settle::Tree {
         cpu: sample.procs.iter().map(|p| (p.pid, crate::settle::Cpu { total_s: p.cpu_s, background_s: 0.0 })).collect(),
+        names: sample.procs.iter().map(|p| (p.pid, p.name.clone())).collect(),
         springboard: sample.boot_completed && sample.running("system_server"),
     }
 }
@@ -1337,6 +1351,12 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    settle_unless(android, d, p, &|| false)
+}
+
+/// [`settle`] on a thread that doesn't hear its call's cancel itself: `canceled` ends the wait before its
+/// next sample.
+fn settle_unless(android: &Android, d: &sim_android::Device, p: &Value, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
     crate::settle::options(p)?;
     if d.running.is_none() {
@@ -1349,24 +1369,15 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
     let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
-    // The samples of the last window, for naming the busiest process if the wait runs out.
-    let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();
     let sample = || {
         let s = adb.cpu_sample().ok()?;
-        let tree = settle_tree(&s);
-        let t = s.uptime_s;
-        recent.push_back(s);
-        while recent.len() > 2 && recent.front().is_some_and(|f| t - f.uptime_s > rule.window.as_secs_f64()) {
-            recent.pop_front();
-        }
-        Some((t, tree))
+        Some((s.uptime_s, settle_tree(&s)))
     };
     let settler = crate::settle::settler(rule, false, traced);
-    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let Some(at) = at else {
-        let busiest = recent.front().zip(recent.back()).and_then(|(a, b)| sim_android::settle::busiest(a, b));
-        return Err(crate::settle::not_settled_busiest(&settler, rule, timeout, busiest));
-    };
+    let gate = || if canceled() { crate::settle::Gate::Abandoned } else { crate::settle::Gate::Open };
+    let settled = crate::settle::wait(settler, timeout, sample, &mut clock, gate);
+    let Some(at) = settled.at else { return Err(settled.error(rule, timeout)) };
+    let settler = settled.settler;
     let settle_s = crate::settle::round(at);
     // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
     // that can't be read doesn't hold the answer up.
@@ -1922,7 +1933,10 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
                 crate::android_screen_lock::forget(&d);
             }
-            let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
+            let not_undone = || crate::undo::refuse(sim_core::platform::Platform::Android, &d.info.udid);
+            not_undone()?;
+            let launching = || not_undone().and_then(|()| crate::progress::launching());
+            let note = d.boot_canceling(&android, timeout, audio, &flags, &launching, &crate::progress::undo_asked)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {

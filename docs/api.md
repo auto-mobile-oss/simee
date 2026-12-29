@@ -259,6 +259,34 @@ server's HID client outlives the command). The output is byte for byte the same.
   methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, `simee host-app`, and `simee record start` in the foreground for a
   take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
+**A boot that doesn't settle** (#6023). Its result has `settled: false`, `settle_error` and, on iOS,
+`busiest`: up to five processes, busiest first, each `{name, pid, cpu_pct}` with its percent of a core
+over the settle window. `boot`'s output schema gives them as plain objects to stay small; `boot_many`'s names the fields.
+
+**A client that goes** (#6042). Closing the connection cancels a `boot`, `boot_many`, `golden_ensure`
+or `session_open` that is still running on it. **A script that sends `boot` and hangs up loses its
+boot**: the device it started is shut down again. Keep the connection open until the reply arrives.
+Shutting down only the sending side (`nc -N`) is fine: the call runs on and its reply is sent. A client
+library's timeout or canceled context closes the connection too, so give these calls a timeout that
+covers the boot.
+
+The call stops at its next safe point (a settle wait's next sample) and shuts down the devices it
+started, never one another call booted, nor one that another owner has leased since (`device_lease`,
+`session_open`): that one runs on, and the error says so. With its client gone, `boot_many` also shuts
+down the devices that had already booted, and deletes the clones it made. From the cancel until that is
+over a device belongs to the undo alone, `simee-undo-<pid>` in the lists: a call that would boot, shut
+down, delete or lease it is refused with `device_owned_by_other` and told to try again in a few seconds,
+also when it names the owner of the device's own lease (`force` included). The call answers within about
+7 s of the cancel. What isn't done by then (a shutdown, a clone's deletion, a session's device going back to
+its pool) is named in the error and goes on, and the device stays the undo's until it is over, or for 3
+minutes at most (12 on Android, whose emulator may have disks to write out): a shutdown that hangs keeps
+nobody out for longer. `shutdown_all` with `force` shuts such a device down too. Every other method runs to
+its end.
+
+A `session_open` with a `request_id` may be asked again on a new connection: it waits for the
+canceled one to undo itself, then opens the session. On Windows a pipe doesn't say that its client has
+gone until it is written to, so there the call runs on.
+
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.
 A call in flight stops at its next safe point and gets up to 10 s. Every call after the signal,
 on a connection already open or one made during the shutdown, isn't run. Both answer

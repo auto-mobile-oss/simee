@@ -7,4 +7,4 @@
 - **MCP toolsets:** `core`, `settings`
 - **Parameters:** `device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?`
 
-Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one
+Simulated location, by latitude and longitude. clear: true removes it: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), but apps can still read the last known

@@ -126,7 +126,7 @@ impl Table {
                 Act::Release { .. } => {
                     if planted {
                         // A release that never looked at the holder.
-                        t.force(DEVICE, name, conn, 1000, now);
+                        let _ = t.force(DEVICE, name, conn, 1000, now);
                     }
                     tear_seams::lease_action(t, "release", DEVICE, Some(name), None, now, conn, false)
                 }

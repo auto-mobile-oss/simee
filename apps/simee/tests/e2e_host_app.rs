@@ -620,6 +620,48 @@ const JAVA_GL: &[&str] = &[
     "no surface: UnsupportedOperationException",
 ];
 
+/// What is drawn into a SurfaceTexture, by a Canvas and by OpenGL, is a texture of the app's own OpenGL: which picture it has
+/// and when, which way up, in one context and then in another, and what is refused.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
+fn an_app_has_a_surface_textures_pictures_in_its_own_opengl() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-filming");
+    let apk = dir.join("filming.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Filming", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"][0].as_str().expect("a text");
+    assert_eq!(texts.lines().collect::<Vec<_>>(), FILMING, "{v:#}");
+}
+
+/// What Filming.kt says, as on an Android 16 emulator.
+#[cfg(target_os = "macos")]
+const FILMING: &[&str] = &[
+    "before: 1.000 0.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 0.000 1.000, 0",
+    "nothing yet: nothing, bound: true, error: 0",
+    "told: true",
+    "bound: true, kept: true 2",
+    "matrix: 1.000 0.000 0.000 0.000 0.000 -1.000 0.000 0.000 0.000 0.000 1.000 0.000 0.000 1.000 0.000 1.000, now: true, space: 0",
+    "first: 255,0,0,255 0,0,255,255 255,255,0,255, error: 0",
+    "not yet: 255,0,0,255 0,0,255,255 255,255,0,255, error: 0",
+    "second: 0,255,0,255 0,0,0,255 255,255,0,255, error: 0",
+    "the same: 0,255,0,255 0,0,0,255 255,255,0,255, error: 0, true",
+    "smaller: 0,255,0,255 128,0,0,128 255,255,0,255, error: 0",
+    "another context: IllegalStateException Unable to update texture contents (see logcat for details), RuntimeException Error during detachFromGLContext (see logcat for details)",
+    "no context: IllegalStateException Unable to update texture contents (see logcat for details)",
+    "attached twice: RuntimeException Error during attachToGLContext (see logcat for details)",
+    "detached: false, nothing, RuntimeException Error during detachFromGLContext (see logcat for details)",
+    "attached: true, 0,255,0,255 128,0,0,128 255,255,0,255, error: 0",
+    "shown: true",
+    "by OpenGL: 0,255,255,255 255,0,255,255 0,255,255,255, error: 0, space: 0",
+    "released: RuntimeException Error during updateTexImage (see logcat for details), true",
+    "apart: nothing, RuntimeException Error during detachFromGLContext (see logcat for details)",
+    "drawn before: 255,0,0,255 0,0,255,255 255,255,0,255, error: 0",
+];
+
 /// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
 /// An app's native libraries load on a Mac only so far.
 #[cfg(target_os = "macos")]

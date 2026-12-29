@@ -84,6 +84,7 @@
     {"name": "prototype_platform_mediaLibrary_v1", "spec": true, "on": []},
     {"name": "prototype_platform_media_fullscreen_v1", "spec": true, "on": ["app_shell"], "about": "A videoPlayer over the whole window: its `fullscreen` button, media.enterFullscreen and media.exitFullscreen."},
     {"name": "prototype_platform_media_items_v1", "spec": true, "on": []},
+    {"name": "prototype_platform_media_pip_v1", "spec": true, "on": ["app_shell"], "about": "A videoPlayer in a picture-in-picture window: its `pictureInPicture` button and media.enterPictureInPicture."},
     {"name": "prototype_platform_media_queue_v1", "spec": true, "on": []},
     {"name": "prototype_platform_media_v1", "spec": true, "on": ["app_shell"]},
     {"name": "prototype_platform_namespace_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},

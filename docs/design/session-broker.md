@@ -289,7 +289,9 @@ under its lease), `state`.
 - `request_id` makes `session_open` idempotent: while the session is open, the same id and the same
   parameters return it and never acquire a second device; once it ended they are `session_ended`
   (`session_status` has its receipt), and with different parameters the id is `request_id_conflict`. An
-  open that failed left no session, so its id may be tried again. A replay returns a fresh
+  open that failed left no session, so its id may be tried again. A retry that arrives while the first open is
+  under way waits for it and gets its outcome; if that one is canceled (its client's connection closed, #6042), the
+  retry opens the session itself. A replay returns a fresh
   token ("Delivery on replay", above).
 - Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
   (`device_lost`, with a `device_incident`, #2469). A loss is found by the session's next call that needs the

@@ -46,6 +46,8 @@ pub const GOLDFISH_BATTERY_BASE: u64 = GOLDFISH_PIPE_BASE + crate::layout::GOLDF
 pub const GOLDFISH_BATTERY_GSI: u32 = GOLDFISH_PIPE_GSI + 1;
 /// The PCI slot of the goldfish address space, which virtio leaves free.
 pub const GOLDFISH_AS_SLOT: u8 = 9;
+/// The PCI slot of the Intel HDA sound card (API 29 to 31, #6080), after the last virtio device's.
+pub const HDA_SLOT: u8 = 24;
 
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;

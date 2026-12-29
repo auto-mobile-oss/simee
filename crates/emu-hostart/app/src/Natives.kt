@@ -153,6 +153,21 @@ object Natives {
 
   @JvmStatic private external fun openGl(dir: String)
 
+  /** This thread's OpenGL context, or 0. */
+  @JvmStatic external fun glContext(): Long
+
+  /**
+   * Binds the app's texture [name] to the pictures of SurfaceTexture [id], and has [picture] be the one there, unless it is
+   * null; an [opaque] one hides what is behind it, whatever its pixels say. In this thread's context.
+   */
+  @JvmStatic external fun film(id: Long, name: Int, picture: android.graphics.Bitmap?, opaque: Boolean)
+
+  /** Deletes the app's texture [name] in this thread's context. */
+  @JvmStatic external fun filmless(name: Int)
+
+  /** SurfaceTexture [id] is gone, and its picture with it. */
+  @JvmStatic external fun filmGone(id: Long)
+
   /** Has Java's OpenGL classes ask for their natives, in openGlNatives, when an app first uses one (crates/emu-elfload/src/java_gl.rs). */
   @JvmStatic private external fun openGlClasses(classes: Array<Class<*>>, utilities: Class<*>): Boolean
 

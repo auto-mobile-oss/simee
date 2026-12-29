@@ -12,7 +12,7 @@ use crate::jni::{Env, Guest, Object};
 pub struct Info {
     pub width: u32,
     pub height: u32,
-    stride: u32,
+    pub stride: u32,
     pub format: i32,
     flags: u32,
 }
