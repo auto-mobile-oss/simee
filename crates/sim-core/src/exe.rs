@@ -131,14 +131,14 @@ mod tests {
     #[test]
     fn a_linked_program_is_looked_for_beside_the_link_then_beside_its_target() {
         let root = crate::scratch::Scratch::new("simee-6027");
-        let root = root.canonicalize().unwrap();
+        let root = root.canonicalize().expect("a real path");
         for dir in ["v1", "bin"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::create_dir_all(root.join(dir)).expect("a folder");
         }
         let (real, link) = (root.join("v1/simee"), root.join("bin/simee"));
-        std::fs::write(&real, "").unwrap();
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        std::os::unix::fs::symlink(root.join("v1"), root.join("current")).unwrap();
+        std::fs::write(&real, "").expect("a file");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        std::os::unix::fs::symlink(root.join("v1"), root.join("current")).expect("a link");
         assert_eq!(invoked_and_linked(&link), [link.clone(), real.clone()]);
         assert_eq!(invoked_and_linked(&real), std::slice::from_ref(&real));
         assert_eq!(invoked_and_linked(&root.join("current/simee")), [root.join("current/simee")]);
@@ -146,7 +146,7 @@ mod tests {
         // The iOS agent and the Android template, which come in a directory of their own.
         let agents = crate::prototype_agent::candidates(None, Some(&link));
         assert!(agents.iter().any(|p| p.starts_with(root.join("bin"))) && agents.iter().any(|p| p.starts_with(root.join("v1"))));
-        let kind = crate::prototype_template::choose(&[]).unwrap();
+        let kind = crate::prototype_template::choose(&[]).expect("a kind");
         let templates = crate::prototype_template::candidates(kind, None, Some(&link));
         assert!(templates.contains(&root.join("v1/prototype-template").join(kind.apk)), "{templates:?}");
     }
