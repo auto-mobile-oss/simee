@@ -45,6 +45,30 @@ fn it_is_built_once_and_again_when_xcode_or_the_runtime_changes() {
     assert!(std::fs::read_to_string(&first.library).expect("the library's").contains("--sdk iphonesimulator"));
 }
 
+/// Another version of simee, or the same one with another line in one of its sources (a build from a checkout), builds its own.
+#[test]
+fn a_change_of_simee_is_built_again() {
+    let dir = Scratch::new("hostapp-native");
+    let bin = fake(&dir, "");
+    let made = go(&dir, &bin, "xcode 1", "24B8117").0.expect("built");
+    let xcrun = || Command::new(&bin);
+    let xcode = Toolchain { xcrun: &xcrun, identity: "xcode 1".into() };
+    let of = |simee: &str, sources: &[(&str, &str)]| directory(&dir, &xcode, "24B8117", simee, sources);
+    let this = env!("CARGO_PKG_VERSION");
+    assert_eq!(made, Native::at(&of(this, &SOURCES)), "the build is where this simee looks");
+    let mut seen = vec![of(this, &SOURCES), of("999.0.0", &SOURCES)];
+    for i in 0..SOURCES.len() {
+        let mut sources = SOURCES;
+        let changed = format!("{}\n", sources[i].1);
+        sources[i].1 = &changed;
+        seen.push(of(this, &sources));
+    }
+    for (i, one) in seen.iter().enumerate() {
+        assert!(!seen[..i].contains(one), "{i}: {}", one.display());
+        assert_eq!(Native::at(one).is_built(), i == 0, "only this simee's is there");
+    }
+}
+
 #[test]
 fn a_file_that_went_missing_is_built_again() {
     let dir = Scratch::new("hostapp-native");

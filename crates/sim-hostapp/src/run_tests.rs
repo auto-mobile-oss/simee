@@ -208,11 +208,26 @@ int main(void) {
         assert_eq!(said(&dir, &[], false, &compiler), want, "the shader compiler");
     }
 
+    /// The GPU service's profile, which the launcher takes for itself. It starts no program and reads none, so what tries is let in.
+    fn gpu(p: pure::Profiles, program: &Path) -> String {
+        let program = program.display();
+        format!("{}(allow process-exec (literal \"{program}\"))\n(allow file-read* (literal \"{program}\"))\n", p.gpu)
+    }
+
+    #[test]
+    fn the_gpu_service_is_stopped_from_everything_but_its_shader_cache() {
+        let dir = Scratch::new("hostapp-sandbox");
+        let no = "Operation not permitted";
+        let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: {no}\nstart: {no}\nsignal: {no}\n");
+        assert_eq!(said(&dir, &[], false, &gpu), want);
+    }
+
     #[test]
     fn without_the_sandbox_each_of_those_works() {
         let dir = Scratch::new("hostapp-sandbox");
         let all = "read: yes\nwrite: yes\nown folder: yes\nconnect: yes\nstart: yes\nsignal: yes\n";
         assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false, &|p, _| p.app), all);
+        assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false, &gpu), all, "the GPU service");
     }
 
     #[test]
