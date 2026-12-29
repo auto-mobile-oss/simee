@@ -11,6 +11,7 @@
 //! The app is always confined, with no network and no file outside its folder; the socket it is started with is the one
 //! way in, and it can't open another.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,8 +24,7 @@ use sim_core::host_app::{self, StoodIn};
 use super::*;
 use crate::host_app::Staying;
 use crate::host_test::WorkDir;
-
-mod left;
+use crate::left;
 
 /// What `device` names it by.
 pub(crate) const DEVICE: &str = "host-art";
@@ -203,7 +203,7 @@ struct Stamped {
 }
 
 fn start(app: Stamped, used: Arc<Use>) -> Result<(JoinHandle<Option<String>>, Vec<StoodIn>), String> {
-    if let Some(records) = left::records() {
+    if let Some(records) = left::records("prototype-apps") {
         left::end(&records, &Native, &left::kill_group);
     }
     let with = Staying::prepare(&app.apk)?;
@@ -218,7 +218,8 @@ fn run(with: Staying, app: Stamped, used: Arc<Use>) -> Result<JoinHandle<Option<
             let over = || used.stop.load(Ordering::SeqCst) || used.idle() > IDLE;
             let record = Mutex::new(None);
             let started = |pid| {
-                *lock(&record) = left::records().and_then(|to| left::record(&to, &Native, pid, &[with.folder(), &app.folder.0]));
+                *lock(&record) =
+                    left::records("prototype-apps").and_then(|to| left::record(&to, &Native, pid, &[with.folder(), &app.folder.0]));
             };
             let ended = with.run(app::Live { socket: &app.socket, token: &app.token }, LONGEST, &started, &over);
             drop(record);
@@ -272,6 +273,16 @@ fn ids(apps: &Mutex<Apps>) -> BTreeSet<String> {
     apps.running.keys().cloned().collect()
 }
 
+/// Why `id`'s app ended, when its connection is lost: it has no other, so one that still runs is ended.
+fn why_ended(apps: &Mutex<Apps>, id: &str) -> Option<String> {
+    let lost = lock(apps).running.remove(id);
+    if let Some(lost) = lost {
+        let why = lost.lost();
+        lock(apps).ended.insert(id.into(), why);
+    }
+    lock(apps).ended.get(id).cloned()
+}
+
 /// A call about `id`'s app, as about a device that shows it. An app that has ended is not started again: its state is gone.
 fn on_app(apps: &Mutex<Apps>, id: &str, plan: &Plan) -> Result<Value, String> {
     let used = {
@@ -280,13 +291,7 @@ fn on_app(apps: &Mutex<Apps>, id: &str, plan: &Plan) -> Result<Value, String> {
         apps.running.get(id).map(|r| Busy::new(&r.used))
     };
     let gone = || {
-        // Asked for a connection though it ran: the one it had was lost, and there is no other.
-        let lost = lock(apps).running.remove(id);
-        if let Some(lost) = lost {
-            let why = lost.lost();
-            lock(apps).ended.insert(id.into(), why);
-        }
-        let why = lock(apps).ended.get(id).map(|e| format!(" ({e})")).unwrap_or_default();
+        let why = why_ended(apps, id).map(|e| format!(" ({e})")).unwrap_or_default();
         format!(
             "prototype: no app on host ART shows \"{id}\"{why}. `show` starts one, with the spec's own state. It runs in the server that \
              started it: keep one with `simee serve` or `simee mcp`"
@@ -297,7 +302,15 @@ fn on_app(apps: &Mutex<Apps>, id: &str, plan: &Plan) -> Result<Value, String> {
     }
     let key = key(id);
     let shared = device_state(&key);
-    let answer = run_shared(&shared, &key, plan, || Err(gone()));
+    let told = Cell::new(false);
+    let mut answer = run_shared(&shared, &key, plan, || {
+        told.set(true);
+        Err(gone())
+    });
+    // Lost while the app worked on the call: whether it ran isn't known, but why the app ended is.
+    if answer.is_err() && !told.get() && !lock(&shared).clients.contains_key(&key) {
+        answer = Err(format!("{}. The call may have run before the app ended", gone()));
+    }
     if !lock(apps).running.contains_key(id) {
         let mut state = lock(&shared);
         state.clients.remove(&key);
@@ -414,10 +427,11 @@ fn patch_app(apps: &Mutex<Apps>, plan: &Plan) -> Result<Value, String> {
     let key = key(&id);
     let shared = device_state(&key);
     let mut state = lock(&shared);
-    let Some(Link::Agent(agent)) = state.clients.get_mut(&key) else {
-        return Err("prototype: the patch landed, and then the connection to the app was lost: `show` starts it again".into());
+    let said = match state.clients.get_mut(&key) {
+        Some(Link::Agent(agent)) => span("patch.screen", || agent.screen(SCREEN)).map_err(|e| e.to_string()),
+        _ => Err("the connection to the app was lost".into()),
     };
-    match span("patch.screen", || agent.screen(SCREEN)) {
+    match said {
         Ok(Some(said)) => {
             answer["screen"] = screen_json(&said);
             if said["stood_in"].as_array().is_some_and(|s| !s.is_empty()) {
@@ -427,7 +441,10 @@ fn patch_app(apps: &Mutex<Apps>, plan: &Plan) -> Result<Value, String> {
         Ok(None) => answer["screen"] = Value::Null,
         Err(e) => {
             state.clients.remove(&key);
-            return Err(format!("prototype: the patch landed, and then {e}. `show` starts the app again"));
+            state.shown.remove(&key);
+            drop(state);
+            let why = why_ended(apps, &id).filter(|why| !e.contains(why.as_str())).map(|why| format!(" ({why})")).unwrap_or_default();
+            return Err(format!("prototype: the patch landed, and then {e}{why}. `show` starts the app again"));
         }
     }
     Ok(answer)

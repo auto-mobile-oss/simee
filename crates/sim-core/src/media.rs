@@ -307,6 +307,11 @@ pub mod android {
         argv(&["ls", "-1", dir])
     }
 
+    /// [`list`], each folder's name ended by `/`.
+    pub fn list_marked(dir: &str) -> Argv {
+        argv(&["ls", "-1p", dir])
+    }
+
     /// The scan for the file at `path`: the media provider's `scan_file` call from API 30, the
     /// scanner broadcast below it. From API 30 there is no broadcast to fall back on: the
     /// provider is the mainline module, whose package varies by image, so an unaddressed broadcast

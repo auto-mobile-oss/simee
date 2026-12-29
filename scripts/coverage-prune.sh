@@ -13,6 +13,8 @@
 #
 # llvm-profdata defaults to the toolchain's (the llvm-tools component cargo-llvm-cov uses).
 set -euo pipefail
+# shellcheck source=cores.sh
+. "$(dirname "$0")/cores.sh"
 
 dir=${1:?usage: coverage-prune.sh <profraw dir> [llvm-profdata]}
 if [ $# -ge 2 ]; then
@@ -33,9 +35,9 @@ fi
 # `llvm-profdata show` reads one file per call, and a workspace run with one file per process
 # leaves thousands (7423 on 2026-12-08, 107-129 s one at a time on a 4-CPU runner; CI's merge
 # pools leave far fewer): check them in parallel, a batch per call
-# of `sh`, one job per CPU (COVERAGE_PRUNE_JOBS overrides). Only the unreadable ones come back,
+# of `sh`, one job per CPU or granted core (scripts/cores.sh; COVERAGE_PRUNE_JOBS overrides). Only the unreadable ones come back,
 # and they are named and dropped one at a time below, in name order.
-jobs=${COVERAGE_PRUNE_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
+jobs=${COVERAGE_PRUNE_JOBS:-$(cores)}
 total=$(find "$dir" -maxdepth 1 -name '*.profraw' -type f | wc -l | tr -d ' ')
 # The inner script's $1 and $f are its own, expanded by `sh`, not here.
 # shellcheck disable=SC2016

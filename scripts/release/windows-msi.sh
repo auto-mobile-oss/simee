@@ -32,3 +32,5 @@ mkdir -p "$(dirname "$out")"
 # validate` runs ICEs: `wix build` has no -sice and refuses it (WIX0118).
 wix build "$(cygpath -w "$wxs")" -arch x64 -d "Version=${version%%-*}" \
   -d "SourceDir=$(cygpath -w "$dir")" -o "$out"
+# WiX's debug file, beside the MSI: no user needs it, and it has no .sha256, which stops a release (v0.6.0 shipped one).
+rm -f "${out%.msi}.wixpdb"

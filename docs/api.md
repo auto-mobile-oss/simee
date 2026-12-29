@@ -3145,7 +3145,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   PCM there, which an MP4 can't hold: the host's ffmpeg encodes it as AAC, and without one the file is
   silent and `warnings` has `audio_dropped`. Once the transcode has replaced the segments with a WebM, or when the
   picture changed size mid-recording, ffmpeg encodes the video again (`copied: false`; libx264, else
-  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. A `range` starts at the
+  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. One video has one
+  size, the first picture's: a later picture of another shape is shown whole inside it, on black, there and in the WebM. A `range` starts at the
   keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
   file has sound. As with `webm`, the video is never redacted.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by

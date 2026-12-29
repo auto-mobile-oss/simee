@@ -3,7 +3,7 @@
 //! bandwidth estimates, and DELETE when the publisher goes away. The fixtures are ten 96x64
 //! frames of ffmpeg's `testsrc` from libx264 (two GOPs), Constrained Baseline and Main.
 //!
-//! Needs a DTLS backend: Apple targets, or Linux with `--features rust-crypto` (skipped
+//! Needs a DTLS backend: every build but the cross-lints with no C compiler has one (skipped
 //! otherwise). An ignored test publishes to a real MediaMTX when one is on PATH.
 
 mod common;
@@ -21,7 +21,7 @@ fn skip() -> bool {
     if simee_rtc::crypto_available() {
         return false;
     }
-    eprintln!("SKIP: no DTLS backend in this build (Linux needs --features rust-crypto)");
+    eprintln!("SKIP: no DTLS backend in this build (a cross-lint cfg left it out)");
     true
 }
 

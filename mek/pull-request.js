@@ -173,6 +173,7 @@ const MAC_CRATES = [
   "simee-emu-x86soft",
   "simee-encode",
   "simee-host",
+  "simee-hostapp",
   "simee-hostclock",
   "simee-mcp",
   "simee-netshape",

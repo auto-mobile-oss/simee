@@ -11,11 +11,10 @@
 //! - It lists notifications when a node under that window carries one of AutoMobile's class hints
 //!   (`NCNotification`, `PLPlatterView`...) as its class, identifier or label.
 
+use crate::a11y::ios_ax::{COVER_SHEET_MARKERS, COVER_SHEET_WINDOW};
 use crate::a11y::wire::{Node, ObserveFrame};
 
 const LOCK_INDICATOR: &str = "proud-lock";
-const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
-const COVER_SHEET_MARKERS: [&str; 3] = ["combined-list-view", "lockscreen-date-view", "ListCell"];
 const NOTIFICATION_HINTS: [&str; 6] =
     ["NotificationCenter", "NCNotification", "NotificationList", "NotificationShortLookView", "NotificationLongLookView", "PLPlatterView"];
 
