@@ -3,10 +3,11 @@
 //! passes before anything stages it.
 //!
 //! - **Sources**: `catalog` (Apple's public catalog, `runtime_catalog`), `cache` (a shared
-//!   directory or a read-only HTTPS mirror), `xcodebuild` (the stock tool), `auto` (cache, then
-//!   catalog, then `xcodebuild`).
+//!   directory, a read-only HTTPS mirror or a bucket of an S3-compatible store), `xcodebuild` (the
+//!   stock tool), `auto` (cache, then catalog, then `xcodebuild`).
 //! - **The cache**: `<cache>/<os>-<build>/manifest.json` names the image beside it and its size
-//!   and SHA-256; a directory is a path, a mirror is the same files over HTTP. A host verifies an
+//!   and SHA-256; a directory is a path, a mirror is the same files over HTTP, and `s3` reads them
+//!   from a bucket with signed requests (`sigv4`, `aws_credentials`). A host verifies an
 //!   entry as if it had downloaded it: the image must have the manifest's size and digest, or it
 //!   is refused, so a cache that was edited or truncated never stages a bad image.
 //! - **Bounds**: every download has a size limit (the catalog's stated size, at most
@@ -15,7 +16,12 @@
 //!   ([`safe_name`]); anything that could leave the destination is refused.
 //!
 //! Downloads run through `curl` (resumable, the system's TLS), as `emu-sdk`'s do, behind the
-//! [`Fetch`] trait so tests give a fake or point `curl` at a local server.
+//! [`Fetch`] trait so tests give a fake or point `curl` at a local server. Addresses go to `curl`
+//! on its standard input, and messages show them without the query.
+
+pub mod aws_credentials;
+pub mod s3;
+mod sigv4;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +31,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sim_core::curl_retry;
+use sim_core::dirs::address_shown;
+
+use aws_credentials::Var;
 
 /// Apple's public runtime catalog; answers without authentication.
 pub const CATALOG_URL: &str = "https://devimages-cdn.apple.com/downloads/xcode/simulators/index2.dvtdownloadableindex";
@@ -84,8 +93,8 @@ impl Source {
     }
 }
 
-/// A shared cache: a directory (read and written) or a mirror's base URL (read only).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A shared cache: a directory (read and written), or a mirror's base URL or a bucket (read only).
+#[derive(Clone, PartialEq, Eq)]
 pub enum Cache {
     /// An absolute path: a relative one would mean the working directory of whichever process
     /// runs the call, and a server's isn't the caller's.
@@ -93,14 +102,33 @@ pub enum Cache {
     /// `base` has no query or fragment; `query` (a token, say) is added to each request and never
     /// echoed.
     Url { base: String, query: Option<String> },
+    /// `s3://bucket/prefix`, on AWS or on the store at `endpoint` (`https://host[:port]`). `prefix`
+    /// has no slash at either end and may be empty. `region`: `None` asks the AWS CLI's configuration.
+    S3 { bucket: String, prefix: String, endpoint: Option<String>, region: Option<String> },
+}
+
+/// As [`Cache::describe`].
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cache({})", self.describe())
+    }
 }
 
 impl Cache {
-    /// `--cache <dir|https URL>`.
+    /// `--cache <dir|https URL|s3://bucket/prefix>`. A bucket's endpoint and region come from this
+    /// process's environment.
     pub fn parse(text: &str) -> Result<Cache, String> {
+        Cache::parse_with(text, &|key| std::env::var_os(key))
+    }
+
+    /// [`Cache::parse`] with the environment passed in.
+    pub fn parse_with(text: &str, var: Var<'_>) -> Result<Cache, String> {
         let text = text.trim();
         if text.is_empty() {
-            return Err("the cache is empty: name a directory or an https URL".into());
+            return Err("the cache is empty: name a directory, an https URL or s3://bucket/prefix".into());
+        }
+        if text.starts_with("s3://") {
+            return s3::parse(text, var);
         }
         if text.starts_with("http://") || text.starts_with("https://") {
             url_allowed(text)?;
@@ -116,24 +144,28 @@ impl Cache {
         let dir = PathBuf::from(text);
         if !dir.is_absolute() {
             return Err(format!(
-                "the cache directory '{text}' must be an absolute path: a relative one means the working directory of whichever process runs the call"
+                "the cache directory '{}' must be an absolute path: a relative one means the working directory of whichever process runs the call",
+                address_shown(text)
             ));
         }
         Ok(Cache::Dir(dir))
     }
 
-    /// What results and logs say: the directory, or the URL without its query.
+    /// What results and logs say: the directory, the URL without its query, or the bucket and prefix.
     pub fn describe(&self) -> String {
         match self {
             Cache::Dir(p) => p.display().to_string(),
             Cache::Url { base, .. } => base.clone(),
+            Cache::S3 { bucket, prefix, .. } if prefix.is_empty() => format!("s3://{bucket}"),
+            Cache::S3 { bucket, prefix, .. } => format!("s3://{bucket}/{prefix}"),
         }
     }
 
-    /// The URL of `rel` (`ios-22G86/manifest.json`) on a mirror, with the query.
+    /// The URL of `rel` (`ios-22G86/manifest.json`) on a mirror, with the query. A bucket's objects
+    /// have none anyone may just fetch: [`Fetch::get_from`] signs its requests.
     pub fn url_of(&self, rel: &str) -> Option<String> {
         match self {
-            Cache::Dir(_) => None,
+            Cache::Dir(_) | Cache::S3 { .. } => None,
             Cache::Url { base, query } => Some(match query {
                 Some(q) => format!("{base}/{rel}?{q}"),
                 None => format!("{base}/{rel}"),
@@ -142,15 +174,10 @@ impl Cache {
     }
 }
 
-/// `url` without its query and fragment: what an error or a result may say of it.
-pub fn redact(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
-}
-
 /// Whether `url` may be fetched: `https`, or `http` to this host only (a test server); no
 /// credentials and no characters a command line or header could misread.
 pub fn url_allowed(url: &str) -> Result<(), String> {
-    let bad = |why: &str| Err(format!("'{url}' isn't a URL simee fetches from: {why}"));
+    let bad = |why: &str| Err(format!("'{}' isn't a URL simee fetches from: {why}", address_shown(url)));
     if url.bytes().any(|b| b.is_ascii_control() || b == b' ' || b == b'\\') {
         return bad("it has a space, control character or backslash");
     }
@@ -294,15 +321,99 @@ pub trait Fetch {
     /// Downloads `url` into `dest` (resuming a partial file there), refusing more than `max`
     /// bytes. `progress` is told the bytes so far; a true `canceled` stops it, keeping the file.
     fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String>;
+
+    /// Downloads `rel` (`ios-22G86/manifest.json`) of the mirror or bucket `cache`, as [`Fetch::get`] does.
+    fn get_from(
+        &self,
+        cache: &Cache,
+        rel: &str,
+        dest: &Path,
+        max: u64,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(u64),
+    ) -> Result<(), String> {
+        match cache.url_of(rel) {
+            Some(url) => self.get(&url, dest, max, canceled, progress),
+            None => Err(format!("{} isn't read over https", cache.describe())),
+        }
+    }
 }
 
 /// Downloads a small text document (the catalog, a manifest) to `scratch` and reads it.
 pub fn fetch_text(fetch: &dyn Fetch, url: &str, scratch: &Path, max: u64, canceled: &dyn Fn() -> bool) -> Result<String, String> {
     url_allowed(url)?;
+    through(scratch, max, || fetch.get(url, scratch, max, canceled, &|_| {}))
+}
+
+/// [`fetch_text`] of `rel` in the mirror or bucket `cache`.
+pub fn fetch_text_from(
+    fetch: &dyn Fetch,
+    cache: &Cache,
+    rel: &str,
+    scratch: &Path,
+    max: u64,
+    canceled: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    through(scratch, max, || fetch.get_from(cache, rel, scratch, max, canceled, &|_| {}))
+}
+
+/// What `get` writes to `scratch`, which is gone before and after.
+fn through(scratch: &Path, max: u64, get: impl FnOnce() -> Result<(), String>) -> Result<String, String> {
     let _ = std::fs::remove_file(scratch);
-    let got = fetch.get(url, scratch, max, canceled, &|_| {}).and_then(|()| read_bounded(scratch, max));
+    let got = get().and_then(|()| read_bounded(scratch, max));
     let _ = std::fs::remove_file(scratch);
     got
+}
+
+/// One request curl makes.
+struct Request {
+    url: String,
+    /// What messages call it.
+    shown: String,
+    /// `name: value`.
+    headers: Vec<String>,
+    /// The address itself answers: no redirect is followed, and the caller judges the status.
+    direct: bool,
+}
+
+impl Request {
+    /// curl's configuration for it, which curl reads on its standard input.
+    fn config(&self) -> Result<String, String> {
+        let mut out = setting("url", &self.url)?;
+        for h in &self.headers {
+            out.push_str(&setting("header", h)?);
+        }
+        Ok(out)
+    }
+}
+
+/// One line of a curl configuration file: `name = "value"`, quoted by its rules.
+fn setting(name: &str, value: &str) -> Result<String, String> {
+    if value.chars().any(char::is_control) {
+        return Err(format!("a {name} for curl has a control character"));
+    }
+    Ok(format!("{name} = \"{}\"\n", value.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+/// How one try ended.
+struct Tried {
+    exit: ExitStatus,
+    /// The answer's status; only for a [`Request::direct`] one, and `None` when there was no answer.
+    http: Option<u16>,
+    /// What curl said.
+    said: String,
+}
+
+/// Waits `delay`; `Err` when `canceled` says so.
+fn pause(delay: Duration, canceled: &dyn Fn() -> bool) -> Result<(), String> {
+    let end = Instant::now() + delay;
+    while Instant::now() < end {
+        if canceled() {
+            return Err("canceled".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// `curl`: the system's, as `emu-sdk` uses.
@@ -318,47 +429,75 @@ impl Default for Curl {
 }
 
 impl Curl {
-    /// One try: how curl ended and what it said. `Err` is what no other try would change.
+    /// The command for one try, without the address and the headers.
+    fn command(&self, request: &Request, dest: &Path, max: u64, http1: bool) -> Command {
+        let mut curl = Command::new(&self.program);
+        // `-q` counts only as the first argument: no `.curlrc` changes what is asked for.
+        curl.args(["-q", "--silent", "--show-error"]);
+        if request.direct {
+            let proto = if request.url.starts_with("https://") { "=https" } else { "=http" };
+            curl.args(["--globoff", "--path-as-is", "--proto", proto, "--write-out", "%{http_code}"]);
+        } else {
+            // `--proto-redir`: a redirect may only go to https.
+            curl.args(["--fail", "--location", "--proto", "=http,https", "--proto-redir", "=https"]);
+        }
+        // `--max-filesize` stops a server that announces too much; the watch in `once` stops one that doesn't.
+        curl.args(http1.then_some("--http1.1"))
+            .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
+            .arg(dest);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("AWS_") {
+                curl.env_remove(key);
+            }
+        }
+        curl
+    }
+
+    /// One try. `Err` is what no other try would change.
     fn once(
         &self,
-        url: &str,
+        request: &Request,
         dest: &Path,
         max: u64,
         http1: bool,
         canceled: &dyn Fn() -> bool,
         progress: &dyn Fn(u64),
-    ) -> Result<(ExitStatus, String), String> {
-        let mut child = Command::new(&self.program)
-            // `--proto-redir`: a redirect may only go to https. `--max-filesize` stops a server
-            // that announces too much; the watch below stops one that doesn't.
-            .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=http,https", "--proto-redir", "=https"])
-            .args(http1.then_some("--http1.1"))
-            .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--output"])
-            .arg(dest)
-            .arg("--")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+    ) -> Result<Tried, String> {
+        let config = request.config()?;
+        let mut child = self
+            .command(request, dest, max, http1)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("couldn't run {}: {e}", self.program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A curl that ended without reading it says why by its exit code.
+            let _ = stdin.write_all(config.as_bytes());
+        }
+        let too_much = || format!("{} sent more than the {max} bytes allowed", request.shown);
         let stop = |child: &mut std::process::Child| {
             let _ = child.kill();
             let _ = child.wait();
         };
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    let mut err = String::new();
-                    if let Some(mut e) = child.stderr.take() {
-                        let _ = e.by_ref().take(4096).read_to_string(&mut err);
+                Ok(Some(exit)) => {
+                    let (mut answered, mut said) = (String::new(), String::new());
+                    if let Some(o) = child.stdout.take() {
+                        let _ = o.take(64).read_to_string(&mut answered);
+                    }
+                    if let Some(e) = child.stderr.take() {
+                        let _ = e.take(4096).read_to_string(&mut said);
                     }
                     let size = std::fs::metadata(dest).map_or(0, |m| m.len());
                     if size > max {
                         let _ = std::fs::remove_file(dest);
-                        return Err(format!("{} sent more than the {max} bytes allowed", redact(url)));
+                        return Err(too_much());
                     }
-                    return Ok((status, err));
+                    // curl writes 000 when there was no answer.
+                    let http = answered.trim().parse().ok().filter(|s| *s >= 100);
+                    return Ok(Tried { exit, http, said });
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -370,7 +509,7 @@ impl Curl {
             if size > max {
                 stop(&mut child);
                 let _ = std::fs::remove_file(dest);
-                return Err(format!("{} sent more than the {max} bytes allowed", redact(url)));
+                return Err(too_much());
             }
             if canceled() {
                 stop(&mut child);
@@ -385,26 +524,45 @@ impl Curl {
 impl Fetch for Curl {
     fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
         url_allowed(url)?;
+        let request = Request { url: url.to_owned(), shown: address_shown(url), headers: Vec::new(), direct: false };
         let (mut retried, mut http1) = (0, false);
         loop {
-            let (status, err) = self.once(url, dest, max, http1, canceled, progress)?;
+            let tried = self.once(&request, dest, max, http1, canceled, progress)?;
             // The caller checks what is in the file: curl's exit code is no proof that it is whole (#5645).
-            if status.success() {
-                return if dest.is_file() { Ok(()) } else { Err(format!("fetching {}: curl saved nothing", redact(url))) };
+            if tried.exit.success() {
+                return if dest.is_file() { Ok(()) } else { Err(format!("fetching {}: curl saved nothing", request.shown)) };
             }
-            let Some(again) = curl_retry::retry(status.code(), curl_retry::http_status(&err), retried) else {
-                return Err(format!("fetching {}: {}: {}", redact(url), status, err.trim().replace(url, redact(url))));
+            let Some(again) = curl_retry::retry(tried.exit.code(), curl_retry::http_status(&tried.said), retried) else {
+                return Err(format!("fetching {}: {}: {}", request.shown, tried.exit, said_of(&tried.said, url)));
             };
             retried += 1;
             http1 |= again.http1;
-            let end = Instant::now() + again.delay;
-            while Instant::now() < end {
-                if canceled() {
-                    return Err("canceled".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            pause(again.delay, canceled)?;
         }
+    }
+
+    fn get_from(
+        &self,
+        cache: &Cache,
+        rel: &str,
+        dest: &Path,
+        max: u64,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(u64),
+    ) -> Result<(), String> {
+        match cache.url_of(rel) {
+            Some(url) => self.get(&url, dest, max, canceled, progress),
+            None => s3::S3Fetch::of_host(self).get(cache, rel, dest, max, canceled, progress),
+        }
+    }
+}
+
+/// What curl said about `url`, with the address shown without its query.
+fn said_of(said: &str, url: &str) -> String {
+    let said = said.trim().replace(url, &address_shown(url));
+    match url.split_once('?') {
+        Some((_, query)) if !query.is_empty() => said.replace(query, "..."),
+        _ => said,
     }
 }
 
