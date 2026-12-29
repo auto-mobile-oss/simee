@@ -2325,8 +2325,12 @@ guest's wall clock back to the host's, during a step through sleep too. For a wa
 ## Device locales (#4183)
 
 `locale` (`language`, `locale`) stores the list in the `system_locales` setting, sets
-`persist.sys.locale` to its first tag as root, and restarts the framework when the configuration
-in force differs. The settings provider answers `settings put` from memory and writes
+`persist.sys.locale` to its first tag as root and, when the configuration in force differs, has
+simee's guest agent change it with `updatePersistentConfiguration`, the call Settings' language
+list makes (#5160): open apps keep running and get a configuration change. Where the agent can't
+run or is refused, and with `backend: stock`, the framework is restarted, which stops every app
+(simee 0.7.0 and before always did). To start an app afresh in the new language, `terminate` it. The rest of this
+section is about that restart. The settings provider answers `settings put` from memory and writes
 `/data/system/users/0/settings_system.xml` about 200 ms later (AOSP's `SettingsState`: 200 ms,
 at most 2 s). A framework restart inside that window loses the change, and the restarted
 framework takes the list from the file's old `system_locales` before `persist.sys.locale`.

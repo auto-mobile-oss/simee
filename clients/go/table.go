@@ -226,7 +226,7 @@ var methodHashes = [...]uint64{
 	0x0cb0ad49c937068a, // prototype
 	0xe46949fa364637e3, // clipboard_get
 	0xdf0b1508e107428c, // clipboard_set
-	0x89674e592ebe3fc9, // locale
+	0xee7d90ffaf9df623, // locale
 	0x689575250b7365f0, // add_media
 	0xafd32a448673c69b, // add_files
 	0x33120443b8847e3c, // increase_contrast

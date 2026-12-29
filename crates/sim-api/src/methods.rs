@@ -2533,7 +2533,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "locale",
-        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; iOS: set?",
+        "device, setting(language|locale|app_language|time_zone|rtl|hour_cycle), value?, reset?, bundle_id?; Android: backend?(auto|native|stock); iOS: set?",
         "Read, set (value) or reset (reset: true) the device's languages (language: BCP 47 tags, most preferred first, commas \
          between), region format (locale: one tag), one app's languages (app_language, with bundle_id), time zone (time_zone: an \
          IANA name), forced right-to-left layout (rtl: true or false; iOS: one app's with bundle_id, else every app's) or clock (hour_cycle: 12 or 24; null: the region's own), each \
@@ -2541,8 +2541,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AppleLocale in the device's global domain (a reset writes back what it held before) or the app's, TZ in the device \
          launchd's environment (until it shuts down), AppleTextDirection and NSForceRightToLeftWritingDirection; apps relaunch to \
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
-         system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
-         only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
+         system_locales`), put in force by simee's guest agent as Settings does (native: open apps keep running and show their screens again; \
+         `terminate` an app that must start afresh in the new language) or by restarting the framework (backend stock, and auto where the agent can't: `am restart`, every app stops; restarted and restart_ms say so); `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
          puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
          without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
