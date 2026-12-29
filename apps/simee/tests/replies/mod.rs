@@ -7,6 +7,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("ui_updates", "attaches a debugger or an inspector to the app"),
     ("method_trace", "attaches a profiler to the app"),
     ("profile_vm", "samples every vCPU for its whole duration"),
+    ("mem_alloc_sites", "dumps the app's heap: minutes"),
+    ("mem_heap", "dumps the app's heap: minutes"),
+    ("mem_leaks", "dumps the app's heap: minutes"),
+    ("tooling_check", "fetches the SDK's repository manifests"),
 ];
 
 /// Calls every method that changes nothing (the catalog says which) and needs no more than a device and an app, and
@@ -19,7 +23,6 @@ pub fn fit_their_schemas(device: &str, app: &str, must: &[&str]) {
         let has = |param: &str| schema["properties"].get(param).is_some();
         let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !sim_mcp::tools::read_only(method)
-            || sim_mcp::tools::LONG_RUNNING.contains(method)
             || SKIPPED.iter().any(|(m, _)| m == method)
             || required.iter().any(|p| !["device", "bundle_id"].contains(p))
         {
@@ -29,15 +32,24 @@ pub fn fit_their_schemas(device: &str, app: &str, must: &[&str]) {
         if has("device") {
             params.insert("device".into(), json!(device));
         }
-        if required.contains(&"bundle_id") {
+        if has("bundle_id") {
             params.insert("bundle_id".into(), json!(app));
         }
         // A feed says where it stands and doesn't wait for news.
         if has("wait_ms") {
             params.insert("wait_ms".into(), json!(0));
         }
+        // `storage` would measure everything the host keeps.
+        if has("sizes") {
+            params.insert("sizes".into(), json!(false));
+        }
         let output = sim_api::output_schema(method).unwrap_or_else(|| panic!("`{method}` has no output schema"));
-        match sim_api::call_method(&mut session, method, &Value::Object(params)) {
+        let mut reply = sim_api::call_method(&mut session, method, &Value::Object(params.clone()));
+        // Some methods take an app on one platform only, or with one action.
+        if reply.is_err() && !required.contains(&"bundle_id") && params.remove("bundle_id").is_some() {
+            reply = sim_api::call_method(&mut session, method, &Value::Object(params));
+        }
+        match reply {
             Ok(reply) => {
                 answered.push(*method);
                 if let Some(why) = sim_api::mismatch(&output, &reply) {

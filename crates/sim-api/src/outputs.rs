@@ -794,11 +794,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "a11y_tree",
-        "{source: \"ax\"|\"uiautomator\", read_ms: integer, nodes: integer, total: integer, truncated: integer, scale?: number, tree?: object, elements?: [object]}",
+        "{source: \"axserver\"|\"ax\"|\"uiautomator\"|\"uiautomation\", read_ms: integer, nodes: integer, total: integer, truncated: integer, scale?: number, tree?: object, elements?: [object]}",
     ),
     (
         "a11y_element",
-        "{source: \"ax\"|\"uiautomator\", read_ms: integer, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
+        "{source: \"axserver\"|\"ax\"|\"uiautomator\"|\"uiautomation\", read_ms: integer, x: number, y: number, element: object|null, ancestors: [object], center?: {x: number, y: number}}",
     ),
     (
         "a11y_audit",

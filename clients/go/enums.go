@@ -61,14 +61,16 @@ func (v A11yAuditResultLevel) IsKnown() bool {
 type A11yElementResultSource string
 
 const (
-	A11yElementResultSourceAx          A11yElementResultSource = "ax"
-	A11yElementResultSourceUiautomator A11yElementResultSource = "uiautomator"
+	A11yElementResultSourceAxserver     A11yElementResultSource = "axserver"
+	A11yElementResultSourceAx           A11yElementResultSource = "ax"
+	A11yElementResultSourceUiautomator  A11yElementResultSource = "uiautomator"
+	A11yElementResultSourceUiautomation A11yElementResultSource = "uiautomation"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v A11yElementResultSource) IsKnown() bool {
 	switch v {
-	case A11yElementResultSourceAx, A11yElementResultSourceUiautomator:
+	case A11yElementResultSourceAxserver, A11yElementResultSourceAx, A11yElementResultSourceUiautomator, A11yElementResultSourceUiautomation:
 		return true
 	}
 	return false
@@ -78,14 +80,16 @@ func (v A11yElementResultSource) IsKnown() bool {
 type A11yTreeResultSource string
 
 const (
-	A11yTreeResultSourceAx          A11yTreeResultSource = "ax"
-	A11yTreeResultSourceUiautomator A11yTreeResultSource = "uiautomator"
+	A11yTreeResultSourceAxserver     A11yTreeResultSource = "axserver"
+	A11yTreeResultSourceAx           A11yTreeResultSource = "ax"
+	A11yTreeResultSourceUiautomator  A11yTreeResultSource = "uiautomator"
+	A11yTreeResultSourceUiautomation A11yTreeResultSource = "uiautomation"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v A11yTreeResultSource) IsKnown() bool {
 	switch v {
-	case A11yTreeResultSourceAx, A11yTreeResultSourceUiautomator:
+	case A11yTreeResultSourceAxserver, A11yTreeResultSourceAx, A11yTreeResultSourceUiautomator, A11yTreeResultSourceUiautomation:
 		return true
 	}
 	return false

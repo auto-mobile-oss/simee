@@ -62,7 +62,7 @@ class _A11yElementResult(TypedDict):
     ancestors: List[Dict[str, Any]]
     element: Optional[Dict[str, Any]]
     read_ms: int
-    source: Literal["ax", "uiautomator"]
+    source: Literal["axserver", "ax", "uiautomator", "uiautomation"]
     x: float
     y: float
 
@@ -79,7 +79,7 @@ class A11yElementResultCenter(TypedDict):
 class _A11yTreeResult(TypedDict):
     nodes: int
     read_ms: int
-    source: Literal["ax", "uiautomator"]
+    source: Literal["axserver", "ax", "uiautomator", "uiautomation"]
     total: int
     truncated: int
 

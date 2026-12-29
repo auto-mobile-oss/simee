@@ -24985,8 +24985,10 @@
           },
           "source": {
             "enum": [
+              "axserver",
               "ax",
-              "uiautomator"
+              "uiautomator",
+              "uiautomation"
             ],
             "type": "string"
           },
@@ -25103,8 +25105,10 @@
           },
           "source": {
             "enum": [
+              "axserver",
               "ax",
-              "uiautomator"
+              "uiautomator",
+              "uiautomation"
             ],
             "type": "string"
           },

@@ -157,8 +157,8 @@ var methodHashes = [...]uint64{
 	0x2a5fe8c462866909, // session_watch
 	0xde5d2fcc3995a62f, // device_incidents
 	0xac226ffeb9c75aa1, // sessions
-	0x122ce75e0b0fbdcf, // a11y_tree
-	0x65040b490209ba62, // a11y_element
+	0xefb22a6e1cf02ea2, // a11y_tree
+	0x84278e2e3b50e93e, // a11y_element
 	0xad4ddae14a90c8db, // a11y_audit
 	0x8eeecc2144afcc75, // tap
 	0xa830d54195e75eab, // swipe
