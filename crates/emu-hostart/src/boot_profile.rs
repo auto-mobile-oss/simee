@@ -78,7 +78,7 @@ pub fn make(host: &Host<'_>, stubs: &Path, store: &Store, session: &str, work: &
         return Ok(Made::Skipped(format!("the runtime has no {}", host_art::COMPILER)));
     }
     let key = app::image_key(host)?;
-    store.make(&key, session, &|to| {
+    store.make(&key, session, host.canceled, &|to| {
         let profile = record(host, stubs, work)?;
         compile(host, &profile, to, work)
     })

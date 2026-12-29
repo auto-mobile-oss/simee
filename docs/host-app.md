@@ -23,6 +23,22 @@ An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system ima
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
 
+## Boot image
+
+On a Mac, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
+start from the result (a boot image, #5702). It takes about 8 s, 18 MB on disk and 150 MB of memory while it is made.
+`--install` makes it before the run; `simee serve` makes it after the first run that had none, at low priority; any other run
+goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one. Linux's runtime comes
+with an image of its own parts and gets none of these.
+
+- Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
+- The images are in `simee/host-art/host-app/boot-image` in the SDK's folder, which only the user can write to. A start uses one
+  only if its owner, its mode and the SHA-256 of each file are still what they were; otherwise the run goes without it
+  and another is made. An app in the sandbox can read it and not change it.
+- It is at an address of its own, drawn at random when it is made. After the Mac has restarted, the server makes another at a
+  new address, as macOS does with its own shared libraries.
+- One that fails isn't tried again until the runtime or the system image changes. Deleting the folder starts over.
+
 ## Bundles
 
 Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the

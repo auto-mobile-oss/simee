@@ -359,7 +359,9 @@ mod boot_image {
         }
         let work_root = host.work_root.clone();
         let made = std::thread::Builder::new().name("boot-image".into()).spawn(move || {
-            if let Err(why) = make(&ready, &session, &store, &work_root, &|| false) {
+            if let Err(why) = make(&ready, &session, &store, &work_root, &crate::shutdown::shutting_down)
+                && !crate::shutdown::shutting_down()
+            {
                 eprintln!("simee: no boot image for host ART: {why}");
             }
             MAKING.store(false, Ordering::Relaxed);

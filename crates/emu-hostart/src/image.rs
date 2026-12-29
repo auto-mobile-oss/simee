@@ -120,12 +120,20 @@ impl Store {
     /// with it: the caller makes a new one, at a new address, when it changes.
     ///
     /// It is never waited for: with another process at it, the answer is [`Made::Busy`]. After a failure, or [`TRIES`]
-    /// that were cut short, `key` isn't tried again.
-    pub fn make(&self, key: &str, session: &str, compile: &dyn Fn(&Path) -> Result<()>) -> Result<Made> {
-        self.make_with(key, session, free(&self.dir), compile)
+    /// that were cut short, `key` isn't tried again. It is after a caller gave up (`canceled`) or the disk filled up,
+    /// which say nothing about the image.
+    pub fn make(&self, key: &str, session: &str, canceled: &dyn Fn() -> bool, compile: &dyn Fn(&Path) -> Result<()>) -> Result<Made> {
+        self.make_with(key, session, &|| free(&self.dir), canceled, compile)
     }
 
-    fn make_with(&self, key: &str, session: &str, free: u64, compile: &dyn Fn(&Path) -> Result<()>) -> Result<Made> {
+    fn make_with(
+        &self,
+        key: &str,
+        session: &str,
+        free: &dyn Fn() -> u64,
+        canceled: &dyn Fn() -> bool,
+        compile: &dyn Fn(&Path) -> Result<()>,
+    ) -> Result<Made> {
         if !is_name(key) {
             return Err(Error::Setup(format!("{key:?} can't name a boot image")));
         }
@@ -145,18 +153,28 @@ impl Store {
         if tries >= TRIES {
             return Ok(Made::Skipped(format!("it was cut short {tries} times")));
         }
-        if free < FREE {
-            return Ok(Made::Skipped(format!("{} MB are free on its disk, and it needs {}", free >> 20, FREE >> 20)));
+        let room = free();
+        if room < FREE {
+            return Ok(Made::Skipped(format!("{} MB are free on its disk, and it needs {}", room >> 20, FREE >> 20)));
         }
         std::fs::write(&tried, vec![b'.'; tries + 1]).map_err(Error::io(&tried))?;
         let made = self.compile(key, session, compile);
-        if let Err(e) = &made {
+        if let Err(e) = &made
+            && !canceled()
+            && free() >= FREE
+        {
             // For as long as this key is: its runtime and its framework don't change.
             let _ = std::fs::write(&failed, e.to_string());
         }
         self.each(".making-", |path| drop(std::fs::remove_dir_all(path)));
         let _ = std::fs::remove_file(&tried);
         let image = made?;
+        // Changed since they were made: no run uses them.
+        self.each(&format!("{key}-"), |dir| {
+            if check(dir, key).is_none() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        });
         for old in self.all(None).iter().skip(KEPT) {
             let _ = std::fs::remove_dir_all(old);
         }
@@ -208,10 +226,15 @@ fn check(dir: &Path, key: &str) -> Option<Image> {
         return None;
     }
     let files = v["files"].as_array()?;
-    let whole = FILES.iter().all(|name| {
+    let same = &|name: &str| {
         let path = dir.join(name);
-        let said = files.iter().find(|f| f["name"] == *name);
+        let said = files.iter().find(|f| f["name"] == name);
         own(&path, false) && said.is_some_and(|f| sha256(&path).is_ok_and(|(size, sha)| f["size"] == size && f["sha256"] == sha.as_str()))
+    };
+    // Every start waits for this, so the files are read at once.
+    let whole = std::thread::scope(|s| {
+        let each = FILES.map(|name| s.spawn(move || same(name)));
+        each.into_iter().all(|one| one.join().unwrap_or(false))
     });
     whole.then(|| Some(Image { location: dir.join(LOCATION), session: v["session"].as_str()?.to_owned() }))?
 }

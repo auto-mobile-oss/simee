@@ -11,8 +11,12 @@ fn compile(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn never() -> bool {
+    false
+}
+
 fn made(store: &Store, key: &str, session: &str) -> Image {
-    match store.make(key, session, &compile) {
+    match store.make(key, session, &never, &compile) {
         Ok(Made::Image(image)) => image,
         other => panic!("{other:?}"),
     }
@@ -37,7 +41,7 @@ fn an_image_is_made_once_and_found_again() {
     assert!(image.location.ends_with("boot.art") && image.location.with_file_name("arm64/boot.oat").is_file(), "{image:?}");
     assert_eq!(store.find("k1"), Some(image.clone()));
     assert_eq!(store.find("k"), None, "part of a key");
-    let again = store.make("k1", "one", &|_| panic!("there is one")).expect("ok");
+    let again = store.make("k1", "one", &never, &|_| panic!("there is one")).expect("ok");
     assert_eq!(again, Made::Image(image.clone()));
     // A new session gets a new one, and what a process starts from now stays.
     let next = made(&store, "k1", "two");
@@ -47,7 +51,7 @@ fn an_image_is_made_once_and_found_again() {
         made(&store, &format!("other{n}"), "two");
     }
     assert_eq!(names(&store).len(), KEPT);
-    assert!(store.make("a-b", "", &compile).is_err() && store.make("../x", "", &compile).is_err());
+    assert!(store.make("a-b", "", &never, &compile).is_err() && store.make("../x", "", &never, &compile).is_err());
 }
 
 #[test]
@@ -87,6 +91,8 @@ fn a_changed_image_is_not_used() {
         assert_eq!(store.find(&key), None);
         made(&store, &key, "s");
         assert!(store.find(&key).is_some(), "{what}");
+        let left = names(&store).iter().filter(|n| n.starts_with(&key)).count();
+        assert_eq!(left, 1, "the changed one is gone: {what}");
     }
 }
 
@@ -108,16 +114,38 @@ fn what_failed_is_not_tried_again() {
         std::fs::write(d.join(FILES[0]), "half").expect("ok");
         Err(Error::Setup("no space left".into()))
     };
-    assert!(store.make("k", "s", &half).is_err());
+    assert!(store.make("k", "s", &never, &half).is_err());
     assert_eq!((store.find("k"), names(&store)), (None, vec![".failed-k".to_owned()]));
-    let Made::Skipped(why) = store.make("k", "s", &|_| panic!("again")).expect("ok") else { panic!("made") };
+    let Made::Skipped(why) = store.make("k", "s", &never, &|_| panic!("again")).expect("ok") else { panic!("made") };
     assert!(why.contains("no space left"), "{why}");
     // A compiler that says it is done and isn't.
-    assert!(store.make("missing", "s", &|_| Ok(())).is_err());
+    assert!(store.make("missing", "s", &never, &|_| Ok(())).is_err());
     // No room is no failure: it is made once there is.
-    let Made::Skipped(why) = store.make_with("full", "s", FREE - 1, &|_| panic!("no room")).expect("ok") else { panic!("made") };
+    let Made::Skipped(why) = store.make_with("full", "s", &|| FREE - 1, &never, &|_| panic!("no room")).expect("ok") else {
+        panic!("made")
+    };
     assert!(why.contains("255 MB"), "{why}");
     made(&store, "full", "s");
+}
+
+#[test]
+fn giving_up_and_a_disk_that_fills_up_are_no_failure() {
+    let dir = Scratch::new("emu-hostart-image-canceled");
+    let store = Store::at(dir.join("boot")).expect("ok");
+    let ended = |_: &Path| Err(Error::Setup("the compiler ended".into()));
+    // More often than one that was cut short is tried.
+    for _ in 0..=TRIES {
+        assert!(store.make("k", "s", &|| true, &ended).is_err());
+        assert_eq!(names(&store), Vec::<String>::new());
+    }
+    let room = Cell::new(FREE);
+    let fills = |d: &Path| {
+        room.set(0);
+        ended(d)
+    };
+    assert!(store.make_with("k", "s", &|| room.get(), &never, &fills).is_err());
+    assert_eq!(names(&store), Vec::<String>::new());
+    made(&store, "k", "s");
 }
 
 #[test]
@@ -136,7 +164,7 @@ fn a_process_that_was_killed_leaves_nothing_that_is_used() {
     made(&store, "k", "s");
     assert!(names(&store).iter().all(|n| n.starts_with("k-")), "{:?}", names(&store));
     killed(TRIES);
-    let Made::Skipped(why) = store.make("k", "next", &|_| panic!("again")).expect("ok") else { panic!("made") };
+    let Made::Skipped(why) = store.make("k", "next", &never, &|_| panic!("again")).expect("ok") else { panic!("made") };
     assert!(why.contains("cut short 3 times"), "{why}");
     assert!(store.find("k").is_some(), "the last one is still good");
 }
@@ -146,10 +174,10 @@ fn two_at_once_make_one() {
     let dir = Scratch::new("emu-hostart-image-twice");
     let store = Store::at(dir.join("boot")).expect("ok");
     let ran = Cell::new(0);
-    let first = store.make("k", "s", &|d| {
+    let first = store.make("k", "s", &never, &|d| {
         ran.set(ran.get() + 1);
         // The other comes while this one compiles: it doesn't wait, and sees no part of it.
-        assert_eq!(store.make("k", "s", &|_| panic!("twice")).expect("ok"), Made::Busy);
+        assert_eq!(store.make("k", "s", &never, &|_| panic!("twice")).expect("ok"), Made::Busy);
         compile(&d.join(""))?;
         assert_eq!(store.find("k"), None);
         Ok(())
