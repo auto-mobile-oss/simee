@@ -592,19 +592,67 @@ pub fn compile_image(i: &Image<'_>) -> Launch {
     Launch { program: i.runtime.join(COMPILER), args, env: environment(i.runtime, i.build, i.data_dir) }
 }
 
+/// What an app's own compiled code is made from. It fits every APK with the same dex, whatever else is in it.
+#[derive(Clone, Copy, Debug)]
+pub struct AppCode<'a> {
+    pub runtime: &'a Path,
+    pub build: &'static Build,
+    /// As [`Input::boot_dir`], [`Input::framework`] and [`Input::image`] of the runs that will use it: it is for these alone.
+    pub boot_dir: Option<&'a Path>,
+    pub framework: Option<&'a Framework>,
+    pub image: &'a Path,
+    pub data_dir: &'a Path,
+    pub apk: &'a Path,
+    /// Which of its classes and methods a start needs, as ART recorded them ([`record_app_profile`]). The rest stays as
+    /// dex: ART here copies compiled code into each process's memory.
+    pub profile: &'a Path,
+    /// Where `<the APK's name>.odex` and `.vdex` go: a directory, which exists.
+    pub to: &'a Path,
+}
+
+/// The compiler's command line for an app's code, on two threads as [`compile_image`]'s. None when the APK has no name.
+pub fn compile_app(c: &AppCode<'_>) -> Option<Launch> {
+    let (bcp, locations) = boot_classpath(c.runtime, c.build, c.boot_dir, c.framework);
+    let mut args: Vec<OsString> = Vec::new();
+    // An image leaves no room for a larger heap below it.
+    for option in
+        ["-Xms64m".to_owned(), "-Xmx512m".into(), format!("-Xbootclasspath:{bcp}"), format!("-Xbootclasspath-locations:{locations}")]
+    {
+        args.extend(["--runtime-arg".into(), option.into()]);
+    }
+    let odex = c.to.join(c.apk.file_name()?).with_extension("odex");
+    args.extend([
+        format!("--boot-image={}", c.image.display()).into(),
+        format!("--dex-file={}", c.apk.display()).into(),
+        // By name alone, so that it fits the APK wherever it is.
+        format!("--dex-location={}", c.apk.file_name()?.display()).into(),
+        format!("--oat-file={}", odex.display()).into(),
+        format!("--oat-location={}", odex.display()).into(),
+        "--class-loader-context=PCL[]".into(),
+        "--instruction-set=arm64".into(),
+        "--no-watch-dog".into(),
+        format!("--android-root={}", c.runtime.join(c.build.roots[0]).display()).into(),
+        "--compiler-filter=speed-profile".into(),
+        format!("--profile-file={}", c.profile.display()).into(),
+        "-j2".into(),
+    ]);
+    Some(Launch { program: c.runtime.join(COMPILER), args, env: environment(c.runtime, c.build, c.data_dir) })
+}
+
 /// The options that make ART record, in the file at `to` (which exists, and is empty), what of the boot classpath a run
 /// uses: written 0.7 s after the start and at most every 0.3 s from then on.
 pub fn record_profile(to: &Path) -> Vec<OsString> {
+    let mut args = record_app_profile(to);
+    args.push("-Xps-profile-boot-class-path".into());
+    args
+}
+
+/// [`record_profile`]'s, for what a run uses of the files on its own class path instead.
+pub fn record_app_profile(to: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-Xjitsaveprofilinginfo".into(), format!("-Xps-profile-path:{}", to.display()).into()];
     args.extend(
-        [
-            "-Xps-profile-boot-class-path",
-            "-Xps-min-first-save-ms:700",
-            "-Xps-min-save-period-ms:300",
-            "-Xps-min-methods-to-save:1",
-            "-Xps-min-classes-to-save:1",
-        ]
-        .map(OsString::from),
+        ["-Xps-min-first-save-ms:700", "-Xps-min-save-period-ms:300", "-Xps-min-methods-to-save:1", "-Xps-min-classes-to-save:1"]
+            .map(OsString::from),
     );
     args
 }

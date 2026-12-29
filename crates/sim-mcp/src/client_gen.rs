@@ -1,16 +1,18 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
 //! with each method's input and output schema, the shared types and the error codes
 //! (what a client in any language reads), and the Python client's typed wrapper per method
-//! (`_methods.py`) and result types (`results.py`). `client_go` prints the Go client's. `cargo xtask docs` rewrites them and a test
+//! (`_methods.py`) and result types (`results.py`). `client_go` prints the Go client's, `client_examples` the
+//! schemas and example replies both check a reply with. `cargo xtask docs` rewrites them and a test
 //! fails when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use sim_api::{METHODS, deprecation, input_schema, output_schema_with_refs, platforms};
+use sim_api::{METHODS, deprecation, input_schema, method_hashes, output_schema_with_refs, platforms};
 use sim_core::error_detail;
 
-use crate::client_go::{go_methods, go_results};
-use crate::client_types::{Field, Record, Ty, Types};
+use crate::client_examples::schemas_json;
+use crate::client_go::{go_enums, go_methods, go_results, go_table};
+use crate::client_types::{Absent, Field, Record, Ty, Types};
 
 /// Words a Python parameter or method can't be named: the language's keywords, and the names the
 /// hand-written client already uses. A parameter gets a trailing `_` (the wire name stays in the
@@ -87,9 +89,10 @@ fn py_result(ty: &Ty, at: &str) -> String {
         Ty::Any => "Any".into(),
         Ty::Null => "None".into(),
         Ty::Bool => "bool".into(),
+        Ty::Integer => "int".into(),
         Ty::Number => "float".into(),
         Ty::Text => "str".into(),
-        Ty::Choice(names) => format!("Literal[{}]", names.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")),
+        Ty::Choice(choice) => format!("Literal[{}]", choice.values.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")),
         Ty::Object => "Dict[str, Any]".into(),
         Ty::List(item) => format!("List[{}]", py_result(item, at)),
         Ty::Map(value) => format!("Dict[str, {}]", py_result(value, at)),
@@ -102,6 +105,15 @@ fn py_result(ty: &Ty, at: &str) -> String {
     }
 }
 
+/// The comment behind a key that may be missing and may be `None`.
+fn py_absent(f: &Field) -> String {
+    match f.absent {
+        Absent::No => String::new(),
+        Absent::SameAsNull => "  # None or absent: no value".into(),
+        Absent::Differs(says) => format!("  # {}", says.replacen("Null", "None", 1)),
+    }
+}
+
 /// One record as a `TypedDict`. Keys that differ from the last class's go in a base class each: the ones
 /// every result has (Python 3.9 has no `NotRequired`), and optional ones that aren't Python names (`from`),
 /// which need the call form.
@@ -111,13 +123,13 @@ fn py_record(record: &Record) -> String {
     let class = |name: &str, bases: &[String], total: &str, fields: &[&Field]| {
         if fields.iter().all(|f| named(&f.name)) {
             let bases = if bases.is_empty() { "TypedDict".to_owned() } else { bases.join(", ") };
-            let mut keys: String = fields.iter().map(|f| format!("    {}: {}\n", f.name, py_result(&f.ty, ""))).collect();
+            let mut keys: String = fields.iter().map(|f| format!("    {}: {}{}\n", f.name, py_result(&f.ty, ""), py_absent(f))).collect();
             if keys.is_empty() {
                 keys = "    pass\n".into();
             }
             return format!("\n\nclass {name}({bases}{total}):\n{keys}");
         }
-        let keys: String = fields.iter().map(|f| format!("    \"{}\": {:?},\n", f.name, py_result(&f.ty, ""))).collect();
+        let keys: String = fields.iter().map(|f| format!("    \"{}\": {:?},{}\n", f.name, py_result(&f.ty, ""), py_absent(f))).collect();
         format!("\n\n{name} = TypedDict(\"{name}\", {{\n{keys}}}{total})\n")
     };
     let (required, optional): (Vec<&Field>, Vec<&Field>) = record.fields.iter().partition(|f| f.required);
@@ -140,7 +152,8 @@ fn python_results(types: &Types) -> String {
     let mut out = String::from(
         "\"\"\"What each API method answers, generated from the method table's output schemas.\n\n\
          Do not edit: `cargo xtask docs` rewrites this file, and a test fails when it is stale. A result is a\n\
-         plain dict; these types name its keys for a type checker and an editor. A newer server may add keys.\n\"\"\"\n\
+         plain dict; these types name its keys for a type checker and an editor. A newer server may add keys, and\n\
+         strings to a `Literal`. An `int` is a number the server keeps as an integer.\n\"\"\"\n\
          from __future__ import annotations\n\n\
          from typing import Any, Dict, List, Literal, Optional, TypedDict, Union  # noqa: F401\n",
     );
@@ -204,6 +217,11 @@ fn python_methods(types: &Types) -> String {
     let names: Vec<String> = METHODS.iter().map(|(n, ..)| format!("    \"{n}\",\n")).collect();
     let skipped: Vec<String> = unwrapped.iter().map(|n| format!("    \"{n}\",\n")).collect();
     let _ = write!(out, "\n\nMETHOD_NAMES = (\n{})\n\nUNWRAPPED = (\n{})\n", names.concat(), skipped.concat());
+    let hashes: String = method_hashes().iter().map(|(name, hash)| format!("    \"{name}\": 0x{hash:016x},\n")).collect();
+    let _ = write!(
+        out,
+        "\n# The hash of what each method takes and answers. `simee.TABLE_HASH` adds them up: one hash of the whole\n# table here would make every two changes to it conflict.\nMETHOD_HASHES: Dict[str, int] = {{\n{hashes}}}\n"
+    );
     let codes = error_detail::CODES.iter().map(|c| {
         let retryable = if c.retryable { "True" } else { "False" };
         format!("    \"{}\": (\"{}\", {retryable}),\n", c.code, c.class.as_str())
@@ -220,8 +238,12 @@ fn files() -> Vec<(&'static str, String)> {
         ("clients/methods.json", methods_json(&types)),
         ("clients/python/src/simee/_methods.py", python_methods(&types)),
         ("clients/python/src/simee/results.py", python_results(&types)),
+        ("clients/python/src/simee/schemas.json", schemas_json(&types)),
         ("clients/go/methods.go", go_methods(&types)),
         ("clients/go/results.go", go_results(&types)),
+        ("clients/go/enums.go", go_enums(&types)),
+        ("clients/go/table.go", go_table()),
+        ("clients/go/schema/schemas.json", schemas_json(&types)),
     ]
 }
 
@@ -292,7 +314,7 @@ fn the_table_carries_results_shared_types_and_error_codes_and_no_whole_file_valu
 
 #[test]
 fn a_record_keeps_required_optional_and_odd_keys_apart() {
-    let field = |name: &str, ty: Ty, required: bool| Field { name: name.into(), ty, required };
+    let field = |name: &str, ty: Ty, required: bool| Field { name: name.into(), ty, required, absent: Absent::No };
     let both = Record {
         name: "R".into(),
         fields: vec![field("a", Ty::Text, true), field("b", Ty::List(Box::new(Ty::Record("S".into()))), false)],
@@ -304,6 +326,15 @@ fn a_record_keeps_required_optional_and_odd_keys_apart() {
     let mixed = Record { name: "M".into(), fields: vec![field("a", Ty::Text, true), field("from", Ty::Object, false)] };
     let want = "\n\nclass _M(TypedDict):\n    a: str\n\n\n_MOptional = TypedDict(\"_MOptional\", {\n    \"from\": \"Dict[str, Any]\",\n}, total=False)\n\n\nclass M(_M, _MOptional, total=False):\n    pass\n";
     assert_eq!(py_record(&mixed), want);
-    let choice = Ty::Union(vec![Ty::Choice(vec!["a".into()]), Ty::Record("S".into()), Ty::Null]);
+    let nullable =
+        |absent| Record { name: "N".into(), fields: vec![Field { absent, ..field("a", Ty::Union(vec![Ty::Integer, Ty::Null]), false) }] };
+    let want = |says: &str| format!("\n\nclass N(TypedDict, total=False):\n    a: Optional[int]  # {says}\n");
+    assert_eq!(py_record(&nullable(Absent::SameAsNull)), want("None or absent: no value"));
+    assert_eq!(py_record(&nullable(Absent::Differs("Null: free. Absent: unknown."))), want("None: free. Absent: unknown."));
+    let choice = Ty::Union(vec![
+        Ty::Choice(crate::client_types::Choice { name: "C".into(), values: vec!["a".into()] }),
+        Ty::Record("S".into()),
+        Ty::Null,
+    ]);
     assert_eq!(py_result(&choice, "_r."), "Optional[Union[Literal[\"a\"], _r.S]]");
 }
