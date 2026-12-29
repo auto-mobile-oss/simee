@@ -107,9 +107,9 @@ var methodHashes = [...]uint64{
 	0x70f9e968bf03db58, // frame_stats
 	0x191df1ab7f6dc5ed, // signposts
 	0x233664da7435813f, // stream_start
-	0x68d97713c46d54f1, // stream_status
-	0x463c6ebf2657e6e4, // stream_stop
-	0xef83586afef1aaa1, // streams
+	0x2906635dd46655c4, // stream_status
+	0x7b39bc76b3c93c38, // stream_stop
+	0x5cd8550fe4f2b46c, // streams
 	0xe33bfd3e30c13531, // record_start
 	0x0714c82a88eef8aa, // record_stop
 	0xa8b976af371c913e, // record_status
@@ -175,7 +175,7 @@ var methodHashes = [...]uint64{
 	0xc62b222744deebff, // repair_input
 	0x78fd8c12d0985a5a, // open_url
 	0x18b45d01becb67b3, // install
-	0x17c4568862e3b389, // apk_check
+	0xa331745ba58b10e0, // apk_check
 	0xa455e57e75872f90, // uninstall
 	0xe831fc08400a44d9, // launch
 	0x5aa24a7427bd7e9b, // terminate
@@ -282,8 +282,8 @@ var methodHashes = [...]uint64{
 	0xbdb17f38efcd8f7a, // observe
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
-	0x3abe08b5eedae11e, // act
-	0xbd2b27ba615eb732, // global_action
+	0x435a10f27cfe8319, // act
+	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
 	0x0f9333e94926c8ca, // nav_graph

@@ -215,6 +215,7 @@ fun PrototypeRuntimeContent(
           deadTaps = snapshot.spec.window.deadTaps == true,
           signIn = runtime.signInChooser?.collectAsState()?.value,
           purchase = runtime.purchaseOffer?.collectAsState()?.value,
+          media = runtime.mediaSession,
           interact = send,
         )
         if (traceEnabled) traceSink.end()
@@ -279,6 +280,7 @@ fun PrototypeSpecContent(
   deadTaps: Boolean = false,
   signIn: PrototypeSignInChooser? = null,
   purchase: PrototypePurchaseOffer? = null,
+  media: PrototypeMediaSession? = null,
   interact: (PrototypeInteraction) -> Unit = {},
 ) {
   PrototypeTheme(root, theme) {
@@ -311,7 +313,11 @@ fun PrototypeSpecContent(
         ) {
           if (glassLayers != null) Box(Modifier.matchParentSize().prototypeGlassBaseSource())
           val modals = prototypeModalLayers(root)
-          PrototypeModalPage(modals, covered = signIn != null || purchase != null) {
+          val video = media?.fullscreen?.collectAsState()?.value
+          PrototypeModalPage(
+            modals,
+            covered = signIn != null || purchase != null || video != null,
+          ) {
             RenderPrototypeNode(root, interact, windowRoot = true)
             PrototypeAnchorLayer(remember(root) { layeredPrototypeAnchors(root) }, interact)
           }
@@ -347,6 +353,7 @@ fun PrototypeSpecContent(
             }
           }
           PrototypeExpandedSelect(root, modals, menuLayers, interact)
+          if (video != null) PrototypeFullscreenVideo(media, video)
           signIn?.let { PrototypeSignInSheet(it) }
           purchase?.let { PrototypePurchaseSheet(it) }
         }

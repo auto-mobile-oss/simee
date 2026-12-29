@@ -144,8 +144,10 @@ class ActResult(_ActResult, total=False):
     ax_error: int
     backend_used: str
     custom_actions: List[str]
+    gesture: str
     link: Optional[str]  # None or absent: no value
     no_tap: str
+    note: str
     secure: bool
     settle: Dict[str, Any]
     system_alerts: Dict[str, Any]
@@ -274,6 +276,7 @@ class ApkCheckResult(TypedDict):
     package: Optional[str]
     verdict: Literal["will_fail", "may_fail", "nothing_found"]
     version_code: Optional[int]
+    version_name: Optional[str]
 
 
 class ApkCheckResultDevice(TypedDict):
@@ -295,7 +298,7 @@ class ApkCheckResultFindingsItem(_ApkCheckResultFindingsItem, total=False):
 
 
 class _ApkCheckResultNotCheckedItem(TypedDict):
-    check: Literal["abis", "page_size", "splits", "api_level", "signature"]
+    check: Literal["abis", "page_size", "splits", "api_level", "signature", "version_name"]
     reason: str
 
 
@@ -2676,7 +2679,9 @@ class _GlobalActionResult(TypedDict):
 
 
 class GlobalActionResult(_GlobalActionResult, total=False):
+    showing: bool
     via: str
+    warning: str
 
 
 class _Golden(TypedDict):
@@ -8132,6 +8137,7 @@ class _StreamStatusResult(TypedDict):
 
 class StreamStatusResult(_StreamStatusResult, total=False):
     input_note: str
+    level_note: str
     reason: str
 
 
@@ -8178,6 +8184,7 @@ class _StreamStopResult(TypedDict):
 class StreamStopResult(_StreamStopResult, total=False):
     delete_error: str
     input_note: str
+    level_note: str
     reason: str
 
 
@@ -8222,6 +8229,7 @@ class _StreamsResultItem(TypedDict):
 
 class StreamsResultItem(_StreamsResultItem, total=False):
     input_note: str
+    level_note: str
     reason: str
 
 

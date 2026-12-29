@@ -85,6 +85,11 @@ scoop install simee && simee ui               # Windows
 (`.tar.gz`, `.zip` on Windows) hold the desktop alone, at the archive's root: `simee.app` on
 macOS, `simee-desktop` on Linux, `simee-desktop.exe` on Windows; you rarely need them by hand.
 
+Reading an Android device's screen, acting on it and changing its settings need no JDK and no SDK `build-tools` or
+platform on the host: the programs simee runs on the device for them are in the `simee` binary, already built. A JDK is
+still needed to build a Gradle project (`build-app`, `host_test`), to install an `.aab` or `.apks` (bundletool), and to
+change those two programs in a source checkout. `ui_updates` compiles its Compose agent on the host, with clang and lld.
+
 ## From source
 
 ```sh

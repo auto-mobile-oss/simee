@@ -24,7 +24,9 @@ impl Root {
     }
 
     fn simee(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_simee"));
+        // Whole, as a test starts it in another directory: Bazel's path goes through /proc/self/cwd.
+        let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_simee")).expect("simee");
+        let mut c = Command::new(exe);
         c.args(args)
             .env("HOME", self.0.join("home"))
             .env("TMPDIR", &self.0)
@@ -105,6 +107,64 @@ fn an_existing_variable_still_overrides_its_part() {
     assert_eq!(field(&text, "console ports:"), "7000-7015");
     assert_eq!(field(&text, "state dir:"), "/tmp/elsewhere");
     assert_eq!(field(&text, "socket:"), root.socket("job-a").to_str().unwrap());
+}
+
+/// #6026: a new namespace's device set is out of Spotlight's index; one an older simee made is used
+/// where it is, and when both have devices the one not used is named.
+#[test]
+fn an_older_simees_device_set_is_kept_and_a_second_one_is_named() {
+    let root = Root::new("sets");
+    let used = |extra: &[(&str, &str)]| field(&resolved(&root, "job-a", extra), "iOS device set:").to_owned();
+    let new = used(&[]);
+    assert!(new.ends_with("/namespaces/job-a/ios-set.noindex"), "{new}");
+    let old = new.strip_suffix(".noindex").unwrap().to_owned();
+    let device = |set: &str| {
+        let dir = Path::new(set).join("409409A0-0000-4000-8000-000000000409");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("device.plist"), "").unwrap();
+    };
+    device(&old);
+    assert_eq!(used(&[]), old);
+    assert!(!Path::new(&new).exists(), "the old one isn't renamed");
+    device(&new);
+    let doctor = |extra: &[(&str, &str)]| {
+        let out = root.simee(&["--in-process", "doctor"]).env("SIMEE_NAMESPACE", "job-a").envs(extra.iter().copied()).output().unwrap();
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (text, err) = doctor(&[]);
+    assert_eq!(field(&text, "iOS device set:"), new);
+    assert!(field(&text, "another set:").starts_with(&old), "{text}");
+    assert!(err.contains("two iOS device sets") && err.contains(&format!("--set {old}")), "{err}");
+    // The variable still wins, and then there is nothing to say.
+    let (text, err) = doctor(&[("SIMEE_IOS_DEVICE_SET", &old)]);
+    assert_eq!(field(&text, "iOS device set:"), old);
+    assert!(!text.contains("another set:") && !err.contains("two iOS device sets"), "{err}");
+}
+
+/// #6025: a namespace nothing was created in has no simulators, and asking doesn't make its set. A
+/// session in a set that was named and isn't there is refused, not made there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_fresh_namespace_lists_no_simulators_and_makes_no_set() {
+    let root = Root::new("fresh");
+    let set = field(&resolved(&root, "job-a", &[]), "iOS device set:").to_owned();
+    let run = |args: &[&str], set: &str| {
+        let out = root.simee(args).env("SIMEE_NAMESPACE", "job-a").env("SIMEE_IOS_DEVICE_SET", set).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, out, err) = run(&["--in-process", "call", "devices", r#"{"platform": "ios"}"#], "");
+    assert!(ok && serde_json::from_str::<serde_json::Value>(&out).unwrap() == json!([]), "{out}{err}");
+    let (ok, out, err) = run(&["--in-process", "devices", "--platform", "ios"], "");
+    assert!(ok && out.starts_with("no devices (") && out.contains(&set), "{out}{err}");
+    let (ok, out, err) = run(&["--in-process", "call", "farm_status", "{}"], "");
+    let farm: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    let phones = farm["headroom"].as_array().into_iter().flatten().find(|h| h["platform"] == "ios" && h["form_factor"] == "phone");
+    assert!(ok && phones.is_some_and(|h| h["booted"] == 0 && h["reusable"] == 0), "{out}{err}");
+    let typo = root.0.join("typo");
+    let open = r#"{"requirements": {"platform": "ios"}}"#;
+    let (ok, _, err) = run(&["--in-process", "call", "session_open", open], typo.to_str().unwrap());
+    assert!(!ok && err.contains("typo doesn't exist"), "{err}");
+    assert!(!Path::new(&set).exists() && !typo.exists());
 }
 
 /// #5500: a script tells a host that isn't ready (this one has no SDK) from a check that didn't run.

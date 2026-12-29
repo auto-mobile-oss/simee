@@ -192,12 +192,12 @@ fn android_facts(emu_entitled: Option<bool>) -> (core::Android, Option<PathBuf>)
         images: root.as_deref().map(images).unwrap_or_default(),
         emu: launches.as_ref().map(|l| core::Emu { chosen: chosen.display().to_string(), launches: l.display().to_string() }),
         sign_hint,
-        jdk: root.is_some().then(jdk),
+        jdk: (root.is_some() && sim_android::jdk::needed()).then(jdk),
     };
     (facts, launches)
 }
 
-/// The JDK the on-device programs are built with.
+/// The JDK the on-device programs are built with, in a checkout whose sources changed since simee's own dexes were built.
 fn jdk() -> core::JdkReport {
     let places = sim_android::jdk::Places::from_env();
     let survey = places.survey();

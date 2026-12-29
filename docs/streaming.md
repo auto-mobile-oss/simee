@@ -669,7 +669,11 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
   device, shared, fps, max_size, bitrate}` (`max_size` is null at full size, `bitrate` is what the encoder was opened with, `reason` says why `shared` is
   false), plus `input` (boolean) and, when the server refused the channel, `input_note`, when
   `input` was asked for.
-- `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease.
+- `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease. A
+  `level_note` says that the video's H.264 level is above the one the server answered. A browser that
+  is the publisher's own peer answers 3.1 whatever it is offered, and an iPad at the default size
+  needs 3.2: the stream is sent all the same (#5491), and `max_size: 1000` keeps it within 3.1. Another
+  H.264 profile than the negotiated one still ends the stream.
 - `stream_stop` (`stream_id`): ends the stream and sends the WHIP DELETE.
 - `streams` (`device?`): every stream of the process, without renewing anything.
 

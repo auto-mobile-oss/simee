@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """What scripts/bench/driver-compare.sh needs worked out: its arms' names, and its results compared.
 
-  driver-compare.py arms SPEC SPEC...       one line per arm, tab-separated: label, renderer, driver, lavapipe release
+  driver-compare.py arms SPEC SPEC...       one line per arm, tab-separated: label, renderer, driver, lavapipe release, mode
   driver-compare.py report RESULT.json...   Markdown: every arm against the first, round by round, for each CPU model
 
-SPEC is RENDERER+DRIVER. RENDERER: `pinned` (the release simee pins), a release of auto-mobile-oss/gfxstream
+SPEC is RENDERER+DRIVER or RENDERER+DRIVER+MODE. RENDERER: `pinned` (the release simee pins), a release of auto-mobile-oss/gfxstream
 (`simee-2026.12.29`) or `google` (the SDK's). DRIVER: `swiftshader`, `lavapipe` (the one simee pins; with `google`,
-Google's own) or a release of auto-mobile-oss/mesa (`lavapipe-26.2.8-12`). Labels start with a letter, so that one
+Google's own) or a release of auto-mobile-oss/mesa (`lavapipe-26.2.8-12`). MODE: `dmabuf` (the driver's memory reaches
+the guest as dma-bufs, not opaque file descriptors), `x11` (emu has an X display) or `software` (no KVM). Labels start with a letter, so that one
 spec given twice makes two arms: a comparison that should find nothing.
 
 A pair is one round on one runner. The change and its interval are paired.py's: the mean of the paired changes, with
@@ -28,12 +29,16 @@ PROBLEMS = 'problems'
 COUNTS = (CRASHES, PROBLEMS)
 RENDERER = re.compile(r'pinned|google|simee-\d{4}\.\d{2}\.\d{2}')
 LAVAPIPE = re.compile(r'lavapipe-\d+\.\d+\.\d+-\d+')
+MODES = ('dmabuf', 'x11', 'software')
 MIN_PAIRS = 3
 
 
 def arm(index, spec):
-    """(label, renderer, driver, lavapipe release or '-') of a spec."""
+    """(label, renderer, driver, lavapipe release or '-', mode or '-') of a spec."""
     renderer, plus, driver = spec.partition('+')
+    driver, moded, mode = driver.partition('+')
+    if moded and mode not in MODES:
+        raise ValueError(f'{spec}: expected the mode {", ".join(MODES)}')
     if not plus or not RENDERER.fullmatch(renderer):
         raise ValueError(f'{spec}: expected RENDERER+DRIVER, with the renderer pinned, google or simee-YYYY.MM.DD')
     release = '-'
@@ -43,7 +48,7 @@ def arm(index, spec):
         driver, release = 'lavapipe', driver
     elif driver not in ('swiftshader', 'lavapipe'):
         raise ValueError(f'{spec}: expected the driver swiftshader, lavapipe or lavapipe-VERSION-N')
-    return f'{chr(ord("A") + index)}:{spec}', renderer, driver, release
+    return f'{chr(ord("A") + index)}:{spec}', renderer, driver, release, mode or '-'
 
 
 def arms(specs):

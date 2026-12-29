@@ -1793,7 +1793,7 @@ impl BootPlan {
         if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
             return Ok(false);
         }
-        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source, &self.over_system()).unwrap_or_else(|why| {
             eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
             Default::default()
         });
@@ -2281,8 +2281,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
-/// Software mode takes none yet (`emu_avd::system_ca::for_image`). `image` is the system image this
-/// boot reads.
+/// `image` is the system image this boot reads.
 fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
