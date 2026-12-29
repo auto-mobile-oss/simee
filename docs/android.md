@@ -578,7 +578,7 @@ keeps one write in flight and adb uses `delayed_ack` and `sendrecv_v2`.
 
 `simee boot`, `simee boot-many` and the desktop start the release `emu`, because a debug guest
 boots several times slower. In order: `$SIMEE_EMU` (or `$EMU_BIN`) as given; an `emu` beside the
-running executable unless that is a debug build's; this checkout's `target/release/emu`; an `emu`
+running executable, then beside the file it links to (#6027), unless that is a debug build's; this checkout's `target/release/emu`; an `emu`
 beside the executable or `target/debug/emu` only when no release build exists; `emu` on the PATH.
 A release `emu` older than the sources (`apps/emu`, `crates/emu-*`, `crates/sim-core`) is still
 used, with a note on stderr; simee never builds it for you (`cargo build --release -p simee-emu`, then

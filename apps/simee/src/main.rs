@@ -4511,7 +4511,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else {
                 let devices = &r["devices"];
                 if items(devices).is_empty() && items(&r["missing"]).is_empty() {
-                    writeln!(out, "no devices")?;
+                    let unmade = set
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && platform.as_deref() != Some("android") && !std::path::Path::new(s).exists());
+                    match unmade {
+                        Some(set) => writeln!(out, "no devices (nothing has made the iOS device set {set} yet: `create` does)")?,
+                        None => writeln!(out, "no devices")?,
+                    }
                 }
                 write!(out, "{}", list_text(devices)?)?;
             }
