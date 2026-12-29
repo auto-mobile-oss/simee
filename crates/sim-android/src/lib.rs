@@ -1273,7 +1273,7 @@ fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
 /// this executable unless that is a debug build's, else the one this app's package installed
-/// ([`packaged_emu`]), else this checkout's `target/release/emu`;
+/// (`packaged_emu`), else this checkout's `target/release/emu`;
 /// a debug `emu` only when there is no release one (a debug guest boots several times slower, so
 /// a debug simee or desktop must not pick it up just because it sits beside them), else the PATH.
 /// A release `emu` in this checkout older than the sources is used, with a note on stderr that
@@ -1326,7 +1326,7 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 }
 
 /// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else, in order, an `emu`
-/// beside `exe` that is not a debug build's, [`packaged_emu`], `target/release/emu`, an `emu` beside `exe`, then
+/// beside `exe` that is not a debug build's, `packaged_emu`, `target/release/emu`, an `emu` beside `exe`, then
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
@@ -1342,7 +1342,7 @@ fn packaged_emu(exe: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
-/// debug build's, [`packaged_emu`], `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
+/// debug build's, `packaged_emu`, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
 /// "looked in" list of [`check_emu`] comes from here.
 pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
     let name = sim_core::exe::file_name("emu", os);
@@ -1414,7 +1414,7 @@ pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Pat
 
 /// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
 /// PATH as `Command` does), then [`launch_target`] for a path with a directory, then the program behind
-/// it when that is a script ([`behind_script`]). `None` when it isn't a file.
+/// it when that is a script (`behind_script`). `None` when it isn't a file.
 pub fn emu_launch_preview() -> Option<PathBuf> {
     preview_launch(emu_binary()).map(behind_script)
 }
