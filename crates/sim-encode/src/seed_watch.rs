@@ -13,6 +13,7 @@
 
 use std::time::{Duration, Instant};
 
+use sim_core::duo::{Screen, follow};
 use sim_core::pacing::{Pacer, Pacing};
 
 /// How long after a callback that saw no seed change to look again, in order (32 ms in all,
@@ -52,6 +53,52 @@ pub trait Probe {
     fn wait_signal(&mut self, deadline: Instant) -> Option<Instant>;
     /// Sleeps for `d`.
     fn pause(&mut self, d: Duration);
+}
+
+/// Which built-in screen of an iPhone Duo the pictures come from, and one seed over both: the lit
+/// screen's ([`follow`]), through folds (#3055). The one not in use is black.
+#[derive(Debug)]
+pub struct LitSeed {
+    shown: Screen,
+    /// The outer and the inner surface's seed at the last look: which screen is lit is only worked
+    /// out again when one of them moved (it reads pixels).
+    seen: Option<(Option<u32>, Option<u32>)>,
+    /// Moves with each new picture: the shown screen's seed, or a swap to the other.
+    seed: u32,
+}
+
+impl Default for LitSeed {
+    fn default() -> Self {
+        LitSeed { shown: Screen::Outer, seen: None, seed: 0 }
+    }
+}
+
+impl LitSeed {
+    /// The screen shown at the last look.
+    pub fn shown(&self) -> Screen {
+        self.shown
+    }
+
+    /// One look at the surfaces' seeds (`None`: that screen has no surface); `lit` says which of the
+    /// outer and the inner screen show anything. `None` when neither screen has a surface.
+    pub fn look(&mut self, outer: Option<u32>, inner: Option<u32>, lit: impl FnOnce() -> (bool, bool)) -> Option<u32> {
+        if outer.is_none() && inner.is_none() {
+            return None;
+        }
+        let of = |screen: Screen, (outer, inner): (Option<u32>, Option<u32>)| if screen == Screen::Inner { inner } else { outer };
+        let now = (outer, inner);
+        if self.seen != Some(now) {
+            let (outer_lit, inner_lit) = lit();
+            let shown = follow(self.shown, outer_lit, inner_lit);
+            let before = self.seen.and_then(|seen| of(self.shown, seen));
+            if shown != self.shown || of(shown, now).is_some_and(|s| before != Some(s)) {
+                self.seed = self.seed.wrapping_add(1);
+            }
+            self.shown = shown;
+            self.seen = Some(now);
+        }
+        Some(self.seed)
+    }
 }
 
 /// The display had a surface and has none now: the device went away.
@@ -205,6 +252,42 @@ mod tests {
                 None => return out,
             }
         }
+    }
+
+    #[test]
+    fn a_duo_folded_open_moves_to_the_inner_screen_and_back() {
+        let mut lit = LitSeed::default();
+        let first = lit.look(Some(5), Some(5), || (true, false)).expect("a surface");
+        assert_eq!(lit.shown(), Screen::Outer);
+        let frame = lit.look(Some(6), Some(5), || (true, false)).expect("a surface");
+        assert_ne!(frame, first, "a frame on the screen shown");
+        // Mid-swap both are black: the outer one's black frame is still a picture of it.
+        lit.look(Some(7), Some(5), || (false, false));
+        assert_eq!(lit.shown(), Screen::Outer);
+        let before = lit.look(Some(7), Some(5), || unreachable!("nothing moved, so no pixels are read")).expect("a surface");
+        // The inner screen lights with the seed the outer one has: still a new picture.
+        let opened = lit.look(Some(7), Some(7), || (false, true)).expect("a surface");
+        assert_ne!(opened, before);
+        assert_eq!(lit.shown(), Screen::Inner);
+        assert_eq!(lit.look(Some(8), Some(7), || (false, true)), Some(opened), "a move of the dark screen is no picture");
+        assert_ne!(lit.look(Some(9), Some(7), || (true, false)), Some(opened));
+        assert_eq!(lit.shown(), Screen::Outer);
+    }
+
+    #[test]
+    fn a_duo_is_gone_only_when_both_screens_are() {
+        let mut lit = LitSeed::default();
+        let seed = lit.look(Some(1), None, || (true, false));
+        assert!(seed.is_some());
+        assert_eq!(lit.look(None, Some(3), || (false, false)), seed, "the screen shown lost its surface, the other has one");
+        assert_eq!(lit.look(None, None, || unreachable!()), None);
+    }
+
+    #[test]
+    fn a_source_that_starts_unfolded_shows_the_inner_screen() {
+        let mut lit = LitSeed::default();
+        lit.look(Some(1), Some(1), || (false, true));
+        assert_eq!(lit.shown(), Screen::Inner);
     }
 
     #[test]
