@@ -381,7 +381,7 @@ fn an_app_draws_in_its_own_surfaces() {
 }
 
 /// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and
-/// `onBackPressed` is only for a screen whose manifest entry says so.
+/// `onBackPressed` is only for a screen whose manifest entry says so. Android 15 has it the other way round.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn back_goes_where_the_manifest_says() {
@@ -395,10 +395,14 @@ fn back_goes_where_the_manifest_says() {
         let (passed, v) =
             host_app(&[apk, "--activity", activity, "--step", "back", "--step", "observe", "--step", "back", "--step", "observe"]);
         assert!(passed, "{v:#}");
-        [1, 3].map(|i| v["steps"][i]["texts"][0].as_str().expect("a text").to_owned())
+        let texts = [1, 3].map(|i| v["steps"][i]["texts"][0].as_str().expect("a text").to_owned());
+        (texts, v["runtime"]["api"].as_u64().expect("the runtime's API level"))
     };
-    assert_eq!(after("simee.fixture.broadcasts.BackLast"), ["Back: open\ninvoked", "last"]);
-    assert_eq!(after("simee.fixture.broadcasts.BackOff"), ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
+    let (texts, api) = after("simee.fixture.broadcasts.BackLast");
+    let expected = if api >= 36 { ["Back: open\ninvoked", "last"] } else { ["Back: open\npressed", "Back: open\npressed\npressed"] };
+    assert_eq!(texts, expected, "on API {api}");
+    assert_eq!(after("simee.fixture.broadcasts.BackOn").0[0], "BackOn: open\ninvoked");
+    assert_eq!(after("simee.fixture.broadcasts.BackOff").0, ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
 }
 
 /// Java's own OpenGL: a `GLSurfaceView`, and `EGL14` with `GLES30` in a `TextureView`'s surface.

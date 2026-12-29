@@ -22,6 +22,7 @@
     <activity android:name=".Back" android:exported="true" />
     <activity android:name=".BackLast" android:exported="true" />
     <activity android:name=".BackOff" android:enableOnBackInvokedCallback="false" android:exported="true" />
+    <activity android:name=".BackOn" android:enableOnBackInvokedCallback="true" android:exported="true" />
     <activity android:name=".Browsing" android:exported="true" />
     <activity android:name=".Drawing" android:exported="true" />
     <activity android:name="android.app.NativeActivity" android:exported="true">

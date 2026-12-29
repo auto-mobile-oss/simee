@@ -39,6 +39,8 @@ open class Back : Activity() {
 
 class BackOff : Back()
 
+class BackOn : Back()
+
 class BackLast : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
