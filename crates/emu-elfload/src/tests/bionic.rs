@@ -158,7 +158,12 @@ fn files_are_androids() {
             f!(c"linkat", fn(c_int, *const c_char, c_int, *const c_char, c_int) -> c_int)(-100, file.as_ptr(), -100, sub.as_ptr(), 0),
             0
         );
-        assert_eq!(f!(c"unlink", fn(*const c_char) -> c_int)(sub.as_ptr()), 0);
+        let unlink = f!(c"unlink", fn(*const c_char) -> c_int);
+        assert_eq!(unlink(sub.as_ptr()), 0);
+        let mkfifo = f!(c"mkfifo", fn(*const c_char, u32) -> c_int);
+        assert_eq!((mkfifo(sub.as_ptr(), 0o600), mkfifo(sub.as_ptr(), 0o600), errno()), (0, -1, 17));
+        assert_eq!(f!(c"stat", fn(*const c_char, *mut u64) -> c_int)(sub.as_ptr(), s.as_mut_ptr()), 0);
+        assert_eq!((s[2] as u32, unlink(sub.as_ptr())), (0o010_600, 0), "a pipe with a name");
         assert_eq!(f!(c"utime", fn(*const c_char, *const [i64; 2]) -> c_int)(file.as_ptr(), &[1000, 2000]), 0);
         assert_eq!(f!(c"stat", fn(*const c_char, *mut u64) -> c_int)(file.as_ptr(), s.as_mut_ptr()), 0);
         assert_eq!((s[9], s[11]), (1000, 2000));
@@ -420,6 +425,19 @@ fn text_and_numbers_are_as_the_headers_say() {
         let mut n = [3, 1, 2];
         f!(c"qsort", fn(*mut i32, usize, usize, extern "C" fn(*const c_void, *const c_void) -> c_int))(n.as_mut_ptr(), 3, 4, order);
         assert_eq!(n, [1, 2, 3]);
+        type Sorted =
+            unsafe extern "C" fn(*const i32, *mut *mut c_void, extern "C" fn(*const c_void, *const c_void) -> c_int) -> *mut c_void;
+        let (add, find, drop) = (named::<Sorted>(c"tsearch"), named::<Sorted>(c"tfind"), named::<Sorted>(c"tdelete"));
+        let mut root = std::ptr::null_mut();
+        // A node starts with the element it was made for.
+        let first = add(&n[1], &mut root, order).cast::<*const i32>();
+        assert_eq!((*first, add(&2, &mut root, order).cast()), (&raw const n[1], first), "one like it is there");
+        add(&n[2], &mut root, order);
+        assert_eq!((find(&3, &mut root, order).is_null(), find(&1, &mut root, order).is_null()), (false, true));
+        drop(&n[2], &mut root, order);
+        assert!(find(&3, &mut root, order).is_null());
+        drop(&n[1], &mut root, order);
+        assert!(root.is_null(), "an empty tree");
         let mut now = [0i64; 2];
         assert_eq!(f!(c"gettimeofday", fn(*mut [i64; 2], *mut c_void) -> c_int)(&mut now, std::ptr::null_mut()), 0);
         assert!(now[0] > 1_700_000_000 && (0..1_000_000).contains(&now[1]), "{now:?}");
@@ -701,6 +719,25 @@ fn signals_are_androids() {
 }
 
 #[test]
+fn a_block_that_cleans_up_does_it_when_asked() {
+    extern "C" fn add(n: *mut c_void) {
+        // SAFETY: the number below.
+        unsafe { *n.cast::<i32>() += 1 };
+    }
+    let (mut block, mut n) = ([0usize; 3], 0i32);
+    // SAFETY: a block of three pointers, as Android's, and a number of this test's.
+    unsafe {
+        let push = f!(c"__pthread_cleanup_push", fn(*mut [usize; 3], extern "C" fn(*mut c_void), *mut i32));
+        let pop = f!(c"__pthread_cleanup_pop", fn(*mut [usize; 3], c_int));
+        for (run, now) in [(0, 0), (1, 1)] {
+            push(&mut block, add, &mut n);
+            pop(&mut block, run);
+            assert_eq!(n, now);
+        }
+    }
+}
+
+#[test]
 fn a_threads_number_is_a_small_one() {
     // SAFETY: they take nothing.
     let ids = || unsafe { (f!(c"gettid", fn() -> c_int)(), f!(c"getpid", fn() -> c_int)()) };
@@ -858,6 +895,61 @@ fn an_epoll_says_what_is_ready() {
 }
 
 #[test]
+fn an_epoll_says_that_a_socket_has_urgent_data() {
+    use std::os::fd::AsRawFd;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let far = listener.accept().unwrap().0;
+    // SAFETY: files and structures of this test's.
+    unsafe {
+        let tell = f!(c"epoll_ctl", fn(c_int, c_int, c_int, *const Told) -> c_int);
+        let queue = f!(c"epoll_create1", fn(c_int) -> c_int)(0);
+        // EPOLLIN, EPOLLPRI and EPOLLET, as Boost's Asio asks.
+        assert_eq!(tell(queue, 1, near.as_raw_fd(), &Told { events: 3 | 1 << 31, data: 4 }), 0);
+        // No other file has any, and asking is no mistake.
+        let count = f!(c"eventfd", fn(u32, c_int) -> c_int)(0, 0x800);
+        assert_eq!(tell(queue, 1, count, &Told { events: 3, data: 5 }), 0);
+        assert_eq!(poll_now(queue), []);
+        assert_eq!(f!(c"send", fn(c_int, *const c_void, usize, c_int) -> isize)(far.as_raw_fd(), c"!".as_ptr().cast(), 1, 1), 1, "MSG_OOB");
+        let mut one = Told::default();
+        assert_eq!(f!(c"epoll_wait", fn(c_int, *mut Told, c_int, c_int) -> c_int)(queue, &mut one, 1, 5000), 1);
+        assert!(one.data == 4 && one.events & 2 == 2, "{one:?}");
+        assert_eq!((tell(queue, 2, near.as_raw_fd(), std::ptr::null()), poll_now(queue)), (0, vec![]));
+        for f in [count, queue] {
+            f!(c"close", fn(c_int) -> c_int)(f);
+        }
+    }
+}
+
+#[test]
+fn a_library_finds_the_phones_fonts() {
+    let folder = std::env::temp_dir().join(format!("simee-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("fonts.xml"), "<familyset/>").unwrap();
+    std::fs::write(folder.join("Roboto-Regular.ttf"), "font").unwrap();
+    let named = CString::new(folder.to_str().unwrap()).unwrap();
+    crate::bionic::fonts::Java_simee_host_Natives_systemFonts(super::java::env(), std::ptr::null_mut(), named.as_ptr().cast_mut().cast());
+    // SAFETY: strings of this test's.
+    unsafe {
+        let access = f!(c"access", fn(*const c_char, c_int) -> c_int);
+        let there = |path: &CStr| access(path.as_ptr(), 4) == 0;
+        // Skia puts a font's path together from this one.
+        let root = f!(c"getenv", fn(*const c_char) -> *const c_char)(c"ANDROID_ROOT".as_ptr());
+        assert_eq!(CStr::from_ptr(root), c"/system");
+        assert!(there(c"/system/etc/fonts.xml") && there(c"/system/fonts/Roboto-Regular.ttf"));
+        assert!(!there(c"/system/fonts/../fonts.xml") && !there(c"/system/fonts/") && !there(c"/system/fonts/None.ttf"));
+        let file = f!(c"open", fn(*const c_char, c_int) -> c_int)(c"/system/fonts/Roboto-Regular.ttf".as_ptr(), 0);
+        let mut text = [0u8; 8];
+        assert_eq!(f!(c"read", fn(c_int, *mut u8, usize) -> isize)(file, text.as_mut_ptr(), 8), 4);
+        f!(c"close", fn(c_int) -> c_int)(file);
+        let stream = f!(c"fopen", fn(*const c_char, *const c_char) -> *mut c_void)(c"/system/etc/fonts.xml".as_ptr(), c"re".as_ptr());
+        assert!(!stream.is_null());
+        f!(c"fclose", fn(*mut c_void) -> c_int)(stream);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
 fn an_eventfd_counts_and_a_timer_goes_off() {
     // SAFETY: files and structures of this test's.
     unsafe {
@@ -974,6 +1066,59 @@ fn sockets_have_androids_addresses() {
         for f in [pair[0], pair[1], sent, net] {
             f!(c"close", fn(c_int) -> c_int)(f);
         }
+    }
+}
+
+#[test]
+fn the_only_network_interface_is_the_loopback_one() {
+    #[repr(C)]
+    struct Interface(*const Interface, *const c_char, u32, *const u8, *const u8, *const u8, *const c_void);
+    let mut all = std::ptr::null::<Interface>();
+    // SAFETY: Android's own structure, and what the function made is read before it is freed.
+    unsafe {
+        assert_eq!(f!(c"getifaddrs", fn(*mut *const Interface) -> c_int)(&mut all), 0);
+        let index = f!(c"if_nametoindex", fn(*const c_char) -> u32);
+        let (mut at, mut seen) = (all, Vec::new());
+        while let Some(i) = at.as_ref() {
+            assert_eq!((CStr::from_ptr(i.1), i.2, i.5.is_null(), i.6.is_null(), index(i.1)), (c"lo", 0x49, true, true, 1));
+            seen.push((std::slice::from_raw_parts(i.3, 28).to_vec(), std::slice::from_raw_parts(i.4, 28).to_vec()));
+            at = i.0;
+        }
+        assert_eq!((&seen[0].0[..8], &seen[0].1[..8]), (&[2, 0, 0, 0, 127, 0, 0, 1][..], &[2, 0, 0, 0, 255, 0, 0, 0][..]));
+        assert_eq!(
+            (&seen[1].0[..3], seen[1].0[8..24].iter().sum::<u8>(), seen[1].0[23], &seen[1].1[8..24]),
+            (&[10, 0, 0][..], 1, 1, &[255; 16][..])
+        );
+        assert_eq!((seen.len(), index(c"en0".as_ptr()), errno()), (2, 0, 19));
+        let (name, mut text) = (f!(c"if_indextoname", fn(u32, *mut c_char) -> *const c_char), [9 as c_char; 16]);
+        assert_eq!((CStr::from_ptr(name(1, text.as_mut_ptr())), name(2, text.as_mut_ptr()).is_null(), errno()), (c"lo", true, 6));
+        f!(c"freeifaddrs", fn(*const Interface))(all);
+    }
+}
+
+#[test]
+fn a_library_that_wraps_putenv_finds_androids() {
+    static GIVEN: &CStr = c"SIMEE_GIVEN=a,b";
+    // SAFETY: strings and streams of this test's; the one `putenv` keeps lives as long as the process.
+    unsafe {
+        assert_eq!(f!(c"putenv", fn(*const c_char) -> c_int)(GIVEN.as_ptr()), 0);
+        let mut at = f!(c"getenv", fn(*const c_char) -> *mut c_char)(c"SIMEE_GIVEN".as_ptr());
+        let mut text = *b"a,b\0";
+        assert_eq!(CStr::from_ptr(at).to_bytes_with_nul(), text);
+        at = text.as_mut_ptr().cast();
+        let part = f!(c"strsep", fn(*mut *mut c_char, *const c_char) -> *mut c_char);
+        let parts = [part(&mut at, c",".as_ptr()), part(&mut at, c",".as_ptr())].map(|p| CStr::from_ptr(p).to_owned());
+        assert_eq!((parts, part(&mut at, c",".as_ptr()).is_null()), ([c"a".to_owned(), c"b".to_owned()], true));
+        let within = c"Host ART";
+        let found = f!(c"strcasestr", fn(*const c_char, *const c_char) -> *const c_char)(within.as_ptr(), c"art".as_ptr());
+        assert_eq!(found.offset_from(within.as_ptr()), 5);
+        let (a, b) = ([65u32, 0], [66u32, 0]);
+        let compare = f!(c"wcscmp", fn(*const u32, *const u32) -> c_int);
+        assert!(compare(a.as_ptr(), b.as_ptr()) < 0 && compare(a.as_ptr(), a.as_ptr()) == 0);
+        assert_eq!(CStr::from_ptr(f!(c"ctime", fn(*const i64) -> *const c_char)(&0)).to_bytes().len(), 25);
+        let out = find(c"stdout").expect("a stream") as *mut *mut c_void;
+        f!(c"flockfile", fn(*mut c_void))(out.read());
+        f!(c"funlockfile", fn(*mut c_void))(out.read());
     }
 }
 

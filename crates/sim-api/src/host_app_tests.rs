@@ -139,20 +139,15 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
     let runtime = h.open_runtime(&LINUX_X86_64, h.installed_runtime(&LINUX_X86_64, false).expect("there")).expect("opens");
     let native = app::Native { dir: root.into(), library: root.join("libhostapp.so") };
     let app = apk(root, &["classes.dex"]);
+    // Read for who signed the system.
+    let resources = root.join("framework-res.apk");
+    std::fs::copy(&app, &resources).expect("copied");
     launch(
         &h,
         &req,
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready {
-            runtime,
-            framework,
-            resources: "/fw/res.apk".into(),
-            native,
-            sandbox: None,
-            stubs: root.join("missing.so"),
-            apk: app.into(),
-        },
+        &Ready { runtime, framework, resources, native, sandbox: None, stubs: root.join("missing.so"), apk: app.into() },
     )
     .expect("answers")
 }

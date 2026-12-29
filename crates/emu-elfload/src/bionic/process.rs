@@ -250,9 +250,22 @@ pub fn name() -> *mut *mut c_char {
     NAME.as_ptr()
 }
 
+/// Of the environment, what every phone's has: ART needs the host's own values, and a library looks for Android's files by them.
+pub unsafe extern "C" fn getenv(name: *const c_char) -> *mut c_char {
+    // SAFETY: a string, says the caller.
+    let phones = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+        b"ANDROID_ROOT" => c"/system",
+        b"ANDROID_DATA" => c"/data",
+        // SAFETY: the same string.
+        _ => return unsafe { sys::getenv(name) },
+    };
+    phones.as_ptr().cast_mut()
+}
+
 super::same_but_errno! {
     setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
     unsetenv(name: *const c_char) -> c_int;
+    putenv(given: *mut c_char) -> c_int;
     mkdtemp(name: *mut c_char) -> *mut c_char;
     mlock(at: *const c_void, size: usize) -> c_int;
     munlock(at: *const c_void, size: usize) -> c_int;

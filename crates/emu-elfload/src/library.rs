@@ -151,7 +151,8 @@ impl Part<'_> {
         })?;
         let (at, size) = tables.init;
         let init = if size == 0 { Vec::new() } else { image.words(at, size).ok_or("a table is out of bounds")? };
-        let init: Option<Vec<Entry>> = init.into_iter().map(|f| image.function_at(f)).collect();
+        let first = (tables.first != 0).then(|| image.function(tables.first));
+        let init: Option<Vec<Entry>> = first.into_iter().chain(init.into_iter().map(|f| image.function_at(f))).collect();
         let init = init.ok_or("an initializer is not in its code")?;
         let mut on_load = None;
         let mut natives = Vec::new();

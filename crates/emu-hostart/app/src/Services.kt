@@ -47,6 +47,27 @@ private fun sharedStorage(at: File): android.os.storage.StorageVolume {
   }.toTypedArray()) as android.os.storage.StorageVolume
 }
 
+/** Where the app's own files are, which a phone calls /data. */
+private fun ownStorage(at: File) =
+  android.os.storage.VolumeInfo(android.os.storage.VolumeInfo.ID_PRIVATE_INTERNAL, android.os.storage.VolumeInfo.TYPE_PRIVATE, null, null).apply {
+    state = android.os.storage.VolumeInfo.STATE_MOUNTED
+    path = at.canonicalPath
+  }
+
+/** The phone's own fonts, which some apps open by their paths. */
+object Fonts {
+  var dir = File("/system/fonts")
+
+  /** Where the file at [path] is here: that of a font, or their list. */
+  fun at(path: String?): String? =
+    when {
+      path == null || !path.startsWith("/system/") -> path
+      path == "/system/etc/fonts.xml" -> "$dir/fonts.xml"
+      path.startsWith("/system/fonts/") -> "$dir/${path.removePrefix("/system/fonts/")}"
+      else -> path
+    }
+}
+
 /**
  * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
  * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
@@ -58,7 +79,17 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
     // A Mac has none of /proc: the loader makes what an app's libraries get of it too.
     val made = if (Natives.hasLoader && path != null && path.startsWith("/proc/") && flags and android.system.OsConstants.O_ACCMODE == 0) Natives.proc(path) else -1
     if (made >= 0) return java.io.FileDescriptor().apply { set("descriptor", made) }
-    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else path, flags, mode)
+    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else Fonts.at(path), flags, mode)
+  }
+
+  override fun access(path: String?, mode: Int): Boolean = super.access(Fonts.at(path), mode)
+
+  override fun stat(path: String?): android.system.StructStat = super.stat(Fonts.at(path))
+
+  /** The kernel, as the loader names it to the app's libraries. */
+  override fun uname(): android.system.StructUtsname {
+    val host = super.uname()
+    return if (host.sysname == "Linux") host else android.system.StructUtsname("Linux", "localhost", "6.12.0-simee", "#1 SMP PREEMPT", "aarch64")
   }
 
   override fun gettid(): Int = if (Natives.hasLoader) Natives.threadId() else super.gettid()
@@ -81,9 +112,15 @@ private fun service() =
   android.accessibilityservice.AccessibilityServiceInfo().apply {
     eventTypes = -1
     feedbackType = android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_GENERIC
+    // As simee's own says it is: it reads what an app keeps from the others too.
+    method(javaClass, "setAccessibilityTool", 1).on(this, true)
   }
 
 /** The app asked for the on-screen keyboard, or focused a field that brings it up: a phone would show one, over the app. */
+/** A name for what an app tells of its media: 12 bytes by chance, as a phone's. */
+private fun sessionId(): String =
+  android.util.Base64.encodeToString(ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+
 private fun keyboard() = StoodIn.add(StoodIn.OUTSIDE, "the on-screen keyboard")
 
 /** A window got the focus, or a view in it: the keyboard's service shows one for a field, unless the window says not to. */
@@ -163,7 +200,13 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       },
     )
   val system = android.content.res.Resources.getSystem()
-  val provider = mapOf<String, Answer>("call" to { _ -> Bundle() })
+  // The one setting an app can count on: a number of its own on this phone.
+  val number = java.security.MessageDigest.getInstance("SHA-256").digest(app.name.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+  val provider = mapOf<String, Answer>("call" to { a ->
+    Bundle().apply { if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.ANDROID_ID) putString("value", number) }
+  })
+  val running = Running(app, stack, permissions)
+  val pending = Pending(app, stack, running)
   return mapOf(
     "package" to app.answers,
     "notification" to
@@ -216,9 +259,9 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         },
         // The app was installed a moment ago: this is its first process.
         "getHistoricalProcessExitReasons" to { _ -> ParceledListSlice.emptyList<android.os.Parcelable>() },
-      ) + Running(app, stack, permissions).answers + permissions.process,
+      ) + running.answers + pending.answers + permissions.process,
     "permissionmgr" to permissions.answers,
-    "activity_task" to stack.answers,
+    "activity_task" to stack.answers + pending.tasks,
     "content" to Observers().answers,
     "clipboard" to Clipboard().answers,
     "input_method" to inputMethod,
@@ -231,7 +274,25 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         .newInstance(wanted, -1, requests.incrementAndGet(), field(kind, "LISTEN").get(null))
     } } + listOf("getActiveNetwork", "getActiveNetworkInfo", "getNetworkCapabilities", "getProxyForNetwork").associateWith { _ -> { _: Array<out Any?> -> null } } +
       mapOf("isActiveNetworkMetered" to { _ -> true }),
-    "mount" to mapOf("getVolumeList" to { _ -> arrayOf(sharedStorage(File(app.info.dataDir).resolveSibling("sdcard"))) }),
+    // Someone is looking at the screen.
+    "power" to listOf("isInteractive", "isDisplayInteractive").associateWith { _ -> { _: Array<out Any?> -> true } },
+    // No SIM: none of its numbers is one.
+    "isub" to listOf("getDefaultSubId", "getDefaultSubIdAsUser", "getDefaultDataSubId", "getDefaultSmsSubId", "getDefaultSmsSubIdAsUser", "getDefaultVoiceSubId", "getDefaultVoiceSubIdAsUser", "getPhoneId", "getSlotIndex", "getActiveDataSubscriptionId")
+      .associateWith { _ -> { _: Array<out Any?> -> -1 } },
+    "audio" to mapOf("startWatchingRoutes" to { _ -> android.media.AudioRoutesInfo() }),
+    // In flight mode it is off, and that is a state it tells.
+    "wifi" to mapOf(
+      "getWifiEnabledState" to { _ -> android.net.wifi.WifiManager.WIFI_STATE_DISABLED },
+      "getConnectionInfo" to { _ -> android.net.wifi.WifiInfo::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance() },
+    ),
+    "mount" to mapOf(
+      "getVolumeList" to { _ -> arrayOf(sharedStorage(File(app.info.dataDir).resolveSibling("sdcard"))) },
+      "getVolumes" to { _ -> arrayOf(ownStorage(File(app.info.dataDir).parentFile!!)) },
+      // As the disk has it: nothing here is a cache the system could clear for it.
+      // What installd starts an app with.
+      "getCacheQuotaBytes" to { _ -> 64L shl 20 },
+      "getAllocatableBytes" to { _ -> File(app.info.dataDir).usableSpace },
+    ),
     // An accessibility service is on, as simee's is on a device: Compose keeps its nodes current only then.
     "accessibility" to mapOf(
       "addClient" to { _ -> 1L },
@@ -256,11 +317,16 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "android.system.keystore2.IKeystoreService/default" to Keys().answers,
     // No screen lock and no finger: a key that asks for its owner can't be made, as on a phone without them.
     "android.service.gatekeeper.IGateKeeperService" to mapOf("getSecureUserId" to { _ -> 0L }),
+    "appops" to listOf("checkOperation", "checkOperationRaw", "checkOperationForDevice", "checkOperationRawForDevice").associateWith { _ -> { a: Array<out Any?> -> permissions.operation(a[0] as Int) } },
+    "alarm" to mapOf("canScheduleExactAlarms" to { _ -> app.exactAlarms() }),
+    "media_metrics" to listOf("getPlaybackSessionId", "getRecordingSessionId", "getTranscodingSessionId", "getEditingSessionId", "getBundleSessionId")
+      .associateWith { _ -> { _: Array<out Any?> -> sessionId() } },
     "auth" to mapOf("getAuthenticatorIds" to { _ -> LongArray(0) }),
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
         "getDisplayInfo" to { _ -> DisplayInfo(display) },
+        "getWifiDisplayStatus" to { _ -> android.hardware.display.WifiDisplayStatus() },
         "getDisplayIds" to { _ -> intArrayOf(Display.DEFAULT_DISPLAY) },
         "getOverlaySupport" to
           { _ ->
