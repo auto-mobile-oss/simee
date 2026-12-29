@@ -43,7 +43,8 @@ fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
         Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
         _ => vec![],
     };
-    if !types.is_empty() && !types.contains(&kind) {
+    let whole = types.contains(&"integer") && (v.is_i64() || v.is_u64());
+    if !types.is_empty() && !types.contains(&kind) && !whole {
         return Some(format!("{at}: {kind} isn't {types:?}"));
     }
     match v {

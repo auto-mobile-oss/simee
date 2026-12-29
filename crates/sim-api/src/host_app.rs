@@ -205,13 +205,23 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> 
     let without = if req.install { boot_image::now(&mut ready, host) } else { boot_image::missing(&ready) };
     #[cfg(not(unix))]
     let without: Option<String> = None;
+    #[cfg(unix)]
+    if req.install
+        && let Some(why) = template_code::now(&mut ready, host)
+    {
+        crate::progress::call_progress(&format!("the prototype template isn't compiled: {why}"));
+    }
     let mut answer = launch(host, req, build, libraries, &ready);
     if let (Ok(v), Some(why)) = (&mut answer, without) {
         v["no_boot_image"] = json!(why);
     }
     // After the call, so that no run shares the processor with it.
     #[cfg(unix)]
-    boot_image::later(std::sync::Arc::new(ready), host);
+    {
+        let ready = std::sync::Arc::new(ready);
+        boot_image::later(ready.clone(), host);
+        template_code::later(ready, host);
+    }
     answer
 }
 
@@ -242,13 +252,17 @@ fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, Str
         apk: found.apk,
         opengl: opengl(&host.sdk_root),
         image: None,
+        code: None,
     };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
     drop(work);
     #[cfg(unix)]
-    span("start.boot_image", || boot_image::find(&mut ready, host));
+    {
+        span("start.boot_image", || boot_image::find(&mut ready, host));
+        span("start.template_code", || template_code::find(&mut ready, host));
+    }
     Ok(ready)
 }
 
@@ -299,11 +313,15 @@ impl Staying {
             animations: true,
             strict: None,
             live: Some(live),
+            code: self.ready.code.as_deref(),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
         })
         .map_err(|e| e.to_string())?;
         #[cfg(unix)]
-        boot_image::later(self.ready.clone(), &Host::real());
+        {
+            boot_image::later(self.ready.clone(), &Host::real());
+            template_code::later(self.ready.clone(), &Host::real());
+        }
         if out.canceled {
             return Ok(None);
         }
@@ -400,6 +418,9 @@ mod boot_image {
     }
 }
 
+#[cfg(unix)]
+mod template_code;
+
 /// Everything a run needs, installed and built.
 struct Ready {
     runtime: Runtime,
@@ -413,6 +434,8 @@ struct Ready {
     opengl: Option<PathBuf>,
     /// The boot image it starts from, if one was made, and the session it was made in.
     image: Option<(PathBuf, String)>,
+    /// The app's own compiled code, for one with a template's.
+    code: Option<PathBuf>,
 }
 
 impl Ready {
@@ -446,6 +469,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         animations: req.animations,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
+        code: with.code.as_deref(),
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
     })
     .map_err(|e| e.to_string())?;
@@ -467,6 +491,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
         "sandboxed": with.sandbox.is_some(),
         "boot_image": with.image.is_some(),
+        "compiled": with.code.is_some(),
         "screen": {"width": host_app::WIDTH, "height": host_app::HEIGHT, "dpi": host_app::DPI},
         "runtime": {"release": build.release, "api": build.profile.api},
         "pid": out.pid,
@@ -510,6 +535,10 @@ fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) 
     if done.home {
         v["home"] = json!(true);
     }
+    let (width, height) = done.screen();
+    if width > height {
+        v["screen"] = json!({"width": width, "height": height});
+    }
     if let (Some(x), Some(y)) = (done.x, done.y) {
         v["x"] = json!(x);
         v["y"] = json!(y);
@@ -524,7 +553,7 @@ fn step_json(work: &Path, i: usize, req: &Request, done: &host_app::StepResult) 
     if let (Step::Screenshot(path), true) = (&req.steps[i], done.ok) {
         let png = app::read_screenshot(work, i).map_err(|e| e.to_string())?;
         let shot = crate::params::inline_bytes(|| {
-            crate::params::png_result(host_app::WIDTH, host_app::HEIGHT, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
+            crate::params::png_result(width, height, png, &path.as_ref().map_or(json!({}), |p| json!({"path": p})))
         })?;
         v["screenshot"] = shot;
     }

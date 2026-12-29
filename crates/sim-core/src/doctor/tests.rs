@@ -419,7 +419,7 @@ fn the_jdk_row_says_which_is_used_and_what_was_skipped() {
     let all = with(JdkReport { rejected: stale, ..JdkReport::default() });
     assert_eq!(find(&all, "jdk").status, Level::Warn);
     assert!(find(&all, "jdk").finding.contains("/gone/bin/java"));
-    assert!(findings(&mac()).iter().all(|f| f.id != "jdk"), "not asked without an SDK");
+    assert!(findings(&mac()).iter().all(|f| f.id != "jdk"), "not asked without an SDK, or when no program is built here");
 }
 
 /// A Mac that only runs simulators: Xcode is ready, and nothing of Android's is there (#6024).

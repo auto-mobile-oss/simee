@@ -93,7 +93,7 @@ func (l *link) stopHeartbeats() {
 // heartbeat sends the session's heartbeat until ctx is done or the session ends. It has a connection
 // of its own: the client's is busy for as long as a call runs.
 func heartbeat(ctx context.Context, options Options, session string) {
-	own := &Client{link: &link{options: options, busy: make(chan struct{}, 1)}}
+	own := &Client{link: &link{options: options, busy: make(chan struct{}, 1), tableChecked: true}}
 	defer own.Close()
 	every := time.NewTicker(options.Heartbeat)
 	defer every.Stop()
@@ -128,7 +128,7 @@ func follow[R any](ctx context.Context, c *Client, method string, params any, ex
 		if full["wait_ms"] == nil {
 			full["wait_ms"] = 30_000
 		}
-		own, err := Connect(ctx, Options{Endpoint: c.options.Endpoint})
+		own, err := Connect(ctx, Options{Endpoint: c.options.Endpoint, SkipTableCheck: true})
 		if err != nil {
 			yield(none, err)
 			return

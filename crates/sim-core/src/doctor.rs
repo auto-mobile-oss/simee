@@ -120,11 +120,11 @@ pub struct Android {
     pub emu: Option<Emu>,
     /// The command that signs `emu` for Hypervisor.framework (macOS), from `emu_help::sign_hint`.
     pub sign_hint: Option<String>,
-    /// `None`: not asked (no SDK).
+    /// `None`: not asked (no SDK, or simee carries its on-device programs built, #6012).
     pub jdk: Option<JdkReport>,
 }
 
-/// The JDK simee builds its on-device programs with (#5575).
+/// The JDK simee builds its on-device programs with (#5575), when their sources changed since its own dexes were built.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JdkReport {
     /// The one in use (`Java 21.0.13 at /jdk/bin/java, from JAVA_HOME`).
