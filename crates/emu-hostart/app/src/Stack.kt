@@ -76,8 +76,8 @@ class Stack(private val app: App, private val config: Configuration, private val
           if (config.keyboard != Configuration.KEYBOARD_UNDEFINED && config.keyboard != Configuration.KEYBOARD_NOKEYS) {
             reqInputFeatures = android.content.pm.ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD
           }
-          // There is no OpenGL here for an app's own renderer (#5841), so it is told so.
-          reqGlEsVersion = android.content.pm.ConfigurationInfo.GL_ES_VERSION_UNDEFINED
+          // 3.1, or that there is none.
+          reqGlEsVersion = if (Natives.hasGl) 0x30001 else android.content.pm.ConfigurationInfo.GL_ES_VERSION_UNDEFINED
         }
       },
       "startActivities" to { a -> (a[3] as Array<*>).map { start(it as Intent, null, a[5] as IBinder?, null, -1) }.min() },

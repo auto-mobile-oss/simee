@@ -31,6 +31,26 @@ class App(from: File, data: File, private val framework: File, private val allow
   /** Its APKs, the base first. */
   val apks: List<File> = (listOf(pkg.baseCodePath) + splits.orEmpty()).map(::File)
   private val state = FrameworkPackageUserState.DEFAULT
+
+  /** What the manifest says of Back, by activity, and for the whole app by "": PackageParser is older than that. */
+  private val back: Map<String, Boolean> = HashMap<String, Boolean>().apply {
+    val assets = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
+    val resources = android.content.res.Resources(assets, null, null)
+    for (apk in apks) {
+      val cookie = method(assets.javaClass, "addAssetPath", 1).on(assets, apk.path) as Int
+      assets.openXmlResourceParser(cookie, "AndroidManifest.xml").use { p ->
+        while (p.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+          if (p.eventType != org.xmlpull.v1.XmlPullParser.START_TAG || p.name != "application" && p.name != "activity") continue
+          fun at(attribute: Int) = (0 until p.attributeCount).firstOrNull { p.getAttributeNameResource(it) == attribute }
+          val i = at(android.R.attr.enableOnBackInvokedCallback) ?: continue
+          val on = p.getAttributeResourceValue(i, 0).let { if (it != 0) resources.getBoolean(it) else p.getAttributeBooleanValue(i, false) }
+          val name = if (p.name == "activity") at(android.R.attr.name)?.let { p.getAttributeValue(it) } ?: continue else ""
+          put(if (name.startsWith(".")) pkg.packageName + name else if (name.isEmpty() || '.' in name) name else "${pkg.packageName}.$name", on)
+        }
+      }
+    }
+    assets.close()
+  }
   val info: ApplicationInfo =
     PackageParser.generateApplicationInfo(pkg, FLAGS, state, 0).apply {
       sourceDir = pkg.baseCodePath
@@ -45,6 +65,8 @@ class App(from: File, data: File, private val framework: File, private val allow
       uid = android.os.Process.myUid()
       processName = processName ?: packageName
       flags = flags or ApplicationInfo.FLAG_INSTALLED
+      // Android 16 turned it on for the apps built for it.
+      if (back[""] ?: (targetSdkVersion >= 36 && android.os.Build.VERSION.SDK_INT >= 36)) privateFlagsExt = privateFlagsExt or ApplicationInfo.PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK
       sharedLibraryInfos = libraries(targetSdkVersion).ifEmpty { null }
       sharedLibraryFiles = sharedLibraryInfos?.map { it.path }?.toTypedArray()
     }
@@ -69,7 +91,13 @@ class App(from: File, data: File, private val framework: File, private val allow
   /** The permissions the manifest asks for, and those it defines. */
   val requested: List<String> = pkg.requestedPermissions
   val permissions = pkg.permissions.associate { it.info.name to it.info }
-  private val activities = pkg.activities.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
+  private val activities =
+    pkg.activities.map { a ->
+      PackageParser.generateActivityInfo(a, FLAGS, state, 0).own().apply {
+        val on = back[targetActivity ?: name] ?: return@apply
+        privateFlags = privateFlags or if (on) ActivityInfo.PRIVATE_FLAG_ENABLE_ON_BACK_INVOKED_CALLBACK else ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK
+      }
+    }
   private val receivers = pkg.receivers.map { PackageParser.generateActivityInfo(it, FLAGS, state, 0).own() }
   private val services = pkg.services.map { PackageParser.generateServiceInfo(it, FLAGS, state, 0).own() }
   val providers: List<ProviderInfo> = pkg.providers.map { PackageParser.generateProviderInfo(it, FLAGS, state, 0).own() }

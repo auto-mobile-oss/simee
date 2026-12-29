@@ -10,10 +10,10 @@ use crate::jni::{Env, Guest, Object};
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Info {
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
     stride: u32,
-    format: i32,
+    pub format: i32,
     flags: u32,
 }
 
@@ -113,6 +113,22 @@ fn copy(e: Env, name: &CStr, bitmap: Object, buffer: Object) -> bool {
     true
 }
 
+/// A copy of the pixels, and the buffer around it. `None` with an exception pending.
+fn read(e: Env, bitmap: Object) -> Option<(Info, Vec<u64>, Object)> {
+    let i = info(e, bitmap)?;
+    let size = i.stride as usize * i.height as usize;
+    let mut pixels = vec![0u64; size.div_ceil(8)];
+    let made = e.buffer(pixels.as_mut_ptr().cast(), size as i64);
+    (!made.is_null() && copy(e, c"copyPixelsToBuffer", bitmap, made)).then_some((i, pixels, made))
+}
+
+/// A Bitmap's size and a copy of its pixels.
+pub fn copied(e: Env, bitmap: Object) -> Option<(Info, Vec<u64>)> {
+    let (info, pixels, buffer) = read(e, bitmap)?;
+    e.drop_local(buffer);
+    Some((info, pixels))
+}
+
 pub unsafe extern "C" fn lock(env: *const Guest, bitmap: Object, to: *mut *mut c_void) -> c_int {
     if env.is_null() || bitmap.is_null() {
         return BAD;
@@ -131,13 +147,7 @@ pub unsafe extern "C" fn lock(env: *const Guest, bitmap: Object, to: *mut *mut c
         answer(&mut l.pixels);
         return 0;
     }
-    let Some(i) = info(e, bitmap) else { return THROWN };
-    let size = i.stride as usize * i.height as usize;
-    let mut pixels = vec![0u64; size.div_ceil(8)];
-    let made = e.buffer(pixels.as_mut_ptr().cast(), size as i64);
-    if made.is_null() || !copy(e, c"copyPixelsToBuffer", bitmap, made) {
-        return THROWN;
-    }
+    let Some((_, mut pixels, made)) = read(e, bitmap) else { return THROWN };
     answer(&mut pixels);
     all.push(Locked { bitmap: e.global(bitmap), buffer: e.global(made), pixels, times: 1 });
     e.drop_local(made);

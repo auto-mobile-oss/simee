@@ -10,6 +10,7 @@ type Path = *const c_char;
 
 same_but_errno! {
     chdir(path: Path) -> c_int;
+    fchdir(directory: c_int) -> c_int;
     ftruncate(file: c_int, size: i64) -> c_int;
     truncate(path: Path, size: i64) -> c_int;
     symlink(to: Path, path: Path) -> c_int;
@@ -28,6 +29,16 @@ same_but_errno! {
 pub unsafe extern "C" fn access(path: Path, mode: c_int) -> c_int {
     let own = unsafe { fonts::file(path) };
     put(unsafe { sys::access(own.as_deref().map_or(path, CStr::as_ptr), mode) })
+}
+
+/// Android's refuses every flag, and any other mode.
+pub unsafe extern "C" fn faccessat(directory: c_int, path: Path, mode: c_int, flags: c_int) -> c_int {
+    if flags != 0 || mode & !7 != 0 {
+        set_errno(22);
+        return -1;
+    }
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::faccessat(at(directory), own.as_deref().map_or(path, CStr::as_ptr), mode, 0) })
 }
 
 fn open_flags(flags: c_int) -> c_int {
@@ -299,6 +310,10 @@ pub unsafe extern "C" fn readlinkat(directory: c_int, path: Path, to: *mut c_cha
 
 pub unsafe extern "C" fn renameat(from_directory: c_int, from: Path, to_directory: c_int, to: Path) -> c_int {
     put(unsafe { sys::renameat(at(from_directory), from, at(to_directory), to) })
+}
+
+pub unsafe extern "C" fn symlinkat(to: Path, directory: c_int, path: Path) -> c_int {
+    put(unsafe { sys::symlinkat(to, at(directory), path) })
 }
 
 /// Linux's: of a symbolic link itself, unless AT_SYMLINK_FOLLOW asks for what it leads to.
