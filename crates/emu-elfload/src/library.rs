@@ -182,12 +182,14 @@ impl Part<'_> {
             ),
         };
         let image = image.finish(&file.headers.relro)?;
-        // C++'s unwinder asks `dl_iterate_phdr` where the library's exception tables are.
+        let stubs = stubs.map(Thunks::finish).transpose()?;
+        // C++'s unwinder asks `dl_iterate_phdr` where the library's exception tables are. Last, after every step that can
+        // fail: a library that fails to link is unmapped, and must not be listed.
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         bionic::loaded::register(exports.base, &file.path, &file.headers.raw);
         Ok(Library {
             image,
-            _stubs: stubs.map(Thunks::finish).transpose()?,
+            _stubs: stubs,
             _places: places,
             path: file.path.clone(),
             name,
