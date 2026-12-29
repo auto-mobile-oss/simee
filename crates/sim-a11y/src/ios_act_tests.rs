@@ -581,9 +581,9 @@ fn a_duos_dark_home_screen_covers_nothing() {
     assert_eq!(press(&o, inner, 0), Ok((603, 1229)));
     // The lit screen's own icons still cover, whichever way up its window is given.
     o.windows[2].root.children.push(icon());
-    assert_eq!(covered_by(press(&o, inner, 0)).label, "Health");
+    assert_eq!(covered_by(press(&o, inner, 0)).label.as_deref(), Some("Health"));
     o.windows[2].bounds = Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 });
-    assert_eq!(covered_by(press(&o, inner, 0)).label, "Health");
+    assert_eq!(covered_by(press(&o, inner, 0)).label.as_deref(), Some("Health"));
 }
 
 #[test]
