@@ -287,7 +287,9 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
         for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen())
         bars(out.insetsState)
-        out.mergedConfiguration.setConfiguration(config, config)
+        // A covered activity keeps the configuration it had: it is told when it is on the screen again.
+        val own = stack.configurationOf(windows.owner(a[0])) ?: config
+        out.mergedConfiguration.setConfiguration(own, own)
         val frame = out.frames.frame
         val first = rootOf(a[0])?.let { Surfaces.lay(it, a[4] == View.VISIBLE, frame.width(), frame.height(), (it.get("mWindowAttributes") as WindowManager.LayoutParams).format) }
         if (first == true) WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME else 0

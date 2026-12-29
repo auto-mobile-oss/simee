@@ -55,6 +55,12 @@ class Windows {
     all -= key(client)
   }
 
+  /** The token of the activity a window is of, or of the one its panel is attached to. */
+  fun owner(client: Any?): IBinder? {
+    var token = all[key(client)]?.attrs?.token
+    while (true) token = (all[token ?: return null] ?: return token).attrs.token
+  }
+
   /** [attrs] is null when they are as they were. */
   fun lay(client: Any?, attrs: WindowManager.LayoutParams?, w: Int, h: Int): Rect {
     val it = all.getOrPut(key(client)) { Window(WindowManager.LayoutParams()) }

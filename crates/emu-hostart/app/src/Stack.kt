@@ -58,6 +58,9 @@ class Stack(private val app: App, private val config: Configuration, private val
 
   private val top get() = entries.lastOrNull { !it.finishing }
 
+  /** What the activity of [token] was last told, if there is one. */
+  fun configurationOf(token: IBinder?): Configuration? = of(token)?.config
+
   val names: List<String> get() = entries.map { it.info.name }
 
   private fun act(name: String, args: Int, vararg a: Any?) = method(ActivityThread::class.java, name, args).on(thread, *a)

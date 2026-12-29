@@ -512,7 +512,7 @@ fn the_screen_turns_for_an_activity_that_asks() {
             assert_eq!(v["steps"][i]["screen"], screen, "{} of {name}", steps[i]);
         }
         let back = said(4);
-        assert!(back.contains("portrait 411x914") && back.ends_with("result 7"), "{back}");
+        assert!(back.contains("portrait 411x914") && back.ends_with(&format!("{upright}, result 7")), "{back}");
     }
 }
 
