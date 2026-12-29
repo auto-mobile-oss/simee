@@ -4,6 +4,7 @@ name: log port tests
 on:
   push:
     branches: ["bench/log-port-tests"]
+    paths: [crates/**, apps/**, .github/workflows/log-port-tests.yml]
 
 permissions:
   contents: read
