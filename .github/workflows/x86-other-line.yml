@@ -1,0 +1,35 @@
+name: x86 other line
+# Throwaway (#4837): a second line of the jump cache, against the branch without it (work/4840-pages-aside, b9..e8d08243d), and the large pages' fix.
+# Rule, before the run, on medians of 3 alternated rounds: with 8 addresses in one line at most 40 ns a call (about 170 before), and no
+# case of at most 4 addresses, no miss case (1 place, 3 pages) over 1.05 of before.
+on:
+  push:
+    branches: [x86-scaling/other-line]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86run
+          cargo test --locked -p simee-emu-x86run --lib
+          speed() { cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --exact --nocapture speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep 'ns a call' | sed "s/^/SPEED $1: /"; }
+          for n in 1 2 3; do
+            speed "fixed $n"
+            git checkout -q e8d08243d -- crates/emu-x86run/src crates/emu-x86gen/src
+            touch crates/emu-x86run/src/*.rs crates/emu-x86gen/src/*.rs
+            speed "main $n"
+            git checkout -q HEAD -- crates
+            touch crates/emu-x86run/src/*.rs crates/emu-x86gen/src/*.rs
+          done
+          scripts/x86-coherence-mistakes.sh a-jump-has-two-places other-line-is-not-noted jumps-go-from-the-first-place-only forgotten-jumps-stay-in-other-places
