@@ -42,6 +42,16 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = ["//:Cargo.toml"],
 )
+# As scripts/bazel-gen.py's OPTIMIZED: the x86 translator's sweeps decode millions of instructions.
+crate.annotation(
+    crate = "iced-x86",
+    repositories = ["crates"],
+    rustc_flags = [
+        "-Copt-level=2",
+        "-Cdebug-assertions=on",
+        "-Coverflow-checks=on",
+    ],
+)
 use_repo(crate, "crates")
 
 # grotz's machines (--config=rbe): Ubuntu 24.04 with GCC 13, by digest, as tinkworks/mek pins it.

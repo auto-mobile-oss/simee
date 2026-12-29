@@ -7,4 +7,5 @@ simee_library(
     name = "simee-emu-x86dec",
     crate_name = "emu_x86dec",
     crate_features = ["source"],
+    optimized = True,
 )
