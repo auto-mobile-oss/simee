@@ -1241,3 +1241,15 @@ fn an_unzoomed_or_another_screen_converts_as_before() {
         assert_eq!((boxes(&o), o.scale), (want, None), "{px:?} {pt:?}");
     }
 }
+
+#[test]
+fn the_pointers_screen_reads_pixels_per_point_either_way_up() {
+    // An iPad set to More Space (iOS 27.2).
+    let ipad = parse_screen(br#"{"t":"screen","screen":{"px":[1640,2360],"pt":[954,1373],"scale":2}}"#).expect("parses").expect("a screen");
+    let (across, down) = ipad.pixels_per_point(1640, 2360).expect("its screen");
+    assert!((across - 1640.0 / 954.0).abs() < 1e-9 && (down - 2360.0 / 1373.0).abs() < 1e-9);
+    assert_eq!(ipad.pixels_per_point(2360, 1640), Some((down, across)));
+    assert_eq!(ipad.pixels_per_point(1206, 2622), None);
+    assert_eq!(parse_screen(br#"{"t":"screen","screen":null}"#), Ok(None));
+    assert!(parse_screen(br#"{"t":"error","code":"bad_request","message":"unknown op"}"#).is_err());
+}

@@ -10,6 +10,8 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
+//   {"op":"screen"} -> {"t":"screen","screen":{"px":[w,h],"pt":[w,h],"scale":n}|null} (mainScreen; not
+//                      behind the request in hand)
 //   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below;
 //                     "screen" is the main display as it is now: mainScreen)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
@@ -1368,6 +1370,11 @@ static void serve(int fd) {
             if ([op isEqual:@"watch"]) {
                 watchOn(fd);
                 return;
+            }
+            // Nor does the screen's size: the pointer is waiting for it.
+            if ([op isEqual:@"screen"]) {
+                if (!answer(fd, @{@"t": @"screen", @"screen": mainScreen() ?: NSNull.null})) return;
+                continue;
             }
             // CFPreferences is thread safe: a preference doesn't wait behind an observation.
             if ([op isEqual:@"defaults"]) {

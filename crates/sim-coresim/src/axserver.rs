@@ -595,6 +595,22 @@ impl Prefs {
         ios_ax::parse_defaults(&body).map_err(untouched)
     }
 
+    /// The main display as it is now, `None` where the device doesn't say. After an error the
+    /// connection is done.
+    pub fn screen(&mut self, within: Duration) -> Result<Option<ios_ax::LiveScreen>> {
+        if self.closed() {
+            return Err(service("the helper closed its end of the connection".into()));
+        }
+        let frame = ios_ax::encode_frame(&ios_ax::screen_request()).map_err(Error::Invalid)?;
+        self.stream.write_all(&frame).map_err(|e| service(format!("sending to the helper: {e}")))?;
+        self.stream.set_read_timeout(Some(within.max(Duration::from_millis(1)))).ok();
+        let body = read_frame(&mut self.stream).map_err(|e| {
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            service(read_error(&e, within))
+        })?;
+        ios_ax::parse_screen(&body).map_err(service)
+    }
+
     /// Whether the connection can't carry a request: the helper closed its end (it exited), or
     /// bytes nobody asked for wait on it. Only a read that would block says it can (one that
     /// reads a stray byte has spoiled a connection that was already spoiled).

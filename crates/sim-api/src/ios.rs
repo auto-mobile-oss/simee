@@ -4605,9 +4605,8 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     if !matches!(input.pointer.get(boot), Held::Nothing) {
         return Ok(None);
     }
-    let scale = match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll().map(|()| hid.scale())))? {
-        Ok(scale) if scale > 0.0 => scale,
-        Ok(_) => 1.0,
+    match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll()))? {
+        Ok(()) => {}
         Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
         Err(other) => return Err(err(other)),
     };
@@ -4621,7 +4620,9 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     } else {
         (at, dx, dy)
     };
-    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    let per_point = PerPoint::read(input, udid)?;
+    let (across, down) = input.run(udid, true, |hid, screen| Ok(per_point.scale(hid, screen.ok_or("no screen size")?.size())))?;
+    let plan = sim_core::scroll::wheel(dx / across, dy / down);
     if plan.is_empty() {
         return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
     }
@@ -4906,6 +4907,25 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     result
 }
 
+/// What turns an iPad's pixels into the points its pointer moves in: the screen as the device says it
+/// is now (#6017), since Display Zoom changes its size in points ("More Space" makes 820 by 1180
+/// 954 by 1373), else the device type's scale.
+struct PerPoint(Option<sim_a11y::ios_ax::LiveScreen>);
+
+impl PerPoint {
+    /// Only an iPad is asked: nothing else has a pointer.
+    fn read(input: &mut Input, udid: &str) -> Result<Self, String> {
+        let ipad = input.run(udid, false, |hid, _| Ok(hid.form_factor() == Some(FormFactor::Tablet)))?;
+        Ok(Self(if ipad { crate::observe_ios::live_screen(input.set.clone(), udid) } else { None }))
+    }
+
+    /// Pixels per point across and down `screen`, the upright one in pixels.
+    fn scale(&self, hid: &Hid, screen: Size) -> (f64, f64) {
+        let plain = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
+        self.0.and_then(|s| s.pixels_per_point(screen.width as u32, screen.height as u32)).unwrap_or((plain, plain))
+    }
+}
+
 /// [`pointer_on`] holding the device's pointer mark, in the boot the mark was taken in
 /// ([`PointerMark::boot`]): it moves on from where this process left the
 /// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
@@ -4916,6 +4936,7 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
     let boot = mark.boot();
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
+    let per_point = PerPoint::read(input, udid)?;
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
     let last = mark.last();
@@ -4936,9 +4957,9 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         if pressing {
             sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
         }
-        let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
-        let points = Size::new(screen.width / scale, screen.height / scale);
-        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
+        let (across, down) = per_point.scale(hid, screen);
+        let points = Size::new(screen.width / across, screen.height / down);
+        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / across, p.y.clamp(0.0, screen.height) / down);
         let to = in_points(at);
         let mut buttons = match held {
             Held::Down { buttons, .. } => buttons,
