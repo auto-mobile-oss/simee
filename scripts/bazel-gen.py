@@ -84,6 +84,9 @@ LOCAL = {
 EXTRA = {
     "simee-whep-tests": ["tests/mediamtx/mediamtx.yml"],
 }
+# Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
+# grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
+OPTIMIZED = {"simee-emu-x86dec", "simee-emu-x86gen"}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
@@ -258,6 +261,8 @@ def main():
         ]
         if features:
             args.append(f"    crate_features = {json.dumps(features)},")
+        if n in OPTIMIZED:
+            args.append("    optimized = True,")
         if deps:
             args.append("    deps = [\n" + "".join(f'        "{x}",\n' for x in deps) + "    ],")
         if dev:

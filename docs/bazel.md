@@ -141,7 +141,9 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   (tinkworks/grotz#33), so this is most of its input setup time for simee.
 - **Not the same as Cargo's profile.** Cargo's `[profile.dev]` settings (16 codegen units, line
   tables, opt-level 2 or 3 for a few hot dependencies) aren't carried over: Bazel builds
-  `fastbuild` with rules_rust's defaults.
+  `fastbuild` with rules_rust's defaults. Crates whose tests need optimized code are in `OPTIMIZED` in
+  `scripts/bazel-gen.py` (the x86 decoder and code generator: unoptimized, the generator's sweeps ran past Bazel's
+  300 s on grotz); they keep debug assertions and overflow checks.
 
 Not covered: the other crates (`simee-emu`, `simee-emu-vmm` and what runs a guest or a GPU, `xtask`, desktop, website), macOS-only code, integration
 tests, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
