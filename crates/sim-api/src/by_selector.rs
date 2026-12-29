@@ -60,7 +60,9 @@ const FOCUS_MS: u64 = 3_000;
 /// after an app can first be read it may drop a touch, or move its rows (iOS 27.2's Settings, #5927).
 const HOLD_MS: u64 = 500;
 /// The most the time between two reads counts for: a read that takes longer means the app was busy, and
-/// says nothing of where its rows were meanwhile.
+/// says nothing of where its rows were meanwhile. That makes the hold 0.6 to 0.8 s of real time, which it
+/// takes: in 24 launches of Settings the rows moved 0.3 to 1 s after the first read on an iPad and 0.2 to
+/// 0.8 s on an iPhone (iOS 27.2), and 500 ms of plain time ends before that in 10 of 24 and 2 of 24.
 const HOLD_GAP_MS: u64 = 200;
 /// The longest that tap is held. It is sent then all the same.
 const HOLD_LIMIT_MS: u64 = 4_000;
