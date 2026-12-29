@@ -7,6 +7,10 @@
 //!
 //! The kernel's call for that (`KVM_PRE_FAULT_MEMORY`, Linux 6.11) goes through a vCPU and waits until it
 //! is out of the guest, so the VM has a spare one for it, which never runs.
+//!
+//! The guest gains by it only where KVM uses accessed bits in the second-level page tables ([`accessed_bits`]).
+//! Without them KVM gives a page filled ahead no access, to see when the guest first uses it (Linux 7.0's
+//! `mark_spte_for_access_track`), and the guest stops at each page all the same.
 use std::os::fd::AsRawFd as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -28,6 +32,13 @@ pub const SPARE_VCPU: u64 = 254;
 /// from the host that the guest may never use.
 const SIZES: std::ops::RangeInclusive<usize> = 1 << 20..=256 << 20;
 
+/// Whether KVM uses accessed bits in the guest's second-level page tables. AMD's always does. Intel CPUs have
+/// them since Haswell (2013), but a hypervisor may keep them from the KVM inside its VM, as on some of GitHub's
+/// machines (#5591). Yes where the kernel doesn't say: it is only a matter of speed.
+pub(crate) fn accessed_bits() -> bool {
+    std::fs::read_to_string("/sys/module/kvm_intel/parameters/eptad").map_or(true, |on| on.trim() != "N")
+}
+
 /// A VM's spare vCPU.
 pub(crate) struct Spare {
     vcpu: Mutex<Vcpu>,
@@ -36,9 +47,9 @@ pub(crate) struct Spare {
 }
 
 impl Vm {
-    /// Whether this kernel can fill a slot ahead of the guest.
+    /// Whether this kernel can fill a slot ahead of the guest, and the guest gains by it on this host.
     pub fn can_make_ready(&self) -> bool {
-        self.fd.check_extension_raw(KVM_CAP_PRE_FAULT_MEMORY.into()) > 0
+        self.fd.check_extension_raw(KVM_CAP_PRE_FAULT_MEMORY.into()) > 0 && accessed_bits()
     }
 
     /// Gives [`Vm::make_ready`] the vCPU it works through: number [`SPARE_VCPU`], with the guest's CPUID,
