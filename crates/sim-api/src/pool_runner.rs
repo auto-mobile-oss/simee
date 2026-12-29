@@ -1431,6 +1431,7 @@ mod tests {
         assert!(t.called("erase").is_empty() && t.called("delete").is_empty() && t.called("shutdown").is_empty());
     }
 
+    #[cfg(unix)]
     /// A host with two device sets: the one a call naming none uses, and `set`.
     struct TwoSets {
         mine: Fake,
@@ -1438,6 +1439,7 @@ mod tests {
         set: String,
     }
 
+    #[cfg(unix)]
     impl Methods for TwoSets {
         fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
             if p["set"] == self.set.as_str() { self.other.call(method, p) } else { self.mine.call(method, p) }
@@ -1448,6 +1450,7 @@ mod tests {
     }
 
     /// #6070: a member an older simee made in `ios-set` was lost to a command that lists `ios-set.noindex`.
+    #[cfg(unix)] // A device set is named by a path from `/`.
     #[test]
     fn a_member_in_the_namespaces_other_set_is_not_lost_and_is_looked_after_there() {
         const OLD: &str = "607060A0-0000-4000-8000-000000000001";
