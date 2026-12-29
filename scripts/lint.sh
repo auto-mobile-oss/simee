@@ -25,6 +25,8 @@
 # shebang), minus those .editorconfig marks `ignore = true`, so listing them needs shfmt.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+# shellcheck source=cores.sh
+. scripts/cores.sh
 
 all=(shellcheck shfmt lychee typos actionlint yamllint provenance)
 require=0
@@ -60,10 +62,11 @@ shell_files() {
 }
 
 # Each script is checked with its `source`d files followed (.shellcheckrc), about a second of CPU
-# apiece, so the scripts go to one shellcheck per CPU, a few files each.
+# apiece, so the scripts go to one shellcheck per CPU (per granted core in a waaagh grant), a few
+# files each.
 run_shellcheck() {
   local jobs files
-  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+  jobs=$(cores)
   files=$(shell_files)
   if [[ $changed_only == 1 ]]; then
     files=$(shellcheck_scope)
