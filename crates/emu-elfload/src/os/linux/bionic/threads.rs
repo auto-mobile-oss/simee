@@ -267,6 +267,10 @@ pub unsafe extern "C" fn rwlock_wrlock(l: *mut c_void) -> c_int {
     unsafe { glibc_rwlock_wrlock(l) }
 }
 
+/// What the Mac has to tell which thread is the app's main one: a Linux thread's number is the kernel's, and the main
+/// thread's is the process's, as Android's is.
+pub(crate) fn this_is_main() {}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

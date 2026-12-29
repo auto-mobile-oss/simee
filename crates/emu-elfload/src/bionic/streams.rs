@@ -334,7 +334,9 @@ unsafe extern "C" fn log_assert_with(r: &mut Registers, stack: *const u8) {
     let (what, format) = (what as *const c_char, format as *const c_char);
     unsafe {
         if format.is_null() {
-            log(7, &text(tag as *const c_char), &format!("Assertion failed: {}", text(what)));
+            // liblog's: the condition when there is one, else a fixed text.
+            let why = if what.is_null() { "Unspecified assertion failed".to_owned() } else { format!("Assertion failed: {}", text(what)) };
+            log(7, &text(tag as *const c_char), &why);
         } else {
             log_made(7, tag as *const c_char, format, &mut r.after(stack, 3));
         }
