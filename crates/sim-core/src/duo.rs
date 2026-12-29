@@ -167,6 +167,12 @@ pub const SWAP_WAIT: std::time::Duration = std::time::Duration::from_millis(250)
 /// again: often enough to follow either within a few frames.
 pub const TURN_RECHECK: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// [`TURN_HOLD`] and [`SWAP_WAIT`] while a fold is known to be under way ([`TurnHold::folding`]): no
+/// real turn is delayed then, and on a busy Mac (iOS 27.2, load average 106) the screens took 0.7
+/// to 1.2 s to swap after the read changed, and the read up to 0.6 s to follow a swap.
+pub const FOLD_HOLDS: (std::time::Duration, std::time::Duration) =
+    (std::time::Duration::from_millis(2500), std::time::Duration::from_millis(1500));
+
 /// What a look at a two-screen device's screens found, for [`TurnHold::look`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -200,22 +206,30 @@ pub struct TurnHold {
     held: Option<(Rotation, std::time::Instant)>,
     /// When a swap was first seen waiting for its read.
     swap: Option<std::time::Instant>,
+    /// A fold is known to be under way: wait [`FOLD_HOLDS`].
+    folding: bool,
 }
 
 impl TurnHold {
+    /// The hold for a caller that knows the device is being folded: it waits [`FOLD_HOLDS`].
+    pub fn folding() -> Self {
+        Self { folding: true, ..Self::default() }
+    }
+
     /// One look: what it found (`look`), the turn shown now (`shown`) and the turn of the screen
     /// in use as read now (`read`).
     pub fn look(&mut self, look: Look, shown: Rotation, read: Rotation, now: std::time::Instant) -> Step {
+        let (turn_hold, swap_wait) = if self.folding { FOLD_HOLDS } else { (TURN_HOLD, SWAP_WAIT) };
         let waited = |since: std::time::Instant, limit| now.saturating_duration_since(since) >= limit;
         match look {
             Look::First => {
-                *self = Self::default();
+                *self = Self { folding: self.folding, ..Self::default() };
                 Step::Turn(read)
             }
             Look::Swap => {
                 self.held = None;
                 let since = *self.swap.get_or_insert(now);
-                if read != shown || waited(since, SWAP_WAIT) {
+                if read != shown || waited(since, swap_wait) {
                     self.swap = None;
                     Step::Turn(read)
                 } else {
@@ -230,7 +244,7 @@ impl TurnHold {
                 }
                 match self.held {
                     Some((held, since)) if held == read => {
-                        if !waited(since, TURN_HOLD) {
+                        if !waited(since, turn_hold) {
                             return Step::Keep;
                         }
                         self.held = None;
@@ -249,6 +263,47 @@ impl TurnHold {
     /// [`TURN_RECHECK`].
     pub fn holding(&self) -> bool {
         self.held.is_some() || self.swap.is_some()
+    }
+}
+
+/// The screen and turn an iPhone Duo's pictures show. A fold changes the interface orientation both
+/// screens report before or after they swap, so [`TurnHold`] says when a turn read counts, as in the
+/// desktop's view (#3054): without it a fold shows sideways for up to a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Facing {
+    shown: Option<(Screen, Rotation)>,
+    hold: TurnHold,
+}
+
+impl Facing {
+    /// Goes on from the screen and turn last `shown`; with none, the first look counts as read.
+    pub fn from(shown: Option<(Screen, Rotation)>) -> Self {
+        Self { shown, hold: TurnHold::default() }
+    }
+
+    /// [`Facing::from`] while the device is known to be folding ([`TurnHold::folding`]).
+    pub fn folding(shown: Option<(Screen, Rotation)>) -> Self {
+        Self { shown, hold: TurnHold::folding() }
+    }
+
+    /// The screen and turn to show, with `screen` in use and `read` its turn as read now.
+    pub fn look(&mut self, screen: Screen, read: Rotation, now: std::time::Instant) -> (Screen, Rotation) {
+        let (look, shown) = match self.shown {
+            None => (Look::First, (screen, read)),
+            Some(shown) => (if shown.0 == screen { Look::Same } else { Look::Swap }, shown),
+        };
+        let next = match self.hold.look(look, shown.1, read, now) {
+            Step::Keep | Step::Wait => shown,
+            Step::Turn(turn) => (screen, turn),
+        };
+        self.shown = Some(next);
+        next
+    }
+
+    /// Whether what it shows may be about to change: look again within [`TURN_RECHECK`]. When it
+    /// isn't, it shows the screen and turn of the last look.
+    pub fn holding(&self) -> bool {
+        self.hold.holding()
     }
 }
 
@@ -1320,6 +1375,49 @@ mod tests {
     }
 
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_fold_never_shows_a_screen_at_the_other_ones_turn() {
+        let (start, ms) = (std::time::Instant::now(), std::time::Duration::from_millis);
+        let (outer, inner) = ((Screen::Outer, Rotation::Deg0), (Screen::Inner, Rotation::Deg90));
+        let mut f = Facing::default();
+        assert_eq!(f.look(outer.0, outer.1, start), outer);
+        // Unfolding: the new turn is read 300 ms before the inner screen lights.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(10)), outer);
+        assert!(f.holding(), "looked at again though no frame comes");
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(310)), inner);
+        assert!(!f.holding());
+        // Folding: the outer screen lights first, and its turn follows.
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg90, start + ms(1000)), inner, "until the read settles");
+        assert_eq!(f.look(Screen::Outer, Rotation::Deg0, start + ms(1050)), outer);
+        // A swap whose turn stays, and a turn with no fold, show a little later.
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000)), outer);
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg0, start + ms(2000) + SWAP_WAIT), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000)), (Screen::Inner, Rotation::Deg0));
+        assert_eq!(f.look(Screen::Inner, Rotation::Deg90, start + ms(3000) + TURN_HOLD), inner);
+    }
+
+    #[test]
+    fn a_picture_taken_on_its_own_goes_on_from_the_last_one() {
+        let now = std::time::Instant::now();
+        let mut first = Facing::from(None);
+        assert_eq!(first.look(Screen::Inner, Rotation::Deg90, now), (Screen::Inner, Rotation::Deg90));
+        assert!(!first.holding(), "nothing to compare with: as read");
+        let last = Some((Screen::Outer, Rotation::Deg0));
+        let mut turning = Facing::from(last);
+        turning.look(Screen::Outer, Rotation::Deg90, now);
+        assert!(turning.holding(), "a fold may be under way");
+        let mut unfolded = Facing::from(last);
+        assert_eq!(unfolded.look(Screen::Inner, Rotation::Deg90, now), (Screen::Inner, Rotation::Deg90));
+        assert!(!unfolded.holding(), "folded long ago: at once");
+        // A fold known to be under way is waited for longer than a turn that may be real.
+        let mut folding = Facing::folding(last);
+        folding.look(Screen::Outer, Rotation::Deg90, now);
+        assert_eq!(folding.look(Screen::Outer, Rotation::Deg90, now + TURN_HOLD * 2), (Screen::Outer, Rotation::Deg0));
+        assert!(folding.holding());
+        assert_eq!(folding.look(Screen::Inner, Rotation::Deg90, now + TURN_HOLD * 3), (Screen::Inner, Rotation::Deg90));
+        assert!(!folding.holding());
+    }
 
     #[test]
     fn an_unfold_whose_read_lands_first_never_turns_the_outer_screen() {
