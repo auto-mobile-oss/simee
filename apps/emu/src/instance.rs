@@ -1815,11 +1815,17 @@ impl BootPlan {
             return Ok(false);
         }
         let production = avd.build_props().get("ro.build.type").is_some_and(|t| t == "user");
-        let patch = emu_avd::log_port::patch(&self.patch_source, production).unwrap_or_else(|why| {
+        let patch = emu_avd::log_port::patch(&self.patch_source, &self.over_system(), production).unwrap_or_else(|why| {
             eprintln!("emu: Android's log goes through its terminal on this boot: {why}");
             Default::default()
         });
         Ok(self.lay_over_system(patch))
+    }
+
+    /// What the system disk's in-memory copy gets so far.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn over_system(&self) -> std::sync::Arc<DiskPatch> {
+        self.disks.iter().find(|d| d.serial == "system").and_then(|d| d.patch.clone()).unwrap_or_default()
     }
 
     /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
@@ -2900,8 +2906,7 @@ struct AngleImage {
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
     /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
-    /// screenshots and videos are right. Not Automotive with the Play Store: its vendor partition is EROFS, which no
-    /// vendor fix is written to, so videos don't play on it.
+    /// screenshots and videos are right.
     draws_34: bool,
     /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
     /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
@@ -2913,7 +2918,7 @@ struct AngleImage {
 fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
     let tags = avd.image_tags();
     if avd.is_car() {
-        return !tags.contains("playstore");
+        return true;
     }
     tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
 }
@@ -3790,14 +3795,14 @@ mod tests {
             let avd = s.env.load(name).expect("load");
             assert_eq!(egls(&avd, true), [want, on_x86_linux], "{name}");
         }
-        // The Play Store car can't have the fix its videos need.
+        // The Play Store car too: its videos need a fix, which its EROFS vendor partition can have (#4729).
         let config = s.root.join("avd/car.avd/config.ini");
         let ini = std::fs::read_to_string(&config).expect("config.ini");
         let ini: String = ini.lines().filter(|l| !l.starts_with("tag.ids")).map(|l| format!("{l}\n")).collect();
         std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
         let play = s.env.load("car").expect("load");
         assert!(play.is_car());
-        assert_eq!(egls(&play, true), ["emulation"; 2]);
+        assert_eq!(egls(&play, true), ["emulation", "angle"]);
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
         for tags in [
             "google_apis",

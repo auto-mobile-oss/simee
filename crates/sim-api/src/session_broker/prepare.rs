@@ -195,13 +195,16 @@ fn reset_baseline(
 ) -> Result<ResetBaseline, Fail> {
     let is = |kind| ResetBaseline { kind, unverified: false, error: None };
     if !target.created && crate::device_reset::recorded(state, target.platform.as_str(), target.id) {
-        return Ok(is(ResetBaselineKind::Recorded));
+        let lacks = crate::device_reset::lacks_files(state, target.platform.as_str(), target.id);
+        let error = lacks.then(|| "it holds no names of the files in shared storage, so a reset leaves those: capture it again".to_owned());
+        return Ok(ResetBaseline { error, ..is(ResetBaselineKind::Recorded) });
     }
     let taken = t.call("reset", &json!({"device": target.id, "action": "capture", "owner": target.owner}));
     deadline.check("recording the device's baseline")?;
+    let files_error = |v: &serde_json::Value| v["files_error"].as_str().map(str::to_owned);
     match taken {
-        Ok(_) if target.created => Ok(is(ResetBaselineKind::Created)),
-        Ok(_) => Ok(ResetBaseline { unverified: !restored, ..is(ResetBaselineKind::Admission) }),
+        Ok(v) if target.created => Ok(ResetBaseline { error: files_error(&v), ..is(ResetBaselineKind::Created) }),
+        Ok(v) => Ok(ResetBaseline { unverified: !restored, error: files_error(&v), ..is(ResetBaselineKind::Admission) }),
         Err(e) if target.created => Err(Fail::Device(format!("recording its baseline: {e}"))),
         Err(e) => Ok(ResetBaseline { error: Some(e), ..is(ResetBaselineKind::NoBaseline) }),
     }
@@ -290,20 +293,23 @@ pub(super) fn prepare(
     deadline.check("installing the apps")
 }
 
-/// Uninstalls the apps a session put on the device that are still there; what failed.
-pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, installed: &[String]) -> Vec<String> {
+/// Uninstalls the apps a session put on the device that are still there: those that went, and what failed.
+pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, installed: &[String]) -> (Vec<String>, Vec<String>) {
     if installed.is_empty() {
-        return Vec::new();
+        return Default::default();
     }
     let there = match apps(t, device) {
         Ok(list) => list,
-        Err(e) => return vec![format!("apps: {e}")],
+        Err(e) => return (Vec::new(), vec![format!("apps: {e}")]),
     };
-    installed
-        .iter()
-        .filter(|a| there.contains(a))
-        .filter_map(|a| t.call("uninstall", &json!({"device": device, "bundle_id": a, "owner": owner})).err().map(|e| format!("{a}: {e}")))
-        .collect()
+    let (mut gone, mut left) = (Vec::new(), Vec::new());
+    for app in installed.iter().filter(|a| there.contains(a)) {
+        match t.call("uninstall", &json!({"device": device, "bundle_id": app, "owner": owner})) {
+            Ok(_) => gone.push(app.clone()),
+            Err(e) => left.push(format!("{app}: {e}")),
+        }
+    }
+    (gone, left)
 }
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
@@ -313,7 +319,7 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {
-        left.extend(remove_apps(t, target.id, target.owner, installed));
+        left.extend(remove_apps(t, target.id, target.owner, installed).1);
     }
     if !target.booted
         && let Err(e) = t.call("shutdown", &p)
