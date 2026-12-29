@@ -7921,9 +7921,10 @@ type SystemResultAnimationScales struct {
 
 // TapResult is part of a result.
 type TapResult struct {
-	BackendUsed    *string `json:"backend_used,omitzero"`
-	Checked        *bool   `json:"checked,omitzero"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
+	AfterLaunch    map[string]any `json:"after_launch,omitzero"`
+	BackendUsed    *string        `json:"backend_used,omitzero"`
+	Checked        *bool          `json:"checked,omitzero"`
+	FallbackReason *string        `json:"fallback_reason,omitzero"`
 	// One of "already-checked".
 	Skipped *string        `json:"skipped,omitzero"`
 	Target  map[string]any `json:"target,omitzero"`
