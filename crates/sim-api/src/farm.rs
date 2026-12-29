@@ -110,7 +110,11 @@ fn running_rated(s: &mut Session) -> Vec<Value> {
 /// The devices a test says run.
 #[cfg(test)]
 fn fake_running(s: &Session) -> Option<Vec<Value>> {
-    s.fake_boots.as_ref().map(|b| b.running()).or_else(|| s.fake_running.clone())
+    #[cfg(unix)]
+    if let Some(boots) = &s.fake_boots {
+        return Some(boots.running());
+    }
+    s.fake_running.clone()
 }
 
 /// [`running`] over the usage report `report` reads.

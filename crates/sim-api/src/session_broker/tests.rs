@@ -10,6 +10,7 @@ use super::*;
 
 mod alerts;
 mod another;
+#[cfg(unix)]
 mod boots;
 mod feed;
 mod liveness;
