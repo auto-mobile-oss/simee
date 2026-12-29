@@ -3517,9 +3517,9 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   1.1 s. The device settled at 7.0 GB of host memory either way, about 80 MB (1%) more with it.
   emu doesn't do this where KVM has no accessed bits in its second-level page tables (`/sys/module/kvm_intel/parameters/eptad` is
   `N`): there KVM gives a page filled ahead no access, and the guest stops at each all the same. Those are Intel CPUs before Haswell
-  (2013), and VMs whose hypervisor hides the bits, as some of GitHub's machines do. Six Intel machines with the bits turned off,
-  2026-12-28: a guest wrote 1 MB in 3.9 ms after 0.4 ms of filling, and in 4.4 ms without, and SystemUI crashed in 8 of 18 warm boots
-  with it and in 9 of 18 without. So on such a host Android XR's SystemUI can still crash as it starts
+  (2013), and VMs whose hypervisor hides the bits, as some of GitHub's machines do. Intel machines with the bits turned off,
+  2026-12-28: a guest wrote 1 MB in 3.9 ms after 0.4 ms of filling, and in 4.4 ms without (six machines), and SystemUI crashed in 8 of 24
+  warm boots with it and in 9 of 24 without (eight machines). So on such a host Android XR's SystemUI can still crash as it starts
   ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)).
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 
