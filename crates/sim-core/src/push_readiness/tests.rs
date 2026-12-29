@@ -26,7 +26,7 @@ fn app(receiver: bool, granted: Option<bool>) -> String {
     if receiver {
         s.push_str("Receiver Resolver Table:\n  Non-Data Actions:\n      com.google.android.c2dm.intent.RECEIVE:\n        9a8b7c6 com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver filter 5d4e3f2\n          Action: \"com.google.android.c2dm.intent.RECEIVE\"\n\n");
     }
-    s.push_str("Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n    User 0: ceDataInode=1 installed=true hidden=false enabled=0 instant=false\n");
+    s.push_str("Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n    User 0: ceDataInode=1 installed=true hidden=false stopped=false enabled=0 instant=false\n");
     if let Some(g) = granted {
         s.push_str(&format!(
             "      runtime permissions:\n        android.permission.POST_NOTIFICATIONS: granted={g}, flags=[ USER_SET ]\n"
@@ -36,7 +36,8 @@ fn app(receiver: bool, granted: Option<bool>) -> String {
 }
 
 fn no_package() -> Result<String, String> {
-    Ok("Activity Resolver Table:\n\nPackages:\n".to_owned())
+    // What API 36 and 37.0 print for a package that isn't there.
+    Ok("Unable to find package: com.missing.app\n".to_owned())
 }
 
 fn channel(id: &str, importance: Option<i32>) -> Channel {
@@ -118,6 +119,35 @@ fn the_apps_own_checks_say_what_is_in_the_way() {
     // An app for API 36 that never asks can't show anything.
     let silent = app(true, None).replace("      android.permission.POST_NOTIFICATIONS\n", "");
     assert_eq!(check(&android(&Android { app: Ok(silent), ..read() }), "notification_permission").value, "not_requested");
+}
+
+#[test]
+fn a_stopped_or_disabled_app_gets_no_push() {
+    let with = |from: &str, to: &str| {
+        let checks = android(&Android { app: Ok(app(true, Some(true)).replace(from, to)), ..read() });
+        check(&checks, "app_can_receive").clone()
+    };
+    assert_eq!(with("", "").ok, Some(true));
+    let stopped = with("stopped=false", "stopped=true");
+    assert_eq!((stopped.ok, &stopped.value["stopped"]), (Some(false), &json!(true)));
+    assert!(stopped.hint.is_some_and(|h| h.contains("launch it")));
+    for disabled in ["enabled=2", "enabled=3", "enabled=4"] {
+        let c = with("enabled=0", disabled);
+        assert!(c.ok == Some(false) && c.hint.as_deref().is_some_and(|h| h.contains("pm enable")), "{c:?}");
+    }
+    assert_eq!((with("stopped=false ", "").ok, with("enabled=0 ", "").ok), (None, None));
+}
+
+#[test]
+fn an_empty_or_cut_dump_proves_nothing() {
+    for dump in ["", "Activity Resolver Table:\n  Non-Data Actions:\n", "Packages:\n"] {
+        let checks = android(&Android { play_services: Ok(dump.into()), app: Ok(dump.into()), ..read() });
+        assert_eq!((check(&checks, "play_services").ok, check(&checks, "app_installed").ok), (None, None), "{dump:?}");
+    }
+    let whole = app(true, Some(true));
+    let cut = whole[..whole.find("User 0:").expect("there")].to_owned();
+    let checks = android(&Android { app: Ok(cut), ..read() });
+    assert_eq!((check(&checks, "app_installed").ok, check(&checks, "app_can_receive").ok), (None, None));
 }
 
 #[test]

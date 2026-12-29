@@ -75,6 +75,7 @@ fn catalog() -> Catalog {
             image(36, "16", Precision::Major, "system-images;android-36;google_apis;arm64-v8a"),
         ],
         host_abis: vec!["arm64-v8a".into()],
+        ios_push: true,
     }
 }
 
@@ -400,7 +401,7 @@ fn real_push_picks_a_play_services_image_and_is_its_own_pool() {
     assert_eq!(resolve(&push, &defaults(), &c).unwrap().runtime, play);
     let ios = norm(json!({"platform": "ios", "capabilities": ["real_push"]})).unwrap();
     assert!(resolve(&ios, &defaults(), &c).is_ok());
-    c.host_abis = vec!["x86_64".into()];
+    c.ios_push = false;
     assert_eq!(code(resolve(&ios, &defaults(), &c)), Code::MissingRuntime, "an Intel Mac");
     assert_eq!(code(Requirement::from_json(&json!({"platform": "ios", "capabilities": ["telepathy"]}))), Code::InvalidRequirement);
     // A device has it only when it is known to.

@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+pub use crate::broker::requirement::Host;
 use crate::notification_policy::{Channel, POST_PERMISSION};
 use crate::support::Version;
 
@@ -86,15 +87,37 @@ pub struct Android<'a> {
     pub channels: Result<Vec<Channel>, String>,
 }
 
-/// Whether `dumpsys package <package>` says it is installed, and enabled, for user 0; `None` where
-/// it has no such line.
-fn user_state(dump: &str, package: &str) -> Option<(bool, bool)> {
+/// What `dumpsys package <package>` says of a package for user 0; `None` for a field it doesn't print.
+#[derive(Default)]
+struct UserState {
+    installed: Option<bool>,
+    enabled: Option<bool>,
+    /// Force-stopped, or never launched since it was installed.
+    stopped: Option<bool>,
+}
+
+fn user_state(dump: &str, package: &str) -> UserState {
     let head = format!("Package [{package}]");
     let mut lines = dump.lines().skip_while(|l| !l.trim_start().starts_with(&head)).skip(1);
-    let line = lines.find(|l| l.trim_start().starts_with("User 0:"))?;
+    let Some(line) = lines.find(|l| l.trim_start().starts_with("User 0:")) else { return UserState::default() };
     let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)?.strip_prefix('='));
+    let flag = |k: &str| field(k).and_then(|v| v.parse::<bool>().ok());
     // PackageManager's COMPONENT_ENABLED_STATE_*: 0 default, 1 enabled, 2 disabled, 3 disabled by the user, 4 until used.
-    Some((field("installed")? == "true", !matches!(field("enabled")?, "2" | "3" | "4")))
+    let enabled = field("enabled").and_then(|v| v.parse::<u8>().ok()).map(|v| !matches!(v, 2..=4));
+    UserState { installed: flag("installed"), enabled, stopped: flag("stopped") }
+}
+
+/// Whether `dump`, a whole `dumpsys package <package>`, has the package. An error when it says
+/// neither: an empty or cut dump is no proof that a package is missing.
+fn has_package(dump: &str, package: &str) -> Result<bool, String> {
+    let head = format!("Package [{package}]");
+    if dump.lines().any(|l| l.trim_start().starts_with(&head)) {
+        return Ok(true);
+    }
+    match dump.contains("Unable to find package:") {
+        true => Ok(false),
+        false => Err(format!("`dumpsys package {package}` printed neither the package nor that there is none")),
+    }
 }
 
 fn play_services(dump: &Result<String, String>) -> Check {
@@ -104,19 +127,39 @@ fn play_services(dump: &Result<String, String>) -> Check {
         Err(e) => return Check::unknown(NAME, format!("its package record couldn't be read: {e}")),
     };
     let missing = "this image has no Google Play services, so FCM can't reach it: use a google_apis or google_apis_playstore system image";
-    let Some(pkg) = crate::app_info::parse_dumpsys_package(dump, PLAY_SERVICES) else {
-        return Check::fail(NAME, json!({"installed": false}), missing);
-    };
-    let version = json!(pkg.version_name);
-    match user_state(dump, PLAY_SERVICES) {
-        None => Check::unknown(NAME, "`dumpsys package com.google.android.gms` doesn't say whether it is installed and enabled for user 0"),
-        Some((false, _)) => Check::fail(NAME, json!({"installed": false, "version": version}), missing),
-        Some((true, enabled)) => Check::of(
+    match has_package(dump, PLAY_SERVICES) {
+        Ok(true) => {}
+        Ok(false) => return Check::fail(NAME, json!({"installed": false}), missing),
+        Err(e) => return Check::unknown(NAME, e),
+    }
+    let version = json!(crate::app_info::parse_dumpsys_package(dump, PLAY_SERVICES).and_then(|p| p.version_name));
+    let state = user_state(dump, PLAY_SERVICES);
+    match (state.installed, state.enabled) {
+        (Some(false), _) => Check::fail(NAME, json!({"installed": false, "version": version}), missing),
+        (None, _) | (_, None) => {
+            Check::unknown(NAME, "`dumpsys package com.google.android.gms` doesn't say whether it is installed and enabled for user 0")
+        }
+        (Some(true), Some(enabled)) => Check::of(
             NAME,
             enabled,
             json!({"installed": true, "enabled": enabled, "version": version}),
             "Google Play services is disabled: `adb shell pm enable com.google.android.gms`",
         ),
+    }
+}
+
+/// Whether Android hands the app anything: a stopped app (force-stopped, or not launched since it
+/// was installed) gets no broadcast until it is launched, and a disabled one gets none at all.
+fn can_receive(state: &UserState) -> Check {
+    const NAME: &str = "app_can_receive";
+    let value = json!({"stopped": state.stopped, "enabled": state.enabled});
+    match (state.enabled, state.stopped) {
+        (Some(false), _) => Check::fail(NAME, value, "the app is disabled: `adb shell pm enable <package>`, then launch it"),
+        (_, Some(true)) => {
+            Check::fail(NAME, value, "the app is stopped (force-stopped, or never launched), so Android delivers no push to it: launch it")
+        }
+        (Some(true), Some(false)) => Check::pass(NAME, value),
+        _ => Check { value, ..Check::unknown(NAME, "`dumpsys package` doesn't say whether the app is stopped and enabled for user 0") },
     }
 }
 
@@ -134,16 +177,21 @@ pub fn android(r: &Android) -> Vec<Check> {
         Err(e) => Check::unknown("push_connection", e),
         Ok(g) => gcm::connection_check(g),
     });
-    let app = r.app.as_ref().map_err(|e| format!("the app's package record couldn't be read: {e}")).map(|dump| {
-        let installed = user_state(dump, r.package).is_none_or(|(installed, _)| installed);
-        (dump, crate::app_info::parse_dumpsys_package(dump, r.package).filter(|_| installed))
+    let app = r.app.as_ref().map_err(|e| format!("the app's package record couldn't be read: {e}")).and_then(|dump| {
+        let there = has_package(dump, r.package)?;
+        let state = user_state(dump, r.package);
+        if there && state.installed.is_none() {
+            return Err(format!("`dumpsys package {}` doesn't say whether it is installed for user 0", r.package));
+        }
+        Ok((dump, state))
     });
     let dump = match app {
-        Ok((dump, Some(_))) => {
+        Ok((dump, state)) if state.installed == Some(true) => {
             checks.push(Check::pass("app_installed", json!(true)));
+            checks.push(can_receive(&state));
             Ok(dump)
         }
-        Ok((_, None)) => {
+        Ok(_) => {
             checks.push(Check::fail("app_installed", json!(false), format!("{} isn't installed: install it", r.package)));
             Err("the app isn't installed (app_installed)".to_owned())
         }
@@ -155,7 +203,14 @@ pub fn android(r: &Android) -> Vec<Check> {
     let dump = match dump {
         Ok(dump) => dump,
         Err(why) => {
-            let rest = ["fcm_receiver", "fcm_registration", "notification_permission", "notifications_enabled", "notification_channels"];
+            let rest = [
+                "app_can_receive",
+                "fcm_receiver",
+                "fcm_registration",
+                "notification_permission",
+                "notifications_enabled",
+                "notification_channels",
+            ];
             checks.extend(rest.map(|name| Check::unknown(name, why.clone())));
             return checks;
         }
@@ -233,14 +288,6 @@ fn channels(read: &Result<Vec<Channel>, String>) -> Check {
     Check::pass(NAME, value)
 }
 
-/// The host an iOS simulator runs on.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Host {
-    pub apple_silicon: bool,
-    pub macos: Option<Version>,
-    pub xcode: Option<Version>,
-}
-
 /// An app's notification settings on iOS (#2470).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationSettings {
@@ -282,8 +329,7 @@ pub fn token_lines(lines: Vec<String>, bundle_id: &str) -> Vec<String> {
 
 fn host(h: &Host) -> Check {
     const NAME: &str = "host";
-    let needs =
-        [(h.macos, Version { major: 13, minor: 0, patch: 0 }, "macOS"), (h.xcode, Version { major: 14, minor: 0, patch: 0 }, "Xcode")];
+    let needs = [(h.macos, Host::MACOS, "macOS"), (h.xcode, Host::XCODE, "Xcode")];
     let shown = |v: Option<Version>| v.map(|v| v.to_string());
     let value = json!({"apple_silicon": h.apple_silicon, "macos": shown(h.macos), "xcode": shown(h.xcode)});
     if let Some((_, need, what)) = needs.iter().find(|(have, need, _)| have.is_some_and(|have| have < *need)) {

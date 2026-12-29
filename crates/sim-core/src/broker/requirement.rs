@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 pub use automobile::from_automobile_v1;
-pub use capability::{Capability, REAL_PUSH_IOS};
+pub use capability::{Capability, Host, REAL_PUSH_IOS};
 pub use catalog::{AvdProfile, Catalog, DeviceType, Runtime, SystemImage};
 pub use family::{families, find_family};
 pub use provision::{Provision, api_of, find_type, provision, release, runtime_satisfies, runtimes_for};
@@ -196,9 +196,10 @@ impl Requirement {
         }
     }
 
-    /// Whether a device of `runtime` on a host that runs `host_abi` has every capability asked for.
-    pub fn capable(&self, runtime: &str, host_abi: &str) -> bool {
-        self.capabilities.iter().all(|c| c.met(self.platform, runtime, host_abi))
+    /// Whether a device of `runtime` has every capability asked for; `ios_push` is the host's
+    /// [`Host::simulators_get_push`].
+    pub fn capable(&self, runtime: &str, ios_push: bool) -> bool {
+        self.capabilities.iter().all(|c| c.met(self.platform, runtime, ios_push))
     }
 
     /// Reads a request body; a malformed one is `invalid_requirement`.
@@ -428,8 +429,7 @@ pub fn normalize(request: &Requirement, defaults: &Defaults, catalog: &Catalog) 
 impl Normalized {
     /// Whether `runtime` has every capability asked for, on the host `catalog` describes.
     fn capable(&self, runtime: &str, catalog: &Catalog) -> bool {
-        let abi = catalog.host_abis.first().map_or("", String::as_str);
-        self.capabilities.iter().all(|c| c.met(self.platform, runtime, abi))
+        self.capabilities.iter().all(|c| c.met(self.platform, runtime, catalog.ios_push))
     }
 
     /// The canonical JSON a digest is taken over: what the device must be, with object keys

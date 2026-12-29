@@ -44,6 +44,7 @@ failing check says what to do about it. The call only reads: it needs no root, c
 | `play_services` | Google Play services is installed and enabled; the value has its version | Use a `google_apis*` image, or `pm enable com.google.android.gms` |
 | `push_connection` | Play services says it is connected to Google's push service. The value says how long it has been, and when its next heartbeat is due (it doesn't print the last one's time) | Give the device network access and wait: it connects by itself |
 | `app_installed` | The app is installed | Install it |
+| `app_can_receive` | The app is neither stopped nor disabled. Android delivers nothing to an app that was force-stopped, or not launched since it was installed | Launch it, or `pm enable` it |
 | `fcm_receiver` | The app has a receiver for `com.google.android.c2dm.intent.RECEIVE`, which the Firebase SDK adds | Add the Firebase Messaging SDK |
 | `fcm_registration` | The Firebase SDK stored a token in the app's own files (below) | Launch the app so that it asks for a token |
 | `notification_permission` | `POST_NOTIFICATIONS` is granted, or the device is older than API 33 | Allow the app's request, or `notification_policy` with `enabled: true` |
@@ -82,11 +83,11 @@ Xcode 14 added remote notifications to the simulator
 
 | Check | Passes when | If it fails |
 | --- | --- | --- |
-| `host` | Apple silicon, macOS 13+, Xcode 14+ | Update, or run on an Apple silicon Mac |
+| `host` | The Mac has Apple silicon (also when simee itself runs under Rosetta), macOS 13+ and Xcode 14+ | Update, or run on an Apple silicon Mac |
 | `runtime` | The simulator runs iOS 16 or later. Unknown for tvOS, watchOS and visionOS, which the notes don't mention | Use a newer runtime |
 | `app_installed` | The app is installed | Install it |
 | `aps_environment` | The installed executable's entitlement is `development` (read from a simulator build's `__entitlements` section, else its signature) | Add the Push Notifications capability and rebuild |
-| `apns_registration` | The last hour of the device's log shows a device token handed to the app. Finding none is unknown, not failing: the log doesn't go back forever | Launch the app so that it registers, then ask again |
+| `apns_registration` | The last hour of the device's log shows a device token handed to the app. Finding none is unknown, not failing: the log doesn't go back forever. A line from before a reinstall within that hour passes too, so after one launch the app and check that your backend got a new token | Launch the app so that it registers, then ask again |
 | `notification_authorization`, `notification_settings` | Not read yet, so always unknown (#2470): `ready` is therefore never true on iOS today | Look in Settings > Notifications on the device |
 
 `push_readiness` refuses a physical iPhone: the entitlements, the log and the settings it reads are files of the simulator on the host.
@@ -100,6 +101,7 @@ A session's or a pool's `requirements` take `capabilities: ["real_push"]`
 {"requirements": {"platform": "android", "form_factor": "phone", "capabilities": ["real_push"]}}
 ```
 
-On Android only devices of a `google_apis*` image match, and a new one is made from such an image. On iOS the host has to be an Apple silicon Mac and the
-runtime iOS 16 or later. Images for watches, TVs, cars and headsets don't match, even where they have Play services, because simee goes by the image's tag. Without
+On Android only devices of a `google_apis*` image match, and a new one is made from such an image. On iOS the host has to be an Apple silicon Mac with
+macOS 13 or later and the runtime iOS 16 or later. A physical Android phone never matches, though it may well get pushes: it has no system image
+to go by. `push_readiness` does answer for one. Images for watches, TVs, cars and headsets don't match, even where they have Play services, because simee goes by the image's tag. Without
 the capability nothing about the choice of a device changes.

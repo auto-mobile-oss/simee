@@ -150,7 +150,17 @@ pub fn app_importance(dump: &str, package: &str) -> Option<String> {
     line.split_whitespace().find_map(|w| w.strip_prefix("importance=")).map(str::to_owned)
 }
 
-/// `package`'s channels in `dumpsys notification`: the `NotificationChannel{mId='…', mName=…,
+/// Whether `dump` is a whole `dumpsys notification` as far as its apps go: an empty one, or one cut
+/// before the end of the `Ranking Config` that lists them, says nothing of an app by not having it.
+pub fn whole(dump: &str) -> Result<(), String> {
+    let ranking = dump.split_once("Current Notification Manager state:").and_then(|(_, rest)| rest.split_once("Ranking Config:"));
+    match ranking.is_some_and(|(_, rest)| rest.contains("Notification listeners:")) {
+        true => Ok(()),
+        false => Err("`dumpsys notification` printed no whole notification state".to_owned()),
+    }
+}
+
+/// `package`'s channels in `dumpsys notification`, but for those the app deleted: the `NotificationChannel{mId='…', mName=…,
 /// mImportance=N …}` lines under the app's own record (see `is_record`), up to the next line
 /// indented no deeper than that record.
 pub fn parse_channels(dump: &str, package: &str) -> Vec<Channel> {
@@ -165,6 +175,10 @@ pub fn parse_channels(dump: &str, package: &str) -> Vec<Channel> {
             Some(_) => {
                 if let Some(start) = text.find("NotificationChannel{") {
                     let body = &text[start..];
+                    // Android keeps a deleted channel, with what the user chose for it, for when the app makes it again.
+                    if body.contains("mDeleted=true") {
+                        continue;
+                    }
                     if let Some(id) = between(body, "mId='", "'") {
                         let name = body.split_once("mName=").map(|(_, r)| r.split(", m").next().unwrap_or(r).trim().to_owned());
                         let importance = body
@@ -189,6 +203,15 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_cut_dump_is_not_whole() {
+        let dump = "Current Notification Manager state:\n  Notification List:\n  Ranking Config:\n    AppSettings: a.b (10001)\n  Notification listeners:\n    x\n";
+        assert_eq!(whole(dump), Ok(()));
+        for cut in ["", "Current Notification Manager state:\n", &dump[..dump.find("AppSettings").expect("there")]] {
+            assert!(whole(cut).is_err(), "{cut:?}");
+        }
+    }
 
     #[test]
     fn posting_is_the_permission_and_the_op() {

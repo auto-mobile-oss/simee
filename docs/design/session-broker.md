@@ -140,7 +140,7 @@ As built (#3325, `sim_core::broker::requirement`):
   satisfies it, the one a `minSdk` test wants, where `minimum` creates the newest.
 - **Capabilities** (#5634, `requirement/capability.rs`): `capabilities: ["real_push"]` takes only devices that can
   receive pushes from FCM or APNs ([push.md](../push.md)): on Android a `google_apis*` image, on iOS an iOS 16 or later
-  runtime on an Apple silicon host. It is read from the image's or runtime's id, so it says nothing about an app. It is in the
+  runtime on an Apple silicon Mac with macOS 13 or later. It is read from the image's or runtime's id, so it says nothing about an app. It is in the
   digest only when it is asked for, and without it no choice among images changes.
 - `from_automobile_v1` reads a `model-type` as a family (`iphone` `pro` is `iPhone Pro`), and refuses what simee
   has no spelling for instead of dropping it: `watchos` specs and

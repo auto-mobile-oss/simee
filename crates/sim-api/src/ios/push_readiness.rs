@@ -99,10 +99,8 @@ fn probe(
 
 /// This Mac: its chip, macOS and the Xcode simee uses.
 fn host() -> Host {
-    let machine = sim_host::machine();
     let xcode = sim_apple_tooling::xcode_host::developer_dir().ok().and_then(|dir| crate::doctor::xcode(&dir)).map(|(v, _)| v);
-    // An x86_64 build under Rosetta runs on Apple silicon too.
-    Host { apple_silicon: cfg!(target_arch = "aarch64") || machine.translated == Some(true), macos: machine.macos, xcode }
+    Host { xcode, ..crate::session_broker::push_host() }
 }
 
 /// The entitlements of the app's executable: a simulator build's `__entitlements` section, else its
