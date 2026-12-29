@@ -47,7 +47,7 @@ simee boot Watch --companions                # also boots its linked phone first
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
-simee rotary Watch 3                         # the Digital Crown (--delta for raw crown units)
+simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units)
 simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface
@@ -138,7 +138,7 @@ simee frames Pixel --watch                   # fps, long frames and p95 each sec
 simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
-simee rotary Wear 3                          # a watch's rotary input
+simee rotary Wear 3                          # a watch's rotary input, forward: down a list (-3 goes back)
 simee rotary Car 2                           # a car's rotary controller; --press up nudges it, --press select clicks
 simee xr XR recenter                         # Android XR head pose, options, pointer
 simee vehicle Car gear drive                 # a vehicle HAL property (Automotive only)

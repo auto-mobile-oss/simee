@@ -18,7 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Numbered, Owners, page_size};
-use crate::second::{Gone, PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::second::{Gone, MOST_SETS, PAGE_MASK, SETS, SPACES, Second, WAYS, flag};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -78,7 +78,9 @@ pub(crate) mod own {
     pub const BOTH: usize = RUNTIME + 0xc0;
     /// Seven words that the stubs for `rep movs` and `repe cmps` keep registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
+    /// The bits of a set's offset in the second table, which can grow. 4 bytes.
+    pub const SETS: usize = RUNTIME + 0xc4;
+    const _: () = assert!(BOTH + 4 <= SETS && SETS + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = RUNTIME + 0x100;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -575,8 +577,11 @@ impl Area {
     /// interpreter makes the kernel's writes to pages that are read-only.
     pub fn insert(&mut self, va: u64, entry: Entry, host: HostPage, writable: bool) {
         self.adopt(host.stamp);
+        if self.second.is_too_small(self.misses()) {
+            self.grow();
+        }
         let space = self.space(entry.pcid);
-        let set = set_of(va, space);
+        let set = self.second.set_of(va, space);
         // Any that would answer for the same address goes: two would leave the choice to chance.
         for i in set * WAYS..(set + 1) * WAYS {
             if self
@@ -630,7 +635,7 @@ impl Area {
     /// What this TLB has for the page `va` is in, for a report: each entry's space and frame, and which space is current.
     pub fn shown(&self, va: u64) -> String {
         let mut text = format!("space {} is current", self.spaces[usize::from(self.pcid)]);
-        for i in 0..SLOTS {
+        for i in 0..self.second.slots() {
             if let Some(s) = self.second.get(i).filter(|s| (s.va() ^ va) & PAGE_MASK == 0) {
                 let global = if s.has(flag::GLOBAL) { ", global" } else { "" };
                 text += &format!("; space {} has {:x}{global}", s.space(), self.second.frame(i));
@@ -641,7 +646,8 @@ impl Area {
 
     fn put_space(&mut self, space: u16) {
         self.put(own::SPACE, space.into());
-        self.put(own::TURN, (turn_of(space) * WAYS * 32) as u64);
+        self.put(own::TURN, (self.second.turn_of(space) * WAYS * 32) as u64);
+        self.put32(own::SETS, ((self.second.sets() - 1) * WAYS * 32) as u32);
     }
 
     /// Gives the current PCID, whose space was taken, a new one and an empty view.
@@ -796,9 +802,18 @@ impl Area {
         }
     }
 
+    /// Has the second table larger until all is dropped the next time: a guest that still needs it so then gets there again soon.
+    fn grow(&mut self) {
+        self.clear_all(MOST_SETS);
+    }
+
     /// Everything: both tables, kept entries, page numbers and jump caches, of every PCID.
     fn clear_tables(&mut self) {
-        let gone = self.second.clear();
+        self.clear_all(SETS);
+    }
+
+    fn clear_all(&mut self, sets: usize) {
+        let gone = self.second.clear(sets);
         self.gone(gone);
         self.clear_code(None);
         self.spaces.fill(0);
@@ -937,45 +952,73 @@ impl Area {
         }
         self.mark.found(block.id());
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + self.jump_place(view, jumps, key.pc);
+        let at = jumps + self.jump_place(table, view, jumps, key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry()) << 32);
     }
 
-    /// The address that each entry of `va`'s line of a jump cache is for, and where it is, the first place first.
-    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> [(u64, usize); JUMPS_IN_LINE] {
+    /// The address that each entry in the line of the one at `first` is for, and where it is, from that one on.
+    fn jump_line(&self, view: usize, jumps: usize, first: usize) -> [(u64, usize); JUMPS_IN_LINE] {
         std::array::from_fn(|way| {
-            let at = area::jump_offset(va) ^ (16 * way);
+            let at = first ^ (16 * way);
             // SAFETY: an entry's address, in a view of the area that only this thread uses.
             (unsafe { self.pages.view(view).add(jumps + at).cast::<u64>().read() }, at)
         })
     }
 
-    /// Where the entry for `va` goes: where one is already, so that there are never two, or else to an empty place. In a full line it gets
-    /// its first place, and one of the four that were there goes, by chance. So as many addresses as there are places all get one in the
-    /// end, whatever ran before; in turns, or with the one from the first place always kept, they can go round for ever with an address too
-    /// many that nobody asks for.
-    fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
-        let places = self.jump_places(view, jumps, va);
-        let there = places.iter().find(|(tag, _)| *tag == va);
-        if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+    /// The same for each entry that a jump cache may have `va` in: the first place, the others of its line, and the other line's.
+    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> impl Iterator<Item = (u64, usize)> {
+        let first = area::jump_offset(va);
+        let lines = [self.jump_line(view, jumps, first), self.jump_line(view, jumps, first ^ area::jump_other(va))];
+        lines.into_iter().flatten()
+    }
+
+    /// Where the entry for `va` goes: where one is already, so that there are never two, or else in its first line, where it is found sooner.
+    /// When that is full it gets its first place, and one of the four that were there, by chance, goes to the other of its own two lines, to an empty
+    /// place or to that of another, by chance too, which goes for good. So as many addresses as there are places all get one in the end,
+    /// whatever ran before, and what nobody asks for any more makes room; in turns, or with the one from the first place always kept, they
+    /// can go round for ever with an address too many.
+    fn jump_place(&mut self, table: Option<usize>, view: usize, jumps: usize, va: u64) -> usize {
+        let line = self.jump_line(view, jumps, area::jump_offset(va));
+        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va) {
             return *at;
         }
-        let (was, first) = places[0];
-        let goes = places[roll(&mut self.dice)].1;
-        if goes != first {
-            // SAFETY: an entry's other half, in a view of the area that only this thread uses.
-            let block = unsafe { self.pages.view(view).add(jumps + first + 8).cast::<u64>().read() };
-            self.put_in(view, jumps + goes, was);
-            self.put_in(view, jumps + goes + 8, block);
+        // Most pages have none there, and another cache line isn't read for them.
+        if self.code_pages(table).may_be_in_other_line(va) {
+            let other = self.jump_line(view, jumps, area::jump_offset(va) ^ area::jump_other(va));
+            if let Some((_, at)) = other.iter().find(|(tag, _)| *tag == va) {
+                return *at;
+            }
+        }
+        let empty = |line: &[(u64, usize); JUMPS_IN_LINE]| line.iter().find(|(tag, at)| *tag == empty_jump(at / 16)).map(|(_, at)| *at);
+        if let Some(at) = empty(&line) {
+            return at;
+        }
+        let (was, first) = line[0];
+        let (moves, from) = line[roll(&mut self.dice)];
+        // The first one of its lines, if this is the other. So `to` is never in this line, where it could be the first place.
+        let other = self.jump_line(view, jumps, from ^ area::jump_other(moves));
+        let to = empty(&other).unwrap_or_else(|| other[roll(&mut self.dice)].1);
+        self.code_pages(table).note_move(moves);
+        self.move_jump(view, jumps, from, to, moves);
+        if from != first {
+            self.move_jump(view, jumps, first, from, was);
         }
         first
+    }
+
+    /// Copies the entry for `va` from one place of a jump cache to another.
+    fn move_jump(&mut self, view: usize, jumps: usize, from: usize, to: usize, va: u64) {
+        // SAFETY: an entry's other half, in a view of the area that only this thread uses.
+        let block = unsafe { self.pages.view(view).add(jumps + from + 8).cast::<u64>().read() };
+        self.put_in(view, jumps + to, va);
+        self.put_in(view, jumps + to + 8, block);
     }
 
     /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
     pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
         let (view, _, jumps) = self.code_tables(self.table_for(mode));
-        let (_, at) = self.jump_places(view, jumps, va).into_iter().find(|(tag, _)| *tag == va)?;
+        let (_, at) = self.jump_places(view, jumps, va).find(|(tag, _)| *tag == va)?;
         // SAFETY: an entry's other half, in a view of the area that only this thread uses.
         let block = unsafe { self.pages.view(view).add(jumps + at + 8).cast::<u64>().read() };
         (block as u32 == mode.0).then_some((block >> 32) as u32)
@@ -985,7 +1028,7 @@ impl Area {
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
         let table = self.table_for(mode);
         let (view, _, jumps) = self.code_tables(table);
-        let places = self.jump_places(view, jumps, va);
+        let places: Vec<_> = self.jump_places(view, jumps, va).collect();
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
         let page = code.at(area::page_offset(va) / 4).page;
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {
@@ -1063,7 +1106,7 @@ impl Area {
             }
             from = slot + 1;
         }
-        for i in 0..JUMPS_IN_LINE {
+        for i in 0..2 * JUMPS_IN_LINE {
             self.put_in(view, jumps + 16 * i, empty_jump(i));
         }
     }
@@ -1198,12 +1241,14 @@ fn roll(dice: &mut u32) -> usize {
     (*dice >> 16) as usize % JUMPS_IN_LINE
 }
 
-/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for its first line, as with
+/// An address that never looks at entry `i` of a jump cache. A zeroed table is empty but for its first two lines, which are address 0's, as with
 /// `emu_x86math::empty_tag`.
 fn empty_jump(i: usize) -> u64 {
-    const ELSEWHERE: u64 = 0x40;
-    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_offset(ELSEWHERE) / 16 >= JUMPS_IN_LINE);
-    if i < JUMPS_IN_LINE { ELSEWHERE } else { 0 }
+    const ELSEWHERE: u64 = 0x80;
+    const FIRST: usize = 2 * JUMPS_IN_LINE;
+    const _: () = assert!(area::jump_offset(0) == 0 && area::jump_other(0) / 16 == JUMPS_IN_LINE);
+    const _: () = assert!(area::jump_offset(ELSEWHERE) / 16 == FIRST && area::jump_other(ELSEWHERE) / 16 == JUMPS_IN_LINE);
+    if i < FIRST { ELSEWHERE } else { 0 }
 }
 
 fn flags_of(entry: Entry) -> u64 {

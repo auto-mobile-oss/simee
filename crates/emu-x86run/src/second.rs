@@ -1,4 +1,6 @@
-//! The second TLB: 4,096 entries in sets of 4, which the miss stub probes before it goes out to Rust.
+//! The second TLB: 4,096 entries in sets of 4, which the miss stub probes before it goes out to Rust. Or 16,384, for a guest whose misses
+//! mostly end in a walk ([`Second::is_too_small`]): programs that go all over tens of MiB. Not from the start, as others would only pay for
+//! it, in the host's caches and wherever all of it is looked at.
 //!
 //! It is the one that knows: whatever is in a first table, a kept entry or a group's slot is in here too, so an
 //! invalidation looks only here and [`Area`](crate::Area) empties the few slots that copy what it drops ([`Gone`]).
@@ -20,8 +22,14 @@ use crate::held::{Pieces, Slots, page_size};
 use crate::sys::Mapping;
 
 pub(crate) const SETS: usize = 1024;
+/// Once it has grown.
+pub(crate) const MOST_SETS: usize = 4096;
 pub(crate) const WAYS: usize = 4;
-pub(crate) const SLOTS: usize = SETS * WAYS;
+const MOST_SLOTS: usize = MOST_SETS * WAYS;
+/// So that a set is some bits of an address: a division would show in every change of process.
+const _: () = assert!(SETS.is_power_of_two() && MOST_SETS.is_power_of_two());
+/// So many entries are put out by others before it is asked whether the table is too small.
+const WINDOW: u32 = 4096;
 pub(crate) const PAGE_MASK: u64 = !0xfff;
 
 /// Bits in the word with the host page. The first two are where `area::ACCESS_KERNEL` and `ACCESS_USER` are, 16 bits up.
@@ -36,12 +44,18 @@ pub(crate) mod flag {
 
 #[derive(Debug)]
 pub(crate) struct Second {
+    /// Room for [`MOST_SETS`]. The host gives memory for what is used.
     slots: Mapping,
+    /// [`SETS`] or [`MOST_SETS`].
+    sets: usize,
+    /// How many entries were put out by others since [`Second::is_too_small`] last looked, and the count of misses then.
+    put_out: u32,
+    misses: u64,
     /// Each slot's physical page number. The low 32 bits: guest RAM ends below 16 TiB.
-    frames: Box<[u32; SLOTS]>,
+    frames: Box<[u32]>,
     pieces: Pieces,
     /// The entries for supervisor pages that aren't global, and how many.
-    pub locals: Slots,
+    pub locals: Locals,
     pub local: u32,
     /// Global entries in the lower half, which may be in any space's set.
     scattered: u32,
@@ -105,15 +119,28 @@ const GLOBAL_MASK: u64 = PAGE_MASK | NO_WRITE;
 /// An empty slot. Its read tag matches nothing: no space is 0.
 const EMPTY: Slot = Slot { read: 0, write: NO_WRITE, host: 0, mask: u64::MAX };
 
-/// What `space` turns the set of a lower half address by: another set for each of 1,024 spaces in a row.
-pub(crate) fn turn_of(space: u16) -> usize {
-    usize::from(space) * 613 % SETS
-}
+/// Some of the slots, however many there are.
+#[derive(Debug)]
+pub(crate) struct Locals([Slots; MOST_SLOTS / Slots::ROOM]);
 
-/// Where the page of `va` is cached for `space`. The miss stub does the same.
-pub(crate) fn set_of(va: u64, space: u16) -> usize {
-    let set = (va >> 12) as usize % SETS;
-    if lower(va) { set ^ turn_of(space) } else { set }
+impl Locals {
+    const NONE: Locals = Locals([Slots::NONE; MOST_SLOTS / Slots::ROOM]);
+
+    fn add(&mut self, i: usize) {
+        self.0[i / Slots::ROOM].add(i % Slots::ROOM);
+    }
+
+    fn remove(&mut self, i: usize) {
+        self.0[i / Slots::ROOM].remove(i % Slots::ROOM);
+    }
+
+    /// The first from `from` on. The set may change between two calls.
+    pub fn next(&self, from: usize) -> Option<usize> {
+        (from / Slots::ROOM..self.0.len()).find_map(|n| {
+            let first = n * Slots::ROOM;
+            Some(first + self.0[n].next(from.saturating_sub(first))?)
+        })
+    }
 }
 
 /// In the lower half of the address space.
@@ -123,11 +150,12 @@ fn lower(va: u64) -> bool {
 
 impl Second {
     pub fn new() -> Result<Second, Error> {
-        let slots = Mapping::zeroed(SLOTS * size_of::<[u64; 4]>())?;
-        let frames = Box::new([0; SLOTS]);
-        let mut second = Second { slots, frames, pieces: Pieces::NONE, locals: Slots::NONE, local: 0, scattered: 0, turn: 0 };
+        let slots = Mapping::zeroed(MOST_SLOTS * size_of::<[u64; 4]>())?;
+        let frames = vec![0; MOST_SLOTS].into();
+        let (pieces, locals) = (Pieces::NONE, Locals::NONE);
+        let mut second = Second { slots, sets: SETS, put_out: 0, misses: 0, frames, pieces, locals, local: 0, scattered: 0, turn: 0 };
         // Nothing has a copy yet.
-        let _ = second.clear();
+        let _ = second.clear(SETS);
         Ok(second)
     }
 
@@ -135,8 +163,42 @@ impl Second {
         self.slots.ptr()
     }
 
+    pub fn sets(&self) -> usize {
+        self.sets
+    }
+
+    pub fn slots(&self) -> usize {
+        self.sets * WAYS
+    }
+
+    /// What `space` turns the set of a lower half address by: another set for each of as many spaces in a row as there are sets.
+    pub fn turn_of(&self, space: u16) -> usize {
+        (usize::from(space) * 613) & (self.sets - 1)
+    }
+
+    /// Where the page of `va` is cached for `space`. The miss stub does the same.
+    pub fn set_of(&self, va: u64, space: u16) -> usize {
+        let set = (va >> 12) as usize & (self.sets - 1);
+        if lower(va) { set ^ self.turn_of(space) } else { set }
+    }
+
+    /// Whether a larger table would spare the guest walks. `misses` is how often the miss stub was called so far: once for a page that is
+    /// here, and twice for one that isn't, as the access runs again after the walk. While more than two in five of those accesses put an
+    /// entry out of a full set here, the guest uses more pages than there is room for: random loads in 32 MiB are at about a half, in 64 MiB at
+    /// three in four. Others miss the first tables far more often than this one.
+    pub fn is_too_small(&mut self, misses: u64) -> bool {
+        if self.put_out < WINDOW {
+            return false;
+        }
+        let since = misses.wrapping_sub(self.misses);
+        let put_out = u64::from(self.put_out);
+        let mostly = put_out * 5 > since.saturating_sub(put_out) * 2;
+        (self.put_out, self.misses) = (0, misses);
+        mostly && self.sets < MOST_SETS
+    }
+
     fn at(&self, i: usize) -> *mut [u64; 4] {
-        assert!(i < SLOTS);
+        assert!(i < self.slots());
         self.slots.ptr().cast::<[u64; 4]>().wrapping_add(i)
     }
 
@@ -167,13 +229,14 @@ impl Second {
         let first = set * WAYS;
         (first..first + WAYS).find(|i| self.get(*i).is_none()).unwrap_or_else(|| {
             self.turn = (self.turn + 1) % WAYS;
+            self.put_out = self.put_out.saturating_add(1);
             first + self.turn
         })
     }
 
     /// Fills slot `i`, which is empty.
     pub fn put(&mut self, i: usize, va: u64, space: u16, host: u64, flags: u64, frame: u64) {
-        debug_assert!(self.get(i).is_none() && (1..SPACES).contains(&space) && set_of(va, space) == i / WAYS);
+        debug_assert!(self.get(i).is_none() && (1..SPACES).contains(&space) && self.set_of(va, space) == i / WAYS);
         let read = va & PAGE_MASK | u64::from(space);
         let write = if flags & flag::WRITABLE != 0 { read } else { NO_WRITE };
         let mask = if flags & flag::GLOBAL != 0 { GLOBAL_MASK } else { u64::MAX };
@@ -205,9 +268,9 @@ impl Second {
     /// larger page or entries of other spaces.
     pub fn candidates(&self, va: u64, space: u16) -> std::ops::Range<usize> {
         if self.pieces.near(va) || lower(va) && self.scattered != 0 {
-            return 0..SLOTS;
+            return 0..self.slots();
         }
-        let first = set_of(va, space) * WAYS;
+        let first = self.set_of(va, space) * WAYS;
         first..first + WAYS
     }
 
@@ -222,7 +285,7 @@ impl Second {
     }
 
     pub fn make_all_read_only(&mut self) -> Gone {
-        for i in 0..SLOTS {
+        for i in 0..self.slots() {
             // Each is a part of what this answers.
             let _ = self.make_read_only(i);
         }
@@ -234,8 +297,8 @@ impl Second {
         let frame = (frame >> 12) as u32;
         const AT_ONCE: usize = 64;
         let mut at = from;
-        while at < SLOTS {
-            let end = (at + AT_ONCE).min(SLOTS);
+        while at < self.slots() {
+            let end = (at + AT_ONCE).min(self.slots());
             // No early way out, so that the compiler can compare several at a time.
             if self.frames[at..end].iter().fold(false, |found, f| found | (*f == frame)) {
                 let found = (at..end).find(|i| self.frames[*i] == frame && self.load(*i).has(flag::WRITABLE));
@@ -248,12 +311,16 @@ impl Second {
         None
     }
 
-    pub fn clear(&mut self) -> Gone {
-        for i in 0..SLOTS {
+    /// Empties it, and has `sets` sets from now on. The miss stub has to hear of that: `own::TURN` and `own::SETS`.
+    pub fn clear(&mut self, sets: usize) -> Gone {
+        assert!(sets == SETS || sets == MOST_SETS);
+        self.sets = sets;
+        self.put_out = 0;
+        for i in 0..self.slots() {
             self.store(i, EMPTY);
         }
         self.pieces = Pieces::NONE;
-        (self.locals, self.local) = (Slots::NONE, 0);
+        (self.locals, self.local) = (Locals::NONE, 0);
         self.scattered = 0;
         Gone::Everything
     }

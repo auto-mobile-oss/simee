@@ -902,8 +902,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "privacy",
         "{bundle_id: string, service: string, action: \"grant\"|\"revoke\"|\"deny\"|\"reset\"|\"read\", granted: boolean, \
-         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"not_determined\", service?: string, auth_value?: number|null, \
-         authorization?: number|null, granted?: boolean|null, flags?: [string]}}, target_sdk?: number|null, \
+         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"provisional\"|\"ephemeral\"|\"not_determined\"|null, service?: string, auth_value?: number|null, \
+         authorization?: number|null, granted?: boolean|null, flags?: [string], settings?: {alert: boolean|null, badge: boolean|null, \
+         sound: boolean|null, lock_screen: boolean|null, notification_center: boolean|null, style: \"none\"|\"banner\"|\"alert\"}|null, \
+         error?: string}}, target_sdk?: number|null, \
          permissions?: {*: boolean|null}, app_ops?: {*: string|null}, commands?: [string], installed?: boolean, \
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
@@ -1593,9 +1595,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "prototype_stamp",
-        r#"{id: string, platform: "android", package: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
-            icon_background: string, splash_background: string, assets: [string], assets_missing: [string], signer: string,
-            template: {name: string, path: string, sha256: string}, path: string, bytes: number, sha256: string, duration_ms: number}"#,
+        r#"{id: string, platform: "android"|"ios", package?: string, bundle_id?: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
+            icon_background: string, splash_background?: string, assets: [string], assets_missing: [string], signer?: string,
+            template: {name: string, path: string, sha256: string}, path: string, bytes?: number, sha256?: string, duration_ms: number}"#,
     ),
     (
         "demo_list",

@@ -11,6 +11,7 @@ simee_library(
         "//crates/sim-api-core:simee-api-core",
         "//crates/sim-core:simee-core",
         "//crates/sim-encode:simee-encode",
+        "//crates/sim-recording:simee-recording",
         "//crates/sim-rtc:simee-rtc",
     ],
     dev_deps = [

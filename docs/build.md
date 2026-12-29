@@ -874,13 +874,15 @@ ci.yml runs each lane once between the two jobs and has no check step of its own
 | lane (job) | steps |
 |---|---|
 | `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
-| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160), the Python client's `unittest`, `python-client.sh --require` (added later, #4126) |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, `x86-coherence-mistakes.sh --check` (added later, #4838), `check-package-files.py` (added later, #5160) |
+| `clients` (`checks`; steps of `repo` before) | the Python client's `unittest`, `python-client.sh --require` and `go-client.sh --require` (added later, #4126) |
 | `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
 | `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
-| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once; then `host-art/test-dex-names.sh`, which mek's machines can't run |
+| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
+| `dex` (`script-tests`) | `host-art/test-dex-names.sh`, which mek's machines can't run |
 
 The lychee step still ends `checks`. `script-tests` is in `ci-ok`'s `needs`, in `ci-plan.sh`'s plan
-(`checks` is named by a dispatch or by `MEK_JOBS` for it too, as it was a step of that job), in
+(a dispatch that names `checks` names it too, as it was a step of that job), in
 `dispatch-verdict.sh`'s known ids and in `scripts/ci/dispatch.sh`'s help; `test-ci-plan.sh` and
 `test-dispatch.sh` check each. `scripts/check.sh` and `cargo xtask check` already ran their own lanes and
 the same `script-tests.sh`; the steps they run are unchanged.

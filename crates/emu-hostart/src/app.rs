@@ -6,6 +6,7 @@
 //! host's own C compiler. Beside it goes `emu-elfload`'s library, which loads the app's own ([`LOADER`]). [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
 //! as it does for tests and then calls the program in place of them.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -113,6 +114,8 @@ pub struct Host<'a> {
     pub native: &'a Native,
     /// The folder with ANGLE's libraries and a renderer in software ([`OPENGL`]), for the app's own OpenGL.
     pub opengl: Option<&'a Path>,
+    /// The boot image a run starts from ([`crate::image`]); without one it starts from the jars.
+    pub image: Option<&'a Path>,
     /// What confines the app's code to the run's folder; without one it runs as this user.
     pub sandbox: Option<&'a Sandbox>,
     pub canceled: &'a (dyn Fn() -> bool + Sync),
@@ -134,7 +137,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} }, &[])?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -157,6 +160,12 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
 
 /// How long the list gets: it takes about 2 s.
 const LIST: Duration = Duration::from_secs(120);
+
+/// What names a boot image: the runtime and the framework's files, and the program it was recorded with.
+#[cfg(unix)]
+pub(crate) fn image_key(host: &Host<'_>) -> Result<String> {
+    Ok(framework_key(host)?.iter().take(16).map(|b| format!("{b:02x}")).collect())
+}
 
 /// What a list of missing natives depends on, besides the native half it is kept beside: the program, the runtime and
 /// the framework's files.
@@ -216,6 +225,8 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Permissions the app starts with. One its manifest doesn't ask for ends the run.
     pub grant: &'a [String],
+    /// Whether the app's animations take their time; else each is at its end at once.
+    pub animations: bool,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -266,6 +277,7 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(apk.map(Path::to_owned));
     paths.extend(apk.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
     paths.extend(host.runtime.boot_dir().map(Path::to_owned));
+    paths.extend(host.image.and_then(Path::parent).map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
@@ -289,6 +301,11 @@ fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
+    run_with(req, &[])
+}
+
+/// [`run`], with more of the runtime's own options.
+pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
@@ -309,6 +326,9 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     }
     if !req.grant.is_empty() {
         put("grants.txt", req.grant.join("\n").as_bytes())?;
+    }
+    if !req.animations {
+        put("no-animations", b"")?;
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
@@ -331,7 +351,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     }
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
-    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
+    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits, options)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
     }
@@ -364,6 +384,7 @@ fn start(
     apk: Option<&Path>,
     stdin: Option<&std::fs::File>,
     limits: &Limits<'_>,
+    options: &[OsString],
 ) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
@@ -379,6 +400,8 @@ fn start(
         framework: Some(host.framework),
         runner_args: &args,
         libraries: Some(&host.native.dir),
+        image: host.image,
+        options,
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
         stdin,

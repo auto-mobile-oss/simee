@@ -15,7 +15,7 @@
 //!   Only servers that advertise [`INPUT_VERSION`] 2 or later read it (see [`ADVERTISED_INPUT_KEY`]):
 //!   an older one ignores the line, so a client checks before sending;
 //! - `key <name>`: press and release a key by its console name (`HOME`, `BACK`, `POWER`, `A`, ...);
-//! - `wheel <ticks>` on the rotary / scroll device;
+//! - `wheel <ticks>` on the rotary / scroll device, positive back (up a list), as Android has it;
 //! - `surfaces <name>`: send frames as IOSurfaces to the Mach port checked in under bootstrap name
 //!   `<name>` (`EMUM`, below), where the server has them (`emu -gpu metal`); macOS only.
 //!   `surfaces -` ([`NO_SURFACES`]) turns them off again (a client that can't use one it got);
@@ -424,6 +424,12 @@ pub enum Input {
 }
 
 impl Input {
+    /// A Wear OS crown or bezel turned by `ticks`, positive forward: down a list, as on the other devices with one
+    /// (#5972). Android's own axis is the other way around, and so is [`Input::Wheel`].
+    pub fn crown(ticks: i32) -> Input {
+        Input::Wheel(ticks.saturating_neg())
+    }
+
     /// The line, without its newline.
     pub fn to_line(&self) -> String {
         match self {
@@ -697,6 +703,9 @@ mod tests {
 
     #[test]
     fn wheel_clicks_scale_to_degrees() {
+        assert_eq!(Input::crown(3).to_line(), "wheel -3", "forward is negative on Android's axis");
+        assert_eq!(Input::crown(-1).to_line(), "wheel 1");
+        assert_eq!(Input::crown(i32::MIN), Input::Wheel(i32::MAX), "saturates");
         assert_eq!(wheel_units(1), 15);
         assert_eq!(wheel_units(-2), -30);
         assert_eq!(wheel_units(0), 0);

@@ -828,7 +828,10 @@ in pixels as it is turned. `scale` is pixels per point.
 
 - Android: pixels are the display's pixels. `scale` is the display's density in dpi divided by 160.
 - iOS: pixels are the screen's framebuffer pixels. `scale` is `UIScreen.nativeScale`, which maps
-  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom. The helper reads
+  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom, and is read from
+  the device at each observation. Display Zoom also stretches the picture a little more along the
+  screen's long side (a zoomed iPhone 17: 1206/320 = 3.769 across, 2622/693 = 3.784 along), so boxes on
+  the main screen use each side's own ratio, and `scale` is the one across. The helper reads
   frames in points and converts each edge, not the size: `x = round(left * scale)`,
   `width = round(right * scale) - x`, and the same for `y` and `height`, where `round` rounds half away
   from zero. Neighboring boxes then stay touching after rounding.
@@ -983,7 +986,7 @@ On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window sho
 SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
-The helper doesn't read window levels yet, so windows are ordered by kind (alerts, Control Center, which
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, a notification banner, Control Center, which
 SpringBoard has a window for only while it is open, the keyboard, the cover sheet while it shows Notification Center or the lock screen, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
 `focused` are both the window that holds the focus (open Control Center or cover sheet with no alert up and no field edited in it, else the edited field's, else an alert, else the
 first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.

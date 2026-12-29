@@ -2130,6 +2130,89 @@ fn on_display<R: Send + 'static>(
     result.map_err(|e| as_typed(e, p))
 }
 
+/// The screen and turn the last upright answer showed, per iPhone Duo (UDID): what [`on_upright`]
+/// goes on from. Forgotten once this process has turned or folded the device ([`forget_facing`]).
+static FACED: std::sync::Mutex<std::collections::BTreeMap<String, (duo::Screen, Rotation)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn faced() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, (duo::Screen, Rotation)>> {
+    FACED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// This process's turn or fold of `udid` has landed: the next read is the device's turn.
+fn forget_facing(udid: &str) {
+    faced().remove(udid);
+}
+
+/// The devices (UDID) this process is folding now, under their [`turn_lock`].
+static FOLDING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn folding() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    FOLDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks a device as folding until dropped, when the turn read next is the device's.
+struct FoldUnderWay(String);
+
+impl FoldUnderWay {
+    fn of(udid: &str) -> Self {
+        folding().insert(udid.to_owned());
+        Self(udid.to_owned())
+    }
+}
+
+impl Drop for FoldUnderWay {
+    fn drop(&mut self) {
+        forget_facing(&self.0);
+        folding().remove(&self.0);
+    }
+}
+
+/// How long [`on_upright`] waits in all; a fold settles sooner ([`duo::TURN_HOLD`], [`duo::FOLD_HOLDS`]).
+const FACING_LIMIT: Duration = Duration::from_secs(4);
+
+/// [`on_display`], with the display's size as stored and the turn that shows it upright. On an
+/// iPhone Duo's screen in use it waits out a fold under way ([`duo::Facing`], #3054), whose
+/// screens swap up to a second after the turn they report: a changed turn counts once the screens
+/// have swapped, or after 0.6 s without a swap (2.5 s while this process folds the device). The worker is free between the looks. The first
+/// answer for a device, with nothing to compare with, is as read.
+fn on_upright<R: Send + 'static>(
+    s: &mut Session,
+    p: &Value,
+    which: duo::Display,
+    with: impl Fn(&Screens, &Display, (u32, u32), Rotation) -> Result<R, String> + Send + Copy + 'static,
+) -> Result<R, String> {
+    let udid = s.udid(p)?.to_ascii_uppercase();
+    let deadline = Instant::now() + FACING_LIMIT;
+    let last = faced().get(&udid).copied();
+    let mut fold = folding().contains(&udid);
+    let mut facing = if fold { duo::Facing::folding(last) } else { duo::Facing::from(last) };
+    loop {
+        // The fold this waited for is done: what the device says now is its turn.
+        if fold && !folding().contains(&udid) {
+            (fold, facing) = (false, duo::Facing::default());
+        }
+        let udid = udid.clone();
+        let (after, done) = on_display(s, p, which, move |screens, d, device| {
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            if which == duo::Display::Active && screens.inner.is_some() {
+                let screen = if std::ptr::eq(d, &screens.main) { duo::Screen::Outer } else { duo::Screen::Inner };
+                facing.look(screen, turn, Instant::now());
+                if facing.holding() && Instant::now() < deadline {
+                    return Ok((facing, None));
+                }
+                faced().insert(udid, (screen, turn));
+            }
+            Ok((facing, Some(with(screens, d, raw, turn)?)))
+        })?;
+        if let Some(done) = done {
+            return Ok(done);
+        }
+        facing = after;
+        sleep(duo::TURN_RECHECK);
+    }
+}
+
 /// An error about the device the `device` parameter names, with the UDID as the caller typed it
 /// (workers look devices up by the uppercased UDID).
 fn as_typed(error: String, p: &Value) -> String {
@@ -2149,13 +2232,8 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     let panel = opt_panel(p)?;
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
-        which => on_display(s, p, which, move |screens, d, device| {
-            if panel {
-                return screens.size(d);
-            }
-            let (raw, turn) = screens.size_and_turn(device, d)?;
-            Ok(turn.turned(raw))
-        }),
+        which if panel => on_display(s, p, which, |screens, d, _| screens.size(d)),
+        which => on_upright(s, p, which, |_, _, raw, turn| Ok(turn.turned(raw))),
     }
 }
 
@@ -2164,7 +2242,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
+    let (raw, turn) = on_upright(s, p, duo::Display::Active, |_, _, raw, turn| Ok((raw, turn)))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2196,11 +2274,7 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
         which => {
-            let (frame, turn) = on_display(s, p, which, |_, d, device| {
-                let frame = d.capture().map_err(err)?;
-                let turn = upright_turn(device, d, (frame.width, frame.height));
-                Ok((frame, turn))
-            })?;
+            let (frame, turn) = on_upright(s, p, which, |_, d, _, turn| Ok((d.capture().map_err(err)?, turn)))?;
             Ok(sim_core::overlay::upright(frame, turn))
         }
     }
@@ -2481,8 +2555,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (which, shape) = (display(p)?, shot_shape(p)?);
     // Whether the screen changed: hashed where it is, with no copy, conversion or encode.
     if which != duo::Display::CarPlay && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
-        let (stamp, hash, turn) = on_display(s, p, which, |screens, d, device| {
-            let (_, turn) = screens.size_and_turn(device, d)?;
+        let (stamp, hash, turn) = on_upright(s, p, which, |_, d, _, turn| {
             let (stamp, hash) = d.content_hash().map_err(err)?;
             Ok((stamp, hash, turn))
         })?;
@@ -2495,10 +2568,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         let frame = capture(s, p)?;
         return crate::params::captured_at(sim_hostclock::mono_ns(), screenshot_result(&frame, p));
     }
-    let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
-        let (_, turn) = screens.size_and_turn(device, d)?;
-        Ok((screens.shot(d, shape, turn)?, turn))
-    })?;
+    let (looked, turn) = on_upright(s, p, which, move |screens, d, _, turn| Ok((screens.shot(d, shape, turn)?, turn)))?;
     let at = sim_hostclock::mono_ns();
     let shot = match looked {
         (Lookup::Hit(shot), _) => shot,
@@ -3196,7 +3266,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let o = crate::observe_ios::on_screen(self.s.set()?, &device.info().udid)?;
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
-            let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
+            let scale = o.scale.or_else(|| device.device_type().ok().map(|t| t.screen_scale)).filter(|s| *s > 0.0);
             return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
@@ -3205,7 +3275,10 @@ impl crate::a11y::Target for A11yTarget<'_> {
         if !(0.5..=8.0).contains(&scale) {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
-        let tree = sim_a11y::ax::convert(&root, scale);
+        // Display Zoom stretches the picture a little more one way than the other (a zoomed iPhone 17
+        // by 3.769 and 3.784). A window that isn't the screen's shape says nothing about it.
+        let down = root.frame.map(|f| f64::from(height) / f.height).filter(|d| (d / scale - 1.0).abs() < 0.02).unwrap_or(scale);
+        let tree = sim_a11y::ax::convert_by(&root, (scale, down));
         Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
@@ -5062,6 +5135,7 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     TURNS.fetch_add(1, Ordering::AcqRel);
     let turned = crate::duo::turn(device, next, via, shown, relay);
     TURNS.fetch_add(1, Ordering::AcqRel);
+    forget_facing(&info.udid);
     let turned = turned?;
     remember_orientation(&info.udid, next);
     // Only an ask the screen didn't show: a turn that showed and later came back (Home, another
@@ -6739,7 +6813,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let lock = turn_lock(&device.info().udid);
             let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            let under_way = FoldUnderWay::of(&device.info().udid);
             let folded = crate::duo::fold(&device, p);
+            drop(under_way);
             TURNS.fetch_add(1, Ordering::AcqRel);
             crate::duo::forget_turn(&device.info().udid);
             // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
@@ -7048,7 +7124,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s,
                 |_| None,
                 (
-                    |_: &mut Session| prototype::check(&bundle),
+                    |_: &mut Session| prototype::check(&bundle, Path::new(&d.data_path())),
                     |_: &mut Session, ready| {
                         // The in-app shim as `launch` inserts it (a mic source, #2948), then the agent.
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
@@ -8003,6 +8079,7 @@ mod tests {
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
+            scale: None,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");
@@ -9368,7 +9445,7 @@ mod tests {
     const NEEDED_BY_METHODS: &[(&str, &[&str])] = &[
         ("carplay", &["com.apple.carkitd", "com.apple.CarPlayApp", "com.apple.SpringBoard"]),
         ("location", &["com.apple.locationd"]),
-        ("privacy", &["com.apple.tccd"]),
+        ("privacy", &["com.apple.tccd", "com.apple.SpringBoard"]),
         ("push", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("notification_post", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),
@@ -9568,7 +9645,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 87);
+        assert_eq!(slim.disabled.len(), 90);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -9832,7 +9909,8 @@ mod tests {
         com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification \
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
-        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd";
+        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd \
+        com.apple.askpermissiond com.apple.ind com.apple.cdpd";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -9844,7 +9922,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 87);
+        assert_eq!(jobs.len(), 90);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -9949,29 +10027,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 87, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (87, 87, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 87);
+        assert_eq!(r, Applied { changed: 90, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (90, 90, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 90);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (87, 87, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (90, 90, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 87, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (87, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 90, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (90, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (86, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (89, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -9980,7 +10058,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 87 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
+        // 90 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

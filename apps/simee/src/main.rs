@@ -2061,7 +2061,7 @@ enum Cmd {
         backend: Option<String>,
     },
     /// Grant, revoke, deny, reset or read a privacy permission for an app (photos, camera, contacts,
-    /// all, ...); read prints each service's state as JSON.
+    /// notifications, all, ...); read prints each service's state as JSON.
     Privacy {
         device: String,
         action: String,
@@ -2595,7 +2595,7 @@ enum Cmd {
         duration_ms: u64,
     },
     /// Turn a watch's crown (Wear OS rotary input, Apple Watch Digital Crown) by some ticks
-    /// (negative turns back), or an Android Automotive device's rotary controller, or --press it.
+    /// (positive goes forward, down a list; negative back), or an Android Automotive device's rotary controller, or --press it.
     #[command(allow_negative_numbers = true)]
     Rotary {
         device: String,
@@ -2908,14 +2908,17 @@ enum Cmd {
         #[arg(long = "asset", value_name = "ID=PATH")]
         assets: Vec<String>,
     },
-    /// A prototype spec as an Android app of its own: writes a signed APK to install, and prints what is in it
+    /// A prototype spec as an app of its own, to install: writes a signed Android APK or an iOS simulator .app, and prints what is in it
     PrototypeStamp {
         /// The spec, as a file path or JSON text.
         spec: String,
-        /// The APK to write.
+        /// The APK to write, or the .app with --platform ios.
         #[arg(long, short)]
         output: std::path::PathBuf,
-        /// The template APK (default: the one the spec needs, `base` or `map`, beside simee or in the checkout's ondevice/out/android).
+        /// android or ios.
+        #[arg(long, default_value = "android")]
+        platform: String,
+        /// The template APK, or the viewer .app (default: the one the spec needs, `base` or `map`, beside simee or in the checkout's ondevice/out/android).
         #[arg(long)]
         template: Option<std::path::PathBuf>,
         /// The app's name (default: the spec's id in words).
@@ -6434,9 +6437,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
         }
-        Cmd::PrototypeStamp { spec, output, template, label, icon, icon_background, assets, overwrite } => {
+        Cmd::PrototypeStamp { spec, output, platform, template, label, icon, icon_background, assets, overwrite } => {
             let template = template.map(std::path::absolute).transpose()?;
-            let mut params = json!({"spec": spec, "path": std::path::absolute(output)?});
+            let mut params = json!({"spec": spec, "path": std::path::absolute(output)?, "platform": platform});
             put(&mut params, [("template", json!(template)), ("label", json!(label)), ("icon", json!(icon))]);
             put(&mut params, [("icon_background", json!(icon_background)), ("assets", asset_files(&assets)?)]);
             put(&mut params, [("overwrite", json!(overwrite.then_some(true)))]);

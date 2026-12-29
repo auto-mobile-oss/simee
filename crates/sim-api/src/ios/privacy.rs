@@ -4,16 +4,23 @@
 //! read back from the device's own stores in process: TCC's `access` table (`Library/TCC/TCC.db`,
 //! read-only through the system's libsqlite3, no `sqlite3` spawn, as `trust_store.rs` does) and
 //! locationd's `clients.plist` for the two location services, which aren't TCC rows.
+//!
+//! `notifications` is neither: SpringBoard's BulletinBoard server keeps it, in memory and in
+//! `VersionedSectionInfo.plist` ([`ios_notification_settings`]). A change asks that server through simee's in-device
+//! tool (`native/notifytool.m`), so it needs a booted device, takes effect at once and leaves the
+//! file to its owner; a read is of the file, booted or not. `simctl privacy` has no such service.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
 use sim_core::device::{
-    PrivacyAction, PrivacyState, location_client_key, location_state, privacy_granted, privacy_service, privacy_service_name, tcc_services,
-    tcc_state, unknown_privacy_service,
+    DeviceState, NOTIFICATIONS_SERVICE, PrivacyAction, PrivacyState, location_client_key, location_state, privacy_granted, privacy_service,
+    privacy_service_name, tcc_services, tcc_state, unknown_privacy_service,
 };
+use sim_core::form_factor::FormFactor;
+use sim_core::ios_notification_settings::{self, Authorization};
 use sim_coresim::Device;
 
 use crate::params::{err, need_str, str_param};
@@ -23,6 +30,12 @@ use crate::prefs::plist::{self, Plist};
 const BUSY: Duration = Duration::from_secs(5);
 /// How long a change may take to show in the stores (locationd writes its plist after the call).
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// What changes a notification authorization in the device, and the entitlement SpringBoard checks.
+const NOTIFY_SOURCE: &str = include_str!("../../native/notifytool.m");
+const NOTIFY_ENTITLEMENTS: &str = include_str!("../../native/notifytool.entitlements");
+/// How long that tool may take: it gives SpringBoard 10 s to take the change.
+const NOTIFY_LIMIT: Duration = Duration::from_secs(20);
 
 /// The TCC row `grant all` writes.
 const ALL: &str = "kTCCServiceAll";
@@ -95,6 +108,7 @@ fn serve(device: &Device, p: &Value, stock: bool) -> Result<Value, String> {
     let service = privacy_service(name).ok_or_else(|| unknown_privacy_service(name))?;
     match (action, stock) {
         (PrivacyAction::Read, _) => {}
+        (_, false) if service == NOTIFICATIONS_SERVICE => set_notifications(device, action, bundle)?,
         (_, true) => simctl_privacy(device, stock_verb(action), name, bundle)?,
         (PrivacyAction::Grant, false) => device.set_privacy(&service, bundle, true).map_err(err)?,
         (PrivacyAction::Revoke | PrivacyAction::Deny, false) => device.set_privacy(&service, bundle, false).map_err(err)?,
@@ -126,7 +140,8 @@ fn serve(device: &Device, p: &Value, stock: bool) -> Result<Value, String> {
 /// `privacy`'s answer. TCC keeps a row for an app that isn't there, and `simctl privacy` takes one, so
 /// a permission can be set before the install; `installed: false` says that is what happened.
 fn answer(bundle: &str, name: &str, action: PrivacyAction, states: Map<String, Value>, installed: Option<bool>) -> Value {
-    let granted = privacy_granted(action, states.values().filter_map(|s| s["state"].as_str()));
+    // A state that couldn't be read isn't a granted one.
+    let granted = privacy_granted(action, states.values().map(|s| s["state"].as_str().unwrap_or_default()));
     let mut v = json!({"bundle_id": bundle, "service": name, "action": action.as_str(), "granted": granted, "states": states});
     if installed == Some(false) {
         v["installed"] = json!(false);
@@ -143,9 +158,69 @@ fn stock_verb(action: PrivacyAction) -> &'static str {
     }
 }
 
+/// Changes `bundle`'s notification authorization through SpringBoard, in the booted `device`.
+fn set_notifications(device: &Device, action: PrivacyAction, bundle: &str) -> Result<(), String> {
+    let info = device.info();
+    if !matches!(info.form_factor, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) {
+        return Err(format!("unavailable: an app's notifications can be changed on an iPhone or iPad; {} is neither", info.name));
+    }
+    if device.state() != DeviceState::Booted {
+        return Err(format!("{} isn't booted; boot it first", info.name));
+    }
+    let tool = built_notify_tool(sim_netshape::Sdk::for_runtime(&info.runtime_id)?)?.display().to_string();
+    // The tool's words for them; `revoke` is `deny`, as it is for TCC.
+    let word = match action {
+        PrivacyAction::Grant => "grant",
+        PrivacyAction::Reset => "reset",
+        _ => "deny",
+    };
+    let out = device.exec_within(&tool, &[word.to_owned(), bundle.to_owned()], &[], NOTIFY_LIMIT).map_err(err)?;
+    ios_notification_settings::tool_answer(&out.stdout, &out.stderr)
+}
+
+/// The notification settings tool for `sdk`, built on first use with its entitlement linked into
+/// `__TEXT,__entitlements`.
+pub(super) fn built_notify_tool(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    sim_netshape::entitled_tool(sdk, "notifytool", NOTIFY_SOURCE, NOTIFY_ENTITLEMENTS, &["-framework", "Foundation"])
+}
+
+/// `bundle`'s notification authorization and settings on the device whose data directory is `data`
+/// ([`Device::data_path`]), read on the host: the device may be shut down and the app not installed.
+/// An app that never asked, and a device that never kept any, read as not determined with no settings.
+pub(crate) fn notification_authorization(data: &Path, bundle: &str) -> Result<Authorization, String> {
+    let file = data.join(ios_notification_settings::STORE);
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let failed = match std::fs::read(&file) {
+            Ok(bytes) => match ios_notification_settings::read(&bytes, bundle) {
+                Ok(found) => return Ok(found),
+                Err(e) => e,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Authorization::NEVER_ASKED),
+            Err(e) => e.to_string(),
+        };
+        // SpringBoard may be writing it.
+        if tries == 3 {
+            return Err(format!("{}: {failed}", file.display()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Each service's state for `bundle`: the one `service` names, or for `kTCCServiceAll` every
-/// named TCC service, both location services and any other TCC row the app has.
+/// named TCC service, both location services, notifications and any other TCC row the app has.
 fn read_states(data: &Path, bundle: &str, service: &str) -> Result<Map<String, Value>, String> {
+    let notifications = || {
+        notification_authorization(data, bundle).map(|a| {
+            let mut v = a.to_json();
+            v["service"] = json!(NOTIFICATIONS_SERVICE);
+            v
+        })
+    };
+    if service == NOTIFICATIONS_SERVICE {
+        return Ok(Map::from_iter([("notifications".to_owned(), notifications()?)]));
+    }
     let rows = tcc_rows(&data.join("Library/TCC/TCC.db"), bundle)?;
     let row = |id: &str| rows.iter().find(|(s, _)| s == id).map(|(_, v)| *v);
     // `grant all` writes one kTCCServiceAll row, which stands for every service without its own.
@@ -178,6 +253,9 @@ fn read_states(data: &Path, bundle: &str, service: &str) -> Result<Map<String, V
     for (short, _) in LOCATION {
         out.insert(short.into(), loc(short, a));
     }
+    // One store that can't be read doesn't take the others' answers with it.
+    let notifications = notifications().unwrap_or_else(|why| json!({"service": NOTIFICATIONS_SERVICE, "state": null, "error": why}));
+    out.insert("notifications".into(), notifications);
     for (id, _) in &rows {
         if id != ALL && privacy_service_name(id).is_none() {
             out.insert(id.clone(), tcc(id));
@@ -230,6 +308,50 @@ mod tests {
         std::fs::create_dir_all(d.join("Library/TCC")).expect("tcc dir");
         std::fs::create_dir_all(d.join("Library/Caches/locationd")).expect("locationd dir");
         d
+    }
+
+    /// Puts sim-core's recorded notification settings in the data directory `d`.
+    fn with_notifications(d: &Path) {
+        let file = d.join(ios_notification_settings::STORE);
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        let recorded =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata/ios-notification-settings/VersionedSectionInfo.plist");
+        std::fs::copy(recorded, file).expect("store");
+    }
+
+    #[test]
+    fn notifications_are_read_by_name_and_with_all() {
+        let d = device("notifications");
+        let read = |app: &str, service: &str| read_states(&d, app, service).expect("states");
+        let never = json!({"service": NOTIFICATIONS_SERVICE, "state": "not_determined", "settings": null});
+        assert_eq!(read("com.example.allowed", NOTIFICATIONS_SERVICE)["notifications"], never, "no store yet");
+        with_notifications(&d);
+        let one = read("com.example.allowed", NOTIFICATIONS_SERVICE);
+        assert_eq!(
+            (one.len(), &one["notifications"]["state"], &one["notifications"]["settings"]["alert"]),
+            (1, &json!("granted"), &json!(true))
+        );
+        assert_eq!(read("com.example.denied", ALL)["notifications"]["state"], "denied");
+        assert_eq!(read("com.example.app", ALL)["notifications"], never);
+        assert!(!read("com.example.allowed", "kTCCServiceCamera").contains_key("notifications"));
+        // A store of another format: an error by name, and with all a state that says it wasn't read.
+        std::fs::write(d.join(ios_notification_settings::STORE), b"not a plist").expect("write");
+        let why = read_states(&d, "com.example.app", NOTIFICATIONS_SERVICE).expect_err("unreadable");
+        assert!(why.contains("VersionedSectionInfo.plist"), "{why}");
+        let all = read("com.example.app", ALL);
+        assert_eq!((&all["notifications"]["state"], &all["camera"]["state"]), (&Value::Null, &json!("granted")));
+        assert!(all["notifications"]["error"].as_str().expect("why").contains("property list"));
+        let unread = Map::from_iter([("notifications".to_owned(), all["notifications"].clone())]);
+        assert_eq!(answer("com.example.app", "all", PrivacyAction::Read, unread, None)["granted"], false);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_notification_tool_carries_the_entitlement_springboard_checks() {
+        assert!(NOTIFY_ENTITLEMENTS.contains("<key>com.apple.bulletinboard.settings</key>"));
+        assert!(
+            NOTIFY_SOURCE.contains("instancesRespondToSelector") && NOTIFY_SOURCE.contains("setSectionInfo:forSectionID:withCompletion:")
+        );
     }
 
     /// A data directory with tccd's `access` table (its key columns) and locationd's plist.
@@ -324,6 +446,7 @@ mod stock_tests {
             let why = stock_refusal(action, "camera").expect("simctl has no camera");
             assert!(why.contains("no service `camera`") && why.contains("photos-add"), "{why}");
             assert!(stock_refusal(action, "kTCCServiceFocus").is_some());
+            assert!(stock_refusal(action, "notifications").expect("simctl has none").contains("no service `notifications`"));
         }
         assert_eq!(stock_refusal(PrivacyAction::Read, "camera"), None, "a read uses no tool");
     }

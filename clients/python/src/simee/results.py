@@ -5615,15 +5615,26 @@ class PrivacyResult(_PrivacyResult, total=False):
 
 
 class _PrivacyResultStatesValue(TypedDict):
-    state: Literal["granted", "denied", "limited", "not_determined"]
+    state: Optional[Union[Literal["granted"], Literal["denied"], Literal["limited"], Literal["provisional"], Literal["ephemeral"], Literal["not_determined"]]]
 
 
 class PrivacyResultStatesValue(_PrivacyResultStatesValue, total=False):
     auth_value: Optional[float]
     authorization: Optional[float]
+    error: str
     flags: List[str]
     granted: Optional[bool]
     service: str
+    settings: Optional[PrivacyResultStatesValueSettings]
+
+
+class PrivacyResultStatesValueSettings(TypedDict):
+    alert: Optional[bool]
+    badge: Optional[bool]
+    lock_screen: Optional[bool]
+    notification_center: Optional[bool]
+    sound: Optional[bool]
+    style: Literal["none", "banner", "alert"]
 
 
 class _ProcessesResultItem(TypedDict):
@@ -5848,24 +5859,28 @@ class PrototypeResultScreen(TypedDict):
     texts: List[str]
 
 
-class PrototypeStampResult(TypedDict):
+class _PrototypeStampResult(TypedDict):
     assets: List[str]
     assets_missing: List[str]
-    bytes: float
     duration_ms: float
     icon: Literal["asset", "monogram", "template"]
     icon_background: str
     id: str
     label: str
     link_scheme: str
-    package: str
     path: str
     permissions: List[str]
-    platform: Literal["android"]
+    platform: Literal["android", "ios"]
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResult(_PrototypeStampResult, total=False):
+    bundle_id: str
+    bytes: float
+    package: str
     sha256: str
     signer: str
     splash_background: str
-    template: PrototypeStampResultTemplate
 
 
 class PrototypeStampResultTemplate(TypedDict):

@@ -34,9 +34,13 @@ internal class ApkPrototypeSource(private val assets: AssetManager) : AppSpecSou
  */
 @OptIn(InternalAutoMobilePrototypeApi::class)
 internal fun appShellMediaFiles(assets: AssetManager, media: AppShellMedia) =
-  PrototypeMediaUris { id ->
-    if (PrototypeAssetContract.isMediaId(id)) media.file(id)?.toURI()?.toString()
-    else apkMediaUri(assets, id)
+  object : PrototypeMediaUris {
+    override fun find(id: String): String? =
+      if (PrototypeAssetContract.isMediaId(id)) media.file(id)?.toURI()?.toString()
+      else apkMediaUri(assets, id)
+
+    override fun captions(id: String): String? =
+      PrototypeMediaUris.readCaptions { assets.open("prototype/assets/$id") }
   }
 
 private fun apkMediaUri(assets: AssetManager, id: String): String? {

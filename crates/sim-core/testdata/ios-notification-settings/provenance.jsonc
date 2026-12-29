@@ -1,0 +1,13 @@
+{
+  "provenance": "captured",
+  "summary": "A simulator's notification settings per app (data/Library/BulletinBoard/VersionedSectionInfo.plist): one test app's section after a tap on Allow, after a denial, after a provisional request and after a reset, put side by side under a name each; the system apps' sections are left out",
+  "source": "copied from the simulator's data directory (#2470)",
+  "capturedOn": [
+    {
+      "device": "iPhone 17 simulator",
+      "os": "iOS 27.2",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-29",
+}

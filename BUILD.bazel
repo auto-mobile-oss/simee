@@ -57,6 +57,8 @@ filegroup(
 filegroup(
     name = "simee_api_repo_files",
     srcs = [
+        "//ondevice/ios/prototype-agent:Viewer/Info.plist",
+        "//ondevice/ios/prototype-agent:Viewer/Viewer.entitlements",
         "docs/api.md",
         "docs/benchmarks.md",
         "docs/camera.md",
@@ -96,6 +98,15 @@ filegroup(
         "scripts/hypervisor.entitlements",
     ] + glob(["ondevice/test/fixtures/*"]) + glob(["ondevice/test/fixtures/shareSheet/*"]),
     visibility = ["//crates/sim-core:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86gen's tests read.
+filegroup(
+    name = "simee_emu_x86gen_repo_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86gen:__pkg__"],
 )
 
 # Files above crates/ that crates/sim-host's tests read.

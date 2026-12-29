@@ -426,7 +426,8 @@ check "setup: without a cargo-nextest that runs, the job goes on and downloads o
 mac setup
 check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
 check "setup: the target dir is the runner's, per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/runner-work/simee-ci.noindex/target/lint-test" "$work/env")"
-check "setup: incremental compilation is on, overriding ci.yml's CARGO_INCREMENTAL=0" "$(is grep -qx 'CARGO_INCREMENTAL=1' "$work/env")"
+check "setup: incremental compilation stays off, as the workflows say" "$(grep -q CARGO_INCREMENTAL "$work/env" || echo ok)"
+check "setup: TMPDIR is short, for sockets under it" "$(is grep -qx "TMPDIR=$work/runner-temp/t" "$work/env")"
 check "setup: sign-run stamps live in the runner's directory, not the job's TMPDIR" "$(is grep -qx "SIGN_RUN_STAMPS=$work/runner-work/simee-ci.noindex/sign-run-stamps" "$work/env")"
 check "setup: names the Mac's own cargo-nextest" "$(is grep -qx 'SIMEE_MAC_NEXTEST=cargo-nextest@0.9.152' "$work/env")"
 nextest_ifs=$(grep -hoE "SIMEE_MAC_NEXTEST != '[^']*'" "$here/../../.github/workflows/ci.yml" "$here/../../.github/workflows/post-merge-mac.yml" | sort | uniq -c | sed 's/^ *//')
@@ -470,45 +471,57 @@ check "setup: refuses a job id that isn't a plain name" "$(is test "$status" -ne
 head -c 8192 /dev/zero >"$work/runner-work/simee-ci.noindex/target/lint-test/blob"
 mac SIMEE_CI_TARGET_MAX_GB=0 setup
 check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/runner-work/simee-ci.noindex/target/lint-test/blob" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"
-# The cap's steps: stale incremental entries, then all of incremental/, then everything.
-inc="$work/runner-work/simee-ci.noindex/target/lint-test/ci/incremental"
-other="$work/runner-work/simee-ci.noindex/target/lint-test/ci/other"
+# What always goes: incremental/, and all but the newest copy of each test program. Then, over the cap, everything.
+ci="$work/runner-work/simee-ci.noindex/target/lint-test/ci"
+inc="$ci/incremental" other="$ci/deps/libfoo-0123456789abcdef.rlib"
 fill() { head -c "$2" /dev/zero >"$1"; }
-reset_inc() { # sizes in bytes: keep-entry stale-entry other-file
+fill_target() { # the library's size in bytes
   rm -rf "$work/runner-work/simee-ci.noindex/target"
-  mkdir -p "$inc/fresh" "$inc/stale"
-  fill "$inc/fresh/blob" "$1"
-  fill "$inc/stale/blob" "$2"
-  fill "$other" "$3"
-  touch -t 202001010000 "$inc/stale"
-  touch -t 202101010000 "$work/runner-work/simee-ci.noindex/incremental-stamp"
+  mkdir -p "$inc/entry" "$ci/deps" "$ci/examples"
+  fill "$inc/entry/blob" 8192
+  fill "$other" "$1"
+  fill "$ci/deps/libfoo-aaaaaaaaaaaaaaaa.rlib" 8
+  for f in deps/foo-0123456789abcdef deps/foo-aaaaaaaaaaaaaaaa deps/foo_bar-0123456789abcdef examples/foo-0123456789abcdef; do
+    fill "$ci/$f" 8
+    chmod +x "$ci/$f"
+  done
+  touch -t 202001010000 "$ci/deps/foo-aaaaaaaaaaaaaaaa" "$ci/deps/libfoo-aaaaaaaaaaaaaaaa.rlib"
 }
-reset_inc 8192 262144 8192
+fill_target 8192
 mac SIMEE_CI_TARGET_MAX_KB=128 setup
-check "setup: over the cap, only incremental entries older than the stamp go" "$(is test "$status" -eq 0 -a ! -e "$inc/stale" -a -f "$inc/fresh/blob" -a -f "$other")"
-check "setup: that step says it did not empty the directory" "$(is test -z "$(grep 'emptying it' <<<"$out")")"
-reset_inc 262144 8192 8192
+check "setup: incremental/ always goes" "$(is test "$status" -eq 0 -a ! -e "$inc")"
+check "setup: the older copy of a test program goes" "$(is test ! -e "$ci/deps/foo-aaaaaaaaaaaaaaaa")"
+check "setup: the newest of each name stays" "$(is test -f "$ci/deps/foo-0123456789abcdef" -a -f "$ci/deps/foo_bar-0123456789abcdef" -a -f "$ci/examples/foo-0123456789abcdef")"
+check "setup: every library stays" "$(is test -f "$other" -a -f "$ci/deps/libfoo-aaaaaaaaaaaaaaaa.rlib")"
+check "setup: under the cap, the directory is not emptied" "$(is test -z "$(grep 'emptying it' <<<"$out")")"
+fill_target 262144
 mac SIMEE_CI_TARGET_MAX_KB=128 setup
-check "setup: still over, all of incremental/ goes and the rest stays" "$(is test "$status" -eq 0 -a ! -e "$inc" -a -f "$other" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"
-reset_inc 8192 8192 262144
-mac SIMEE_CI_TARGET_MAX_KB=128 setup
-check "setup: still over without incremental/, the whole directory is emptied" "$(is test "$status" -eq 0 -a ! -e "$other" -a -n "$(grep 'emptying it' <<<"$out")")"
+check "setup: still over the cap, the whole directory is emptied" "$(is test "$status" -eq 0 -a ! -e "$other" -a -n "$(grep 'emptying it' <<<"$out")")"
 # A symlinked target/<job> (or ci) pointing outside must not be followed by either removal step.
 outside="$work/outside-target"
 rm -rf "$outside" "$work/runner-work/simee-ci.noindex/target"
 mkdir -p "$outside/ci/incremental/stale" "$work/runner-work/simee-ci.noindex/target"
 fill "$outside/ci/incremental/stale/blob" 262144
-touch -t 202001010000 "$outside/ci/incremental/stale"
+mkdir -p "$outside/ci/deps"
+for f in foo-0123456789abcdef foo-aaaaaaaaaaaaaaaa; do
+  fill "$outside/ci/deps/$f" 8
+  chmod +x "$outside/ci/deps/$f"
+done
 ln -s "$outside" "$work/runner-work/simee-ci.noindex/target/lint-test"
-touch -t 202101010000 "$work/runner-work/simee-ci.noindex/incremental-stamp"
 fill "$work/runner-work/simee-ci.noindex/cargo-home/big" 262144
 mac SIMEE_CI_TARGET_MAX_KB=128 setup
-check "setup: a symlinked target/<job> is not followed by the incremental cleanup" "$(is test -f "$outside/ci/incremental/stale/blob")"
-rm -f "$work/runner-work/simee-ci.noindex/target/lint-test"
+outside_whole() { is test -f "$outside/ci/incremental/stale/blob" -a -f "$outside/ci/deps/foo-0123456789abcdef" -a -f "$outside/ci/deps/foo-aaaaaaaaaaaaaaaa"; }
+check "setup: a symlinked target/<job> is not followed by the cleanup" "$(outside_whole)"
+rm -rf "$work/runner-work/simee-ci.noindex/target/lint-test"
 mkdir -p "$work/runner-work/simee-ci.noindex/target/lint-test"
 ln -s "$outside/ci" "$work/runner-work/simee-ci.noindex/target/lint-test/ci"
 mac SIMEE_CI_TARGET_MAX_KB=128 setup
-check "setup: a symlinked ci dir is not followed either" "$(is test -f "$outside/ci/incremental/stale/blob")"
+check "setup: a symlinked ci dir is not followed either" "$(outside_whole)"
+rm -rf "$ci"
+mkdir -p "$ci"
+ln -s "$outside/ci/deps" "$ci/deps"
+mac setup
+check "setup: nor a symlinked deps dir" "$(outside_whole)"
 mac SIMEE_CI_TARGET_MAX_GB=lots setup
 check "setup: a bad cap fails" "$(is test "$status" -ne 0)"
 
@@ -537,7 +550,7 @@ check "toolchain: a missing toolchain fails and never installs" "$(is test "$sta
 # cleanup, called as the step does: from a script in RUNNER_TEMP.
 runner_dir="$work/runner-work/simee-ci.noindex"
 target="$runner_dir/target/lint-test"
-mkdir -p "$work/runner-temp/simee-job/home" "$target"
+mkdir -p "$work/runner-temp/simee-job/home" "$work/runner-temp/t" "$target"
 printf '#!/usr/bin/env bash\nbash "%s" cleanup\n' "$shm" >"$work/runner-temp/step.sh"
 cleanup_step() { # [VAR=value...]
   out=$(env RUNNER_TEMP="$work/runner-temp" RUNNER_WORKSPACE="$work/runner-work" \
@@ -546,7 +559,7 @@ cleanup_step() { # [VAR=value...]
 }
 cleanup_step
 check "cleanup: nothing left running, no warning (its own shells are left out)" "$(is test "$status" -eq 0 -a -z "$(grep '::warning' <<<"$out")")"
-check "cleanup: the job's home is removed" "$(is test ! -e "$work/runner-temp/simee-job")"
+check "cleanup: the job's home and temporary files are removed" "$(is test ! -e "$work/runner-temp/simee-job" -a ! -e "$work/runner-temp/t")"
 printf '#!/usr/bin/env bash\nsleep 30\n' >"$target/left-behind.sh"
 bash "$target/left-behind.sh" 2>/dev/null &
 left=$!
@@ -632,7 +645,9 @@ check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<
 check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-test' <<<"$ok_job")"
 check "ci.yml: mac-route doesn't wait for runner-scope, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
-check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
+check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a "$(grep -E '^    needs:' <<<"$checks_job")" = '    needs: checks-host')"
+# checks-host is skipped unless MEK_JOBS names checks or script-tests, so checks starts at once.
+check "ci.yml: checks-host, the one job checks needs, waits for no other" "$(is test -n "$(job checks-host)" -a -z "$(grep -E '^    needs:' <<<"$(job checks-host)")")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"

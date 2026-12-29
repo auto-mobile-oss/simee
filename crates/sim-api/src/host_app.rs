@@ -42,6 +42,8 @@ struct Request {
     steps: Vec<Step>,
     /// Permissions the app starts with, as if the user had given them before.
     grant: Vec<String>,
+    /// Whether the app's animations take their time.
+    animations: bool,
     strict: bool,
     /// Whether the app's code is confined to the run's folder, with no network.
     sandbox: bool,
@@ -73,6 +75,7 @@ impl Request {
             steps,
             lines,
             grant,
+            animations: opt_bool(p, "animations")?.unwrap_or(true),
             strict: opt_bool(p, "strict")?.unwrap_or(false),
             sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
             timeout: timeout_of(p)?,
@@ -196,8 +199,20 @@ fn cache(host: &Host) -> PathBuf {
 fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> Result<Value, String> {
     let libraries = std::mem::take(&mut found.libraries);
     let build = found.build;
-    let ready = ready(host, compiler, found)?;
-    launch(host, req, build, libraries, &ready)
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut ready = ready(host, compiler, found)?;
+    #[cfg(unix)]
+    let without = if req.install { boot_image::now(&mut ready, host) } else { boot_image::missing(&ready) };
+    #[cfg(not(unix))]
+    let without: Option<String> = None;
+    let mut answer = launch(host, req, build, libraries, &ready);
+    if let (Ok(v), Some(why)) = (&mut answer, without) {
+        v["no_boot_image"] = json!(why);
+    }
+    // After the call, so that no run shares the processor with it.
+    #[cfg(unix)]
+    boot_image::later(std::sync::Arc::new(ready), host);
+    answer
 }
 
 /// The OpenGL an app's own renderer gets: what the emulator's renderer comes with. None is fetched for this.
@@ -226,17 +241,20 @@ fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, Str
         stubs: PathBuf::new(),
         apk: found.apk,
         opengl: opengl(&host.sdk_root),
+        image: None,
     };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
     drop(work);
+    #[cfg(unix)]
+    span("start.boot_image", || boot_image::find(&mut ready, host));
     Ok(ready)
 }
 
 /// An app that stays on host ART after its start, for `prototype` (#5769): always confined, one process for one APK.
 pub(crate) struct Staying {
-    ready: Ready,
+    ready: std::sync::Arc<Ready>,
     work: WorkDir,
     libraries: Vec<StoodIn>,
 }
@@ -248,7 +266,7 @@ impl Staying {
         let req = Request::parse(&json!({"apk": apk, "steps": []}))?;
         let mut found = check(&host, &Sandbox::of_host, &req)?;
         let libraries = std::mem::take(&mut found.libraries);
-        Ok(Staying { ready: ready(&host, &app::find_compiler, found)?, work: WorkDir::new(&host.work_root)?, libraries })
+        Ok(Staying { ready: ready(&host, &app::find_compiler, found)?.into(), work: WorkDir::new(&host.work_root)?, libraries })
     }
 
     /// The APK's native libraries that don't load here.
@@ -278,11 +296,14 @@ impl Staying {
             activity: None,
             steps: &[],
             grant: &[],
+            animations: true,
             strict: None,
             live: Some(live),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
         })
         .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        boot_image::later(self.ready.clone(), &Host::real());
         if out.canceled {
             return Ok(None);
         }
@@ -290,6 +311,92 @@ impl Staying {
             "" => e,
             said => format!("{e}; it printed: {said}"),
         }))
+    }
+}
+
+/// The boot image runs start from (#5702): used when it is there. A server makes one once a run needed it, and a
+/// call that installs what a run needs makes one first. No other run waits for it, and one that can't be made costs only
+/// the time it would have saved.
+#[cfg(unix)]
+mod boot_image {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use emu_hostart::boot_profile;
+    use emu_hostart::image::{self, Made, Store};
+
+    use super::{Host, Path, Ready, WorkDir, app, cache};
+
+    fn store(host: &Host) -> Result<Store, String> {
+        Store::at(cache(host).join("boot-image")).map_err(|e| e.to_string())
+    }
+
+    /// Has `ready` start from its image, if there is one.
+    pub(super) fn find(ready: &mut Ready, host: &Host) {
+        if boot_profile::can_make(&ready.host())
+            && let Ok(store) = store(host)
+        {
+            let found = boot_profile::find(&ready.host(), &store).ok().flatten();
+            ready.image = found.map(|i| (i.location, i.session));
+        }
+    }
+
+    /// The session this is, when `ready` has no image of it and could have one.
+    fn wanted(ready: &Ready) -> Option<String> {
+        let now = image::session()?;
+        let has = ready.image.as_ref().is_some_and(|(_, session)| *session == now);
+        (!has && boot_profile::can_make(&ready.host())).then_some(now)
+    }
+
+    /// What to tell a caller whose run starts slower than it could.
+    pub(super) fn missing(ready: &Ready) -> Option<String> {
+        let none = ready.image.is_none() && boot_profile::can_make(&ready.host());
+        none.then(|| "none is made yet: `install` makes one, in about 8 s, and later starts take half the time".into())
+    }
+
+    /// Makes the image before the run that asked to have things installed. The answer is why there is none.
+    pub(super) fn now(ready: &mut Ready, host: &Host) -> Option<String> {
+        let session = wanted(ready)?;
+        crate::progress::call_progress("making a boot image, so that apps start faster");
+        let made = store(host).and_then(|store| make(ready, &session, &store, &host.work_root, &crate::progress::call_canceled));
+        match made {
+            Ok(Made::Image(i)) => ready.image = Some((i.location, i.session)),
+            Ok(Made::Busy) => return Some("another simee is making it".into()),
+            Ok(Made::Skipped(why)) | Err(why) => return Some(why),
+        }
+        None
+    }
+
+    /// In a process that will be there long enough (a server): makes the image on a thread of its own, when there is none or the
+    /// host was started again since.
+    pub(super) fn later(ready: Arc<Ready>, host: &Host) {
+        static MAKING: AtomicBool = AtomicBool::new(false);
+        if !crate::long_lived() {
+            return;
+        }
+        let (Some(session), Ok(store)) = (wanted(&ready), store(host)) else { return };
+        if MAKING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let work_root = host.work_root.clone();
+        let made = std::thread::Builder::new().name("boot-image".into()).spawn(move || {
+            if let Err(why) = make(&ready, &session, &store, &work_root, &crate::shutdown::shutting_down)
+                && !crate::shutdown::shutting_down()
+            {
+                eprintln!("simee: no boot image for host ART: {why}");
+            }
+            MAKING.store(false, Ordering::Relaxed);
+        });
+        if made.is_err() {
+            MAKING.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn make(ready: &Ready, session: &str, store: &Store, work_root: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<Made, String> {
+        let work = WorkDir::new(work_root)?;
+        let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
+        let host = app::Host { canceled, ..ready.host() };
+        boot_profile::make(&host, &ready.stubs, store, session, &dir).map_err(|e| e.to_string())
     }
 }
 
@@ -304,6 +411,8 @@ struct Ready {
     stubs: PathBuf,
     apk: PathBuf,
     opengl: Option<PathBuf>,
+    /// The boot image it starts from, if one was made, and the session it was made in.
+    image: Option<(PathBuf, String)>,
 }
 
 impl Ready {
@@ -314,6 +423,7 @@ impl Ready {
             resources: &self.resources,
             native: &self.native,
             opengl: self.opengl.as_deref(),
+            image: self.image.as_ref().map(|(at, _)| at.as_path()),
             sandbox: self.sandbox.as_ref(),
             canceled: &crate::progress::call_canceled,
         }
@@ -333,6 +443,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         activity: req.activity.as_deref(),
         steps: &req.steps,
         grant: &req.grant,
+        animations: req.animations,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },
@@ -355,6 +466,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         "steps": steps,
         "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
         "sandboxed": with.sandbox.is_some(),
+        "boot_image": with.image.is_some(),
         "screen": {"width": host_app::WIDTH, "height": host_app::HEIGHT, "dpi": host_app::DPI},
         "runtime": {"release": build.release, "api": build.profile.api},
         "pid": out.pid,

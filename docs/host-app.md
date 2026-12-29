@@ -25,6 +25,22 @@ An Apple silicon Mac or Linux x86_64, with the runtime, layoutlib and system ima
 [host_test](host-test.md)'s `framework` takes; `--install` fetches the first two, checked against their pins. The
 first run also builds a small C library, which needs a C compiler (`xcode-select --install`, or gcc or clang).
 
+## Boot image
+
+On a Mac, simee compiles the part of Android that every app uses at its start, once, on the user's own machine, and later runs
+start from the result (a boot image, #5702). It takes about 8 s, 18 MB on disk and 150 MB of memory while it is made.
+`--install` makes it before the run; `simee serve` makes it after the first run that had none, at low priority; any other run
+goes without and says so in `no_boot_image`. The answer's `boot_image` says whether this run had one. Linux's runtime comes
+with an image of its own parts and gets none of these.
+
+- Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
+- The images are in `simee/host-art/host-app/boot-image` in the SDK's folder, which only the user can write to. A start uses one
+  only if its owner, its mode and the SHA-256 of each file are still what they were; otherwise the run goes without it
+  and another is made. An app in the sandbox can read it and not change it.
+- It is at an address of its own, drawn at random when it is made. After the Mac has restarted, the server makes another at a
+  new address, as macOS does with its own shared libraries.
+- One that fails isn't tried again until the runtime or the system image changes. Deleting the folder starts over.
+
 ## Bundles
 
 Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the
@@ -108,7 +124,9 @@ glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` 
   lists them as `library`; on a Mac it is refused.
 - **On Linux a library has windows, input queues, loopers, the app's assets, bitmaps and the phone's configuration, as on a
   Mac, but no OpenGL yet** ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)): a library that asks for it
-  ends the run with the function's name. A library that opens the phone's fonts by their paths finds none there.
+  ends the run with the function's name. A library that opens the phone's fonts by their paths (`open`, `openat`, `fopen`,
+  `stat` and the rest of the file functions, with their 64-bit names) finds the files of the folder `Natives.systemFonts` names, as on a Mac;
+  only a name directly below `/system/fonts/` (and the list, `/system/etc/fonts.xml`) is answered that way, any other path is glibc's.
 - **A library is read whole into memory, and its code is looked through for what it reads of the thread pointer** before it
   runs; the cost is in `docs/research/elfload-x86-64.md`.
 
@@ -194,6 +212,8 @@ on the network and a native library that doesn't load here always make a run ine
 - The phone is one in flight mode, with an app that was installed a moment ago: no network, an empty clipboard, no
   autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
   and that alone doesn't make a run inexact.
+- Animations take their time, and a step waits for them, up to 1.5 s. `--no-animations` (`animations: false`) turns them off as
+  a phone's developer options do: each is at its end at once. An app may behave differently then, and its own delays stay.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused. One that is given in the settings (all files, drawing over other apps) is granted when the app
   opens its screen there. `--grant PERMISSION` (`grant`) starts the app with one, as if you had given it before.

@@ -609,10 +609,10 @@ impl Screen {
         if self.try_send(&Input::Key(name.to_owned())) { Ok(()) } else { Err("the emulator's display socket is closed".into()) }
     }
 
-    /// Turns the rotary input.
+    /// Turns the rotary input; positive is forward, down a list, as the API's `rotary`.
     pub fn wheel(&self, ticks: i32) {
         crate::record::note_rotary(&self.udid, ticks);
-        self.send(&Input::Wheel(ticks));
+        self.send(&Input::crown(ticks));
     }
 }
 

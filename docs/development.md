@@ -1780,14 +1780,12 @@ checkout and at the end):
   directory per job, kept between jobs so dependencies stay built. The target's `doc/` is removed
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
-  requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. It measures after each step and
-  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
-  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
-  of `incremental/`, and only if the directory is still over, everything. Incremental state is
-  most of the bytes, and without it the next build recompiles only what changed, not a cold
-  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
+  requests run there: a job that wrote into them could change what later jobs build. When a job
+  starts and after it, the runner's directory is cut back: `incremental/` goes (jobs build without it) and so do the older copies of each test program
+  (`drop-old-programs.py`), of which every changed build leaves one: on 2026-12-29 they were about 40 GB of a runner's 55, and the newest of
+  each took 3 GB. A runner that still holds more than `SIMEE_CI_TARGET_MAX_GB` (default 20, so 40 GB for two runners between jobs) is emptied, and its
+  next build starts cold. Each runner has its own directory: Cargo locks a target directory while it builds, so two jobs in
+  one would wait for each other, and one's cleanup could delete what the other uses. Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
@@ -1926,10 +1924,6 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `checks` and `script-tests` (a trial since 2026-12-29, for about 20 runs: mek runs most of them beside `ci.yml`'s jobs, and `MEK_JOBS` names
-  neither): `together` runs the `checks-*` reports on one machine, `shellTest` the script tests from the same two lists as `script-tests.sh`.
-  `ci-scope.py check`, `check-rustdoc-fresh.py`, `check-package-files.py`, `check-feature-unification.py` and the translator's planted mistakes run on
-  GitHub only. `test-dex-names.sh` needs a JDK, so it left the list and is a step of its own in `ci.yml`'s `script-tests`.
 - `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
@@ -1956,6 +1950,9 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   repository variable `MEK_JOBS` (comma-separated); to take it back, remove it. Neither needs a commit, and both are
   safe while runs are queued or running: on every pull request `ci-ok` wants each of these jobs passed on GitHub or
   listed by `mek-route` as answered, whatever the variable says by then. A push to main, the nightly run and a dispatch run every job on GitHub.
+- `checks` and `script-tests`: the same rules, in a job of their own, `checks-host` (`mek-route.sh` with `MEK_ROUTE=checks`), so that
+  they never wait for mek's slower Rust jobs. It starts only when `MEK_JOBS` names one of the two. First it runs what mek has no function for
+  (`checks.sh`'s `repo` and `dex` lanes, and the links), then it waits for mek's `checks-*` and `script-tests` reports.
 
 The pipeline runs `ci.yml`'s Linux Rust jobs, each cargo command on a warm slot of its own, and `ondevice-android`, and no other machine job.
 The jobs, for the `MEK_JOBS` switch:
@@ -1969,10 +1966,12 @@ The jobs, for the `MEK_JOBS` switch:
   `linux-host` green whenever mek answered `linux`. When a test starts to need a program mek doesn't have, add its module there.
 - `linux-tls-off`: `test` on its five packages.
 - `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
+- `checks`: `together` runs the `checks-*` reports on one machine: spelling, the shell and workflow linters, the formatters, the three other
+  lockfiles, and the Python and Go clients. `script-tests`: `shellTest` runs the same two lists as `script-tests.sh`. Before the switch both
+  gave GitHub's verdict on all 92 pull request commits compared (2026-12-29).
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
-Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
-website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `kvm-arm64-smoke`, and
+Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
 (owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
 `all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it.

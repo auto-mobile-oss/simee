@@ -128,6 +128,7 @@ object HostApp {
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
     permissions.give(File(work, "grants.txt").takeIf { it.isFile }?.readLines().orEmpty())
+    animations = !File(work, "no-animations").exists()
     Fonts.dir = File(File(work, "fonts.txt").readText())
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")
@@ -149,6 +150,8 @@ object HostApp {
     val screen = Screen()
     Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
+    // As ActivityThread does once the first screen is up: ART drops what only a start needs, and records what one used.
+    method(dalvik.system.VMRuntime::class.java, "notifyStartupCompleted", 0).on(dalvik.system.VMRuntime.getRuntime())
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
     val session = Session(screen)
     for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return

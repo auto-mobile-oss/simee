@@ -3,7 +3,7 @@
 // and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
 // each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. What was cut (the rest of `checks`, the Windows and KVM runs mek started on GitHub's
+// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. It runs `checks` and `script-tests` too, less what `checks-host` runs. What was cut (the Windows and KVM runs mek started on GitHub's
 // runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
@@ -230,10 +230,9 @@ await Promise.all([
       "//ondevice/android/control-proxy:tests",
     ],
   }),
-  // Most of ci.yml's `checks` and its `script-tests`, a trial since 2026-12-29 for about 20 runs: nothing waits for these
-  // checks, and MEK_JOBS names neither job. `together` runs its checks side by side on one machine. What only ci.yml's `checks` runs:
-  // ci-scope.py check, check-rustdoc-fresh.py, check-package-files.py, check-feature-unification.py and the translator's
-  // planted mistakes. `repoRules` above covers check-map.py, check-porting-map.py and check-fixture-provenance.py.
+  // Most of ci.yml's `checks` and its `script-tests`, on every change. `together` runs its checks side by side on one machine. The rest
+  // of the two (scripts/ci/checks.sh's `repo` and `dex` lanes, and the links) runs in ci.yml's `checks-host`, which waits for these
+  // reports: change them together with scripts/ci/mek-route.sh.
   together({
     checks: [
       { function: "textLint", report: "checks-text", tools: ["typos"] },

@@ -83,6 +83,7 @@ mod by_selector;
 mod integrity;
 mod ui_state;
 mod wait_for;
+mod work_dir;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub(crate) use sim_api_tooling::{storage, tooling};

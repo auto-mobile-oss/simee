@@ -1513,7 +1513,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_stamp",
-        "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
+        "spec, path, platform?(android|ios), template?, label?, icon?, icon_background?, assets?, overwrite?",
         "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
          launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from a template app. The \
          package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
@@ -1524,8 +1524,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
          checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
-         https links, iOS",
+         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. \
+         platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds \
+         (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, \
+         permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and \
+         `prototype` drives it. Not yet: https links; on iOS video, audio and background work",
     ),
     (
         "demo_list",
@@ -1555,14 +1558,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
-         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
-         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and on a Mac makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not. \
          iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
          The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
          Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
@@ -2033,9 +2036,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
-         bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
+         bluetooth, focus, notifications; each a TCC service but notifications (below) and location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). \
+         notifications on iOS (native only: `simctl privacy` has no such service, so backend stock reads it and refuses a change) is an iPhone's or iPad's authorization to show \
+         them, changed through SpringBoard on a booted device, in force at once and kept over a reboot: after grant the app's requestAuthorization answers authorized with no prompt, before its first \
+         launch or install too, with everything it asked for on (one authorized already keeps its settings); after deny it answers denied; after reset it prompts. Its state may also be provisional or \
+         ephemeral (an App Clip's), with settings {alert, badge, sound, lock_screen, notification_center: true|false, or null when the app never asked for it; style: none|banner|alert}, null for an app \
+         that never asked; read from the device's VersionedSectionInfo.plist, also while it is shut down. A read of all lists it (state null and error where that file can't be read); a change to all leaves it alone, \
+         as simctl's does. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
@@ -4085,7 +4094,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "prototype_launch",
         "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
         "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
-         `scripts/ondevice-build.sh ios:prototype-agent` builds (SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (an app `prototype_stamp` made has it built in, so nothing is inserted; SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
          newer of a copy beside simee and the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
          apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
          app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
@@ -4202,9 +4211,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotary",
         "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
-        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary \
-         controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or \
-         selects",
+        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, \
+         and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
+         clockwise; or press nudges it up, down, left or right, or selects",
     ),
     (
         "vehicle",

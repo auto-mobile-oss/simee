@@ -37,6 +37,9 @@ pub struct HostAppArgs {
     /// Android: a permission the app starts with (repeat), as if you had given it before, such as android.permission.MANAGE_EXTERNAL_STORAGE.
     #[arg(long)]
     pub grant: Vec<String>,
+    /// Android: turn the phone's animations off, as its developer options do, so that a step doesn't wait for them.
+    #[arg(long)]
+    pub no_animations: bool,
     /// Android: end the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
@@ -46,7 +49,8 @@ pub struct HostAppArgs {
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
-    /// Android: fetch the pinned host ART runtime and layoutlib's natives if they aren't installed.
+    /// Android: fetch the pinned host ART runtime and layoutlib's natives if they aren't installed, and on a Mac make the boot
+    /// image later runs start faster from, once (about 8 s).
     #[arg(long)]
     pub install: bool,
     /// Android: the system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
@@ -105,6 +109,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             p[k] = json!(true);
         }
     }
+    if a.no_animations {
+        p["animations"] = json!(false);
+    }
     if a.no_sandbox {
         p["sandbox"] = json!(false);
     }
@@ -152,7 +159,11 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         write_stood_in(s, out)?;
     }
     let exact = if r["exact"] == json!(true) { "exact" } else { "not exact: see what stood in" };
-    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])
+    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])?;
+    match r["no_boot_image"].as_str() {
+        Some(why) => writeln!(out, "no boot image: {why}"),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +180,7 @@ mod tests {
             steps: vec![],
             steps_file: None,
             grant: vec![],
+            no_animations: false,
             strict: false,
             no_sandbox: false,
             timeout_s: None,
@@ -190,6 +202,7 @@ mod tests {
             steps_file: Some(file.to_string_lossy().into_owned()),
             steps: vec!["screenshot a.png".into(), "screenshot".into(), "text  x ".into()],
             grant: vec!["android.permission.CAMERA".into()],
+            no_animations: true,
             strict: true,
             no_sandbox: true,
             timeout_s: Some(9),
@@ -199,6 +212,7 @@ mod tests {
         let shot = format!("screenshot {}", cwd.join("a.png").display());
         assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
         assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
+        assert_eq!(p["animations"], json!(false));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }

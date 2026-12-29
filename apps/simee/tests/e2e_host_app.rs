@@ -226,6 +226,21 @@ fn a_start_is_exact() {
     assert!(names.any(|p| p.extension().is_some_and(|e| e == "dm")), "no note in {}", copies.display());
 }
 
+/// A boot image made on this Mac serves each later start. More than one start: what the runtime does once an app's start
+/// is over runs beside the app, and art-16.0.0_r4-3's first build ended some runs there.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image and simee's Playground APK"]
+fn a_boot_image_serves_every_start() {
+    let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
+    let (passed, v) = host_app(&[&apk, "--install"]);
+    assert!(passed && v["boot_image"] == true, "{v:#}");
+    for _ in 0..6 {
+        let (passed, v) = host_app(&[&apk, "--step", "observe"]);
+        assert!(passed && v["boot_image"] == true, "{v:#}");
+    }
+}
+
 /// The SDK the tests' runs use.
 fn sdk() -> Option<PathBuf> {
     ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(std::env::var_os).map(PathBuf::from)
@@ -428,6 +443,27 @@ fn an_apps_own_library_loads_and_does_what_jni_lets_it() {
     // Its library loaded, so it is not among those that stand in for what the host can't load.
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert!(!listed, "the library loaded: {:#}", v["stood_in"]);
+}
+
+/// With the phone's animations off, both an app's animator and the setting that Compose reads say so, and nothing waits.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn animations_are_at_their_end_at_once_when_they_are_off() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-moving");
+    let apk = dir.join("moving.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    for (flag, said) in
+        [(None, "setting 1.0, scale 1.0, ended in its time"), (Some("--no-animations"), "setting 0.0, scale 0.0, ended at once")]
+    {
+        let mut args = vec![apk, "--activity", "simee.fixture.broadcasts.Moving", "--step", "observe"];
+        args.extend(flag);
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        assert_eq!(v["steps"][0]["texts"][0], said, "{v:#}");
+    }
 }
 
 /// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and

@@ -699,12 +699,21 @@ pub(crate) fn intersect(a: Bounds, b: Bounds) -> Option<Bounds> {
     (right > left && bottom > top).then(|| Bounds::from_corners(left, top, right, bottom))
 }
 
-/// Whether `n`'s box holds all of `whole` (or `n` has none): it draws nothing of its own there.
+/// Whether `n`'s box holds all of `whole` (or `n` has none): it draws nothing of its own there. One
+/// short of an edge by a pixel or two still does: under Display Zoom iOS rounds a full-screen view to
+/// the picture it stretches (2621 of 2622 pixels on a zoomed iPhone 17, iOS 27.2).
 fn spans(n: &A11yNode, whole: Bounds) -> bool {
     n.bounds.is_none_or(|b| {
-        b.x <= whole.x && b.y <= whole.y && b.x + b.width >= whole.x + whole.width && b.y + b.height >= whole.y + whole.height
+        let short = if whole.width.min(whole.height) > 100 * ROUNDED { ROUNDED } else { 0 };
+        b.x <= whole.x + short
+            && b.y <= whole.y + short
+            && b.x + b.width >= whole.x + whole.width - short
+            && b.y + b.height >= whole.y + whole.height - short
     })
 }
+
+/// How many pixels short of a large view's edge rounding leaves a box that fills it ([`spans`]).
+const ROUNDED: i32 = 2;
 
 /// The points to try: the box's center when it is visible, then a 5 by 5 spread over the visible
 /// part, nearest its center first.
