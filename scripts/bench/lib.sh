@@ -664,6 +664,32 @@ android_launch() {
   bench_track "$BOOT_PID" "$track_cmd"
   BOOT_IDENT=$(bench_identity "$BOOT_PID")
 }
+# boot_evidence ARM PORT LOG PID: what a device that didn't finish its boot still says, kept before anything stops it, in
+# BENCH_OUT/failed-boots/. Every question has a time limit, and nothing here resets the adb server other runs share: a
+# server of its own, which looks for no other emulator and is ended here, asks Android for its log over a new connection.
+boot_evidence() {
+  local dir q server=$(($2 + 20000)) BOOT_CALL_TIMEOUT=${BOOT_CALL_TIMEOUT:-10}
+  dir="$BENCH_OUT/failed-boots/$BENCH_NAME-$(date +%Y%m%d-%H%M%S)-${1//[^A-Za-z0-9._-]/_}"
+  mkdir -p "$dir" || return 0
+  cp "$3" "$dir/emulator.log"
+  {
+    echo "== adb devices -l" && boot_adb devices -l
+    for q in get-state "shell echo answers" "shell getprop sys.boot_completed" "emu avd status" "emu avd name" "emu network status" "emu power display"; do
+      echo "== $q"
+      # shellcheck disable=SC2086 # the question's words
+      boot_adb -s "emulator-$2" $q
+      echo "exit $?"
+    done
+  } >"$dir/adb.txt" 2>&1
+  [ "$(uname -s)" != Darwin ] || BENCH_CALL_TIMEOUT=20 with_timeout sample "$4" 2 -file "$dir/sample.txt" >/dev/null 2>&1
+  (
+    export ANDROID_ADB_SERVER_PORT=$server ADB_LOCAL_TRANSPORT_MAX_PORT=5553
+    boot_adb connect "127.0.0.1:$(($2 + 1))"
+    boot_adb -s "127.0.0.1:$(($2 + 1))" shell 'getprop; ps -A; logcat -d -b all'
+    boot_adb kill-server
+  ) >"$dir/new-connection.txt" 2>&1
+  bench_log "kept what the failed boot still said in $dir"
+}
 # android_boot ARM AVD PORT LOG [emulator args]: android_launch, then waits for sys.boot_completed
 # (BOOT_TIMEOUT s, default 600). Also sets BOOT_S (launch to sys.boot_completed), ADB_S (launch to
 # adb listing the device), PEAK_RSS_MB; returns 1 when it didn't boot. Ends the run when emu used
@@ -698,6 +724,7 @@ android_boot() {
   done
   bench_log "$arm: no sys.boot_completed in ${BOOT_TIMEOUT:-600} s; the end of its log:"
   tail -5 "$log" >&2
+  boot_evidence "$arm" "$port" "$log" "$BOOT_PID"
   return 1
 }
 # Stops the device android_boot started: the console's kill, then SIGINT/SIGTERM by PID. The
