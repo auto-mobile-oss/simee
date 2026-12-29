@@ -57,6 +57,8 @@ filegroup(
 filegroup(
     name = "simee_api_repo_files",
     srcs = [
+        "//ondevice/ios/prototype-agent:Viewer/Info.plist",
+        "//ondevice/ios/prototype-agent:Viewer/Viewer.entitlements",
         "docs/api.md",
         "docs/benchmarks.md",
         "docs/camera.md",

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # The checks of ci.yml's `checks` and `script-tests` jobs, in lanes run at once on the runner's 4 CPUs (#3309). `checks`
-# runs `lint`, `repo`, `fmt` and `locks`, `script-tests` runs `script` (two jobs, two runners: the five lanes on
-# one took 98 to 134 s, CPU-bound):
+# runs `lint`, `repo`, `clients`, `fmt` and `locks`, `script-tests` runs `script` and `dex` (two jobs, two runners: all of it on
+# one took 98 to 134 s, CPU-bound). `repo` and `dex` are what mek has no function for: `checks-host` runs them when mek answers
+# the two jobs (scripts/ci/mek-route.sh), so a check mek can't run goes in one of these:
 #
 #   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
 #   scripts/ci/checks.sh --list
 #
-#   repo    the repository rules, scope and map checks, the Python client tests
+#   repo    the repository rules, scope and map checks
+#   clients the Python and Go clients: tests and lints
 #   fmt     rustfmt over the workspace, desktop/ and tear/
 #   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
 #           so it mostly waits on the network)
 #   lint    scripts/lint.sh --require: shellcheck, shfmt, typos, actionlint, yamllint, provenance
 #   script  every scripts/**/test-*.sh (scripts/script-tests.sh, strict: a test whose tool is missing
 #           fails), the slowest started first (scripts/script-tests-slow.txt)
+#   dex     the script test that needs a JDK
 #
 # Each lane's output is kept apart and printed whole, in a log group, when the lane ends. A step
 # that fails is named in an error line (`checks: FAILED: <lane>: <step>`) and the lane goes on to
@@ -33,7 +36,7 @@ steps=(
   # job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
   'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh'
   # In script-tests-exceptions.txt, because mek runs that list and has no JDK.
-  'script|test-dex-names|SCRIPT_TESTS_STRICT=1 bash scripts/host-art/test-dex-names.sh'
+  'dex|test-dex-names|SCRIPT_TESTS_STRICT=1 bash scripts/host-art/test-dex-names.sh'
   'lint|lint.sh|scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   # The macOS test list names every crate with macOS-specific code, and Linux x86 boot's push paths
   # every file its build reads (this reads `cargo metadata`).
@@ -56,11 +59,11 @@ steps=(
   # The translator nightly's planted mistakes still apply to the code they change (#4838); builds nothing.
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
-  'repo|python client tests|python3 -I -m unittest discover -s clients/python/tests'
+  'clients|python client tests|python3 -I -m unittest discover -s clients/python/tests'
   # Its ruff, formatting and mypy, from its uv.lock.
-  'repo|python client lint|scripts/python-client.sh --require'
+  'clients|python client lint|scripts/python-client.sh --require'
   # The Go client: gofmt, vet and its tests, with the runner image's own Go (#4126).
-  'repo|go client|scripts/go-client.sh --require'
+  'clients|go client|scripts/go-client.sh --require'
   'fmt|cargo fmt|cargo fmt --all --check'
   'fmt|rustfmt desktop|rustfmt --check --edition 2024 desktop/src/main.rs'
   # tear/ is built by no pull request job (its models run nightly); these two are its checks here

@@ -645,7 +645,9 @@ check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<
 check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-test' <<<"$ok_job")"
 check "ci.yml: mac-route doesn't wait for runner-scope, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
-check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
+check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a "$(grep -E '^    needs:' <<<"$checks_job")" = '    needs: checks-host')"
+# checks-host is skipped unless MEK_JOBS names checks or script-tests, so checks starts at once.
+check "ci.yml: checks-host, the one job checks needs, waits for no other" "$(is test -n "$(job checks-host)" -a -z "$(grep -E '^    needs:' <<<"$(job checks-host)")")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
