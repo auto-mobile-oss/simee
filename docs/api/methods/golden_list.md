@@ -7,4 +7,4 @@
 - **MCP toolsets:** `lifecycle`
 - **Parameters:** `set?`
 
-The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, created_unix, and whether each can still be cloned (`valid`, else `stale_reason`)
+The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, created_unix, whether each can still be cloned (`valid`, else `stale_reason`), and whether its boot settled (`settled`, else its last load in `unsettled`)

@@ -1542,7 +1542,7 @@ fn writing_mark(dir: &Path, pid: i32) -> PathBuf {
     dir.join(format!("pid_{pid}.writing"))
 }
 
-/// Says that this emu, whose machine has stopped, is writing its disks out, or that it is done (#5616). Best
+/// Says that this emu, whose machine has stopped, is taking it down and writing its disks out, or that it is done (#5616). Best
 /// effort: without the mark a client waits its usual time.
 pub fn mark_writing_out(writing: bool) {
     if let (Some(dir), Ok(pid)) = (running_dir(), i32::try_from(std::process::id())) {
@@ -1556,7 +1556,8 @@ fn set_writing_out(dir: &Path, pid: i32, writing: bool) {
 }
 
 impl Running {
-    /// Whether it has stopped and is writing its disks out, which a slow drive may take minutes for.
+    /// Whether it has stopped and has its disks to write out, or is writing them, which a slow drive may take
+    /// minutes for.
     pub fn writing_out(&self) -> bool {
         self.simee && self.alive() && running_dir().is_some_and(|dir| writing_mark(&dir, self.pid).exists())
     }

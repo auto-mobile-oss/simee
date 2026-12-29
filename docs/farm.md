@@ -84,7 +84,8 @@ The settle wait has its own budget, `settle_timeout_s` (`--settle-timeout`), cou
 of the boot, separate from `timeout_s` (the boot call). Its default is 600 s, and in `boot_many`
 150 s per device in flight above K = 4 (K = 8: 1200 s): settle times measured 250-537 s per device
 under load, and K storms at once make each one longer. A wait that runs out is not a failed boot:
-the result says `settled: false` with `settle_error` (the CPU over the last window), `waited_s`,
+the result says `settled: false` with `settle_error` (the CPU over the last window and the busiest
+process), `busiest` (up to five processes, their share of a core over that window), `waited_s`,
 `procs`, `cpu_pct`, `background_cpu_pct` and `foreground_cpu_pct`, and the device stays booted.
 The standalone `settle` method still fails when it runs out of time (waiting is all it does), with
 the same 600 s default.
@@ -205,8 +206,23 @@ golden of a device type on a runtime in the device set, recorded in
 the date and its UDID. While the runtime's build is unchanged it returns the recorded golden at
 once; otherwise (none yet, its device deleted, a runtime update) it creates one, boots it once
 until it settles, shuts it down and records it, deleting a stale one first. A boot that doesn't
-settle deletes the device and fails (raise `settle_timeout_s` on a busy host): a golden is only
-useful once its first boot finished. One build runs at a time on a host.
+settle deletes the device and fails, naming the busiest process: a golden is only useful once its
+first boot finished. Raise `settle_timeout_s` on a busy host, or `settle_cpu_pct` where that load is
+the device's steady state. One build runs at a time on a host.
+
+`on_unsettled: "keep"` (`--on-unsettled keep`) keeps a golden that booted but didn't settle in time,
+so its first boot isn't paid for again (#6023). It is shut down and recorded with `settled: false`
+and its last load (`unsettled`), `boot_many {clone_from}` clones it with a `warning`, and the next
+`golden_ensure` boots that device again until it settles (`settled_again`). If it still doesn't, it
+stays, with the new load, and the call fails unless it keeps unsettled goldens too. `rebuild` starts
+over with a new device.
+
+A `golden_ensure` canceled while it settles, or whose client has gone, stops at the next settle
+sample (#6042): the device it was building is shut down and deleted, the build lock is free, and the
+error starts with `canceled` and has the timings so far. `boot`, `boot_many` and `session_open` shut
+down the devices they started in the same way, never one another call booted or another owner has
+leased since. A `rebuild` with `on_unsettled: "keep"` never puts an unsettled golden in a settled one's
+place: the new one is deleted and the call fails.
 
 `golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
 (#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot

@@ -65,6 +65,7 @@ impl Stopper for Host {
         let mut s = self.fleet.session();
         let mut run = || crate::methods::call(&mut s, "shutdown", &params);
         // Without `force` the call meets the lease gate itself: a lease taken since the list still holds.
+        // With it, a device a canceled call is shutting down is shut down here too: both want it off.
         if self.force { crate::lease::trusted(run) } else { run() }
     }
 

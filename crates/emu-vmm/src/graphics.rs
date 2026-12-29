@@ -2,10 +2,8 @@
 //! across guest reboots, its init off the boot path), the virtio-gpu device on it, its DMA into
 //! guest memory, and the notices of frames it posts.
 use std::path::PathBuf;
-#[cfg(any(test, target_os = "macos"))]
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -14,7 +12,6 @@ use emu_hvf::GuestRam;
 use crate::config::{GpuSpec, VulkanMaps};
 use crate::devices::goldfish_as::{Blocks, dma_addr};
 use crate::layout::slots;
-#[cfg(target_os = "macos")]
 use crate::pipe;
 use crate::vcpu::Cpus;
 use crate::virtio;
@@ -240,7 +237,7 @@ fn without_direct_memory<E: std::fmt::Display>(
 }
 
 /// Why [`init_renderer`] fails where the renderer has no host GL to run a GL backend on.
-const NEEDS_HOST_GL: &str = "this boot needs a renderer with host GL, which Linux has none of here: boot an image whose GLES is \
+const NEEDS_HOST_GL: &str = "this boot needs a renderer with host GL, which arm64 Linux has none of: boot an image whose GLES is \
      ANGLE (API 35 or newer), without EMU_RENDERER_GL, EMU_GL_COMPOSITION, EMU_READBACK=gl or EMU_GUEST_EGL=emulation";
 
 fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
@@ -254,17 +251,24 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // of a core; see docs/benchmarks.md. Host frames are then read only through the direct
     // Vulkan readback, so a renderer build without it keeps GL. EMU_RENDERER_GL=1 keeps GL anyway.
     let vulkan_only = spec.vulkan_only && !gl_requested() && r.can_read_vulkan_directly();
-    // Every other host this module builds for is Linux, whose renderer runs without GL: arm64's
-    // comes alone (no ANGLE beside it), and its GL backend would call into the EGL it didn't find
-    // and crash.
-    if !vulkan_only && cfg!(not(target_os = "macos")) {
+    // arm64 Linux's renderer comes alone (no ANGLE beside it): its GL backend would call into the EGL
+    // it didn't find and crash. x86_64 Linux's has ANGLE, which draws on lavapipe (#6013).
+    if !vulkan_only && cfg!(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))) {
         bail!("{NEEDS_HOST_GL}");
     }
-    let gl_composition = gl_composes(vulkan_only, std::env::var_os("EMU_VULKAN_COMPOSITION").is_some(), || r.run_ui_tasks_inline())
-        .unwrap_or_else(|why| {
-            eprintln!("emu: composing with Vulkan: GL composition needs the renderer's UI-thread tasks run inline, and {why}");
-            false
-        });
+    #[cfg(not(target_os = "macos"))]
+    if spec.pipe_gles {
+        r.serves_gl_pipes().context(
+            "this image's GLES goes over the goldfish pipe (API 29 to 32), which needs simee's own renderer: install it with \
+             emu -provision-renderer",
+        )?;
+    }
+    // Linux composes with Vulkan: the hook GL composition needs is only for builds checked on macOS.
+    let vulkan_composition = cfg!(target_os = "linux") || std::env::var_os("EMU_VULKAN_COMPOSITION").is_some();
+    let gl_composition = gl_composes(vulkan_only, vulkan_composition, || r.run_ui_tasks_inline()).unwrap_or_else(|why| {
+        eprintln!("emu: composing with Vulkan: GL composition needs the renderer's UI-thread tasks run inline, and {why}");
+        false
+    });
     let mut flags = emu_gfxstream::flags::USE_EGL | emu_gfxstream::flags::USE_VK;
     if !vulkan_only {
         flags |= emu_gfxstream::flags::USE_GLES;
@@ -743,23 +747,19 @@ fn next_post_hold(verbose: bool) -> Option<(Arc<crate::display::PostTicker>, cra
 /// The renderer as the `opengles` and `GLProcessPipe` pipes use it. Process cleanups run on a
 /// thread of their own (they free a dead process's GL objects, and may wait on its render
 /// threads), never on the pipe device's.
-#[cfg(target_os = "macos")]
 pub(crate) struct GlPipes {
     renderer: Arc<emu_gfxstream::Renderer>,
     dead: Mutex<Option<std::sync::mpsc::Sender<u64>>>,
 }
 
-#[cfg(target_os = "macos")]
 impl GlPipes {
     pub(crate) fn new(renderer: Arc<emu_gfxstream::Renderer>) -> GlPipes {
         GlPipes { renderer, dead: Mutex::new(None) }
     }
 }
 
-#[cfg(target_os = "macos")]
 struct Channel(emu_gfxstream::RenderChannel);
 
-#[cfg(target_os = "macos")]
 impl pipe::opengles::GlChannel for Channel {
     fn try_write(&self, data: &[u8]) -> pipe::opengles::GlWrite {
         match self.0.try_write(data) {
@@ -783,7 +783,6 @@ impl pipe::opengles::GlChannel for Channel {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl pipe::opengles::GlBackend for GlPipes {
     fn open(&self) -> Option<Arc<dyn pipe::opengles::GlChannel>> {
         match self.renderer.open_channel() {
@@ -818,6 +817,15 @@ impl pipe::opengles::GlBackend for GlPipes {
             }
         }
     }
+}
+
+/// The `opengles` pipe's host end, for a guest whose GLES encoder goes over it ([`GpuSpec::pipe_gles`]).
+pub(crate) fn gl_pipes(
+    spec: Option<&GpuSpec>,
+    renderer: Option<&Arc<emu_gfxstream::Renderer>>,
+) -> Option<Arc<dyn pipe::opengles::GlBackend>> {
+    let r = spec.filter(|s| s.pipe_gles).and(renderer)?;
+    Some(Arc::new(GlPipes::new(r.clone())))
 }
 
 /// Holds the ticker's notices, then blanks: in the other order a notice between the two would
@@ -861,7 +869,7 @@ mod tests {
             height: 1280,
             verbose: true,
             display: Arc::new(crate::display::FrameStore::default()),
-            // On Linux the renderer has no host GL (see `NEEDS_HOST_GL`).
+            // On arm64 Linux the renderer has no host GL (see `NEEDS_HOST_GL`).
             vulkan_only: cfg!(target_os = "linux"),
             virtual_queue: false,
             pipe_gles: false,

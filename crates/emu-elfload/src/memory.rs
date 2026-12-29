@@ -53,6 +53,16 @@ impl Area {
         Ok(())
     }
 
+    /// Gives `pages` the use their segment has.
+    fn give(&self, pages: Pages) -> Result<(), String> {
+        let use_for = match pages.kind() {
+            SegmentKind::Constant => sys::READ,
+            SegmentKind::Variable => sys::READ | sys::WRITE,
+            SegmentKind::Code => sys::READ | sys::EXECUTE,
+        };
+        self.protect(pages.start() as usize, pages.size() as usize, use_for)
+    }
+
     /// The units of code (words, or bytes) from `from` on.
     fn words(&mut self, from: usize) -> &mut [Unit] {
         assert!(from <= self.size && from.is_multiple_of(size_of::<Unit>()), "words of another area");
@@ -72,7 +82,8 @@ impl Drop for Area {
         crate::tests::guard::unmap(self.at, self.size);
         #[cfg(not(test))]
         // SAFETY: this area's own pages. It is dropped only while nothing has its addresses: before a library's code
-        // ran, and never after, as a loaded library is leaked.
+        // ran, or after a resolver that ran in a library that is refused, which keeps none, and never after, as a loaded
+        // library is leaked.
         unsafe {
             sys::munmap(self.at.cast(), self.size);
         }
@@ -86,6 +97,26 @@ pub struct Entry(usize);
 impl Entry {
     pub fn address(self) -> usize {
         self.0
+    }
+
+    /// The entry at an address that `Image::function` answered with one: what `Exports::runs` kept of a resolver.
+    pub fn kept(address: usize) -> Entry {
+        Entry(address)
+    }
+
+    /// Calls it as the resolver of a function chosen at load time, which takes nothing (x86-64's: bionic's
+    /// `__bionic_call_ifunc_resolver`), and answers what it answers.
+    #[cfg(target_arch = "x86_64")]
+    pub fn choose(self) -> u64 {
+        // SAFETY: an address in a segment of code of a library whose pages can run (`Image::function` found it there,
+        // after `Image::execute`), called as bionic calls a resolver on x86-64: no arguments, the answer in `rax`.
+        unsafe { std::mem::transmute::<usize, extern "C" fn() -> u64>(self.0)() }
+    }
+
+    /// No relocation of arm64 asks for one, and `dlsym` of such a symbol ends the process before it gets here.
+    #[cfg(target_arch = "aarch64")]
+    pub fn choose(self) -> u64 {
+        crate::bionic::unsupported("a function chosen at load time", "on", self.0 as i64)
     }
 }
 
@@ -267,19 +298,12 @@ impl<'a> Image<'a> {
         unsafe { self.area.at.add(site.at() as usize).cast::<u32>().write(word) }
     }
 
-    /// Gives each page the use its segment has, and takes the right to write back where `relro` says so. What is in no
+    /// Gives each page the use its segment has, so that the code can run and the data can still be written. What is in no
     /// segment can't be touched.
-    pub fn finish(self, relro: &[(u64, u64)]) -> Result<Area, String> {
+    pub fn execute(&mut self) -> Result<(), String> {
         let Image { area, layout, room, .. } = self;
         area.protect(0, area.size, sys::NONE)?;
-        let set = |pages: Pages| {
-            let use_for = match pages.kind() {
-                SegmentKind::Constant => sys::READ,
-                SegmentKind::Variable => sys::READ | sys::WRITE,
-                SegmentKind::Code => sys::READ | sys::EXECUTE,
-            };
-            area.protect(pages.start() as usize, pages.size() as usize, use_for)
-        };
+        let set = |pages: Pages| area.give(pages);
         // Constants first: those beside code are on a page that has to run.
         for last in [false, true] {
             let mut i = 0;
@@ -290,11 +314,18 @@ impl<'a> Image<'a> {
                 i += 1;
             }
         }
-        for &(at, size) in relro {
-            layout.sealed(at, size).map_or(Ok(()), set)?;
-        }
         if room.size() > 0 {
             area.protect(room.at() as usize, room.size() as usize, sys::READ | sys::EXECUTE)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the right to write back where `relro` says so, and gives out the pages. No page is both written and run, at
+    /// any time: `execute` already made each what its segment is.
+    pub fn finish(self, relro: &[(u64, u64)]) -> Result<Area, String> {
+        let Image { area, layout, .. } = self;
+        for &(at, size) in relro {
+            layout.sealed(at, size).map_or(Ok(()), |pages| area.give(pages))?;
         }
         Ok(area)
     }

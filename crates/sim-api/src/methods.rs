@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_core::boot_watch::Undo;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::error_detail::coded;
 use sim_core::form_factor::{FormFactor, Kind, matrix};
@@ -16,7 +17,7 @@ use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param
 use crate::park::Prior;
 use crate::places::{Coming, Place};
 use crate::prefs::SessionExt as _;
-use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
+use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, client_gone, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
@@ -423,9 +424,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
-        "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+        "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
          ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits",
+         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait",
     ),
     (
         "boot_many",
@@ -438,7 +439,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
-         none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
+         none; `warning` when the golden was kept unsettled); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
          they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled \
          first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
@@ -746,7 +747,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "golden_ensure",
         "device_type, runtime, name?, rebuild?(false), profile?(slim|slim-wallpaper|automobile), timeout_s?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, set?",
+         settle_foreground?(true), settle_timeout_s?, on_unsettled?(delete|keep), set?",
         "The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many \
          {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once \
          until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, \
@@ -755,14 +756,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on \
          iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and \
          every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another \
-         profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them \
+         profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle in settle_timeout_s \
+         deletes the device and fails, naming the busiest process; on_unsettled keep records it all the same (`golden.settled: false`, its last \
+         load in `golden.unsettled`; `boot_many {clone_from}` warns), and a later call boots that one again until it settles instead of a \
+         new one (`settled_again`). A canceled call, or one whose client has gone, shuts down the boot it started at the next settle sample \
+         and answers `canceled` with the timings so far. `devices` labels goldens, `tooling_inventory` lists them \
          as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one",
     ),
     (
         "golden_list",
         "set?",
         "The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, \
-         created_unix, and whether each can still be cloned (`valid`, else `stale_reason`)",
+         created_unix, whether each can still be cloned (`valid`, else `stale_reason`), and whether its boot settled (`settled`, else its \
+         last load in `unsettled`)",
     ),
     (
         "rename",
@@ -1855,12 +1861,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
-         hardware keyboard for the call, and `hardware_keyboard` says so",
+         hardware keyboard for the call (`hardware_keyboard` says so)",
     ),
     (
         "key",
         "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
-        "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
+        "Press a key by HID usage (iOS: down and up 3 ms apart); Android: also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
          maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`",
     ),
@@ -1989,8 +1995,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "apps",
         "device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?",
-        "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
-         [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels",
+        "Installed bundle ids (third-party; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
+         [{bundle_id, label, type, launchable, version, build}], installed}; type defaults to launchable, and Android's stock path has no labels",
     ),
     (
         "app_info",
@@ -2011,8 +2017,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "appearance",
         "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
-        "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
+        "Light or dark UI, or the host's with follow_host (macOS), followed while leased. The lease's end restores the old mode. With neither, only reads the mode: {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -2032,8 +2037,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "location",
         "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
-        "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
-         (simee's emulator; the stock console can't), and an app can still read the last known one",
+        "Simulated location, by latitude and longitude. clear: true removes it: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
+         (simee's emulator; the stock console can't), but apps can still read the last known",
     ),
     (
         "location_route",
@@ -4252,7 +4257,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "rotary",
         "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
         "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, \
-         and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
+         and negative back. On an Apple Watch a tick is 10 Digital Crown units: a page moves about 8 px, and a list that snaps to its \
+         rows needs 8 ticks in one call to move a row (fewer spring back). Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
          clockwise; or press nudges it up, down, left or right, or selects",
     ),
     (
@@ -4347,6 +4353,10 @@ pub(crate) struct FakeBoots {
     pub running: std::sync::Mutex<Vec<Value>>,
     /// What booting a device does, before it runs or fails to.
     pub boot: FakeBoot,
+    /// Shuts a device down, or ends its boot.
+    pub stop: FakeBoot,
+    /// The host's lease table: other tests' devices have the same names.
+    pub leases: &'static sim_core::device_lease_store::Store,
 }
 
 #[cfg(all(test, unix))]
@@ -4359,6 +4369,9 @@ impl FakeBoots {
     }
 
     fn one(&self, id: &str) -> Result<(), String> {
+        crate::lease::use_table_in_test(Some(self.leases));
+        crate::undo::refuse(Platform::Android, id)?;
+        crate::progress::launching()?;
         (self.boot)(id)?;
         self.running.lock().expect("running").push(json!({"id": id, "platform": "android", "form_factor": "phone"}));
         Ok(())
@@ -4446,6 +4459,11 @@ impl sim_api_core::Methods for Session {
 
     fn resolve(&mut self, params: &Value) -> Result<(Platform, String), String> {
         resolve(self, params)
+    }
+
+    fn apart(&mut self) -> Option<sim_api_core::Apart> {
+        let fleet = Fleet::of(self);
+        Some(Box::new(move || Box::new(fleet.session())))
     }
 }
 
@@ -5328,6 +5346,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
 }
 
 fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // What a cancel has it undo stays the undo's until it answers (#6042).
+    let _call = crate::undo::in_call();
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
@@ -5350,6 +5370,10 @@ fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
     // at a time per device (#2461). Held until the call ends.
     let _turn = crate::lease::admit(s, method, p)?;
+    // Whose call it is, for an undo that must leave another owner's device alone. A session's `owner`
+    // is a label, no lease's.
+    let owner = str_param(p, "owner").filter(|_| !matches!(method, "session_open" | "sessions"));
+    let _acting = crate::lease::acting(s.lease.id(), owner);
     let p = crate::lease::without_owner(method, p);
     let p = p.as_ref();
     let _load = crate::transcode::host_load(method);
@@ -6063,10 +6087,31 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
     match boot_many_targets(s, &q, mode, targets, fleet) {
         Ok(mut result) => {
             note_boot_many(s, &q, &result);
-            result["cloned"] = Value::Array(plan.cloned());
-            Ok(result)
+            let mut cloned = plan.cloned();
+            // Canceled: only the clones that booted and still run are kept.
+            if result["canceled"] == true {
+                let booted: Vec<String> = result["devices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| d.get("error").is_none())
+                    .filter_map(|d| d["device"].as_str().map(str::to_owned))
+                    .collect();
+                cloned.retain(|c| booted.iter().any(|b| c["device"] == b.as_str()));
+                if let Some(said) = crate::ios::discard_clones(&mut s.ios, &plan, &booted) {
+                    result = with_warning(result, &said);
+                }
+            }
+            result["cloned"] = Value::Array(cloned);
+            Ok(match plan.warning() {
+                Some(w) => with_warning(result, w),
+                None => result,
+            })
         }
-        Err(e) => Err(format!("{e}; {}", crate::ios::discard_clones(&mut s.ios, &plan))),
+        Err(e) => match crate::ios::discard_clones(&mut s.ios, &plan, &[]) {
+            Some(said) => Err(format!("{e}; {said}")),
+            None => Err(e),
+        },
     }
 }
 
@@ -6237,7 +6282,13 @@ impl SetHost for LiveSet<'_> {
     }
 
     fn shut_down(&mut self, c: &crate::links::Companion) -> Result<(), String> {
-        dispatch(self.s, "shutdown", &json!({"device": c.id, "platform": c.platform.as_str()})).map(|_| ())
+        let (fleet, platform, id) = (Fleet::of(self.s), c.platform, c.id.clone());
+        let until = crate::undo::answer_by(platform);
+        let stopping = crate::undo::start(platform, &c.id, move || {
+            dispatch(&mut fleet.session(), "shutdown", &json!({"device": id, "platform": platform.as_str()})).map(drop)
+        });
+        let stopping = stopping.map_err(|theirs| format!("{theirs}, so it was left running"))?;
+        stopping.wait(until).unwrap_or_else(|| Err("it is still being shut down".into()))
     }
 }
 
@@ -6384,7 +6435,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     }
     let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| with_profile(t.item, p)).collect() };
     let concurrency = crate::params::concurrency(p)?;
-    let tally = std::cell::RefCell::new(Tally { total: targets.len() as u64, ..Tally::default() });
+    let tally = std::cell::RefCell::new(Tally { total: targets.len() as u64, platform: targets[0].item.platform, ..Tally::default() });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
     let ids = |ts: &[Target]| -> Vec<String> { ts.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect() };
     let (items, starting) = (new(&targets), ids(&targets));
@@ -6402,6 +6453,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         gate(mode, &a)?;
         tally.borrow_mut().place = place;
         let mut result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
+        undo_for_nobody(&fleet, &mut tally.borrow_mut(), &mut result);
         let cap = "the farm's cap on boots in progress (`farm_ceiling`)";
         result["concurrency_why"] = crate::params::concurrency_why(p, concurrency, at_once, cap).into();
         return Ok(with_admission(result, &a, None));
@@ -6504,6 +6556,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     if paced.canceled || paced.results.iter().any(|r| r.as_ref().is_ok_and(|r| r["canceled"] == true)) {
         result["canceled"] = true.into();
     }
+    undo_for_nobody(&fleet, &mut tally.borrow_mut(), &mut result);
     Ok(with_admission(result, &a, Some(pacing_json(&paced))))
 }
 
@@ -6544,9 +6597,221 @@ trait Booter: Send + Sync + 'static {
     /// `boot_many` of `p`'s devices on a session of this thread's own, its backend's window asking
     /// and telling `hook` about each device.
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String>;
-    /// Shuts down these devices of `platform`, at once (each on its own thread); errors are
-    /// ignored (one that never came up has nothing to stop).
-    fn shut_down(&self, platform: Platform, ids: &[String]);
+    /// Shuts down these devices of `platform`, a parked one continued first, at once (each on its own
+    /// thread), and says of each whether there was anything to stop: a booting emulator that hasn't
+    /// advertised itself yet reads as off.
+    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>>;
+    /// Whether its `boot_many` makes the devices it boots: one may be half made, and not launched yet, when
+    /// the call is canceled.
+    fn makes_devices(&self) -> bool {
+        false
+    }
+    /// The device a call knows as `id`: itself, but for a clone, planned by name.
+    fn device_id(&self, id: &str) -> String {
+        id.to_owned()
+    }
+}
+
+/// How the boot of a device its canceled call undoes ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ended {
+    /// It failed: nothing is left to shut down.
+    Off,
+    /// The device came up, maybe after it was shut down: it is shut down once more.
+    CameUp,
+    /// It was up already as its call was canceled: one shutdown does.
+    WasUp,
+    /// Its emulator couldn't be stopped: why.
+    Left(String),
+}
+
+impl Ended {
+    fn of(error: Option<&str>) -> Ended {
+        match error {
+            None => Ended::CameUp,
+            Some(e) if e.contains(sim_android::MAY_STILL_RUN) => Ended::Left(e.to_owned()),
+            Some(e) if e.starts_with(crate::settle::CANCELED_BOOTING) => Ended::CameUp,
+            Some(e) if e.starts_with(crate::settle::CANCELED_SETTLING) || e.starts_with(crate::settle::CANCELED_READING) => Ended::WasUp,
+            Some(_) => Ended::Off,
+        }
+    }
+}
+
+/// What became of a device a canceled call had started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Undone {
+    Down,
+    /// Another owner has leased it since (who, in words): it runs on.
+    Theirs(String),
+    Failed(String),
+    /// The call's time to undo it was up ([`crate::undo::until`]): it is still being shut down.
+    Slow,
+}
+
+impl std::fmt::Display for Undone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Undone::Down => f.write_str("this call had started it, so it was shut down"),
+            Undone::Theirs(who) => write!(f, "this call had started it, but {who}, so it was left running"),
+            Undone::Failed(why) => write!(f, "this call had started it, and shutting it down failed ({why})"),
+            Undone::Slow => {
+                let s = crate::undo::LIMIT.as_secs();
+                write!(f, "this call had started it, and it is still being shut down after {s} s, so it may be left running")
+            }
+        }
+    }
+}
+
+/// Whether `error`, a canceled `boot`'s, says that nothing is left of it to undo: the device is off or
+/// not this call's. One still being shut down isn't done.
+pub(crate) fn boot_undid_itself(error: &str) -> bool {
+    ["so it was shut down", "so it was left", "nothing was done", "nothing was booted"].iter().any(|said| error.contains(said))
+}
+
+/// How often a shutdown that failed, or found nothing to stop yet, is tried again while the device's
+/// boot still runs.
+const SHUT_DOWN_AGAIN: Duration = Duration::from_secs(1);
+
+/// The pause between two looks at whether a canceled boot is over.
+const UNDO_LOOK: Duration = Duration::from_millis(20);
+
+/// The boots a canceled call undoes, as [`undo_boots`] needs them.
+trait Boots: Send + Sync + 'static {
+    /// Whether the devices may be shut down yet: not while one is being parked.
+    fn ready(&self) -> bool {
+        true
+    }
+    /// How the boot of `id` ended; `None` while it runs.
+    fn ended(&self, id: &str) -> Option<Ended>;
+    /// Tells the boot of `id` what becomes of the device, which its backend alone may be able to stop.
+    fn tell(&self, _id: &str, _undo: Undo) {}
+}
+
+/// Boots that were over before the call was canceled.
+struct Over;
+
+impl Boots for Over {
+    fn ended(&self, _: &str) -> Option<Ended> {
+        Some(Ended::WasUp)
+    }
+}
+
+/// The boots of a canceled [`boot_window`].
+struct WindowBoots<B: Booter> {
+    job: crate::progress::Left,
+    window: std::sync::Arc<Window<B>>,
+    /// The devices done as it was canceled.
+    then: Vec<Option<Value>>,
+    /// With every device done, the backend may be parking spares: a device half frozen can't be shut
+    /// down. It stops before the next one, and before any when a device was still booting.
+    parking: bool,
+}
+
+impl<B: Booter> Boots for WindowBoots<B> {
+    fn ready(&self) -> bool {
+        !self.parking || self.job.ended()
+    }
+
+    fn ended(&self, id: &str) -> Option<Ended> {
+        let i = self.window.ids.iter().position(|t| t == id)?;
+        if self.then[i].is_some() {
+            return Some(Ended::WasUp);
+        }
+        // Looked at first: a job that has ended has said what it had to.
+        let over = self.job.ended();
+        match &self.window.state().done[i] {
+            Some(d) => Some(Ended::of(d["error"].as_str())),
+            None => over.then_some(Ended::Off),
+        }
+    }
+
+    fn tell(&self, id: &str, undo: Undo) {
+        if let Some(i) = self.window.ids.iter().position(|t| t == id) {
+            self.window.state().undo[i] = Some(undo);
+        }
+    }
+}
+
+/// Shuts down the devices `ids`, which a canceled call started, and returns once each one's boot has
+/// ended, so that nothing of the call touches a device after it, or at `until`. They are the undo's
+/// meanwhile, and until a shutdown that goes on after `until` is over ([`crate::undo`]); one that another
+/// owner has leased since is left running.
+fn undo_boots(
+    fleet: &std::sync::Arc<impl Booter>,
+    platform: Platform,
+    ids: &[String],
+    until: std::time::Instant,
+    boots: &std::sync::Arc<impl Boots>,
+) -> Vec<Undone> {
+    let begun: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let (theirs, on, udid) = (fleet.clone(), boots.clone(), id.clone());
+            crate::undo::start(platform, &fleet.device_id(id), move || undo_boot(&*theirs, platform, &udid, &*on)).map_err(|who| {
+                boots.tell(id, Undo::Leave);
+                Undone::Theirs(who)
+            })
+        })
+        .collect();
+    begun.into_iter().map(|step| step.map_or_else(|theirs| theirs, |step| step.wait(until).unwrap_or(Undone::Slow))).collect()
+}
+
+/// [`undo_boots`] for one device.
+fn undo_boot(fleet: &impl Booter, platform: Platform, id: &str, boots: &impl Boots) -> Undone {
+    let stop = || {
+        let answer = fleet.shut_down(platform, std::slice::from_ref(&id.to_owned())).pop();
+        answer.unwrap_or_else(|| Err("no answer".into()))
+    };
+    let said = |stopped: Result<bool, String>| stopped.map_or_else(Undone::Failed, |_| Undone::Down);
+    while !boots.ready() {
+        std::thread::sleep(UNDO_LOOK);
+    }
+    if let Err(given_up) = crate::undo::still_ours() {
+        return Undone::Failed(given_up);
+    }
+    let mut stopped = stop();
+    if stopped != Ok(true) {
+        // Not up far enough to be shut down: its backend stops what it launched.
+        boots.tell(id, Undo::Stop);
+    }
+    let mut tried = std::time::Instant::now();
+    loop {
+        if let Err(given_up) = crate::undo::still_ours() {
+            return Undone::Failed(given_up);
+        }
+        match boots.ended(id) {
+            None => {}
+            Some(Ended::CameUp) => return said(stop()),
+            Some(Ended::Off) => return Undone::Down,
+            Some(Ended::Left(why)) => return Undone::Failed(why),
+            Some(Ended::WasUp) => return said(stopped),
+        }
+        if stopped != Ok(true) && tried.elapsed() >= SHUT_DOWN_AGAIN {
+            stopped = stop();
+            tried = std::time::Instant::now();
+        }
+        std::thread::sleep(UNDO_LOOK);
+    }
+}
+
+/// Shuts down what a `boot_many` whose client has gone had booted (`tally.ours`): nobody reads which
+/// devices they are.
+fn undo_for_nobody(fleet: &std::sync::Arc<Fleet>, tally: &mut Tally, result: &mut Value) {
+    if !client_gone() {
+        return;
+    }
+    let ours = std::mem::take(&mut tally.ours);
+    let undone = undo_boots(fleet, tally.platform, &ours, crate::undo::until(), &std::sync::Arc::new(Over));
+    let mut failed = 0;
+    for d in result["devices"].as_array_mut().into_iter().flatten() {
+        let at = ours.iter().position(|id| d["device"] == id.as_str() || d["device"] == fleet.device_id(id).as_str());
+        if let Some(u) = at.map(|i| &undone[i]) {
+            *d = json!({"device": d["device"], "error": format!("canceled: its client has gone; {u}")});
+        }
+        failed += u64::from(d.get("error").is_some());
+    }
+    result["failed"] = json!(failed);
+    result["canceled"] = json!(true);
 }
 
 #[derive(Clone)]
@@ -6608,30 +6873,57 @@ impl Booter for Fleet {
         }
     }
 
-    fn shut_down(&self, platform: Platform, ids: &[String]) {
+    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
         std::thread::scope(|scope| {
-            for id in ids {
-                scope.spawn(move || {
-                    // A boot that was called off: nothing in the guest to keep, and often no adb yet.
-                    let mut params = json!({"device": id, "platform": platform.as_str()});
-                    if platform == Platform::Android {
-                        params["sync"] = json!(false);
-                    }
-                    let _ = dispatch(&mut self.session(), "shutdown", &params);
-                });
-            }
-        });
+            let stopping: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    scope.spawn(move || {
+                        // A boot that was called off: nothing in the guest to keep, and often no adb yet.
+                        let mut params = json!({"device": id, "platform": platform.as_str()});
+                        if platform == Platform::Android {
+                            params["sync"] = json!(false);
+                        }
+                        let mut s = self.session();
+                        // A frozen device can't shut down.
+                        ensure_unparked(&mut s, "shutdown", &params, false)?;
+                        #[cfg(all(test, unix))]
+                        if let Some(b) = &self.fake_boots {
+                            return (b.stop)(id).map(|()| true);
+                        }
+                        dispatch(&mut s, "shutdown", &params).map(|done| !sim_core::already::is_already(&done))
+                    })
+                })
+                .collect();
+            stopping.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("its shutdown panicked".into()))).collect()
+        })
+    }
+
+    fn makes_devices(&self) -> bool {
+        self.clones.is_some()
+    }
+
+    fn device_id(&self, id: &str) -> String {
+        self.clones.as_ref().and_then(|c| c.udid_of(id)).unwrap_or_else(|| id.to_owned())
     }
 }
 
 /// How far a watched `boot_many` is: devices done (booted, or failed) and failed, of all.
-#[derive(Default)]
 struct Tally {
     done: u64,
     failed: u64,
     total: u64,
     /// The place among the devices on their way (#5922) of those it is about to boot: their [`Window`] takes it.
     place: Option<Place>,
+    platform: Platform,
+    /// The devices this call booted, which run.
+    ours: Vec<String>,
+}
+
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally { done: 0, failed: 0, total: 0, place: None, platform: Platform::Ios, ours: Vec::new() }
+    }
 }
 
 impl Tally {
@@ -6654,7 +6946,6 @@ impl Tally {
 /// why no more start. The window's threads reach it as their [`BootHook`].
 struct Window<B: Booter> {
     fleet: std::sync::Arc<B>,
-    platform: Platform,
     ids: Vec<String>,
     state: std::sync::Mutex<WindowState>,
     /// The devices' places among those on their way (#5922), each given back as its device finishes.
@@ -6668,6 +6959,8 @@ struct WindowState {
     /// meanwhile, or one that ran already, never is.
     ours: Vec<bool>,
     done: Vec<Option<Value>>,
+    /// What becomes of a device still booting, once the call is canceled.
+    undo: Vec<Option<Undo>>,
     stop: Option<String>,
     /// Steps of the backend's work after its window ([`BootHook::step`]), not yet told.
     steps: Vec<(String, String)>,
@@ -6730,21 +7023,16 @@ impl<B: Booter> BootHook for Window<B> {
         Ok(())
     }
 
+    fn undo(&self, i: usize) -> Option<Undo> {
+        self.state().undo.get(i).copied().flatten()
+    }
+
     fn finished(&self, i: usize, device: &Value) {
-        let late = {
-            let mut st = self.state();
-            if let Some(d) = st.done.get_mut(i) {
-                *d = Some(device.clone());
-            }
-            st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
-        };
+        if let Some(d) = self.state().done.get_mut(i) {
+            *d = Some(device.clone());
+        }
         if let Some(id) = self.ids.get(i) {
             self.give_back(|d| d == id);
-        }
-        // Booted after its caller canceled (the shutdown then may have come too early to stop
-        // it): this call started it, so it is shut down.
-        if late && let Some(id) = self.ids.get(i) {
-            self.fleet.shut_down(self.platform, std::slice::from_ref(id));
         }
     }
 
@@ -6765,8 +7053,8 @@ impl<B: Booter> BootHook for Window<B> {
 /// with this call's [`Window`] as its hook. Whether or not a caller watches it runs the same; a
 /// watched one runs on a thread of its own ([`interruptible_watching`]), so the caller hears each
 /// device done and a cancel is seen at once. Canceled, no more devices start, the ones this call
-/// booted that are still booting are shut down (one running or booting already when its turn
-/// came, another caller's, is left as it was), and the result has the devices done, every other one's reason, and `canceled: true`. The
+/// booted that are still booting are shut down, and those that finished too when its client has gone (one running
+/// or booting already when its turn came, another caller's, is left as it was; [`undo_boots`]), and the result has the devices done, every other one's reason, and `canceled: true`. The
 /// backend failing as a whole (a parameter it refuses) is the call's error.
 fn boot_window(
     fleet: &std::sync::Arc<impl Booter>,
@@ -6780,12 +7068,12 @@ fn boot_window(
     let n = ids.len();
     let window = std::sync::Arc::new(Window {
         fleet: fleet.clone(),
-        platform,
         ids: ids.clone(),
         state: std::sync::Mutex::new(WindowState {
             started: vec![false; n],
             ours: vec![false; n],
             done: vec![None; n],
+            undo: vec![None; n],
             stop: None,
             steps: Vec::new(),
         }),
@@ -6809,7 +7097,6 @@ fn boot_window(
     let got = interruptible_watching(
         "boot_many",
         move |h: &Handoff<Result<Value, String>>| {
-            // Devices that finish after the caller left are shut down by the hook as each does.
             h.give(theirs.fleet.boot_many(&q, &*theirs));
         },
         || {
@@ -6819,42 +7106,66 @@ fn boot_window(
             window.tell_steps(tally);
         },
     );
-    if !matches!(got, Ok(None)) {
+    if !matches!(got, Ok(Err(_))) {
         window.give_back(|_| true);
     }
-    if let Some(r) = got? {
-        let r = r?;
-        if heard(tally, &window) {
-            tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
+    let up = |d: &Option<Value>| d.as_ref().is_some_and(|d| d.get("error").is_none());
+    let job = match got? {
+        Ok(r) => {
+            let r = r?;
+            if heard(tally, &window) {
+                tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
+            }
+            window.tell_steps(tally);
+            let st = window.state();
+            tally.ours.extend(targets.iter().enumerate().filter(|(i, _)| st.ours[*i] && up(&st.done[*i])).map(|(_, t)| t.udid.clone()));
+            return Ok(r);
         }
-        window.tell_steps(tally);
-        return Ok(r);
-    }
+        Err(job) => job,
+    };
     // One snapshot decides what is shut down, what `devices` says and what the last step counts.
-    let (devices, booting, (done, failed)) = {
+    let gone = client_gone();
+    let (started, ours, then, (done, failed)) = {
         let mut st = window.state();
         st.stop = Some("not started: boot_many was canceled".into());
-        let mut booting = Vec::new();
-        let devices: Vec<Value> = targets
-            .iter()
-            .enumerate()
-            .map(|(i, t)| match (&st.done[i], st.started[i], st.ours[i]) {
-                (Some(d), ..) => d.clone(),
-                (None, _, true) => {
-                    booting.push(t.udid.clone());
-                    json!({"device": t.udid, "error": "canceled while booting: shut down (this call had started it)"})
-                }
-                (None, true, false) => json!({"device": t.udid,
-                    "error": "canceled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
-                (None, false, false) => json!({"device": t.udid, "error": "not started: boot_many was canceled"}),
-            })
-            .collect();
-        (devices, booting, st.counts())
+        // The ones this call didn't launch aren't its to stop.
+        let ours = st.ours.clone();
+        st.undo.iter_mut().zip(ours).filter(|(_, ours)| !ours).for_each(|(u, _)| *u = Some(Undo::Leave));
+        (st.started.clone(), st.ours.clone(), st.done.clone(), st.counts())
     };
-    fleet.shut_down(platform, &booting);
+    let until = crate::undo::until();
+    let undo: Vec<usize> = (0..n).filter(|i| ours[*i] && (then[*i].is_none() || (gone && up(&then[*i])))).collect();
+    let undo_ids: Vec<String> = undo.iter().map(|i| targets[*i].udid.clone()).collect();
+    let boots = std::sync::Arc::new(WindowBoots { job, window: window.clone(), parking: gone && then.iter().all(Option::is_some), then });
+    let undone = undo_boots(fleet, platform, &undo_ids, until, &boots);
+    let then = &boots.then;
+    // A clone still being made isn't one to shut down, but its caller deletes what was made: all of it is by then.
+    while fleet.makes_devices() && !boots.job.ended() && std::time::Instant::now() < until {
+        std::thread::sleep(UNDO_LOOK);
+    }
+    let unmade = if boots.job.ended() { "" } else { "; it was still being made, so it may be left behind" };
+    let devices: Vec<Value> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let undone = undo.iter().position(|u| *u == i).map(|at| &undone[at]);
+            match (undone, &then[i], started[i]) {
+                (Some(u), None, _) => json!({"device": t.udid, "error": format!("canceled while booting: {u}")}),
+                (Some(u), Some(_), _) => json!({"device": t.udid, "error": format!("canceled: its client has gone; {u}")}),
+                (None, Some(d), _) => d.clone(),
+                (None, None, true) if fleet.makes_devices() => json!({"device": t.udid,
+                    "error": format!("canceled before it was booted{unmade}")}),
+                (None, None, true) => json!({"device": t.udid,
+                    "error": "canceled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
+                (None, None, false) => json!({"device": t.udid, "error": "not started: boot_many was canceled"}),
+            }
+        })
+        .collect();
+    let booting = undo.iter().zip(&undone).filter(|(i, u)| then[**i].is_none() && **u == Undone::Down).count();
+    tally.ours.extend((0..n).filter(|i| ours[*i] && up(&then[*i]) && !undo.contains(i)).map(|i| targets[i].udid.clone()));
     window.give_back(|_| true);
     (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
-    tally.step("canceled", format!("canceled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
+    tally.step("canceled", format!("canceled with {} of {} done; shut down {booting} it was booting", tally.done, tally.total));
     let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
     let unsettled = devices.iter().filter(|d| d["settled"] == json!(false)).count();
     let all_s = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
@@ -6864,7 +7175,9 @@ fn boot_window(
 
 /// A watched `boot` of `udid`, which wasn't running when it was admitted: the boot runs on a
 /// thread of its own, and a cancel fails the call and shuts the device down at once if this call
-/// booted it (the backend found it off and launched it), never if another caller had since.
+/// booted it (the backend found it off and launched it), never if another caller had since. The call
+/// then ends once that thread has: a retry of it may boot the same device. Past [`crate::undo::LIMIT`] it
+/// answers all the same, and the device stays the undo's until that is over.
 fn boot_watched(s: &mut Session, p: &Value, udid: String, platform: Platform) -> Result<Value, String> {
     // Camera links are saved first, on this session, as `dispatch` would; the boot reads them.
     crate::camera::before_boot(s, p)?;
@@ -6888,18 +7201,38 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     struct Launch {
         canceled: bool,
         launched: bool,
+        /// What becomes of the device while it still boots, once canceled.
+        undo: Option<Undo>,
+        /// How the boot ended, once its caller had left.
+        ended: Option<Ended>,
+    }
+    struct One(crate::progress::Left, std::sync::Arc<std::sync::Mutex<Launch>>);
+    impl Boots for One {
+        fn ended(&self, _: &str) -> Option<Ended> {
+            // Its thread has said how the boot did before it ends.
+            self.0.ended().then(|| lock(&self.1).ended.clone().unwrap_or(Ended::Off))
+        }
+        fn tell(&self, _: &str, undo: Undo) {
+            lock(&self.1).undo = Some(undo);
+        }
     }
     fn lock(m: &std::sync::Mutex<Launch>) -> std::sync::MutexGuard<'_, Launch> {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
     let launch = std::sync::Arc::new(std::sync::Mutex::new(Launch::default()));
-    let (theirs, undo, ask) = (fleet.clone(), vec![udid.clone()], launch.clone());
+    let (theirs, ask, (conn, owner)) = (fleet.clone(), launch.clone(), crate::lease::acting_now());
+    let start = std::time::Instant::now();
     // The boot's own steps (#2380: service, boot requested, ...) come back here for the caller.
     let (steps, stepped) = std::sync::mpsc::channel();
     let relay = || stepped.try_iter().for_each(|p| crate::progress::relay(&p));
     let got = interruptible_watching(
         "boot",
         move |h: &Handoff<Result<Value, String>>| {
+            let _acting = crate::lease::acting(conn, owner.as_deref());
+            let undo = {
+                let ask = ask.clone();
+                move || lock(&ask).undo
+            };
             let hook = {
                 let ask = ask.clone();
                 move || {
@@ -6911,28 +7244,38 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
                     Ok(())
                 }
             };
-            let r = crate::progress::with_relay(steps, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)));
-            // Came up after its caller left: shut down if this call booted it.
-            if h.give(r).is_some() && lock(&ask).launched {
-                theirs.shut_down(platform, &undo);
+            let r = crate::progress::with_relay(steps, || {
+                crate::progress::with_undo_hook(undo, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)))
+            });
+            if let Some(late) = h.give(r) {
+                lock(&ask).ended = Some(Ended::of(late.as_ref().err().map(String::as_str)));
             }
         },
         relay,
     )?;
     relay();
-    if let Some(r) = got {
-        return r;
-    }
+    let job = match got {
+        Ok(r) => return r,
+        Err(job) => job,
+    };
     let launched = {
         let mut st = lock(&launch);
         st.canceled = true;
+        if !st.launched {
+            st.undo = Some(Undo::Leave);
+        }
         st.launched
     };
+    let after = crate::settle::round(start.elapsed().as_secs_f64());
     if launched {
-        fleet.shut_down(platform, std::slice::from_ref(&udid));
-        Err(format!("boot was canceled while {udid} was booting; this call had started it, so it was shut down"))
+        let boots = std::sync::Arc::new(One(job, launch));
+        let undone = undo_boots(fleet, platform, std::slice::from_ref(&udid), crate::undo::until(), &boots);
+        let said = undone.first().map(Undone::to_string).unwrap_or_default();
+        Err(format!("boot was canceled after {after} s, while {udid} was booting; {said}"))
     } else {
-        Err(format!("boot was canceled while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"))
+        Err(format!(
+            "boot was canceled after {after} s, while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"
+        ))
     }
 }
 
@@ -10856,6 +11199,13 @@ pub(crate) mod tests {
         live: std::sync::Mutex<std::collections::BTreeSet<String>>,
         /// How long a shutdown takes; one that takes any time releases the held boots first.
         shut_ms: u64,
+        /// A shutdown answers that the device is off already until the held boots are released, as before an
+        /// emulator advertises itself.
+        deaf: bool,
+        /// Makes each device before it launches it, in 200 ms: those made.
+        makes: Option<std::sync::Mutex<Vec<String>>>,
+        /// Parks each device after the window, unless canceled, 200 ms each: `true` while one is being parked.
+        parks: Option<std::sync::Mutex<bool>>,
         /// The answer to a `boot_many`, instead of booting its devices.
         fail: Option<String>,
         /// `(when, who)`: as `when` begins booting, another call brings `who` up.
@@ -10882,7 +11232,7 @@ pub(crate) mod tests {
                 self.live.lock().expect("live").insert(id.to_owned());
             }
             self.boot(id);
-            Ok(())
+            if self.live.lock().expect("live").contains(id) { Ok(()) } else { Err("the emulator exited".into()) }
         }
 
         fn boot(&self, id: &str) {
@@ -10892,7 +11242,8 @@ pub(crate) mod tests {
             }
             let ms = id.strip_prefix('d').and_then(|n| n.parse::<usize>().ok()).and_then(|i| self.ms.get(i).copied()).unwrap_or(0);
             if ms == HOLD {
-                while !self.released.load(std::sync::atomic::Ordering::Relaxed) {
+                // Until it is let go, or shut down.
+                while !self.released.load(std::sync::atomic::Ordering::Relaxed) && self.live.lock().expect("live").contains(id) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             } else {
@@ -10930,6 +11281,11 @@ pub(crate) mod tests {
                                 continue;
                             }
                             let started_s = t0.elapsed().as_secs_f64();
+                            if let Some(made) = &self.makes {
+                                self.begun.lock().expect("begun").push(format!("making {id}"));
+                                std::thread::sleep(Duration::from_millis(200));
+                                made.lock().expect("made").push(id.clone());
+                            }
                             let booted = self.launch_and_boot(id, || hook.launching(i));
                             let done_s = t0.elapsed().as_secs_f64();
                             let d = match booted {
@@ -10942,6 +11298,16 @@ pub(crate) mod tests {
                     });
                 }
             });
+            for id in ids.iter().filter(|_| self.parks.is_some()) {
+                if hook.canceled() {
+                    break;
+                }
+                let parking = |on| *self.parks.as_ref().expect("parks").lock().expect("parking") = on;
+                parking(true);
+                self.begun.lock().expect("begun").push(format!("parking {id}"));
+                std::thread::sleep(Duration::from_millis(200));
+                parking(false);
+            }
             if self.after_ms > 0 {
                 hook.step("settling", format!("settling {} spares", ids.len()));
                 let until = std::time::Instant::now() + Duration::from_millis(self.after_ms);
@@ -10959,7 +11325,19 @@ pub(crate) mod tests {
             Ok(json!({"concurrency": k, "all_s": t0.elapsed().as_secs_f64(), "devices": devices, "failed": failed, "unsettled": 0}))
         }
 
-        fn shut_down(&self, _: Platform, ids: &[String]) {
+        fn makes_devices(&self) -> bool {
+            self.makes.is_some()
+        }
+
+        fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
+            assert!(!self.parks.as_ref().is_some_and(|p| *p.lock().expect("parking")), "shut down half parked");
+            for id in ids.iter().filter(|_| self.deaf) {
+                let e = crate::lease::table_test_acquire(platform, id).expect_err("nobody can lease it while it is undone");
+                assert!(e.starts_with("device_owned_by_other: "), "{e}");
+            }
+            if self.deaf && !self.released.load(std::sync::atomic::Ordering::Relaxed) {
+                return vec![Ok(false); ids.len()];
+            }
             if self.shut_ms > 0 {
                 self.released.store(true, std::sync::atomic::Ordering::Relaxed);
                 std::thread::sleep(Duration::from_millis(self.shut_ms));
@@ -10969,6 +11347,7 @@ pub(crate) mod tests {
                 live.remove(id);
             }
             self.shut.lock().expect("shut").extend(ids.iter().cloned());
+            vec![Ok(true); ids.len()]
         }
     }
 
@@ -11149,21 +11528,14 @@ pub(crate) mod tests {
         assert!(errors[2].contains("shut down") && errors[3].contains("shut down"), "{errors:?}");
         assert_eq!(errors[4..], ["not started: boot_many was canceled"; 2]);
         // The ones this call started that were still booting are shut down at once; d5 isn't touched.
-        assert_eq!(*fleet.shut.lock().expect("shut"), ["d4", "d6", "d7"]);
+        let mut shut = fleet.shut.lock().expect("shut").clone();
+        shut.sort();
+        assert_eq!(shut, ["d4", "d6", "d7"]);
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
         assert_eq!((last.phase.as_str(), last.done, last.total), ("canceled", 4, Some(10)));
         assert_eq!(last.message, "canceled with 4 of 10 done; shut down 3 it was booting");
-        // Released, the window starts nothing more, and its devices that come up after the cancel
-        // are shut down again (a shutdown that came before the boot had begun would miss them).
-        fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while fleet.shut.lock().expect("shut").len() < 6 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let mut late = fleet.shut.lock().expect("shut")[3..].to_vec();
-        late.sort();
-        assert_eq!(late, ["d4", "d6", "d7"]);
-        std::thread::sleep(Duration::from_millis(50));
+        // Released, the window starts nothing more, and nothing of the call touches a device again.
+        assert_eq!(shut_after_release(&fleet, 3), ["d4", "d6", "d7"]);
         let mut begun = fleet.begun.lock().expect("begun").clone();
         begun.sort();
         assert_eq!(begun, ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"], "d8 and d9 never started");
@@ -11230,8 +11602,8 @@ pub(crate) mod tests {
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d1"]);
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
         assert_eq!(last.message, "canceled with 1 of 3 done; shut down 1 it was booting");
-        // Both come up later: d1 is shut down again, d2 never.
-        assert_eq!(shut_after_release(&fleet, 2), ["d1", "d1"]);
+        // d2 comes up later, and is never shut down.
+        assert_eq!(shut_after_release(&fleet, 1), ["d1"]);
         assert!(fleet.live.lock().expect("live").contains("d2"));
     }
 
@@ -11262,7 +11634,8 @@ pub(crate) mod tests {
         let hooks = canceling_after(&heard, &fleet, &["d0"]);
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
-        assert_eq!(err, "boot was canceled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
+        assert!(err.starts_with("boot was canceled after "), "{err}");
+        assert!(err.ends_with(" s, while it waited on d0, which this call hadn't booted (another had), so it was left as it was"), "{err}");
         assert!(fleet.shut.lock().expect("shut").is_empty());
         assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
     }
@@ -11282,7 +11655,8 @@ pub(crate) mod tests {
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
         assert!(canceled_at.lock().expect("at").expect("canceled").elapsed() < Duration::from_secs(1));
-        assert_eq!(err, "boot was canceled while d0 was booting; this call had started it, so it was shut down");
+        assert!(err.starts_with("boot was canceled after "), "{err}");
+        assert!(err.ends_with(" s, while d0 was booting; this call had started it, so it was shut down"), "{err}");
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"]);
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
         // Not canceled: the boot's own result.
@@ -11291,6 +11665,240 @@ pub(crate) mod tests {
         let r = with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d1"}), "d1".into(), Platform::Android)).expect("booted");
         assert_eq!(r["devices"][0]["device"], "d1");
         assert!(fleet.shut.lock().expect("shut").is_empty());
+    }
+
+    #[test]
+    fn a_canceled_boot_ends_with_its_thread_so_a_retry_keeps_its_device() {
+        // The shutdown comes too early to stop the boot, which comes up 300 ms after the cancel.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], deaf: true, ..Default::default() });
+        let hooks = canceling_after(&std::sync::Arc::default(), &fleet, &["d0000"]);
+        let late = fleet.clone();
+        std::thread::spawn(move || {
+            wait_begun(&late, &["d0000"]);
+            std::thread::sleep(Duration::from_millis(300));
+            late.released.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        // An id of its own: the lease table is the process's.
+        let boot = || boot_one(&fleet, json!({"device": "d0000"}), "d0000".into(), Platform::Android);
+        let err = with_call_hooks(hooks, boot).expect_err("canceled");
+        assert!(err.ends_with("this call had started it, so it was shut down"), "{err}");
+        assert_eq!(fleet.returned.load(std::sync::atomic::Ordering::Acquire), 1, "its boot is over");
+        assert_eq!(*fleet.shut.lock().expect("shut"), ["d0000"], "once it was up");
+        // The retry's boot stays: nothing of the first call is left to shut it down.
+        boot().expect("boots");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(fleet.live.lock().expect("live").contains("d0000"));
+        assert_eq!(fleet.shut.lock().expect("shut").len(), 1);
+    }
+
+    #[test]
+    fn a_shutdown_that_came_too_early_is_tried_again_while_the_device_boots() {
+        /// An emulator that is up only after a minute, and can be stopped from half a second on.
+        #[derive(Default)]
+        struct Slow {
+            since: std::sync::OnceLock<std::time::Instant>,
+            off: std::sync::atomic::AtomicBool,
+        }
+        impl Booter for Slow {
+            fn run(&self, _: &str, _: &Value) -> Result<Value, String> {
+                crate::progress::launching()?;
+                let since = *self.since.get_or_init(std::time::Instant::now);
+                while !self.off.load(std::sync::atomic::Ordering::SeqCst) && since.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err("the emulator exited".into())
+            }
+            fn boot_many(&self, _: &Value, _: &dyn BootHook) -> Result<Value, String> {
+                unreachable!("one device")
+            }
+            fn shut_down(&self, _: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
+                let heard = self.since.get().is_some_and(|s| s.elapsed() > Duration::from_millis(500));
+                self.off.store(heard, std::sync::atomic::Ordering::SeqCst);
+                vec![Ok(heard); ids.len()]
+            }
+        }
+        let fleet = std::sync::Arc::new(Slow::default());
+        let theirs = fleet.clone();
+        let hooks = CallHooks { canceled: Box::new(move || theirs.since.get().is_some()), progress: Box::new(|_| {}) };
+        let since = std::time::Instant::now();
+        let err = with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "slow"}), "slow".into(), Platform::Android));
+        assert!(err.expect_err("canceled").ends_with("so it was shut down"));
+        assert!(since.elapsed() < Duration::from_secs(20), "it didn't wait for the boot to end: {:?}", since.elapsed());
+    }
+
+    #[test]
+    fn a_canceled_boot_answers_in_time_and_keeps_the_device_leased_until_it_is_off() {
+        // Its shutdown finds nothing until the boot is let go, which is after the call's time is up.
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], deaf: true, ..Default::default() });
+        let hooks = canceling_after(&std::sync::Arc::default(), &fleet, &["d00000"]);
+        let since = std::time::Instant::now();
+        let boot = || boot_one(&fleet, json!({"device": "d00000"}), "d00000".into(), Platform::Android);
+        let err = with_call_hooks(hooks, boot).expect_err("canceled");
+        assert!(since.elapsed() < crate::undo::LIMIT + Duration::from_secs(5), "{:?}", since.elapsed());
+        assert!(err.contains("d00000") && err.ends_with("so it may be left running"), "{err}");
+        assert!(!boot_undid_itself(&err), "there is still something to undo");
+        // Until the late shutdown is over nobody else takes or boots the device, so it is nobody's it stops.
+        assert!(crate::lease::table_test_acquire(Platform::Android, "d00000").is_err());
+        assert!(crate::undo::refuse(Platform::Android, "d00000").is_err());
+        fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
+        let free = || crate::lease::table_test_acquire(Platform::Android, "d00000").is_ok();
+        while !free() {
+            assert!(since.elapsed() < Duration::from_secs(30), "never given up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!fleet.shut.lock().expect("shut").is_empty());
+        boot().expect("the retry boots");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(fleet.live.lock().expect("live").contains("d00000"), "and keeps it");
+    }
+
+    /// `boot_many` of two devices on `fleet`, whose client goes as `at` begins.
+    fn gone_at(fleet: &std::sync::Arc<FakeFleet>, at: &'static str) -> Value {
+        let begun = |fleet: &std::sync::Arc<FakeFleet>| {
+            let fleet = fleet.clone();
+            move || fleet.begun.lock().expect("begun").iter().any(|b| b == at)
+        };
+        let hooks = CallHooks { canceled: Box::new(begun(fleet)), progress: Box::new(|_| {}) };
+        let mut tally = Tally { total: 2, ..Tally::default() };
+        crate::progress::with_client_hooks(hooks, begun(fleet), || {
+            boot_window(fleet, &json!({}), &targets(2, &[]), 1, &mut tally).expect("partial")
+        })
+    }
+
+    #[test]
+    fn a_canceled_boot_many_ends_once_the_clone_under_way_is_made() {
+        // Canceled while d1 is made: it is there to delete when the call ends, and never launched.
+        let fleet = std::sync::Arc::new(FakeFleet { makes: Some(Default::default()), ..Default::default() });
+        let r = gone_at(&fleet, "making d1");
+        assert_eq!(*fleet.makes.as_ref().expect("makes").lock().expect("made"), ["d0", "d1"], "{r}");
+        assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"]);
+        assert_eq!((&r["failed"], fleet.live.lock().expect("live").len()), (&json!(2), 0), "{r}");
+    }
+
+    #[test]
+    fn a_client_that_goes_while_spares_are_parked_has_them_shut_down_after_the_park() {
+        let fleet = std::sync::Arc::new(FakeFleet { parks: Some(Default::default()), ..Default::default() });
+        let r = gone_at(&fleet, "parking d0");
+        let mut shut = fleet.shut.lock().expect("shut").clone();
+        shut.sort();
+        assert_eq!(shut, ["d0", "d1"], "{r}");
+        assert!(!fleet.begun.lock().expect("begun").iter().any(|b| b == "parking d1"), "none is parked after the cancel");
+    }
+
+    #[test]
+    fn a_canceled_boot_leaves_a_device_another_owner_leased_meanwhile() {
+        // `d00` and `d000` boot as `d0` does; the lease table is the process's.
+        for (many, id) in [(false, "d00"), (true, "d000")] {
+            let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() });
+            crate::lease::act_in_test("acquire", id, "someone-else");
+            let begun: &'static [&'static str] = if many { &["d000"] } else { &["d00"] };
+            let hooks = canceling_after(&std::sync::Arc::default(), &fleet, begun);
+            let said = with_call_hooks(hooks, || {
+                if many {
+                    let target = Target { udid: id.into(), ..targets(1, &[]).remove(0) };
+                    let mut tally = Tally { total: 1, ..Tally::default() };
+                    boot_window(&fleet, &json!({}), &[target], 1, &mut tally).expect("partial")["devices"][0]["error"].to_string()
+                } else {
+                    boot_one(&fleet, json!({"device": id}), id.into(), Platform::Android).expect_err("canceled")
+                }
+            });
+            assert!(said.contains("but `someone-else` holds its lease, so it was left running"), "{said}");
+            assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
+            assert!(fleet.live.lock().expect("live").contains(id));
+            crate::lease::act_in_test("release", id, "someone-else");
+        }
+    }
+
+    #[test]
+    fn a_boot_many_whose_client_has_gone_shuts_down_the_devices_it_had_booted_too() {
+        let fleet = std::sync::Arc::new(FakeFleet { ms: vec![0, HOLD, 0], ..Default::default() }.with_live(&["d2"]));
+        let hooks = canceling_after(&std::sync::Arc::default(), &fleet, &["d1", "d2"]);
+        let gone = {
+            let fleet = fleet.clone();
+            move || fleet.begun.lock().expect("begun").len() == 3
+        };
+        let mut tally = Tally { total: 3, ..Tally::default() };
+        let r = crate::progress::with_client_hooks(hooks, gone, || boot_window(&fleet, &json!({}), &targets(3, &[2]), 2, &mut tally))
+            .expect("partial");
+        let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
+        assert!(errors[0].starts_with("canceled: its client has gone; ") && errors[0].ends_with("so it was shut down"), "{errors:?}");
+        assert!(errors[1].starts_with("canceled while booting: "), "{errors:?}");
+        assert_eq!(shut_after_release(&fleet, 2), ["d0", "d1"], "d2 ran before the call");
+    }
+
+    /// A backend whose devices come up at once and never settle, sampled every [`Settling::EVERY`].
+    #[derive(Default)]
+    struct Settling {
+        shut: std::sync::Mutex<Vec<String>>,
+        /// How each boot ended, and when.
+        ended: std::sync::Mutex<Vec<(String, std::time::Instant)>>,
+    }
+
+    impl Settling {
+        const EVERY: Duration = Duration::from_millis(300);
+
+        fn settle(&self, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
+            let settled = crate::settle::tests::beside_busy(Self::EVERY, Duration::from_secs(600)).finish(canceled)?;
+            let e = settled.canceled_after(crate::settle::Rule::default(), 0.1, 0.5);
+            self.ended.lock().expect("ended").push((e.clone(), std::time::Instant::now()));
+            Err(e)
+        }
+    }
+
+    impl Booter for Settling {
+        fn run(&self, _: &str, _: &Value) -> Result<Value, String> {
+            crate::progress::launching()?;
+            self.settle(&call_canceled)
+        }
+
+        fn boot_many(&self, _: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+            hook.start(0).and_then(|()| hook.launching(0))?;
+            let e = self.settle(&|| hook.canceled()).expect_err("never settles");
+            let device = json!({"device": "d0", "error": e});
+            hook.finished(0, &device);
+            Ok(json!({"devices": [device], "failed": 1, "unsettled": 0}))
+        }
+
+        fn shut_down(&self, _: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
+            self.shut.lock().expect("shut").extend(ids.iter().cloned());
+            vec![Ok(true); ids.len()]
+        }
+    }
+
+    #[test]
+    fn boots_canceled_while_they_settle_end_their_wait_and_shut_down_once() {
+        for many in [false, true] {
+            let fleet = std::sync::Arc::new(Settling::default());
+            let heard = std::sync::Arc::default();
+            let (hooks, canceled_at) = watching(&heard, |_| false);
+            let at = canceled_at.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                *at.lock().expect("at") = Some(std::time::Instant::now());
+            });
+            let said = with_call_hooks(hooks, || {
+                if many {
+                    let mut tally = Tally { total: 1, ..Tally::default() };
+                    let r = boot_window(&fleet, &json!({}), &targets(1, &[]), 1, &mut tally).expect("partial");
+                    assert_eq!(r["canceled"], true, "{r}");
+                    r["devices"][0]["error"].as_str().unwrap_or_default().to_owned()
+                } else {
+                    boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Ios).expect_err("canceled")
+                }
+            });
+            let canceled_at = canceled_at.lock().expect("at").expect("canceled");
+            // One sample interval, and slack for a loaded host.
+            assert!(canceled_at.elapsed() < Settling::EVERY + Duration::from_secs(5), "{:?}", canceled_at.elapsed());
+            assert!(said.contains("canceled") && said.contains("shut down"), "{said}");
+            // Its own wait ends too, and the device isn't shut down again: another call may have it.
+            while fleet.ended.lock().expect("ended").is_empty() {
+                assert!(canceled_at.elapsed() < Duration::from_secs(10), "the settle wait went on");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(fleet.ended.lock().expect("ended")[0].0.starts_with(crate::settle::CANCELED_SETTLING));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"], "many: {many}");
+        }
     }
 
     #[test]
@@ -12352,6 +12960,8 @@ pub(crate) mod tests {
             created_unix: 7,
             set: None,
             profile: None,
+            settled: true,
+            unsettled: None,
         };
         let mut v = json!({"udid": "U-1"});
         put_golden(&mut v, Some(&g));

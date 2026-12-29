@@ -291,12 +291,12 @@ fn media_queue_fields(spec: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Each `videoPlayer` that asks for a full-screen button.
-fn media_fullscreen_fields(spec: &Tree<'_>) -> Vec<String> {
+/// Each `videoPlayer` that asks for the button `field` adds.
+fn video_button_fields(spec: &Tree<'_>, field: &str) -> Vec<String> {
     spec.nodes()
         .iter()
-        .filter(|(node, _)| is_type(node, "videoPlayer") && node.get("fullscreen") == Some(&Value::Bool(true)))
-        .map(|(_, path)| format!("{path}.fullscreen"))
+        .filter(|(node, _)| is_type(node, "videoPlayer") && node.get(field) == Some(&Value::Bool(true)))
+        .map(|(_, path)| format!("{path}.{field}"))
         .collect()
 }
 
@@ -528,17 +528,21 @@ pub(crate) fn module_gates() -> Vec<TableGate> {
         if queue {
             what.push_str(" or a media player `queue`");
         }
-        let fullscreen = capability == "prototype_platform_media_fullscreen_v1";
-        if fullscreen {
-            what.push_str(" or a video player's `fullscreen` button");
+        let button = match capability.as_str() {
+            "prototype_platform_media_fullscreen_v1" => Some("fullscreen"),
+            "prototype_platform_media_pip_v1" => Some("pictureInPicture"),
+            _ => None,
+        };
+        if let Some(field) = button {
+            what.push_str(&format!(" or a video player's `{field}` button"));
         }
         let (name, message_capability) = (capability.clone(), capability.clone());
         gates.push(gate(
             &capability,
             Box::new(move |spec, _| {
                 let mut paths = if queue { media_queue_fields(spec) } else { Vec::new() };
-                if fullscreen {
-                    paths.extend(media_fullscreen_fields(spec));
+                if let Some(field) = button {
+                    paths.extend(video_button_fields(spec, field));
                 }
                 paths.extend(unique(
                     spec.uses()

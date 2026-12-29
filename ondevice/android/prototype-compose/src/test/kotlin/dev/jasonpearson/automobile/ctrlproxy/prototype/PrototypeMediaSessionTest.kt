@@ -1,6 +1,7 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
+import dev.jasonpearson.automobile.protocol.PrototypeVideoPlayerNode
 import dev.jasonpearson.automobile.prototype.PlatformCall
 import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PlatformEvent
@@ -31,11 +32,15 @@ class PrototypeMediaSessionTest {
   private val engine = FakeVideoEngine()
   private val events = mutableListOf<PlatformEvent>()
 
-  private fun TestScope.session(spec: String? = null): PrototypeMediaSession {
+  private fun TestScope.session(
+    spec: String? = null,
+    pictureInPicture: PrototypePictureInPicture? = null,
+  ): PrototypeMediaSession {
     val main = UnconfinedTestDispatcher(testScheduler)
     val files = PrototypeMediaUris { id -> if (id == "gone") null else "file:///$id.mp4" }
     val session =
-      PrototypeMediaModule(engine, files, main).session(backgroundScope) as PrototypeMediaSession
+      PrototypeMediaModule(engine, files, main, pictureInPicture).session(backgroundScope)
+        as PrototypeMediaSession
     backgroundScope.launch(main) {
       // A player left playing would tick on, and `runTest` waits until nothing is scheduled.
       try {
@@ -468,5 +473,82 @@ class PrototypeMediaSessionTest {
           }
         },
     )
+  }
+
+  private fun pipNode(id: String) =
+    PrototypeVideoPlayerNode(id = id, player = id, pictureInPicture = true)
+
+  @Test
+  fun `only a host with a small window advertises picture-in-picture`() = runTest {
+    val module = PrototypeMediaModule(engine, pictureInPicture = FakePictureInPicture())
+    val pip = "prototype_platform_media_pip_v1"
+    assertTrue(pip in PrototypePlatform(listOf(module)).registry.capabilities)
+    val session = session()
+    session.enter(slot("main", source = null))
+    assertTrue(session.does("enterPictureInPicture") is PlatformCallResult.Failure)
+  }
+
+  @Test
+  fun `a player takes the small window and goes back to where it was`() = runTest {
+    val window = FakePictureInPicture()
+    val session = session(pictureInPicture = window)
+    val main = slot("main", source = null)
+    assertEquals(
+      "no videoPlayer on screen shows 'main'",
+      session.does("enterPictureInPicture").message(),
+    )
+    session.enter(main)
+    window.refuses = true
+    assertEquals(
+      "the system refused picture-in-picture",
+      session.does("enterPictureInPicture").message(),
+    )
+    assertNull(session.fullscreen.value)
+    window.refuses = false
+
+    session.does("enterFullscreen")
+    session.startPictureInPicture(main)
+    assertTrue(main.small)
+    assertEquals(
+      listOf("true", "true"),
+      listOf("fullscreen", "pictureInPicture").map { session.text(it) },
+    )
+    window.active.value = false
+    assertEquals("it fills the big window again", main, session.fullscreen.value)
+    assertFalse(main.small)
+    session.exitFullscreen()
+
+    session.startPictureInPicture(main)
+    session.leave(main)
+    assertNull("a node that goes gives the window up", session.fullscreen.value)
+    assertEquals(
+      listOf("true", "false", "true", "false"),
+      events
+        .filter { it.name == "media.pictureInPictureChanged" }
+        .map { it.data.jsonObject.getValue("pictureInPicture").jsonPrimitive.content },
+    )
+  }
+
+  @Test
+  fun `leaving the app keeps the playing video of a node that asks for it`() = runTest {
+    val window = FakePictureInPicture()
+    val session = session(pictureInPicture = window)
+    val main = slot("main", source = null)
+    session.enter(main)
+    session.does("play")
+    engine.players.single().ready()
+    assertFalse("the node didn't ask", window.onLeave)
+    window.active.value = true
+    assertNull("nothing takes a window that opened for another reason", session.fullscreen.value)
+    window.active.value = false
+
+    main.node = pipNode("main")
+    session.does("play")
+    assertTrue(window.onLeave)
+    window.active.value = true
+    assertEquals(main, session.fullscreen.value)
+    window.active.value = false
+    session.does("pause")
+    assertFalse("a paused one has nothing to go on with", window.onLeave)
   }
 }
