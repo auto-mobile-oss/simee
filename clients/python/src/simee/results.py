@@ -7152,13 +7152,13 @@ class ScreenLockResult(_ScreenLockResult, total=False):
 
 class _ScreenReaderNavResult(TypedDict):
     action: str
-    count: float
+    count: int
     focused: Optional[Dict[str, Any]]
     gesture: Optional[str]
     moved: Optional[bool]
-    moves: float
+    moves: int
     reader: Literal["talkback", "voiceover"]
-    sent: float
+    sent: int
     via: Literal["gesture", "action"]
 
 

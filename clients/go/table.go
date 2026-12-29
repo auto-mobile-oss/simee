@@ -137,11 +137,12 @@ var methodHashes = [...]uint64{
 	0x90a76beaac983bb6, // sdk_capabilities
 	0xe4faea32f747e099, // sdk_request
 	0xcc7a52685528a7b6, // prototype_export
+	0x512a1108ceec9668, // prototype_run
 	0xbb2667594d8b9cb4, // prototype_stamp
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
 	0x2845a08e8ba02a00, // build_app
-	0x394667a84acddc4f, // host_app
+	0x7f3dd6bf20d8fca6, // host_app
 	0x7ceaa4c21709c84c, // host_test
 	0xa1f2b5350b473f96, // pools
 	0x1593ff707e560735, // pool_run
@@ -191,6 +192,7 @@ var methodHashes = [...]uint64{
 	0x52fe9ff100c76c07, // location_route
 	0x8b1db115485e7e6b, // privacy
 	0xff823b0566601da4, // push
+	0x9cff3c86e5b75ab1, // push_readiness
 	0x219c8fe5e845ecd7, // status_bar
 	0xf0104b1ee73be5fb, // clear_status_bar
 	0xa6630d9c45dbd809, // content_size
@@ -293,6 +295,7 @@ var methodHashes = [...]uint64{
 	0xeeaeb0a02df532b3, // wake_and_unlock
 	0x7ccbe28f55dd5d29, // keyboard
 	0x189d0d037e407a0b, // focus_navigate
+	0x50675bcd02b9ba9f, // screen_reader_nav
 	0x9062bd20bf116107, // ime_action
 	0xec61bc0908476921, // system_alert
 	0x1fcb9578ae7dee3f, // system_alert_policy

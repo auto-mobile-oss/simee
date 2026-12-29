@@ -43012,7 +43012,7 @@
             "type": "boolean"
           },
           "count": {
-            "type": "number"
+            "type": "integer"
           },
           "focus_error": {
             "type": "string"
@@ -43036,7 +43036,7 @@
             ]
           },
           "moves": {
-            "type": "number"
+            "type": "integer"
           },
           "note": {
             "type": "string"
@@ -43049,7 +43049,7 @@
             "type": "string"
           },
           "sent": {
-            "type": "number"
+            "type": "integer"
           },
           "via": {
             "enum": [

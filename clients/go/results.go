@@ -5876,12 +5876,11 @@ type PrototypeResultScreen struct {
 
 // PrototypeRunResult is part of a result.
 type PrototypeRunResult struct {
-	Error  *string                  `json:"error,omitzero"`
-	ID     string                   `json:"id"`
-	Ok     bool                     `json:"ok"`
-	Screen PrototypeRunResultScreen `json:"screen"`
-	// One of "done", "step_failed".
-	Status string                        `json:"status"`
+	Error  *string                       `json:"error,omitzero"`
+	ID     string                        `json:"id"`
+	Ok     bool                          `json:"ok"`
+	Screen PrototypeRunResultScreen      `json:"screen"`
+	Status PrototypeRunResultStatus      `json:"status"`
 	Steps  []PrototypeRunResultStepsItem `json:"steps"`
 }
 
@@ -5973,16 +5972,14 @@ type PushFileResult struct {
 
 // PushReadinessResult is part of a result.
 type PushReadinessResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                          `json:"backend_used"`
+	BackendUsed    Backend                         `json:"backend_used"`
 	BundleID       string                          `json:"bundle_id"`
 	Checks         []PushReadinessResultChecksItem `json:"checks"`
 	Failing        []string                        `json:"failing"`
 	FallbackReason *string                         `json:"fallback_reason,omitzero"`
-	// One of "android", "ios".
-	Platform string   `json:"platform"`
-	Ready    bool     `json:"ready"`
-	Unknown  []string `json:"unknown"`
+	Platform       Platform                        `json:"platform"`
+	Ready          bool                            `json:"ready"`
+	Unknown        []string                        `json:"unknown"`
 }
 
 // PushReadinessResultChecksItem is part of a result.
@@ -7044,21 +7041,19 @@ type ScreenLockResult struct {
 
 // ScreenReaderNavResult is part of a result.
 type ScreenReaderNavResult struct {
-	Action     string         `json:"action"`
-	Changed    *bool          `json:"changed,omitzero"`
-	Count      float64        `json:"count"`
-	FocusError *string        `json:"focus_error,omitzero"`
-	Focused    map[string]any `json:"focused"`
-	Gesture    *string        `json:"gesture"`
-	Moved      *bool          `json:"moved"`
-	Moves      float64        `json:"moves"`
-	Note       *string        `json:"note,omitzero"`
-	// One of "talkback", "voiceover".
-	Reader string  `json:"reader"`
-	Sent   float64 `json:"sent"`
-	// One of "gesture", "action".
-	Via     string           `json:"via"`
-	Visited []map[string]any `json:"visited,omitzero"`
+	Action     string                      `json:"action"`
+	Changed    *bool                       `json:"changed,omitzero"`
+	Count      int64                       `json:"count"`
+	FocusError *string                     `json:"focus_error,omitzero"`
+	Focused    map[string]any              `json:"focused"`
+	Gesture    *string                     `json:"gesture"`
+	Moved      *bool                       `json:"moved"`
+	Moves      int64                       `json:"moves"`
+	Note       *string                     `json:"note,omitzero"`
+	Reader     ScreenReaderNavResultReader `json:"reader"`
+	Sent       int64                       `json:"sent"`
+	Via        ScreenReaderNavResultVia    `json:"via"`
+	Visited    []map[string]any            `json:"visited,omitzero"`
 }
 
 // ScreenResult is part of a result.

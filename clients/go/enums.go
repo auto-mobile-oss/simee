@@ -2910,6 +2910,23 @@ func (v PrototypeResultVia) IsKnown() bool {
 	return false
 }
 
+// PrototypeRunResultStatus is part of a result.
+type PrototypeRunResultStatus string
+
+const (
+	PrototypeRunResultStatusDone       PrototypeRunResultStatus = "done"
+	PrototypeRunResultStatusStepFailed PrototypeRunResultStatus = "step_failed"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v PrototypeRunResultStatus) IsKnown() bool {
+	switch v {
+	case PrototypeRunResultStatusDone, PrototypeRunResultStatusStepFailed:
+		return true
+	}
+	return false
+}
+
 // PrototypeStampResultIcon is part of a result.
 type PrototypeStampResultIcon string
 
@@ -3396,6 +3413,40 @@ const (
 func (v ScreenLockResultLock) IsKnown() bool {
 	switch v {
 	case ScreenLockResultLockPin, ScreenLockResultLockPassword, ScreenLockResultLockPattern, ScreenLockResultLockNone:
+		return true
+	}
+	return false
+}
+
+// ScreenReaderNavResultReader is part of a result.
+type ScreenReaderNavResultReader string
+
+const (
+	ScreenReaderNavResultReaderTalkback  ScreenReaderNavResultReader = "talkback"
+	ScreenReaderNavResultReaderVoiceover ScreenReaderNavResultReader = "voiceover"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ScreenReaderNavResultReader) IsKnown() bool {
+	switch v {
+	case ScreenReaderNavResultReaderTalkback, ScreenReaderNavResultReaderVoiceover:
+		return true
+	}
+	return false
+}
+
+// ScreenReaderNavResultVia is part of a result.
+type ScreenReaderNavResultVia string
+
+const (
+	ScreenReaderNavResultViaGesture ScreenReaderNavResultVia = "gesture"
+	ScreenReaderNavResultViaAction  ScreenReaderNavResultVia = "action"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ScreenReaderNavResultVia) IsKnown() bool {
+	switch v {
+	case ScreenReaderNavResultViaGesture, ScreenReaderNavResultViaAction:
 		return true
 	}
 	return false

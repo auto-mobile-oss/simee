@@ -1335,8 +1335,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screen_reader_nav",
-        r#"{reader: "talkback"|"voiceover", action: string, via: "gesture"|"action", gesture: string|null, count: number, sent: number,
-            moves: number, moved: boolean|null, changed?: boolean, focused: object|null, visited?: [object], note?: string,
+        r#"{reader: "talkback"|"voiceover", action: string, via: "gesture"|"action", gesture: string|null, count: integer, sent: integer,
+            moves: integer, moved: boolean|null, changed?: boolean, focused: object|null, visited?: [object], note?: string,
             focus_error?: string}"#,
     ),
     (
