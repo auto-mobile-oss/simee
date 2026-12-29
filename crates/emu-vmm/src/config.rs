@@ -181,9 +181,9 @@ pub struct MachineConfig {
     /// stock's null chardev does without `-logcat`. A spool, so a slow destination drops output
     /// rather than stalling the console worker (which also serves `modem`).
     pub logcat: Option<virtio::console::Spool>,
-    /// Whether the guest's log service writes to a port named `logcat` (`emu_avd::log_port`), which it then gets, feeding
-    /// `logcat` too. It falls back to `/dev/hvc1`.
-    pub log_port: bool,
+    /// The number of the plain port the guest's log service writes to (`emu_avd::log_port`), feeding `logcat` as `/dev/hvc1`
+    /// does, which the service falls back to. None: it writes to `/dev/hvc1`.
+    pub log_port: Option<u32>,
     /// When the process started; set, `run` prints launch timings (kernel load, renderer wait,
     /// first vCPU start) on stderr (`-verbose`).
     pub launched: Option<Instant>,

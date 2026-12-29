@@ -52,7 +52,7 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
             Some(w) => Box::new(Writer(w)),
             None => Box::new(Sink),
         };
-        let mut ports = vec![
+        let ports = vec![
             PortSpec { name: String::new(), backend: Box::new(Sink) },
             PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
             PortSpec { name: String::new(), backend: logcat },
@@ -68,11 +68,8 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
                 ),
             },
         ];
-        // Last, so the others keep their numbers.
-        if let Some(out) = cfg.logcat.clone().filter(|_| cfg.log_port) {
-            ports.push(PortSpec { name: "logcat".into(), backend: Box::new(LogPort(out)) });
-        }
-        let (vcon, handles) = Console::new(ports);
+        let log = cfg.log_port.zip(cfg.logcat.clone()).map(|(number, out)| (number, LogPort(out)));
+        let (vcon, handles) = Console::with_log_port(ports, log);
         if let Some(h) = handles.get(1) {
             cfg.telephony.attach(h.clone());
         }
@@ -311,7 +308,7 @@ mod tests {
             console: Box::new(std::io::sink()),
             console_in: None,
             logcat: None,
-            log_port: false,
+            log_port: None,
             launched: None,
         }
     }
