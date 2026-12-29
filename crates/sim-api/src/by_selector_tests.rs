@@ -143,8 +143,8 @@ fn a_launch_holds_one_tap_and_not_long_after() {
     let udid = "a-launch-holds-one-tap";
     let now = Instant::now();
     assert!(!take_launch(udid, now), "nothing launched");
-    launched(udid);
-    assert!(take_launch(udid, Instant::now()));
+    launched("A-Launch-Holds-One-Tap");
+    assert!(take_launch(udid, Instant::now()), "a UDID in either case");
     assert!(!take_launch(udid, Instant::now()), "once");
     launched(udid);
     assert!(!take_launch(udid, Instant::now() + LAUNCH_FRESH), "long up");

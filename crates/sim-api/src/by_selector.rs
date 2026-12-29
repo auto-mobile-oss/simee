@@ -63,18 +63,18 @@ const HOLD_MS: u64 = 500;
 const HOLD_LIMIT_MS: u64 = 4_000;
 /// How long after a launch a first tap is still held: an app this long up is ready.
 const LAUNCH_FRESH: Duration = Duration::from_secs(30);
-/// When this process last launched an app on each iOS device whose first tap hasn't come.
+/// When this process last launched an app on each iOS device (its UDID in lower case, as leases have it) whose first tap hasn't come.
 static LAUNCHED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 
 /// An app was launched on the iOS device `udid`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only a Mac launches on iOS"))]
 pub(crate) fn launched(udid: &str) {
-    LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).insert(udid.to_owned(), Instant::now());
+    LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).insert(udid.to_ascii_lowercase(), Instant::now());
 }
 
 /// Whether the next tap on `udid` is the first after a launch not long before `now`. True once.
 fn take_launch(udid: &str, now: Instant) -> bool {
-    let at = LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).remove(udid);
+    let at = LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).remove(&udid.to_ascii_lowercase());
     at.is_some_and(|at| now.saturating_duration_since(at) < LAUNCH_FRESH)
 }
 
