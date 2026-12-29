@@ -2374,10 +2374,12 @@ dependencies = [
 name = "simee-hostapp"
 version = "0.7.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "sha2",
  "simee-apple-tooling",
  "simee-core",
+ "simee-coresim",
  "simee-emu-hostart",
  "thiserror 2.0.21",
 ]

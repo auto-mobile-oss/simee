@@ -51,7 +51,7 @@ impl Native {
 
 /// How the compilers are started, and what names their Xcode.
 pub struct Toolchain<'a> {
-    /// `xcrun`. What it gets of the environment is [`clang`]'s to say.
+    /// `xcrun`. Its environment is cleared but for what the build needs.
     pub xcrun: &'a dyn Fn() -> Command,
     /// The Xcode simee uses.
     pub developer_dir: String,
