@@ -501,13 +501,15 @@ fn a_user_without_sudo_gets_the_admins_script_then_the_same_call_goes_on() {
     assert_eq!(admin["license"], json!({"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002"}));
     let path = admin["script"].as_str().expect("script");
     assert_eq!(Path::new(path), setup_dir(&h.state).join("xcode-prepare.sh"));
+    // A path that isn't one to paste is named by a placeholder: always on Windows, for its backslashes.
+    let shown = if cfg!(windows) { xcode_prepare::PLACEHOLDER } else { path };
     // What root runs is a copy this user can't change, and it is that copy that is read.
     let (copy, read, runs) = (admin["copy"].as_str(), admin["read"].as_str(), admin["run"].as_str());
-    assert!(copy.is_some_and(|l| l.starts_with("sudo /usr/bin/install -o root -g wheel -m 0600 ") && l.contains(path)), "{admin}");
+    assert!(copy.is_some_and(|l| l.starts_with("sudo /usr/bin/install -o root -g wheel -m 0600 ") && l.contains(shown)), "{admin}");
     for l in [read, runs] {
         assert!(l.is_some_and(|l| l.contains(" /private/var/root/") && !l.contains(path)), "{admin}");
     }
-    assert!(r["stopped"].as_str().is_some_and(|w| w.contains(path) && w.contains("reads that copy") && w.contains("try_sudo")), "{r}");
+    assert!(r["stopped"].as_str().is_some_and(|w| w.contains(shown) && w.contains("reads that copy") && w.contains("try_sudo")), "{r}");
     let text = std::fs::read_to_string(path).expect("the script is saved");
     assert!(text.contains("LICENSE_ID=EA2002") && text.contains("XCODE=/Applications/Xcode-27.2.0.app"), "{text}");
     assert!(std::fs::read_to_string(log_path(&h.state)).expect("log").contains("needs_admin"));
