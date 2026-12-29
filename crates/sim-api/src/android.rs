@@ -6996,6 +6996,7 @@ mod tests {
     /// `auto` starts no reader, so its answer says which one it found, and how to get the other.
     #[test]
     fn an_auto_accessibility_read_says_which_reader_answered() {
+        use super::{Requested, a11y_by, a11y_report};
         let dumped = a11y_report(json!({"source": "uiautomator"}));
         assert_eq!(dumped["backend_used"], "stock");
         assert!(dumped["fallback_reason"].as_str().is_some_and(|w| w.contains("backend native")), "{dumped}");
