@@ -1372,7 +1372,11 @@ says what an agent needs to choose and call it. The rest is here.
   - iOS: upright, the way the interface faces, as `simctl io screenshot` gives it (#913, #899): an iPhone turned to
     landscape gives 2622x1206 (an iPhone 17), one held upside down keeps the interface's last orientation, and an
     iPhone Duo's inner screen is 2853x2007 in portrait and 2007x2853 in landscape (its framebuffer holds it 2007x2853 in
-    portrait). The turn is the screen's own interface orientation (`uiOrientation`, what `simctl io enumerate` prints);
+    portrait). While an iPhone Duo folds or unfolds, `screenshot`, `screen` and `safe_area` wait for its screens to swap
+    (#3054): the turn changes up to a second before them. The wait is at most 2.5 s for a `fold` of this simee, and 0.6 s
+    for a change made by another tool, which delays the first answer after a turn as much. A process's first call has
+    nothing to compare with and answers as read.
+    The turn is the screen's own interface orientation (`uiOrientation`, what `simctl io enumerate` prints);
     `contrast_check` reads the same picture (its `region` and finding boxes are in these pixels).
   - iOS coordinates are upright everywhere (#943): `screen` reports the upright size, and `tap`, `swipe`, `touch`,
     `stylus` and `pointer` take points (and `edge`) of the upright screen, mapped onto the framebuffer through the same
