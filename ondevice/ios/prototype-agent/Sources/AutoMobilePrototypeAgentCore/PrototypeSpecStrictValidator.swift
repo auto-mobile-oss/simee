@@ -11,12 +11,16 @@ public enum PrototypeSpecStrictValidator {
     )
         throws
     {
+        var accessories = PrototypeBottomAccessory()
         do {
             let data = try PrototypeStrictJSON.prepare(data)
             let (value, context) = try PrototypeContractValidator.inspect(data: data)
-            guard let fields = value.objectFields,
-                  let root = fields["root"]
+            guard var fields = value.objectFields,
+                  let authored = fields["root"]
             else { throw PrototypeContractValidator.invalid("$", "Expected prototype envelope") }
+            let root: JSONValue
+            (root, accessories) = PrototypeBottomAccessory.placed(authored)
+            fields["root"] = root
             let state = fields["state"]?.objectFields ?? [:]
             let modelData = fields["data"]?.objectFields
             try PrototypeInboundLinks.validate(fields, context: context)
@@ -163,11 +167,13 @@ public enum PrototypeSpecStrictValidator {
                 // R2 sinks, then R1 modules: TypeScript's library order.
                 try PrototypeLibraryModuleRule.validate(fields)
             }
+        } catch let PrototypeLoadError.invalidSpec(path, message) {
+            throw PrototypeLoadError.invalidSpec(path: accessories.authored(path), message: message)
         } catch let error as PrototypeLoadError { throw error }
         catch let DecodingError.dataCorrupted(context) {
             if let separator = context.debugDescription.range(of: ": ") {
                 throw PrototypeLoadError.invalidSpec(
-                    path: String(context.debugDescription[..<separator.lowerBound]),
+                    path: accessories.authored(String(context.debugDescription[..<separator.lowerBound])),
                     message: String(context.debugDescription[separator.upperBound...])
                 )
             }

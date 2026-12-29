@@ -717,18 +717,21 @@ mismatch and on a fixture that now matches but is still listed
 | `segmentedButton` | `UISegmentedControl` |
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `listItem` | the Material row, with the `switch` or `checkbox` above at its end; the whole row toggles it |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
-| `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26 |
+| `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
 | `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
-| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control; `ios.sheet.sizing` is ignored |
+| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control. On an iPad it is a card, as `ios.sheet.sizing` says: `form` (the default), `page`, or `fitted`, which takes its content's size and ignores `detents` |
 | `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
 option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
 its items go by their labels; `onScroll: minimize` leaves their icons, still named. A dialog and a sheet have the system's
-surface unless `theme.colors` is set. A list item's trailing switch is still drawn as Material. Android's look is Material 3 either way.
+surface unless `theme.colors` is set. A bar's
+`ios.bottomAccessory` is any node, drawn above the tabs; it is checked like the rest of the spec, except on Android, which never
+draws it. It stays above the tabs under `onScroll: minimize`, and on a node that isn't a bar it is ignored. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where

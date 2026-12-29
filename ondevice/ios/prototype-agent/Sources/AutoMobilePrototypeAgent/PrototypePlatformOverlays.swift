@@ -244,7 +244,10 @@
         let model: PrototypeModel
         @Environment(\.prototypePalette) private var palette
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var settledHeight: Double?
+        /// The height a `fitted` card gave itself.
+        @State private var fittedHeight = 0.0
         @GestureState private var drag = 0.0
 
         private static let space = "prototypePlatformSheet"
@@ -266,11 +269,22 @@
 
         var body: some View {
             GeometryReader { proxy in
-                let container = Swift.max(Double(proxy.size.height) - topSpace, 0)
-                let heights = prototypeSheetHeights(detents: node.detents ?? [], containerHeight: container)
+                let card = PrototypePlatformSheetCard(
+                    sizing: node.ios?.sheet?.sizing, regularWidth: sizeClass == .regular,
+                    detents: node.detents?.count ?? 0,
+                    window: (Double(proxy.size.width), Double(proxy.size.height))
+                )
+                let fitted = card != nil && card?.width == nil
+                let container = card?.height ?? Swift.max(Double(proxy.size.height) - topSpace, 0)
+                let heights = fitted
+                    ? [fittedHeight] : prototypeSheetHeights(detents: node.detents ?? [], containerHeight: container)
                 let current = settledHeight ?? heights.first
-                let shown = current.map { Swift.min(Swift.max($0 - drag, 0), container) }
-                let inset = CGFloat(prototypePlatformSheetInset(height: shown, container: container, floats: modern))
+                let dragged = card.flatMap { _ in
+                    current.map { prototypePlatformSheetCardDrag(heights: heights, current: $0, drag: drag) }
+                }
+                let shown = dragged?.height ?? current.map { Swift.min(Swift.max($0 - drag, 0), container) }
+                let inset = card != nil ? 0
+                    : CGFloat(prototypePlatformSheetInset(height: shown, container: container, floats: modern))
                 ZStack(alignment: .bottom) {
                     if let scrim = palette.sheetScrim(node.scrim).map({ Color($0) }) {
                         scrim
@@ -279,23 +293,36 @@
                             .onTapGesture { model.closeModal(node) }
                             .accessibilityHidden(true)
                     }
-                    VStack(spacing: 8) {
-                        if node.dragHandle ?? true {
-                            Capsule().fill(palette.sheetHandle.map { Color($0) } ?? Color(UIColor.tertiaryLabel))
-                                .frame(width: 36, height: 5).padding(.top, 5)
-                                .accessibilityHidden(true)
+                    PrototypeSheetContentLayout(
+                        fitting: fitted ? CGSize(width: Swift.max(proxy.size.width - 16, 0), height: container) : nil
+                    ) {
+                        VStack(spacing: 8) {
+                            if node.dragHandle ?? true {
+                                Capsule().fill(palette.sheetHandle.map { Color($0) } ?? Color(UIColor.tertiaryLabel))
+                                    .frame(width: 36, height: 5).padding(.top, 5)
+                                    .accessibilityHidden(true)
+                            }
+                            NodeView(node: child, model: model)
                         }
-                        NodeView(node: child, model: model)
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: shown.map { Swift.max(CGFloat($0) - inset, 0) }, alignment: .top)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if fitted { fittedHeight = Double(height) }
+                    }
+                    .frame(maxWidth: fitted ? nil : card?.width.map { CGFloat($0) } ?? .infinity)
+                    .frame(
+                        height: fitted ? nil : shown.map { Swift.max(CGFloat($0) - inset, 0) }, alignment: .top
+                    )
                     .modifier(PrototypePlatformSheetSurface(
-                        floating: inset > 0,
+                        floating: card == nil ? inset > 0 : !fitted && (shown ?? container) < container,
+                        card: card != nil,
                         color: model.spec?.theme?.colors == nil ? nil : palette.sheetSurface.map { Color($0) }
                     ))
                     .contentShape(Rectangle())
                     .gesture(dragging(heights: heights, current: current), including: heights.isEmpty ? .subviews : .all)
                     .padding([.horizontal, .bottom], inset)
+                    .offset(y: dragged?.offset ?? 0)
+                    .padding(.bottom, fitted
+                        ? Swift.max((proxy.size.height - fittedHeight) / 2, 0) : CGFloat(card?.bottom ?? 0))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .coordinateSpace(name: Self.space)
@@ -322,14 +349,45 @@
         }
     }
 
+    /// The sheet's content, over the whole of its frame; with `fitting`, as large as it wants to be and no
+    /// larger than that.
+    private struct PrototypeSheetContentLayout: Layout {
+        let fitting: CGSize?
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+            guard let content = subviews.first else { return .zero }
+            guard let fitting else {
+                let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: proposal.height))
+                return CGSize(width: proposal.width ?? size.width, height: size.height)
+            }
+            var size = content.sizeThatFits(.unspecified)
+            if size.width > fitting.width {
+                size = content.sizeThatFits(ProposedViewSize(width: fitting.width, height: nil))
+            }
+            return CGSize(width: Swift.min(size.width, fitting.width), height: Swift.min(size.height, fitting.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+            subviews.first?.place(
+                at: CGPoint(x: bounds.midX, y: bounds.minY), anchor: .top, proposal: ProposedViewSize(bounds.size)
+            )
+        }
+    }
+
     /// The sheet's fill and shape: glass while it floats, opaque with its bottom off the screen at full
-    /// height and before iOS 26. `color`, the surface of a theme with colors, stands in for both.
+    /// height and before iOS 26. A `card` is round at every corner, and glass only below its full height.
+    /// `color`, the surface of a theme with colors, stands in for both.
     @MainActor
     private struct PrototypePlatformSheetSurface: ViewModifier {
         let floating: Bool
+        let card: Bool
         let color: Color?
 
         private var shape: AnyShape {
+            if card {
+                if #available(iOS 26, *) { return AnyShape(RoundedRectangle(cornerRadius: 34, style: .continuous)) }
+                return AnyShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
             if #available(iOS 26, *) {
                 let top = Edge.Corner.Style.fixed(34)
                 return floating

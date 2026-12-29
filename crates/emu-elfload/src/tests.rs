@@ -20,7 +20,7 @@ mod registers;
 pub use mac::guard;
 
 use emu_elfmath::Layout;
-use made::{CODE, DATA, DYNAMIC, Made, NAMES, RELAS};
+use made::{DATA, DYNAMIC, Made, NAMES, RELAS};
 
 use crate::plan::{Headers, Place, Tables, Target, relocations};
 
@@ -64,10 +64,9 @@ fn what_no_library_says_is_refused() {
     assert_eq!(refused(&|m| m.put(m.header(2) + 16, DYNAMIC + 1)), "no dynamic section", "misaligned");
     assert_eq!(refused(&|m| m.tag(5, 0x3ff0)), "a table is out of bounds");
     assert_eq!(refused(&|m| m.tag(10, 33)), "its names don't end");
-    assert_eq!(refused(&|m| m.tag(12, CODE)), "it has a DT_INIT function");
     assert_eq!(refused(&|m| m.tag(17, RELAS)), "its relocations have no addends (DT_REL)");
     assert_eq!(refused(&|m| m.tag(0x6000_000f, RELAS)), "its relocations have no addends (DT_REL)", "packed");
     assert_eq!(refused(&|m| m.tag(4, 0)), "its symbols can't be counted");
     assert_eq!(refused(&|m| m.tag(6, NAMES + 4)), "its symbols can't be counted");
-    assert!(refused(&|m| m.put(m.header(1) + 48, 0x1000)).contains("aligned to 4096"), "built for 4 KB pages");
+    assert!(refused(&|m| m.put(m.header(1) + 48, 0x800)).contains("aligned to 2048"), "no page is that small");
 }

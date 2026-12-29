@@ -250,9 +250,22 @@ pub fn name() -> *mut *mut c_char {
     NAME.as_ptr()
 }
 
+/// Of the environment, what every phone's has: ART needs the host's own values, and a library looks for Android's files by them.
+pub unsafe extern "C" fn getenv(name: *const c_char) -> *mut c_char {
+    // SAFETY: a string, says the caller.
+    let phones = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+        b"ANDROID_ROOT" => c"/system",
+        b"ANDROID_DATA" => c"/data",
+        // SAFETY: the same string.
+        _ => return unsafe { sys::getenv(name) },
+    };
+    phones.as_ptr().cast_mut()
+}
+
 super::same_but_errno! {
     setenv(name: *const c_char, value: *const c_char, replace: c_int) -> c_int;
     unsetenv(name: *const c_char) -> c_int;
+    putenv(given: *mut c_char) -> c_int;
     mkdtemp(name: *mut c_char) -> *mut c_char;
     mlock(at: *const c_void, size: usize) -> c_int;
     munlock(at: *const c_void, size: usize) -> c_int;
@@ -271,6 +284,46 @@ pub extern "C" fn fork() -> c_int {
     SAID.call_once(|| say!("a library asked for a process of its own (fork): there is none here"));
     set_errno(38);
     -1
+}
+
+/// EACCES, as for a program an app may not start: the sandbox starts none.
+pub unsafe extern "C" fn execve(path: *const c_char, _arguments: *const *const c_char, _environment: *const *const c_char) -> c_int {
+    if unsafe { super::files::access(path, 0) } == 0 {
+        say!("a library asked to become another program (exec): there is none here");
+        set_errno(13);
+    }
+    -1
+}
+pub unsafe extern "C" fn execv(path: *const c_char, arguments: *const *const c_char) -> c_int {
+    unsafe { execve(path, arguments, std::ptr::null()) }
+}
+/// `struct mallinfo`, as Android's allocator fills it: what was taken, twice, and what of it is free, twice, and in use.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeapUse {
+    pub arena: usize,
+    pub free_chunks: usize,
+    pub small_free: usize,
+    pub maps: usize,
+    pub taken: usize,
+    pub also_taken: usize,
+    pub also_free: usize,
+    pub used: usize,
+    pub free: usize,
+    pub top: usize,
+}
+pub extern "C" fn mallinfo() -> HeapUse {
+    let mut h = sys::Heap::default();
+    // SAFETY: null is every zone, and a place for the answer.
+    unsafe { sys::malloc_zone_statistics(std::ptr::null_mut(), &mut h) };
+    let free = h.taken.saturating_sub(h.used);
+    HeapUse { taken: h.taken, also_taken: h.taken, also_free: free, used: h.used, free, ..HeapUse::default() }
+}
+pub extern "C" fn getcpu() -> c_int {
+    let mut n = 0;
+    // SAFETY: a place for one.
+    let e = unsafe { sys::pthread_cpu_number_np(&mut n) };
+    if e == 0 { n as c_int } else { 0 }
 }
 
 /// EPERM, as where a process may not be traced.
@@ -385,6 +438,33 @@ pub unsafe extern "C" fn shared_create(name: *const c_char, size: usize) -> c_in
 pub unsafe extern "C" fn shared_size(file: c_int) -> usize {
     unsafe { super::files::length(file) }.map_or(0, |n| n as usize)
 }
+/// Shared memory that may no longer be mapped in every way: its file, and PROT_ bits that are left.
+static LEFT: std::sync::Mutex<Vec<((i32, u64), c_int)>> = std::sync::Mutex::new(Vec::new());
+
+/// The bits of [`shared_set_protection`] that are left for a file.
+pub fn shared_protection(file: c_int) -> c_int {
+    let left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if left.is_empty() {
+        return 7;
+    }
+    let Some(which) = super::files::which(file) else { return 7 };
+    left.iter().find(|l| l.0 == which).map_or(7, |l| l.1)
+}
+/// Ways to map it can only be taken away.
+pub extern "C" fn shared_set_protection(file: c_int, protection: c_int) -> c_int {
+    let Some(which) = super::files::which(file) else {
+        set_errno(9);
+        return -1;
+    };
+    if protection & !shared_protection(file) != 0 {
+        set_errno(22);
+        return -1;
+    }
+    let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    left.retain(|l| l.0 != which);
+    left.push((which, protection));
+    0
+}
 /// ENOTTY: no file here is a terminal.
 pub extern "C" fn no_terminal(_file: c_int) -> c_int {
     set_errno(25);
@@ -428,3 +508,20 @@ pub extern "C" fn fesetround(how: c_int) -> c_int {
     // SAFETY: one of the four, for this thread.
     unsafe { sys::fesetround(how << 22) }
 }
+
+/// `APerformanceHintManager`, and the session it gives: an address each, that nothing is behind.
+static HINTS: [u64; 2] = [0; 2];
+pub extern "C" fn hints() -> *const u64 {
+    &raw const HINTS[0]
+}
+pub extern "C" fn hint_session(_manager: *const u64, _threads: *const c_int, _count: usize, _target: i64) -> *const u64 {
+    &raw const HINTS[1]
+}
+/// An emulator's: a millisecond.
+pub extern "C" fn hint_rate(_manager: *const u64) -> i64 {
+    1_000_000
+}
+pub extern "C" fn hinted(_session: *const u64, _nanoseconds: i64) -> c_int {
+    0
+}
+pub extern "C" fn hint_over(_session: *const u64) {}

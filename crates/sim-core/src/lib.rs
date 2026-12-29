@@ -162,6 +162,7 @@ pub mod host_service;
 pub mod host_test;
 pub mod ips_feed;
 pub mod living_world;
+pub mod stock_keys;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
@@ -224,6 +225,7 @@ pub mod ios_cover_sheet;
 pub mod ios_display;
 pub mod ios_error_text;
 pub mod ios_memory;
+pub mod ios_notifications;
 pub mod ios_screen;
 pub mod ios_status_bar;
 pub mod ivf;

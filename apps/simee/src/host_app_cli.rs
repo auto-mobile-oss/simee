@@ -25,7 +25,7 @@ pub struct HostAppArgs {
     /// End the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
-    /// Run the app's code as you, with your files and network: only for an app of your own. Needed on Linux, which has no sandbox yet.
+    /// Run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
     /// How long the run may take (default 120).

@@ -2,7 +2,6 @@
 //! has to know which library asks is written here. The functions with variable arguments (`...` and `va_list`) differ
 //! between Android's calls and Apple's, and end the process by name.
 
-use std::arch::naked_asm;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -319,23 +318,11 @@ unsafe extern "C" fn end(own: *mut c_void) {
     drop(unsafe { Box::from_raw(own.cast::<Vec<Box<Guest>>>()) });
 }
 
-/// A registered native's entry, from `thunk::native`: x16 is the library's function, x17 the library. Every argument
-/// is in a register, but the first is ART's environment, and the library's takes its place.
-#[unsafe(naked)]
-extern "C" fn enter() {
-    naked_asm!(
-        "stp x29, x30, [sp, #-160]!", "mov x29, sp",
-        "stp x1, x2, [sp, #16]", "stp x3, x4, [sp, #32]", "stp x5, x6, [sp, #48]", "stp x7, x16, [sp, #64]",
-        "stp d0, d1, [sp, #80]", "stp d2, d3, [sp, #96]", "stp d4, d5, [sp, #112]", "stp d6, d7, [sp, #128]",
-        "mov x1, x17",
-        "bl {guest}",
-        "ldp d6, d7, [sp, #128]", "ldp d4, d5, [sp, #112]", "ldp d2, d3, [sp, #96]", "ldp d0, d1, [sp, #80]",
-        "ldp x7, x16, [sp, #64]", "ldp x5, x6, [sp, #48]", "ldp x3, x4, [sp, #32]", "ldp x1, x2, [sp, #16]",
-        "ldp x29, x30, [sp], #160",
-        "br x16",
-        guest = sym guest,
-    )
-}
+crate::arch::native_entry!(
+    /// A registered native's entry, from `thunk::native`: x16 is the library's function, x17 the library. Every argument
+    /// is in a register, but the first is ART's environment, and the library's takes its place.
+    enter, guest
+);
 
 /// FindClass. ART goes by the Java method that is running, which is right for a native method. While `JNI_OnLoad` runs
 /// that is `Runtime.nativeLoad`, where ART puts the new library's class loader in its place, and only for its own
@@ -375,23 +362,30 @@ unsafe extern "C" fn register_natives(g: &Guest, class: Object, methods: *const 
     }
     // SAFETY: JNI asks the caller for that many methods.
     let methods = unsafe { std::slice::from_raw_parts(methods, count as usize) };
+    let named = |m: &Method| {
+        // SAFETY: JNI asks the caller for two strings.
+        let (name, signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
+        // The old way to say @FastNative.
+        let rest = signature.to_bytes_with_nul().strip_prefix(b"!");
+        (name, rest.and_then(|r| CStr::from_bytes_with_nul(r).ok()).unwrap_or(signature))
+    };
+    // Not by GetMethodID, which starts the class: what it does as it starts may call what is registered here.
+    let Some(ids) = calls::declared(e, class, methods.iter().map(named)) else {
+        // ART's own answer for the one that isn't there: an exception.
+        for (name, signature) in methods.iter().map(named) {
+            if e.static_method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                e.clear();
+                if e.method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                    break;
+                }
+            }
+        }
+        return -1;
+    };
     let mut own = methods.to_vec();
     let mut pieces = Vec::new();
-    for m in &mut own {
-        // SAFETY: JNI asks the caller for two strings.
-        let (name, mut signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
-        // The old way to say @FastNative.
-        if let Some(rest) = signature.to_bytes_with_nul().strip_prefix(b"!") {
-            signature = CStr::from_bytes_with_nul(rest).unwrap_or(signature);
-        }
-        let mut id = e.static_method(class, m.name, signature.as_ptr());
-        if e.thrown() {
-            e.clear();
-            id = e.method(class, m.name, signature.as_ptr());
-        }
-        if id.is_null() {
-            return -1;
-        }
+    for (m, id) in own.iter_mut().zip(ids) {
+        let (name, signature) = named(m);
         pieces.push(entry(library, name, signature, is_critical(id), m.function));
     }
     if place(&pieces, &mut own).is_none() {

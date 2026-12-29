@@ -8,6 +8,8 @@ use emu_elfmath::{
 
 /// The most program headers a library may have.
 const HEADERS: u64 = 64;
+/// The pages of most phones, and what older libraries are built for.
+const SMALL: u64 = 4096;
 /// The most sections of code that are looked at.
 const SECTIONS: usize = 256;
 
@@ -26,6 +28,9 @@ pub struct Headers {
     pub raw: Vec<[u64; 7]>,
     /// The places and sizes of the sections of code, as the file says.
     pub sections: Vec<(u64, u64)>,
+    /// How far the library is moved up in its image: 0, or a multiple of [`SMALL`] for one that was built for pages of
+    /// that size. All places above but `raw`'s are in the image, so they have it; the numbers in the file's tables don't.
+    pub shift: u64,
 }
 
 /// The tables the dynamic section leads to.
@@ -46,6 +51,8 @@ pub struct Tables<'a> {
     pub packed: &'a [u8],
     pub rela: &'a [u8],
     pub plt: &'a [u8],
+    /// The one that runs before the others (`DT_INIT`), or 0.
+    pub first: u64,
     /// Where its initializers' addresses are once they are relocated, and how many bytes they take.
     pub init: (u64, u64),
 }
@@ -128,6 +135,7 @@ impl Headers {
             return Err(short());
         }
         let mut found = Headers::default();
+        let mut small = false;
         for i in 0..count {
             let at = start.checked_add(56 * i).ok_or_else(short)?;
             let field = |n: u64| at.checked_add(8 * n).and_then(|at| u64_at(file, at)).ok_or_else(short);
@@ -137,7 +145,8 @@ impl Headers {
             found.raw.push([first, offset, vaddr, field(3)?, filesz, memsz, align]);
             match kind {
                 1 => {
-                    if align % PAGE != 0 {
+                    small |= align % PAGE != 0;
+                    if align % SMALL != 0 {
                         return no(format!("its segments are aligned to {align} bytes, and this Mac's pages are {PAGE}"));
                     }
                     let Some(kind) = segment_kind(flags) else { return no("a segment can be both written and run") };
@@ -152,7 +161,30 @@ impl Headers {
             }
         }
         found.sections = sections(file).unwrap_or_default();
+        if small {
+            found.settle().ok_or_else(short)?;
+        }
         Ok(found)
+    }
+
+    /// Moves a library that was built for smaller pages so that what it writes begins on a page of this host, or ends
+    /// there if that comes first. No page then has both variables and code, as long as there is one such border, which
+    /// is how linkers lay a library out; `emu-elfmath`'s `plan` refuses any other.
+    fn settle(&mut self) -> Option<()> {
+        let written = |s: &Segment| s.kind == SegmentKind::Variable;
+        let border = self.segments.windows(2).find(|w| written(&w[0]) != written(&w[1])).map_or(0, |w| w[1].vaddr);
+        self.shift = (PAGE - (border - border % SMALL) % PAGE) % PAGE;
+        let places = self.segments.iter_mut().map(|s| &mut s.vaddr);
+        let places = places.chain([&mut self.dynamic.0]).chain(self.variables.iter_mut().map(|v| &mut v[0]));
+        for at in places.chain(self.relro.iter_mut().chain(&mut self.sections).map(|(at, _)| at)) {
+            *at = at.checked_add(self.shift)?;
+        }
+        // Its last page may have variables that are written later, so what is there stays writable.
+        for (at, size) in &mut self.relro {
+            let end = at.checked_add(*size)?;
+            *size = (end - end % PAGE).saturating_sub(*at);
+        }
+        Some(())
     }
 
     /// The places and sizes of the segments of code, as far as the file has them.
@@ -212,9 +244,6 @@ impl<'a> Tables<'a> {
                 _ => {}
             }
         }
-        if entries[INIT_ONE] != 0 {
-            return no("it has a DT_INIT function");
-        }
         if entries[REL] != 0 {
             return no("its relocations have no addends (DT_REL)");
         }
@@ -222,7 +251,10 @@ impl<'a> Tables<'a> {
             if size == 0 {
                 return Ok(&[]);
             }
-            image.part(entries[at], size, align).map(|p| bytes(file, p)).ok_or_else(|| "a table is out of bounds".to_owned())
+            image
+                .part(entries[at].saturating_add(headers.shift), size, align)
+                .map(|p| bytes(file, p))
+                .ok_or_else(|| "a table is out of bounds".to_owned())
         };
         let strings = table(STRTAB, entries[STRSZ], 1)?;
         if !strings_end(strings) {
@@ -232,7 +264,7 @@ impl<'a> Tables<'a> {
         let relr = table(RELR, entries[RELRSZ], 8)?;
         let packed = table(PACKED, entries[PACKEDSZ], 1)?;
         // Neither table says how long it is.
-        let from = |at: u64| if at == 0 { None } else { image.rest(at, 4).map(|p| bytes(file, p)) };
+        let from = |at: u64| if at == 0 { None } else { image.rest(at.saturating_add(headers.shift), 4).map(|p| bytes(file, p)) };
         let count = from(entries[HASH]).and_then(hash_symbols).or_else(|| from(gnu).and_then(gnu_symbols)).unwrap_or(0);
         let symbols = if count == 0 { None } else { table(SYMTAB, u64::from(count) * 24, 8).ok() };
         let Some(symbols) = symbols else { return no("its symbols can't be counted") };
@@ -247,6 +279,7 @@ impl<'a> Tables<'a> {
             packed,
             rela,
             plt,
+            first: entries[INIT_ONE],
             init: (entries[INIT], entries[INITSZ]),
         })
     }

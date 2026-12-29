@@ -103,14 +103,43 @@
         }
     }
 
+    /// The system's switch at the end of a list row. It shows the row's state and leaves every touch to
+    /// the row, which is one button: a switch that took its own would toggle beside it.
+    @MainActor
+    struct PrototypePlatformSwitchMark: View {
+        @Environment(\.prototypePalette) private var palette
+        let isOn: Bool
+
+        var body: some View {
+            PrototypeSystemSwitch(
+                isOn: isOn,
+                tint: palette.themed ? UIColor(ComponentColors(palette: palette).switchOn) : nil,
+                toggle: { isOn }
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
     // MARK: Checkbox, radio group
+
+    /// The circle that fills with a checkmark, alone or at the end of a list row.
+    @MainActor
+    struct PrototypePlatformCheckMark: View {
+        @Environment(\.prototypePalette) private var palette
+        let isOn: Bool
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            PrototypeGlyph(symbol: isOn ? "checkmark.circle.fill" : "circle")
+                .font(.title2)
+                .foregroundColor(isOn ? colors.primary : colors.contentVariant)
+        }
+    }
 
     /// iOS has no checkbox: the circle that fills with a checkmark, as when choosing several rows of
     /// a system list.
     @MainActor
     struct PrototypePlatformCheckboxView: View {
-        @Environment(\.prototypePalette) private var palette
-        private var colors: ComponentColors { ComponentColors(palette: palette) }
         let node: PrototypeNode
         let model: PrototypeModel
 
@@ -121,9 +150,7 @@
                 model.toggle(key, then: node.onTap ?? [])
             } label: {
                 HStack(spacing: 12) {
-                    PrototypeGlyph(symbol: isOn ? "checkmark.circle.fill" : "circle")
-                        .font(.title2)
-                        .foregroundColor(isOn ? colors.primary : colors.contentVariant)
+                    PrototypePlatformCheckMark(isOn: isOn)
                     if let label = node.label { Text(label) }
                 }
                 .frame(minHeight: 44)

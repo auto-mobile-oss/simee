@@ -128,10 +128,12 @@ impl File {
         let base = image.base();
         let block = variables.map(|t| Block { slot, size: t.size() });
         let exports = Arc::new(Exports::new(&tables, base, image.span(), block));
+        // The headers' places are the image's.
+        let start = base - self.headers.shift;
         for (at, size) in self.headers.code() {
-            crate::bionic::signals::is_code(base + at, base + at + size);
+            crate::bionic::signals::is_code(start + at, start + at + size);
         }
-        let segments = self.headers.segments.iter().map(|s| (base + s.vaddr, base + s.vaddr + s.memsz)).collect();
+        let segments = self.headers.segments.iter().map(|s| (start + s.vaddr, start + s.vaddr + s.memsz)).collect();
         Ok(Part { file: self, tables, image, variables, exports, segments })
     }
 }
@@ -151,7 +153,8 @@ impl Part<'_> {
         })?;
         let (at, size) = tables.init;
         let init = if size == 0 { Vec::new() } else { image.words(at, size).ok_or("a table is out of bounds")? };
-        let init: Option<Vec<Entry>> = init.into_iter().map(|f| image.function_at(f)).collect();
+        let first = (tables.first != 0).then(|| image.function(tables.first));
+        let init: Option<Vec<Entry>> = first.into_iter().chain(init.into_iter().map(|f| image.function_at(f))).collect();
         let init = init.ok_or("an initializer is not in its code")?;
         let mut on_load = None;
         let mut natives = Vec::new();

@@ -55,11 +55,12 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("ime", Platform::Android, Support::Since(30), Support::All),
     // `key {android_keycode}` (#2437). Native: emu's keyboard over the console (`event send
     // EV_KEY`), from API 34, whose images map keys through `qwerty2.kl`. Stock: `adb shell input
-    // keyevent|keycombination`.
+    // keyevent|keycombination`, which `auto` uses on a stock emulator: its console takes a key and
+    // passes none on (#5656).
     ("key", Platform::Android, Support::Since(34), Support::All),
     // `tap`, `swipe` and `button` (#2452). Native: emu's display socket (touch) and console
     // (buttons). Stock: `adb shell input touchscreen tap|swipe` and `input keyevent`. A stock
-    // emulator has no display socket, so `auto` falls back to stock for touch there.
+    // emulator has no display socket and its console passes no key on, so `auto` falls back to stock there.
     ("tap", Platform::Android, Support::All, Support::All),
     ("swipe", Platform::Android, Support::All, Support::All),
     ("button", Platform::Android, Support::All, Support::All),
@@ -224,6 +225,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("notifications", Platform::Ios, Support::All, Support::Missing),
     // What the same list gained and lost after a cursor (#5630).
     ("notifications_watch", Platform::Android, Support::Since(30), Support::All),
+    ("notifications_watch", Platform::Ios, Support::All, Support::Missing),
     ("notification", Platform::Android, Support::All, Support::All),
     ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
@@ -683,9 +685,7 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet")
-                || (*m, *platform) == ("notifications", Platform::Ios)
-            {
+            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet") {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its

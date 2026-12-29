@@ -1044,3 +1044,36 @@ fn a_menus_glass_covers_none_of_its_entries() {
     let o = menu(true);
     assert_eq!(covered_by(press(&o, Role::Button)).key.as_deref(), Some("shine"), "a view that takes touches still covers");
 }
+
+/// A prototype's tappable row on iOS 27.2 (#5847): SwiftUI lists the row's title three times inside the
+/// row's button, in one box, and only the middle one has its text. `change` alters the last of them.
+#[test]
+fn a_text_in_a_tappable_row_is_not_covered_by_its_nameless_echo() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |holder: Role, change: Change| {
+        let part = |label: &str, key: &str| {
+            let mut n = boxed(Role::Button, label, key, (208, 2150, 719, 51), vec![]);
+            n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+            n
+        };
+        let mut last = part("", "button[10]");
+        change(&mut last);
+        let parts = vec![part("", "button[8]"), part("Song 0", "button[9]"), last];
+        let o = app(vec![boxed(holder, "", "player", (63, 2103, 1080, 144), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.label.as_deref() == Some("Song 0"));
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped(Role::Button, |_| {}), Ok((567, 2175)), "the title's own center");
+    let covers: [(&str, Change); 6] = [
+        ("a name", |n| n.label = Some("Delete".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("an identifier", |n| n.identifier = Some("delete".into())),
+        ("a box of its own", |n| n.bounds = Some(Bounds { x: 200, y: 2140, width: 740, height: 70 })),
+        ("another role", |n| n.role = Role::Image),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIButton")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped(Role::Button, change)).key.as_deref(), Some("button[10]"), "{what}");
+    }
+    assert_eq!(covered_by(tapped(Role::Group, |_| {})).key.as_deref(), Some("button[10]"), "beside each other in no button");
+}

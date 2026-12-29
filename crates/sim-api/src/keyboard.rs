@@ -142,12 +142,12 @@ impl Keys for IosKeys<'_> {
     }
 }
 
-/// Android's Enter, through the emulator's console.
-struct AndroidKeys<'a>(&'a sim_android::Device);
+/// Android's Enter, through the emulator's console (adb's `input` under the stock emulator).
+struct AndroidKeys<'a>(&'a sim_android::Android, &'a sim_android::Device);
 
 impl Keys for AndroidKeys<'_> {
     fn press(&mut self, _: &str, usage: u16) -> Result<(), String> {
-        self.0.press_key(u32::from(usage), sim_core::keys::PRESS_HOLD)
+        self.1.press_key(self.0, u32::from(usage), sim_core::keys::PRESS_HOLD)
     }
     fn tap(&mut self, _: &str, _: f64, _: f64) -> Result<(), String> {
         Err("only iOS taps its keyboard's key".into())
@@ -194,7 +194,7 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, metho
                 // A hide answers the state it leaves: no keyboard, so no return key to read.
                 ask: !matches!(req, Request::State { hide: true, .. }),
             };
-            let mut keys = AndroidKeys(&d);
+            let mut keys = AndroidKeys(&android, &d);
             let mut ctx = Ctx { reader: &mut reader, keys: Some(&mut keys) };
             crate::backend::run(
                 method,

@@ -238,6 +238,103 @@ EXPORT uint8_t Java_simee_host_Natives_strongRefs(env e, object c, object pointe
   return answer(e, pointer, m, 2);
 }
 
+// layoutlib looks up what it needs of java.io.FileDescriptor and of Java's buffers together, the first time it is
+// handed a buffer, with the field names of a desktop's Java: one is missing in Android's, which ends the process.
+// While `buffers` runs what makes it look, this thread's function table answers Android's field for that one.
+static object (*field_id)(env, object, const char *, const char *);
+static object android_field(env e, object owner, const char *name, const char *signature) {
+  return field_id(e, owner, !strcmp(name, "fd") && !strcmp(signature, "I") ? "descriptor" : name, signature);
+}
+
+EXPORT void Java_simee_host_Natives_buffers(env e, object c, object what) {
+  enum { FUNCTIONS = 256, GET_FIELD_ID = 94 }; // JNI's table has 235 functions, and ART's no more.
+  void *const *own = *e;
+  void *patched[FUNCTIONS] = {0};
+  memcpy(patched, own, 235 * sizeof *own);
+  field_id = (object(*)(env, object, const char *, const char *))own[GET_FIELD_ID];
+  patched[GET_FIELD_ID] = (void *)android_field;
+  object runnable = JNI(e, 31, object, object)(e, what);
+  object run = JNI(e, 33, object, object, const char *, const char *)(e, runnable, "run", "()V");
+  if (!run) return;
+  *(void *const **)e = patched;
+  ((void (*)(env, object, object, ...))own[61])(e, what, run);
+  *(void *const **)e = own;
+}
+
+// A Bitmap's pixels as an app copies them out and in: a phone has red first, and this host's renderer blue.
+// The first members of layoutlib's bitmap (Skia's SkPixelRef); redFirst looks whether it still has them there.
+struct pixels {
+  void *functions;
+  int32_t references, width, height;
+  uint8_t *at;
+  size_t row;
+};
+static void (*copy_out)(env, object, int64_t, object), (*copy_in)(env, object, int64_t, object);
+static object bitmap_class, buffer_array, buffer_offset, buffer_position, buffer_shift, bitmap_config;
+enum { ARGB_8888 = 5 }; // Bitmap.Config's number for its natives
+
+static void swap(uint8_t *at, size_t bytes) {
+  for (size_t i = 0; i + 4 <= bytes; i += 4) {
+    uint32_t p;
+    memcpy(&p, at + i, 4);
+    p = (p & 0xff00ff00) | (p >> 16 & 0xff) | (p & 0xff) << 16;
+    memcpy(at + i, &p, 4);
+  }
+}
+
+static struct pixels *colored(env e, int64_t bitmap) {
+  int32_t config = ((int32_t(*)(env, object, object, ...))(*e)[129])(e, bitmap_class, bitmap_config, bitmap);
+  return config == ARGB_8888 ? *(struct pixels **)bitmap : 0;
+}
+
+static void pixels_out(env e, object c, int64_t bitmap, object to) {
+  copy_out(e, c, bitmap, to);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (!p) return;
+  size_t bytes = p->row * (size_t)p->height;
+#define INT(id) ((int32_t(*)(env, object, object, ...))(*e)[49])(e, to, id)
+  size_t start = (size_t)INT(buffer_position) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+  uint8_t *direct = JNI(e, 230, uint8_t *, object)(e, to);
+  if (direct) return swap(direct + start, bytes);
+  object array = ((object(*)(env, object, object, ...))(*e)[34])(e, to, buffer_array);
+  if (EXCEPTION_CHECK(e)(e)) return EXCEPTION_CLEAR(e)(e);
+  start += (size_t)INT(buffer_offset) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+#undef INT
+  uint8_t *held = JNI(e, 222, uint8_t *, object, uint8_t *)(e, array, 0);
+  if (!held) return;
+  swap(held + start, bytes);
+  JNI(e, 223, void, object, void *, int32_t)(e, array, held, 0);
+}
+
+static void pixels_in(env e, object c, int64_t bitmap, object from) {
+  copy_in(e, c, bitmap, from);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (p) swap(p->at, p->row * (size_t)p->height);
+}
+
+// known: a Bitmap of 3 x 2.
+EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps, int64_t out, int64_t in, int64_t known) {
+  struct pixels *p = *(struct pixels **)known;
+  if (p->width != 3 || p->height != 2 || p->row != 12) return 0;
+  object buffers = FIND_CLASS(e)(e, "java/nio/Buffer");
+  if (!buffers) return 0;
+#define METHOD(name, signature) JNI(e, 33, object, object, const char *, const char *)(e, buffers, name, signature)
+  if (!(buffer_array = METHOD("array", "()Ljava/lang/Object;")) || !(buffer_offset = METHOD("arrayOffset", "()I")) ||
+      !(buffer_position = METHOD("position", "()I")))
+    return 0;
+#undef METHOD
+  buffer_shift = JNI(e, 94, object, object, const char *, const char *)(e, buffers, "_elementSizeShift", "I");
+  if (!buffer_shift) return 0;
+  bitmap_config = JNI(e, 113, object, object, const char *, const char *)(e, bitmaps, "nativeConfig", "(J)I");
+  if (!bitmap_config) return 0;
+  bitmap_class = JNI(e, 21, object, object)(e, bitmaps);
+  copy_out = (void (*)(env, object, int64_t, object))out;
+  copy_in = (void (*)(env, object, int64_t, object))in;
+  method m[] = {{"nativeCopyPixelsToBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_out},
+                {"nativeCopyPixelsFromBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_in}};
+  return answer(e, bitmaps, m, 2);
+}
+
 // Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are
 // written. Taken from the first call of spans(), so a run nobody measures has none of this.
 struct event {

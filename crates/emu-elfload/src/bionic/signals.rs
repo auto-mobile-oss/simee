@@ -289,8 +289,7 @@ fn tell(number: usize, code: c_int, pc: u64, back: u64, at: u64) {
         };
     }
     let _ = writeln!(line);
-    // SAFETY: the bytes just written.
-    unsafe { sys::write(2, line.get_ref().as_ptr().cast(), line.position() as usize) };
+    crate::said::bytes(&line.get_ref()[..line.position() as usize]);
 }
 
 /// The handler the Mac calls.

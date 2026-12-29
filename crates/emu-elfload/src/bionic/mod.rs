@@ -20,6 +20,7 @@ mod checked;
 mod data;
 pub(crate) mod events;
 mod files;
+pub(crate) mod fonts;
 pub(crate) mod kernel;
 pub(crate) mod maps;
 mod print;
@@ -100,19 +101,7 @@ macro_rules! same_but_errno {
 }
 pub(crate) use same_but_errno;
 
-/// A function with variable arguments: `$with` gets them all.
-macro_rules! variadic {
-    ($($name:ident, $with:ident;)*) => { $(
-        #[unsafe(naked)]
-        pub extern "C" fn $name() {
-            std::arch::naked_asm!(
-                "adrp x16, {with}@PAGE", "add x16, x16, {with}@PAGEOFF", "b {all}",
-                with = sym $with, all = sym $crate::calls::variable,
-            )
-        }
-    )* };
-}
-pub(crate) use variadic;
+pub(crate) use crate::arch::variadic;
 
 /// The host's function for a name of Android's C library, or the place of its variable.
 #[rustfmt::skip]
@@ -130,7 +119,7 @@ pub fn find(name: &CStr) -> Option<u64> {
     use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
-        b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => sys::getenv,
+        b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => o::getenv,
         b"isatty" => sys::isatty, b"malloc" => sys::malloc, b"memchr" => sys::memchr, b"memcmp" => sys::memcmp,
         b"memcpy" => sys::memcpy, b"memmove" => sys::memmove, b"memset" => sys::memset, b"nanosleep" => sys::nanosleep,
         b"posix_memalign" => sys::posix_memalign, b"pthread_detach" => sys::pthread_detach, b"pthread_self" => sys::pthread_self,
@@ -161,7 +150,11 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"floorf" => sys::floorf, b"log10f" => sys::log10f, b"log2f" => sys::log2f, b"logf" => sys::logf,
         b"roundf" => sys::roundf, b"sinf" => sys::sinf, b"sqrtf" => sys::sqrtf, b"tanf" => sys::tanf, b"truncf" => sys::truncf,
         b"atan2f" => sys::atan2f, b"fmodf" => sys::fmodf, b"hypotf" => sys::hypotf, b"powf" => sys::powf,
-        b"bsearch" => sys::bsearch, b"qsort" => sys::qsort, b"strcasecmp" => sys::strcasecmp, b"strcat" => sys::strcat,
+        b"bsearch" => sys::bsearch, b"qsort" => sys::qsort, b"lfind" => sys::lfind,
+        b"tsearch" => sys::tsearch, b"tfind" => sys::tfind, b"tdelete" => sys::tdelete, b"twalk" => sys::twalk,
+        b"strtok" => sys::strtok, b"stpcpy" => sys::stpcpy, b"wcschr" => sys::wcschr, b"scalbn" => sys::scalbn,
+        b"scalbnf" => sys::scalbnf, b"sleep" => sys::sleep,
+        b"strcasecmp" => sys::strcasecmp, b"strcat" => sys::strcat,
         b"strchr" => sys::strchr, b"strcpy" => sys::strcpy, b"strcspn" => sys::strcspn, b"strncasecmp" => sys::strncasecmp,
         b"strncat" => sys::strncat, b"strncpy" => sys::strncpy, b"strnlen" => sys::strnlen, b"strpbrk" => sys::strpbrk,
         b"strrchr" => sys::strrchr, b"strspn" => sys::strspn, b"strtok_r" => sys::strtok_r, b"strdup" => sys::strdup,
@@ -240,6 +233,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"ATrace_beginAsyncSection" => o::trace, b"ATrace_beginSection" => o::trace, b"ATrace_endAsyncSection" => o::trace,
         b"ATrace_endSection" => o::trace, b"ATrace_isEnabled" => o::trace, b"ATrace_setCounter" => o::trace,
         // Signals, and the kernel's name.
+        b"__pthread_cleanup_push" => p::cleanup_push, b"__pthread_cleanup_pop" => p::cleanup_pop,
         b"kill" => g::kill, b"pthread_kill" => g::pthread_kill, b"pthread_sigmask" => g::pthread_sigmask, b"raise" => g::raise,
         b"sigaction" => g::sigaction, b"sigaddset" => g::sigaddset, b"sigaltstack" => g::sigaltstack, b"sigdelset" => g::sigdelset,
         b"sigemptyset" => g::sigemptyset, b"sigfillset" => g::sigfillset, b"sigismember" => g::sigismember, b"signal" => g::signal,
@@ -250,6 +244,13 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"getnameinfo" => k::getnameinfo, b"nice" => o::nice, b"readdir_r" => f::readdir_r, b"strlcat" => sys::strlcat,
         b"strtoumax" => t::strtoull, b"strtoimax" => t::strtoll, b"__strncat_chk" => c::strncat, b"__strlcat_chk" => c::strlcat,
         b"sysinfo" => o::sysinfo, b"pthread_rwlockattr_init" => p::rwlockattr_init, b"pthread_rwlockattr_destroy" => p::rwlockattr_init,
+        b"pthread_getcpuclockid" => p::getcpuclockid, b"fscanf" => s::fscanf, b"vfscanf" => s::vfscanf, b"vprintf" => s::vprintf,
+        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv,
+        b"mallinfo" => o::mallinfo, b"sched_getcpu" => o::getcpu, b"ASharedMemory_setProt" => o::shared_set_protection,
+        b"imaxdiv" => sys::ldiv, b"lldiv" => sys::ldiv, b"nexttoward" => t::nexttoward, b"nexttowardf" => t::nexttowardf,
+        b"inet_ntoa" => sys::inet_ntoa, b"gethostbyname" => k::gethostbyname, b"gethostbyname2" => k::gethostbyname2,
+        b"gethostbyaddr" => k::gethostbyaddr, b"__get_h_errno" => k::host_error, b"getprotobyname" => k::no_protocol,
+        b"getprotobynumber" => k::no_protocol,
         b"nextafter" => sys::nextafter, b"modf" => sys::modf, b"modff" => sys::modff, b"remainder" => sys::remainder,
         b"remainderf" => sys::remainderf, b"cbrtf" => sys::cbrtf, b"asinhf" => sys::asinhf, b"acoshf" => sys::acoshf,
         b"atanhf" => sys::atanhf, b"sinhf" => sys::sinhf, b"coshf" => sys::coshf, b"erfcf" => sys::erfcf,
@@ -267,6 +268,9 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"AndroidBitmap_unlockPixels" => crate::bitmap::unlock, b"fgetc" => s::getc, b"rewind" => s::rewind,
         b"clearerr" => s::clearerr, b"getline" => s::getline, b"fopen64" => s::fopen, b"fseeko64" => s::fseeko,
         b"ftello64" => s::ftello, b"putchar" => s::putchar, b"setenv" => o::setenv, b"unsetenv" => o::unsetenv,
+        b"putenv" => o::putenv, b"ctime" => sys::ctime, b"strsep" => sys::strsep, b"strcasestr" => sys::strcasestr,
+        b"wcscmp" => sys::wcscmp, b"flockfile" => s::flockfile, b"funlockfile" => s::funlockfile,
+        b"getc_unlocked" => s::getc, b"putc_unlocked" => s::fputc,
         b"mkdtemp" => o::mkdtemp, b"mlock" => o::mlock, b"munlock" => o::munlock, b"alarm" => o::alarm,
         b"fork" => o::fork, b"vfork" => o::fork, b"ptrace" => o::ptrace, b"waitpid" => o::waitpid, b"wait" => o::wait, b"sched_getaffinity" => o::getaffinity,
         b"__sched_cpucount" => o::cpu_count, b"sched_getparam" => o::getparam, b"sched_setscheduler" => o::setscheduler,
@@ -279,6 +283,17 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pthread_gettid_np" => p::gettid_of, b"pthread_attr_getguardsize" => p::attr_getguardsize,
         b"pthread_mutexattr_setprotocol" => p::mutexattr_setprotocol, b"__android_log_assert" => s::log_assert,
         b"__android_log_buf_write" => s::log_buf_write,
+        // The phone's fonts.
+        b"ASystemFontIterator_open" => fonts::iterator_open, b"ASystemFontIterator_next" => fonts::iterator_next,
+        b"ASystemFontIterator_close" => fonts::iterator_close, b"AFont_close" => fonts::close, b"AFont_getFontFilePath" => fonts::path,
+        b"AFont_getWeight" => fonts::weight, b"AFont_isItalic" => fonts::is_italic, b"AFont_getLocale" => fonts::locale,
+        b"AFont_getCollectionIndex" => fonts::collection, b"AFont_getAxisCount" => fonts::axis_count,
+        b"AFont_getAxisTag" => fonts::axis_tag, b"AFont_getAxisValue" => fonts::axis_value,
+        // How long a frame may take, which a phone's kernel plans by and this one doesn't.
+        b"APerformanceHint_getManager" => o::hints, b"APerformanceHint_createSession" => o::hint_session,
+        b"APerformanceHint_getPreferredUpdateRateNanos" => o::hint_rate, b"APerformanceHint_updateTargetWorkDuration" => o::hinted,
+        b"APerformanceHint_reportActualWorkDuration" => o::hinted, b"APerformanceHint_closeSession" => o::hint_over,
+        b"android_res_nquery" => k::name_query, b"android_res_nresult" => k::name_result,
         // Floating point's flags have the same numbers, rounding hasn't.
         b"feclearexcept" => sys::feclearexcept, b"fetestexcept" => sys::fetestexcept, b"feraiseexcept" => sys::feraiseexcept,
         b"fegetround" => o::fegetround, b"fesetround" => o::fesetround,
@@ -293,7 +308,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         // Sockets.
         b"__cmsg_nxthdr" => k::next_control, b"accept" => k::accept, b"accept4" => k::accept4, b"bind" => k::bind,
         b"connect" => k::connect, b"freeaddrinfo" => k::freeaddrinfo, b"gai_strerror" => k::gai_strerror,
-        b"getaddrinfo" => k::getaddrinfo, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
+        b"getaddrinfo" => k::getaddrinfo, b"getifaddrs" => k::getifaddrs, b"freeifaddrs" => k::freeifaddrs, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
         b"getsockname" => k::getsockname, b"getsockopt" => k::getsockopt, b"if_indextoname" => k::if_indextoname,
         b"if_nametoindex" => k::if_nametoindex, b"inet_addr" => k::inet_addr, b"inet_ntop" => k::inet_ntop,
         b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,
@@ -318,7 +333,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
         b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
         b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
-        b"utimes" => f::utimes, b"utime" => f::utime, b"linkat" => f::linkat, b"mkdirat" => f::mkdirat, b"renameat" => f::renameat,
+        b"utimes" => f::utimes, b"utime" => f::utime, b"linkat" => f::linkat, b"mkdirat" => f::mkdirat, b"mkfifo" => f::mkfifo, b"renameat" => f::renameat,
         b"unlinkat" => f::unlinkat, b"utimensat" => f::utimensat, b"write" => f::write,
         b"getxattr" => f::getxattr, b"lgetxattr" => f::lgetxattr, b"listxattr" => f::listxattr, b"llistxattr" => f::llistxattr,
         b"fgetxattr" => f::fgetxattr, b"fsetxattr" => f::fsetxattr, b"fstatfs" => f::fstatfs, b"fstatfs64" => f::fstatfs, b"rewinddir" => f::rewinddir, b"statfs" => f::statfs, b"statfs64" => f::statfs,

@@ -43,7 +43,7 @@ fn load(m: &Made) -> Result<Library, String> {
 
 fn word(l: &Library, at: u64) -> u64 {
     // SAFETY: the callers ask for words of a segment that may be read.
-    unsafe { ((l.image.address() + at) as *const u64).read() }
+    unsafe { ((l.exports.base + at) as *const u64).read() }
 }
 
 /// Calls JNI_OnLoad with nothing.
@@ -62,6 +62,20 @@ pub fn ends(test: &str, what: &str) -> bool {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
     false
+}
+
+/// An app that sends its standard error somewhere else, as one does that logs it, doesn't lose what the loader says.
+#[test]
+fn what_the_loader_says_stays_on_the_first_standard_error() {
+    if !ends("mac::what_the_loader_says_stays_on_the_first_standard_error", "said: later") {
+        return;
+    }
+    crate::said::keep();
+    let elsewhere = std::fs::File::create("/dev/null").unwrap();
+    // SAFETY: an open file in place of another, in this process alone.
+    assert_eq!(unsafe { crate::sys::dup2(std::os::fd::AsRawFd::as_raw_fd(&elsewhere), 2) }, 2);
+    crate::said::line(format_args!("said: later"));
+    std::process::exit(97);
 }
 
 #[test]
@@ -105,6 +119,11 @@ fn initializers() {
     m.initializers(INITS, &[CODE]);
     m.packed(&[INITS]);
     assert_eq!(load(&m).unwrap().init.len(), 1);
+    m.tag(12, CODE + 12);
+    let l = load(&m).unwrap();
+    assert_eq!((l.init.len(), l.init[0].address() - l.init[1].address()), (2, 12), "the old kind first");
+    m.tag(12, DATA);
+    assert_eq!(load(&m).unwrap_err(), "an initializer is not in its code");
 }
 
 #[test]
@@ -234,6 +253,49 @@ fn relocations_only_into_data() {
     assert_eq!(load(&m).unwrap_err(), "its RELR relocations begin with a bitmap");
     m.packed(&[0x7ff8, 3]);
     assert_eq!(load(&m).unwrap_err(), refused, "a bitmap past the end");
+}
+
+/// A branch reaches 128 MB: the library may be larger, but not what lies between its first changed instruction and its end.
+#[test]
+fn a_library_may_be_larger_than_a_branch_reaches() {
+    let made = || {
+        let mut m = Made::new();
+        // mrs x3, TPIDR_EL0, and JNI_OnLoad as it was.
+        m.code(&[0xd53b_d043, 0x5280_0020, 0x72a0_0020, 0xd65f_03c0]);
+        m
+    };
+    let mut m = made();
+    m.behind(300 << 20);
+    let l = load(&m).unwrap();
+    assert_eq!((l.reads, on_load(&l)), (1, 0x1_0001));
+    let mut m = made();
+    // The writable segment's size in memory.
+    m.put(m.header(1) + 40, 130 << 20);
+    assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
+#[test]
+fn a_library_may_be_built_for_smaller_pages() {
+    for by in [0x1000, 0x2000, 0x3000, 0x4000] {
+        let mut m = Made::new();
+        m.behind(by);
+        m.put(m.header(0) + 48, 0x1000);
+        m.put(m.header(1) + 48, 0x1000);
+        // PT_GNU_RELRO, the first 4 KB of what is written.
+        let seal = [4 << 32 | 0x6474_e552, DYNAMIC, DYNAMIC + by, 0, 0x1000, 0x1000, 1];
+        (0..).zip(seal).for_each(|(i, v)| m.put(m.header(3) + 8 * i, v));
+        m.put(52, 56 << 16 | 4 << 32);
+        m.relocation(0, DATA + by, 1027, CODE + by);
+        m.tag(7, RELAS + by);
+        m.tag(8, 24);
+        let l = load(&m).unwrap();
+        assert_eq!((l.exports.base % 0x1000, on_load(&l)), (0, 0x1_0001), "{by:#x}");
+        assert_eq!(word(&l, DATA + by), l.exports.base + CODE + by, "{by:#x}");
+        // What is written later is on a page with the end of what isn't.
+        // SAFETY: the made library's own variable, which nothing else reads or writes.
+        unsafe { ((l.exports.base + DATA + by) as *mut u64).write_volatile(7) };
+        assert_eq!(word(&l, DATA + by), 7);
+    }
 }
 
 #[test]

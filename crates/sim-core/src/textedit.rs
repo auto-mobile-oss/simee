@@ -475,6 +475,36 @@ pub fn select_events(extent: Extent, count: u32, ctrl: bool) -> Result<Vec<KeyEv
     Ok(out)
 }
 
+/// Leaves no Shift behind in an Android text view, with the caret where it was (#5853): Shift+Left,
+/// then Right alone. A Shift that typed a capital or a symbol through Gboard stays in the view's
+/// state (`MetaKeyKeyListener`, see [`ALL_WITHOUT_CTRL`]), the next Shift locks it, and arrows with
+/// it move the caret and select nothing; an arrow the view takes clears that. So with a Shift left
+/// over, Shift+Left moves one back and Right returns; with none, Shift+Left selects one and Right
+/// drops the selection at its right end. It needs a caret with text before it and nothing selected
+/// ([`caret_past_start`]): at the start Right would move on, and a selection would be lost.
+pub const DROP_SHIFT: [KeyEvent; 6] = [
+    KeyEvent { usage: KEY_LEFT_SHIFT, direction: Direction::Down },
+    KeyEvent { usage: KEY_LEFT, direction: Direction::Down },
+    KeyEvent { usage: KEY_LEFT, direction: Direction::Up },
+    KeyEvent { usage: KEY_LEFT_SHIFT, direction: Direction::Up },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Down },
+    KeyEvent { usage: KEY_RIGHT, direction: Direction::Up },
+];
+
+/// The guest shell command whose output [`caret_past_start`] reads: where the input method was told
+/// the focused field's selection is.
+pub const ANDROID_SELECTION_COMMAND: &str = "dumpsys input_method | grep mCursorSel";
+
+/// Whether the focused field has a caret, not a selection, with text before it; false when `out`
+/// doesn't say.
+pub fn caret_past_start(out: &str) -> bool {
+    let at = |name: &str| {
+        let rest = &out[out.find(name)? + name.len()..];
+        rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse::<u32>().ok()
+    };
+    matches!((at("mCursorSelStart="), at("mCursorSelEnd=")), (Some(a), Some(b)) if a == b && a > 0)
+}
+
 /// The key reports that extend the selection on an iOS device (#2435) by `count` steps of `extent`,
 /// as UIKit's text views take them from a hardware keyboard: Cmd+A selects all, Shift with an
 /// arrow extends by a character or line, Option+Shift by a word, and Cmd+Shift+Left or Right to
@@ -545,6 +575,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// As API 33 and 36 print it.
+    #[test]
+    fn a_caret_past_the_start_is_read_from_dumpsys() {
+        assert!(caret_past_start("    mCursorSelStart=11 mCursorSelEnd=11 mCursorCandStart=-1 mCursorCandEnd=-1\n"));
+        for no in [
+            "mCursorSelStart=0 mCursorSelEnd=0",
+            "mCursorSelStart=-1 mCursorSelEnd=-1",
+            "mCursorSelStart=11 mCursorSelEnd=8",
+            "mCursorSelStart=11",
+            "",
+        ] {
+            assert!(!caret_past_start(no), "{no:?}");
+        }
+    }
 
     fn t(s: &str) -> Run {
         Run::Typed(s.into())

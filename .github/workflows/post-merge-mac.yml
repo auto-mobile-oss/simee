@@ -4,14 +4,14 @@ name: Post-merge Mac
 # check: a pull request waits for no Mac unless it carries the `ci:mac` label or changes macOS-only
 # code (scripts/ci/mac-pr-scope.sh), so iOS, CoreSimulator and Hypervisor.framework failures land
 # here, on main, after the merge, and `main-red.yml` opens the `main-red` issue for them. It runs
-# once an hour (#5627), not after each merge: one run covers everything merged since the last green
-# one, and the next hour's covers the last merge without waiting for another. An hour with nothing
-# new, or only the commit that is already red, costs the `scope` job. The merge queue and the
+# at most once an hour (#5627), not after each merge: a merge starts it, and `scope` waits until an hour after the last
+# Mac job. The group below keeps one run waiting and only the newest pending, and a run covers everything merged since
+# the last green one. A run with nothing new for the Mac, or of a commit that is already red, costs the `scope` job. The merge queue and the
 # nightly run still run `lint-test` in ci.yml, and the native lints (`macos-lint`) run at night only. `gh workflow run post-merge-mac.yml --ref <branch>` runs it on a branch,
 # to forward-fix main (always hosted).
 #
 # Where it runs: the `route` job picks one of the owner's `simee-mac` runners when one is online
-# and idle, else hosted `macos-26`, and only for the hourly run of this repository's main (a fork, a pull
+# and idle, else hosted `macos-26`, and only for a merge to this repository's main (a fork, a pull
 # request, a dispatch and a call always run hosted; the checks are scripts/ci/mac-pool-routing.sh's
 # and the `self-hosted-mac` action's own). Like ci.yml's `lint-test` it runs in two halves at once
 # (`crates`, `apps`), so a cold hosted run fits its limit: one half took 45 minutes before.
@@ -21,7 +21,9 @@ name: Post-merge Mac
 # scope costs one small job. The steps of `lint-test` below follow ci.yml's, with these rules:
 # every scope from `scope`, the `mac-filter` selection of tests on every run.
 on:
-  # Off the hour, when GitHub starts fewer scheduled runs late. A run it drops is made up an hour later.
+  push:
+    branches: [main]
+  # Only a net for a merge whose run was lost: GitHub starts these hours late (scripts/ci/mac-hour-wait.sh).
   schedule:
     - cron: "37 * * * *"
   workflow_dispatch:
@@ -56,7 +58,7 @@ env:
 jobs:
   scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 70 # up to an hour of waiting
     permissions:
       contents: read
       actions: read # push-mac-scope.sh: the last successful run of this workflow
@@ -73,13 +75,17 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
+      - if: github.event_name == 'push' || github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-hour-wait.sh
       # A dispatch has no range to scope: it runs everything (no repository, so the script finds no base).
       - id: mac
         env:
           GH_TOKEN: ${{ github.token }}
           MAC_WORKFLOW: post-merge-mac.yml
         run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
             bash scripts/ci/push-mac-scope.sh
           else
             GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY='' bash scripts/ci/push-mac-scope.sh
@@ -99,7 +105,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'schedule' && github.ref == 'refs/heads/main') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main') && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
@@ -108,7 +114,7 @@ jobs:
           sparse-checkout: scripts/ci/mac-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
-        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           SIMEE_MAC_POOL_ENABLED: ${{ vars.SIMEE_MAC_POOL_ENABLED }}
@@ -138,7 +144,7 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       # On the owner's Mac: its own HOME, cargo state and Xcode for this job (scripts/ci/self-hosted-mac.sh,
-      # which accepts a scheduled run of this repository and refuses a push or a dispatch).
+      # which accepts a push to main and a scheduled run of this repository, and refuses a dispatch).
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
         with:
@@ -175,6 +181,7 @@ jobs:
         if: matrix.part == 'crates' && needs.scope.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           packages=()
           names=()
@@ -211,6 +218,7 @@ jobs:
       - if: matrix.part == 'crates' && needs.scope.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
       - if: matrix.part == 'crates' && needs.scope.outputs.streaming_mac == 'true'
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
@@ -232,10 +240,13 @@ jobs:
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
@@ -248,6 +259,7 @@ jobs:
       # pull request half builds with Bazel on the Mac).
       - name: On-device iOS build
         if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.ondevice == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           . scripts/xcode-env.sh

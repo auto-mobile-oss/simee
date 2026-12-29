@@ -11,6 +11,16 @@ const PRIVATE_ANONYMOUS: c_int = 0x1002;
 pub type Key = c_ulong;
 pub type AtFork = Option<unsafe extern "C" fn()>;
 
+/// `malloc_statistics_t`: how much memory is given out, and how much was taken for it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Heap {
+    pub blocks: u32,
+    pub used: usize,
+    pub most: usize,
+    pub taken: usize,
+}
+
 /// `div_t` and `ldiv_t`: what `div` and `ldiv` answer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -269,6 +279,8 @@ unsafe extern "C" {
     pub fn vsnprintf_l(to: *mut c_char, size: usize, l: P, format: S, list: P) -> c_int;
     pub fn vswprintf_l(to: *mut u32, size: usize, l: P, format: *const u32, list: P) -> c_int;
     pub fn vsscanf_l(text: S, l: P, format: S, list: P) -> c_int;
+    pub fn vfscanf_l(f: P, l: P, format: S, list: P) -> c_int;
+    pub fn freopen(path: S, mode: S, f: P) -> P;
     // Streams.
     pub static __stdinp: P;
     pub static __stdoutp: P;
@@ -318,6 +330,7 @@ unsafe extern "C" {
     pub fn chmod(path: S, mode: u16) -> c_int;
     pub fn fchmod(file: c_int, mode: u16) -> c_int;
     pub fn mkdir(path: S, mode: u16) -> c_int;
+    pub fn mkfifo(path: S, mode: u16) -> c_int;
     pub fn umask(mask: u16) -> u16;
     pub fn mkdirat(directory: c_int, path: S, mode: u16) -> c_int;
     pub fn renameat(from_directory: c_int, from: S, to_directory: c_int, to: S) -> c_int;
@@ -448,6 +461,23 @@ unsafe extern "C" {
     pub fn powf(a: f32, b: f32) -> f32;
     pub fn bsearch(key: *const c_void, base: *const c_void, n: usize, size: usize, order: Order) -> P;
     pub fn qsort(base: P, n: usize, size: usize, order: Order);
+    pub fn lfind(key: *const c_void, base: *const c_void, n: *mut usize, size: usize, order: Order) -> P;
+    pub fn tsearch(key: *const c_void, root: *mut P, order: Order) -> P;
+    pub fn tfind(key: *const c_void, root: *const P, order: Order) -> P;
+    pub fn tdelete(key: *const c_void, root: *mut P, order: Order) -> P;
+    pub fn twalk(root: *const c_void, each: extern "C" fn(*const c_void, c_int, c_int));
+    pub fn strtok(s: *mut c_char, by: S) -> *mut c_char;
+    pub fn stpcpy(to: *mut c_char, from: S) -> *mut c_char;
+    pub fn ctime(at: *const i64) -> *mut c_char;
+    pub fn strsep(at: *mut *mut c_char, any: S) -> *mut c_char;
+    pub fn strcasestr(text: S, part: S) -> *mut c_char;
+    pub fn wcscmp(a: *const u32, b: *const u32) -> c_int;
+    pub fn flockfile(f: P);
+    pub fn funlockfile(f: P);
+    pub fn wcschr(s: *const u32, c: u32) -> *mut u32;
+    pub fn scalbn(x: f64, n: c_int) -> f64;
+    pub fn scalbnf(x: f32, n: c_int) -> f32;
+    pub fn sleep(seconds: u32) -> u32;
     pub fn strcasecmp(a: S, b: S) -> c_int;
     pub fn strncasecmp(a: S, b: S, n: usize) -> c_int;
     pub fn strcat(to: *mut c_char, from: S) -> *mut c_char;
@@ -502,6 +532,10 @@ unsafe extern "C" {
     pub fn atof(s: S) -> f64;
     pub fn div(a: c_int, b: c_int) -> Division<c_int>;
     pub fn ldiv(a: c_long, b: c_long) -> Division<c_long>;
+    pub fn inet_ntoa(address: u32) -> *mut c_char;
+    pub fn pthread_cpu_number_np(to: *mut usize) -> c_int;
+    pub fn proc_pidinfo(process: c_int, what: c_int, which: u64, to: P, size: c_int) -> c_int;
+    pub fn malloc_zone_statistics(zone: P, to: *mut Heap);
     pub fn imaxabs(n: i64) -> i64;
     pub fn arc4random() -> u32;
     pub fn arc4random_uniform(end: u32) -> u32;

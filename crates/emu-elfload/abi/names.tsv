@@ -1,0 +1,787 @@
+# name	class	glibc	through	basis	note
+atoi	same	yes	-	read	
+calloc	same	yes	-	read	
+close	same	yes	-	read	
+free	same	yes	-	read	
+getenv	ours	yes	-	read	answers ANDROID_ROOT and ANDROID_DATA as a phone does (process.rs)
+isatty	same	yes	-	read	
+malloc	same	yes	-	read	
+memchr	same	yes	-	read	
+memcmp	same	yes	-	read	
+memcpy	same	yes	-	read	
+memmove	same	yes	-	read	
+memset	same	yes	-	read	
+nanosleep	same	yes	timespec #clock	measured	
+posix_memalign	same	yes	-	read	
+pthread_detach	same	yes	pthread_t	measured	
+pthread_self	same	yes	pthread_t	measured	
+strcmp	same	yes	-	read	
+strlen	same	yes	-	read	
+strncmp	same	yes	-	read	
+wcslen	same	yes	-	read	
+wmemchr	same	yes	-	read	
+dl_iterate_phdr	ours	yes	dl_phdr_info	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+dladdr	ours	yes	Dl_info #dl	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+dlclose	ours	yes	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+dlerror	ours	yes	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+android_dlopen_ext	ours	no	#dl	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+dlopen	ours	yes	#dl	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+dlsym	ours	yes	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dlopen	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dlsym	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_android_dlopen_ext	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dlclose	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dlerror	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dladdr	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+__loader_dl_iterate_phdr	ours	no	-	read	the loader answers: a name that glibc has too must still reach this crate (an Android library asks for its own and its siblings)
+atan2	same	yes	-	read	
+cbrt	same	yes	-	read	
+cos	same	yes	-	read	
+erf	same	yes	-	read	
+exp	same	yes	-	read	
+fmod	same	yes	-	read	
+getuid	same	yes	-	read	
+gmtime	same	yes	tm	measured	
+hypot	same	yes	-	read	
+log	same	yes	-	read	
+log1p	same	yes	-	read	
+pow	same	yes	-	read	
+sin	same	yes	-	read	
+sinh	same	yes	-	read	
+strstr	same	yes	-	read	
+tan	same	yes	-	read	
+tgamma	same	yes	-	read	
+time	same	yes	-	read	
+usleep	same	yes	-	read	
+acos	same	yes	-	read	
+acosh	same	yes	-	read	
+asin	same	yes	-	read	
+asinh	same	yes	-	read	
+atan	same	yes	-	read	
+atanh	same	yes	-	read	
+ceil	same	yes	-	read	
+cosh	same	yes	-	read	
+erfc	same	yes	-	read	
+exp2	same	yes	-	read	
+expm1	same	yes	-	read	
+fabs	same	yes	-	read	
+floor	same	yes	-	read	
+lgamma	same	yes	-	read	
+log10	same	yes	-	read	
+log2	same	yes	-	read	
+rint	same	yes	-	read	
+round	same	yes	-	read	
+sqrt	same	yes	-	read	
+tanh	same	yes	-	read	
+trunc	same	yes	-	read	
+erff	same	yes	-	read	
+frexp	same	yes	-	read	
+frexpf	same	yes	-	read	
+ldexp	same	yes	-	read	
+ldexpf	same	yes	-	read	
+lrint	same	yes	-	read	
+lrintf	same	yes	-	read	
+nan	same	yes	-	read	
+nanf	same	yes	-	read	
+nextafterf	same	yes	-	read	
+sincos	same	yes	-	read	
+sincosf	same	yes	-	read	
+tanhf	same	yes	-	read	
+acosf	same	yes	-	read	
+asinf	same	yes	-	read	
+atanf	same	yes	-	read	
+ceilf	same	yes	-	read	
+cosf	same	yes	-	read	
+exp2f	same	yes	-	read	
+expf	same	yes	-	read	
+expm1f	same	yes	-	read	
+fabsf	same	yes	-	read	
+floorf	same	yes	-	read	
+log10f	same	yes	-	read	
+log2f	same	yes	-	read	
+logf	same	yes	-	read	
+roundf	same	yes	-	read	
+sinf	same	yes	-	read	
+sqrtf	same	yes	-	read	
+tanf	same	yes	-	read	
+truncf	same	yes	-	read	
+atan2f	same	yes	-	read	
+fmodf	same	yes	-	read	
+hypotf	same	yes	-	read	
+powf	same	yes	-	read	
+bsearch	same	yes	-	read	
+qsort	same	yes	-	read	
+strcasecmp	same	yes	-	read	
+strcat	same	yes	-	read	
+strchr	same	yes	-	read	
+strcpy	same	yes	-	read	
+strcspn	same	yes	-	read	
+strncasecmp	same	yes	-	read	
+strncat	same	yes	-	read	
+strncpy	same	yes	-	read	
+strnlen	same	yes	-	read	
+strpbrk	same	yes	-	read	
+strrchr	same	yes	-	read	
+strspn	same	yes	-	read	
+strtok_r	same	yes	-	read	
+strdup	same	yes	-	read	
+strndup	same	yes	-	read	
+memmem	same	yes	-	read	
+getpid	same	yes	-	read	
+getppid	same	yes	-	read	
+geteuid	same	yes	-	read	
+getgid	same	yes	-	read	
+getegid	same	yes	-	read	
+sched_yield	same	yes	-	read	
+mktime	same	yes	tm	measured	
+timegm	same	yes	tm	measured	
+localtime	same	yes	tm	measured	
+localtime_r	same	yes	tm	measured	
+gmtime_r	same	yes	tm	measured	
+tzset	same	yes	-	read	
+difftime	same	yes	-	read	
+isalnum	same	yes	-	read	
+isalpha	same	yes	-	read	
+isdigit	same	yes	-	read	
+islower	same	yes	-	read	
+isprint	same	yes	-	read	
+ispunct	same	yes	-	read	
+isspace	same	yes	-	read	
+isupper	same	yes	-	read	
+isxdigit	same	yes	-	read	
+isdigit_l	same	yes	-	read	
+islower_l	same	yes	-	read	
+isupper_l	same	yes	-	read	
+isxdigit_l	same	yes	-	read	
+tolower	same	yes	-	read	
+toupper	same	yes	-	read	
+__memcpy_chk	same	yes	-	read	
+__memmove_chk	same	yes	-	read	
+__memset_chk	same	yes	-	read	
+__read_chk	same	yes	-	read	
+__readlink_chk	same	yes	-	read	
+__strcat_chk	same	yes	-	read	
+__strchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strcpy_chk	same	yes	-	read	
+__strlcpy_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+__strlen_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strncpy_chk	same	yes	-	read	
+__strrchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__vsnprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+__strncpy_chk2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__open_2	same	yes	#open #file	measured	
+__assert2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__fread_chk	shim	yes	-	read	same name in glibc, other arguments
+__fwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__memchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__openat_2	same	yes	#open #file	measured	
+__pread_chk	same	yes	-	read	
+__pread64_chk	same	yes	-	read	
+__pwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__pwrite64_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__vsprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+__write_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+dup	same	yes	-	read	
+dup2	same	yes	-	read	
+fcntl	same	yes	flock #fcntl #open	measured	
+fsync	same	yes	-	read	
+getpagesize	same	yes	-	read	
+madvise	same	yes	#mmap	measured	
+mmap	same	yes	#mmap	measured	
+mprotect	same	yes	#mmap	measured	
+mremap	same	yes	#mmap	measured	
+munmap	same	yes	#mmap	measured	
+poll	same	yes	pollfd #poll	measured	
+pread	same	yes	off_t off64_t	measured	
+pwrite	same	yes	off_t off64_t	measured	
+rand	same	yes	-	read	
+srand	same	yes	-	read	
+fdatasync	same	yes	#file	measured	
+mmap64	same	yes	#mmap	measured	
+pread64	same	yes	off_t off64_t	measured	
+pwrite64	same	yes	off_t off64_t	measured	
+readv	same	yes	iovec	measured	
+writev	same	yes	iovec	measured	
+__cxa_atexit	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+__cxa_finalize	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+__cxa_thread_atexit_impl	same	yes	-	read	
+__errno	shim	no	-	read	glibc: __errno_location
+__register_atfork	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+__stack_chk_fail	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+__system_property_get	ours	no	-	read	Android-only functions; process.rs, mod.rs
+abort	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+android_set_abort_message	ours	no	-	read	Android-only functions; process.rs, mod.rs
+exit	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+_exit	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+_Exit	ours	yes	-	read	the run ends, or does not unload, as mod.rs says
+getauxval	same	yes	#auxv	measured	
+ioctl	same	yes	#ioctl	measured	
+realloc	same	yes	-	read	
+syscall	same	yes	-	read	
+sysconf	shim	yes	#sc	measured	other numbers: #sc
+clock_gettime	same	yes	timespec #clock	measured	
+clock_getres	same	yes	timespec #clock	measured	
+gettid	same	yes	-	read	
+__android_log_print	ours	no	-	read	streams.rs
+__android_log_vprint	ours	no	-	read	streams.rs
+__android_log_write	ours	no	-	read	streams.rs
+closelog	same	yes	-	read	
+openlog	same	yes	-	read	
+syslog	same	yes	-	read	
+__gnu_strerror_r	shim	no	-	read	glibc's strerror_r is this one under that name
+strerror	shim	yes	-	read	Android's texts (errno.rs), not glibc's; glibc's `strerror_r` is the GNU one, returns char*, bionic's returns int (__xpg_strerror_r)
+strerror_r	shim	yes	-	read	Android's texts (errno.rs), not glibc's; glibc's `strerror_r` is the GNU one, returns char*, bionic's returns int (__xpg_strerror_r)
+pthread_attr_destroy	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_attr_init	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_attr_setdetachstate	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_attr_setstacksize	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_cond_broadcast	struct	yes	pthread_cond_t:opaque	measured	differs: pthread_cond_t:opaque
+pthread_cond_clockwait	struct	yes	pthread_cond_t:opaque pthread_mutex_t:opaque timespec #clock	measured	differs: pthread_cond_t:opaque pthread_mutex_t:opaque
+pthread_cond_destroy	struct	yes	pthread_cond_t:opaque	measured	differs: pthread_cond_t:opaque
+pthread_cond_init	struct	yes	pthread_cond_t:opaque pthread_condattr_t:opaque	measured	differs: pthread_cond_t:opaque
+pthread_cond_signal	struct	yes	pthread_cond_t:opaque	measured	differs: pthread_cond_t:opaque
+pthread_cond_timedwait	struct	yes	pthread_cond_t:opaque pthread_mutex_t:opaque timespec #clock	measured	differs: pthread_cond_t:opaque pthread_mutex_t:opaque
+pthread_cond_wait	struct	yes	pthread_cond_t:opaque pthread_mutex_t:opaque timespec #clock	measured	differs: pthread_cond_t:opaque pthread_mutex_t:opaque
+pthread_condattr_destroy	same	yes	pthread_condattr_t:opaque #clock	measured	
+pthread_condattr_init	same	yes	pthread_condattr_t:opaque #clock	measured	
+pthread_condattr_setclock	same	yes	pthread_condattr_t:opaque #clock	measured	
+pthread_create	same	yes	pthread_t pthread_attr_t:opaque	measured	
+pthread_getspecific	same	yes	pthread_key_t	measured	
+pthread_join	same	yes	pthread_t	measured	
+pthread_key_create	same	yes	pthread_key_t	measured	
+pthread_key_delete	same	yes	pthread_key_t	measured	
+pthread_mutex_destroy	struct	yes	pthread_mutex_t:opaque	measured	differs: pthread_mutex_t:opaque
+pthread_mutex_init	struct	yes	pthread_mutex_t:opaque pthread_mutexattr_t:opaque	measured	differs: pthread_mutex_t:opaque
+pthread_mutex_lock	struct	yes	pthread_mutex_t:opaque	measured	differs: pthread_mutex_t:opaque
+pthread_mutex_trylock	struct	yes	pthread_mutex_t:opaque	measured	differs: pthread_mutex_t:opaque
+pthread_mutex_unlock	struct	yes	pthread_mutex_t:opaque	measured	differs: pthread_mutex_t:opaque
+pthread_mutexattr_destroy	same	yes	pthread_mutexattr_t:opaque #pthread	measured	
+pthread_mutexattr_init	same	yes	pthread_mutexattr_t:opaque #pthread	measured	
+pthread_mutexattr_setpshared	same	yes	pthread_mutexattr_t:opaque #pthread	measured	
+pthread_mutexattr_settype	same	yes	pthread_mutexattr_t:opaque #pthread	measured	
+pthread_once	same	yes	pthread_once_t	measured	
+pthread_rwlock_destroy	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_init	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_rdlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_tryrdlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_trywrlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_unlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_rwlock_wrlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthread_rwlock_t:opaque
+pthread_setname_np	same	yes	pthread_t	measured	
+pthread_setspecific	same	yes	pthread_key_t	measured	
+pthread_equal	same	yes	pthread_t	measured	
+sem_destroy	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_getvalue	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_init	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_post	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_timedwait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_trywait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_wait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+__system_property_find	ours	no	-	read	Android-only functions; process.rs, mod.rs
+__system_property_read_callback	ours	no	-	read	Android-only functions; process.rs, mod.rs
+__system_property_read	ours	no	-	read	Android-only functions; process.rs, mod.rs
+aligned_alloc	same	yes	-	read	
+basename	shim	yes	-	read	glibc exports the GNU one ("a/b/" gives ""); bionic's is POSIX
+dirname	same	yes	-	read	
+fallocate	same	yes	off_t off64_t	measured	
+fallocate64	same	yes	off_t off64_t	measured	
+flock	same	yes	#file	measured	
+getrlimit	same	yes	rlimit rlimit64 #rlimit	measured	
+getrlimit64	same	yes	rlimit rlimit64 #rlimit	measured	
+getrusage	same	yes	rusage #rlimit	measured	
+memalign	same	yes	-	read	
+mincore	same	yes	#mmap	measured	
+msync	same	yes	#mmap	measured	
+posix_fadvise	same	yes	#advice	measured	
+posix_fadvise64	same	yes	#advice	measured	
+posix_fallocate	same	yes	off_t off64_t	measured	
+posix_fallocate64	same	yes	off_t off64_t	measured	
+prctl	same	yes	#prctl	measured	
+readahead	same	yes	#advice	measured	
+setrlimit	same	yes	rlimit rlimit64 #rlimit	measured	
+setrlimit64	same	yes	rlimit rlimit64 #rlimit	measured	
+fnmatch	shim	yes	#fnm	measured	other numbers: #fnm
+malloc_usable_size	same	yes	-	read	
+memrchr	same	yes	-	read	
+perror	shim	yes	-	read	Android's texts (errno.rs), not glibc's; glibc's `strerror_r` is the GNU one, returns char*, bionic's returns int (__xpg_strerror_r)
+pthread_attr_getstack	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_attr_getstacksize	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_getattr_np	same	yes	pthread_attr_t:opaque #pthread	measured	
+sched_setaffinity	same	yes	cpu_set_t	measured	
+getpriority	same	yes	#rlimit	measured	
+setpriority	same	yes	#rlimit	measured	
+pthread_getschedparam	same	yes	sched_param #pthread	measured	
+pthread_setschedparam	same	yes	sched_param #pthread	measured	
+sched_get_priority_max	same	yes	#pthread	measured	
+sched_get_priority_min	same	yes	#pthread	measured	
+sched_getscheduler	same	yes	#pthread	measured	
+ATrace_beginAsyncSection	ours	no	-	read	Android-only functions; process.rs
+ATrace_beginSection	ours	no	-	read	Android-only functions; process.rs
+ATrace_endAsyncSection	ours	no	-	read	Android-only functions; process.rs
+ATrace_endSection	ours	no	-	read	Android-only functions; process.rs
+ATrace_isEnabled	ours	no	-	read	Android-only functions; process.rs
+ATrace_setCounter	ours	no	-	read	Android-only functions; process.rs
+kill	same	yes	#signal	measured	
+pthread_kill	same	yes	#signal pthread_t	measured	
+pthread_sigmask	struct	yes	sigset_t	measured	differs: sigset_t
+raise	same	yes	#signal	measured	
+sigaction	shim	yes	sigaction sigset_t #sigflag #signal	measured	installs a handler through ART's chain (signals.rs); sigaction and sigset_t differ
+sigaddset	struct	yes	sigset_t	measured	differs: sigset_t
+sigaltstack	same	yes	stack_t #sigflag	measured	
+sigdelset	struct	yes	sigset_t	measured	differs: sigset_t
+sigemptyset	struct	yes	sigset_t	measured	differs: sigset_t
+sigfillset	struct	yes	sigset_t	measured	differs: sigset_t
+sigismember	struct	yes	sigset_t	measured	differs: sigset_t
+signal	shim	yes	#signal	measured	installs a handler: ART's own come first (signals.rs), so the call is made here
+sigprocmask	struct	yes	sigset_t	measured	differs: sigset_t
+sigwait	struct	yes	sigset_t #signal	measured	differs: sigset_t
+tgkill	same	yes	#signal	measured	
+uname	same	yes	utsname	measured	
+inotify_add_watch	same	yes	inotify_event #event	measured	
+inotify_init	same	yes	inotify_event #event	measured	
+inotify_init1	same	yes	inotify_event #event	measured	
+inotify_rm_watch	same	yes	inotify_event #event	measured	
+getnameinfo	shim	yes	sockaddr socklen_t #ni #eai	measured	other numbers: #ni #eai
+nice	same	yes	-	read	
+readdir_r	same	yes	dirent	measured	
+strlcat	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+strtoumax	same	yes	-	read	
+strtoimax	same	yes	-	read	
+__strncat_chk	same	yes	-	read	
+__strlcat_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+sysinfo	same	yes	sysinfo	measured	
+pthread_rwlockattr_init	same	yes	pthread_rwlockattr_t:opaque	measured	
+pthread_rwlockattr_destroy	same	yes	pthread_rwlockattr_t:opaque	measured	
+nextafter	same	yes	-	read	
+modf	same	yes	-	read	
+modff	same	yes	-	read	
+remainder	same	yes	-	read	
+remainderf	same	yes	-	read	
+cbrtf	same	yes	-	read	
+asinhf	same	yes	-	read	
+acoshf	same	yes	-	read	
+atanhf	same	yes	-	read	
+sinhf	same	yes	-	read	
+coshf	same	yes	-	read	
+erfcf	same	yes	-	read	
+log1pf	same	yes	-	read	
+lgammaf	same	yes	-	read	
+tgammaf	same	yes	-	read	
+atol	same	yes	-	read	
+atoll	same	yes	-	read	
+atof	same	yes	-	read	
+div	same	yes	div_t	measured	
+ldiv	same	yes	ldiv_t	measured	
+imaxabs	same	yes	-	read	
+arc4random	shim	no	-	read	glibc has them from 2.36: getrandom
+arc4random_buf	shim	no	-	read	glibc has them from 2.36: getrandom
+arc4random_uniform	shim	no	-	read	glibc has them from 2.36: getrandom
+random	same	yes	-	read	
+srandom	same	yes	-	read	
+ctime_r	same	yes	-	read	
+strptime	same	yes	tm	measured	
+getprogname	shim	no	-	read	the process's name as Android has it (o::name), not glibc's
+clock	same	yes	#cps	measured	
+setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
+_setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
+sigsetjmp	struct	no	sigjmp_buf	measured	glibc spells it __sigsetjmp, a macro; sigjmp_buf differs; the call must not return through a wrapper
+longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
+_longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
+siglongjmp	struct	yes	sigjmp_buf	measured	differs: sigjmp_buf
+strlcpy	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+timezone	same	yes	-	read	
+daylight	same	yes	-	read	
+tzname	same	yes	-	read	
+optarg	same	yes	-	read	
+optind	same	yes	-	read	
+in6addr_any	same	yes	-	read	
+in6addr_loopback	same	yes	-	read	
+__fe_dfl_env	ours	no	-	read	data with Android's own layout: no glibc symbol
+AndroidBitmap_getInfo	ours	no	-	read	bitmap.rs
+AndroidBitmap_lockPixels	ours	no	-	read	bitmap.rs
+AndroidBitmap_unlockPixels	ours	no	-	read	bitmap.rs
+fgetc	same	yes	-	read	
+rewind	same	yes	-	read	
+clearerr	same	yes	-	read	
+getline	same	yes	-	read	
+fopen64	same	yes	-	read	
+fseeko64	same	yes	off_t off64_t	measured	
+ftello64	same	yes	off_t off64_t	measured	
+putchar	same	yes	-	read	
+setenv	same	yes	-	read	
+unsetenv	same	yes	-	read	
+mkdtemp	same	yes	-	read	
+mlock	same	yes	#mmap	measured	
+munlock	same	yes	#mmap	measured	
+alarm	same	yes	-	read	
+fork	same	yes	-	read	
+vfork	same	yes	-	read	
+ptrace	same	yes	-	read	
+waitpid	same	yes	#wait	measured	
+wait	same	yes	#wait	measured	
+sched_getaffinity	same	yes	cpu_set_t	measured	
+__sched_cpucount	same	yes	-	read	
+sched_getparam	same	yes	sched_param #pthread	measured	
+sched_setscheduler	same	yes	sched_param #pthread	measured	
+clock_nanosleep	same	yes	timespec #clock	measured	
+posix_madvise	same	yes	#advice	measured	
+android_get_device_api_level	ours	no	-	read	Android-only functions; process.rs
+getrandom	same	yes	#random	measured	
+getentropy	same	yes	#random	measured	
+ASharedMemory_create	ours	no	-	read	Android-only functions; process.rs
+ASharedMemory_getSize	ours	no	-	read	Android-only functions; process.rs
+memfd_create	same	yes	#random	measured	
+tcgetattr	struct	yes	termios #ioctl	measured	differs: termios
+tcsetattr	struct	yes	termios #ioctl	measured	differs: termios
+__FD_SET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__FD_CLR_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__FD_ISSET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__umask_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__sendto_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__assert	shim	yes	-	read	same name in glibc, other arguments
+select	same	yes	fd_set timeval	measured	
+pthread_gettid_np	missing	no	-	read	glibc has no function from a pthread_t to its tid; needs a table of threads made here
+pthread_attr_getguardsize	same	yes	pthread_attr_t:opaque #pthread	measured	
+pthread_mutexattr_setprotocol	same	yes	pthread_mutexattr_t:opaque #pthread	measured	
+__android_log_assert	ours	no	-	read	streams.rs
+__android_log_buf_write	ours	no	-	read	streams.rs
+feclearexcept	shim	yes	#fexcept	measured	other numbers: #fexcept
+fetestexcept	shim	yes	#fexcept	measured	other numbers: #fexcept
+feraiseexcept	shim	yes	#fexcept	measured	other numbers: #fexcept
+fegetround	same	yes	#fround	measured	
+fesetround	same	yes	#fround	measured	
+epoll_create	same	yes	epoll_event #event	measured	
+epoll_create1	same	yes	epoll_event #event	measured	
+epoll_ctl	same	yes	epoll_event #event	measured	
+epoll_pwait	same	yes	epoll_event #event	measured	
+epoll_wait	same	yes	epoll_event #event	measured	
+eventfd	same	yes	#event	measured	
+eventfd_read	same	yes	#event	measured	
+eventfd_write	same	yes	#event	measured	
+timerfd_create	same	yes	#event #clock	measured	
+timerfd_gettime	same	yes	itimerspec #event #clock	measured	
+timerfd_settime	same	yes	itimerspec #event #clock	measured	
+ALooper_acquire	ours	no	-	read	looper.rs
+ALooper_addFd	ours	no	-	read	looper.rs
+ALooper_forThread	ours	no	-	read	looper.rs
+ALooper_pollAll	ours	no	-	read	looper.rs
+ALooper_pollOnce	ours	no	-	read	looper.rs
+ALooper_prepare	ours	no	-	read	looper.rs
+ALooper_release	ours	no	-	read	looper.rs
+ALooper_removeFd	ours	no	-	read	looper.rs
+ALooper_wake	ours	no	-	read	looper.rs
+__cmsg_nxthdr	same	yes	msghdr cmsghdr iovec #socket	measured	
+accept	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+accept4	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+bind	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+connect	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+freeaddrinfo	struct	yes	addrinfo	measured	differs: addrinfo
+gai_strerror	shim	yes	#eai	measured	other numbers: #eai
+getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	differs: addrinfo
+gethostname	same	yes	-	read	
+getpeername	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+getsockname	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
+getsockopt	same	yes	linger ucred ip_mreq ipv6_mreq timeval socklen_t #socket	measured	
+if_indextoname	same	yes	-	read	
+if_nametoindex	same	yes	-	read	
+inet_addr	same	yes	in_addr	measured	
+inet_ntop	same	yes	in_addr in6_addr #socket	measured	
+inet_pton	same	yes	in_addr in6_addr #socket	measured	
+listen	same	yes	#socket	measured	
+recv	same	yes	sockaddr socklen_t #socket	measured	
+recvfrom	same	yes	sockaddr socklen_t #socket	measured	
+recvmmsg	same	yes	mmsghdr msghdr cmsghdr iovec #socket	measured	
+recvmsg	same	yes	msghdr cmsghdr iovec #socket	measured	
+send	same	yes	sockaddr socklen_t #socket	measured	
+sendmmsg	same	yes	mmsghdr msghdr cmsghdr iovec #socket	measured	
+sendmsg	same	yes	msghdr cmsghdr iovec #socket	measured	
+sendto	same	yes	sockaddr socklen_t #socket	measured	
+setsockopt	same	yes	linger ucred ip_mreq ipv6_mreq timeval socklen_t #socket	measured	
+shutdown	same	yes	#socket	measured	
+socket	same	yes	#socket	measured	
+socketpair	same	yes	#socket	measured	
+AAssetManager_fromJava	ours	no	-	read	assets.rs
+AAssetManager_open	ours	no	-	read	assets.rs
+AAsset_close	ours	no	-	read	assets.rs
+AAsset_getBuffer	ours	no	-	read	assets.rs
+AAsset_getLength	ours	no	-	read	assets.rs
+AAsset_getLength64	ours	no	-	read	assets.rs
+AAsset_getRemainingLength	ours	no	-	read	assets.rs
+AAsset_getRemainingLength64	ours	no	-	read	assets.rs
+AAsset_isAllocated	ours	no	-	read	assets.rs
+AAsset_openFileDescriptor	ours	no	-	read	assets.rs
+AAsset_openFileDescriptor64	ours	no	-	read	assets.rs
+AAsset_read	ours	no	-	read	assets.rs
+AAsset_seek	ours	no	-	read	assets.rs
+AAsset_seek64	ours	no	-	read	assets.rs
+chdir	same	yes	#file	measured	
+chmod	same	yes	#file	measured	
+closedir	same	yes	-	read	
+dirfd	same	yes	-	read	
+fchmod	same	yes	-	read	
+fchmodat	same	yes	#file	measured	
+fdopendir	same	yes	-	read	
+fstat	same	yes	stat #file	measured	
+fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+ftruncate	same	yes	off_t off64_t	measured	
+getcwd	same	yes	-	read	
+link	same	yes	-	read	
+lseek	same	yes	#file	measured	
+lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+mkdir	same	yes	-	read	
+mkstemp	same	yes	-	read	
+mkstemp64	same	yes	-	read	
+readlinkat	same	yes	#file	measured	
+open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+opendir	same	yes	-	read	
+pathconf	shim	yes	#pc	measured	other numbers: #pc
+pipe2	same	yes	-	read	
+read	same	yes	-	read	
+readdir	same	yes	dirent	measured	
+readlink	same	yes	-	read	
+realpath	same	yes	-	read	
+remove	same	yes	-	read	
+rename	same	yes	-	read	
+rmdir	same	yes	-	read	
+sendfile	same	yes	off_t off64_t	measured	
+stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+statvfs	same	yes	statvfs	measured	
+statvfs64	same	yes	statvfs	measured	
+symlink	same	yes	#file	measured	
+truncate	same	yes	off_t off64_t	measured	
+umask	same	yes	-	read	
+access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+fchown	same	yes	-	read	
+fstat64	same	yes	stat #file	measured	
+ftruncate64	same	yes	off_t off64_t	measured	
+gettimeofday	same	yes	timeval timezone	measured	
+lseek64	same	yes	#file	measured	
+lstat64	same	yes	stat #file	measured	
+open64	same	yes	#open #file	measured	
+openat64	same	yes	#open #file	measured	
+pipe	same	yes	-	read	
+readdir64	same	yes	dirent	measured	
+stat64	same	yes	stat #file	measured	
+unlink	same	yes	-	read	
+utimes	same	yes	timeval	measured	
+utime	same	yes	utimbuf	measured	
+linkat	same	yes	#file	measured	
+mkdirat	same	yes	#file	measured	
+renameat	same	yes	#file	measured	
+unlinkat	same	yes	#file	measured	
+utimensat	same	yes	timespec #file	measured	
+write	same	yes	-	read	
+getxattr	same	yes	-	read	
+lgetxattr	same	yes	-	read	
+listxattr	same	yes	-	read	
+llistxattr	same	yes	-	read	
+fgetxattr	same	yes	-	read	
+fsetxattr	same	yes	-	read	
+fstatfs	same	yes	statfs	measured	
+fstatfs64	same	yes	statfs	measured	
+rewinddir	same	yes	-	read	
+statfs	same	yes	statfs	measured	
+statfs64	same	yes	statfs	measured	
+lsetxattr	same	yes	-	read	
+setxattr	same	yes	-	read	
+chown	same	yes	-	read	
+lchown	same	yes	-	read	
+getgrgid	ours	yes	group	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+getgrnam	ours	yes	group	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+getpwnam	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+getpwnam_r	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+getpwuid	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+getpwuid_r	ours	yes	passwd	read	Android's fixed users and groups: users.rs, never the host's /etc/passwd
+__sF	missing	no	-	read	a library built for API < 23 indexes it and passes `&__sF[n]` to every FILE function; no glibc object to point at until each of those translates it
+stderr	same	yes	-	read	
+stdin	same	yes	-	read	
+_ctype_	ours	no	-	read	data with Android's own layout: no glibc symbol
+environ	same	yes	-	read	
+__progname	shim	yes	-	read	the process's name as Android has it (o::name), not glibc's
+stdout	same	yes	-	read	
+fclose	same	yes	-	read	
+fdopen	same	yes	-	read	
+feof	same	yes	-	read	
+ferror	same	yes	-	read	
+fflush	same	yes	-	read	
+fgets	same	yes	-	read	
+fileno	same	yes	-	read	
+fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+fputc	same	yes	-	read	
+fputs	same	yes	-	read	
+fputwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
+fread	same	yes	-	read	
+fseek	same	yes	-	read	
+fseeko	same	yes	off_t off64_t	measured	
+ftell	same	yes	-	read	
+ftello	same	yes	off_t off64_t	measured	
+fwrite	same	yes	-	read	
+getc	same	yes	-	read	
+getwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
+puts	same	yes	-	read	
+funopen	shim	no	-	read	BSD's funopen: glibc's fopencookie has other arguments
+setbuf	same	yes	-	read	
+setvbuf	same	yes	#stdio	measured	
+ungetc	same	yes	-	read	
+ungetwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
+asprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+fprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+printf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+snprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+sprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+sscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+swprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vasprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vfprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vsnprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vsprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vsscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vswprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+strtod_l	same	yes	-	read	
+strtof_l	same	yes	-	read	
+strtod	same	yes	-	read	
+strtof	same	yes	-	read	
+strtol	same	yes	-	read	
+strtold	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+strtold_l	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+strtoll	same	yes	-	read	
+strtoll_l	same	yes	-	read	
+strtoul	same	yes	-	read	
+strtoull	same	yes	-	read	
+strtoull_l	same	yes	-	read	
+wcstod	same	yes	-	read	
+wcstof	same	yes	-	read	
+wcstol	same	yes	-	read	
+wcstold	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+wcstoll	same	yes	-	read	
+wcstoul	same	yes	-	read	
+wcstoull	same	yes	-	read	
+__ctype_get_mb_cur_max	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+btowc	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+freelocale	same	yes	-	read	
+localeconv	same	yes	lconv	measured	
+newlocale	shim	yes	#locale	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+setlocale	shim	yes	#locale	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+uselocale	same	yes	-	read	
+iswalpha_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswblank_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswcntrl_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswdigit_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswlower_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswprint_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswpunct_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswspace_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswupper_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswxdigit_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbrlen	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbrtowc	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbsinit	struct	yes	mbstate_t:opaque	measured	differs: mbstate_t:opaque
+mbsnrtowcs	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbsrtowcs	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbtowc	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+strcoll_l	same	yes	-	read	
+strftime_l	same	yes	tm	measured	
+strxfrm_l	same	yes	-	read	
+tolower_l	same	yes	-	read	
+toupper_l	same	yes	-	read	
+towlower_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+towupper_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcrtomb	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcscoll_l	same	yes	-	read	
+wcsnrtombs	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsrtombs	shim	yes	mbstate_t:opaque	measured	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsxfrm_l	same	yes	-	read	
+wctob	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wmemcmp	same	yes	-	read	
+iswalpha	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswblank	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswcntrl	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswdigit	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswlower	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswprint	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswpunct	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswspace	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswupper	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswxdigit	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+strcoll	same	yes	-	read	
+strftime	same	yes	tm	measured	
+strxfrm	same	yes	-	read	
+towlower	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+towupper	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcscoll	same	yes	-	read	
+wcsxfrm	same	yes	-	read	
+wmemcpy	same	yes	-	read	
+wmemmove	same	yes	-	read	
+wmemset	same	yes	-	read	
+AMEDIAFORMAT_KEY_*	ours	no	-	read	data.rs: names of NDK media keys, strings only
+SL_IID_*	ours	no	-	read	data.rs: OpenSL ES interface ids, data only
+zlib:*	missing	no	-	read	libz.so: the Mac links its own zlib; on Linux the host may have none, and nothing here is bundled
+ctime	same	yes	-	read	
+flockfile	same	yes	-	read	
+funlockfile	same	yes	-	read	
+getc_unlocked	same	yes	-	read	
+putc_unlocked	same	yes	-	read	
+lfind	same	yes	-	read	
+tsearch	same	yes	-	read	
+tfind	same	yes	-	read	
+tdelete	same	yes	-	read	
+twalk	same	yes	-	read	
+mkfifo	same	yes	-	read	
+scalbn	same	yes	-	read	
+scalbnf	same	yes	-	read	
+sleep	same	yes	-	read	
+stpcpy	same	yes	-	read	
+strsep	same	yes	-	read	
+strtok	same	yes	-	read	
+strcasestr	same	yes	-	read	
+wcschr	same	yes	-	read	
+wcscmp	same	yes	-	read	
+getifaddrs	same	yes	ifaddrs	measured	
+freeifaddrs	same	yes	ifaddrs	measured	
+putenv	ours	yes	-	read	pairs with getenv: the overlay getenv reads (process.rs)
+__pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
+__pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
+pthread_getcpuclockid	same	yes	-	read	
+fscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vfscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+freopen	shim	yes	-	read	answers /system/fonts itself (fonts.rs), and refuses the three streams simee reads
+vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+lutimes	same	yes	timeval	measured	
+execve	ours	yes	-	read	no program is started here: process.rs
+execv	ours	yes	-	read	no program is started here: process.rs
+mallinfo	shim	yes	-	read	glibc's struct has ints where Android's has size_t
+sched_getcpu	same	yes	-	read	
+ASharedMemory_setProt	ours	no	-	read	Android-only functions; process.rs
+imaxdiv	same	yes	ldiv_t	measured	
+lldiv	same	yes	ldiv_t	measured	
+nexttoward	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+nexttowardf	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+inet_ntoa	same	yes	in_addr	measured	
+gethostbyname	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+gethostbyname2	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+gethostbyaddr	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+__get_h_errno	ours	no	-	read	goes with gethostbyname: sockets.rs
+getprotobyname	ours	yes	-	read	Android answers none: sockets.rs
+getprotobynumber	ours	yes	-	read	Android answers none: sockets.rs
+ASystemFontIterator_open	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_next	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getFontFilePath	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getWeight	ours	no	-	read	Android-only functions; fonts.rs
+AFont_isItalic	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getLocale	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getCollectionIndex	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisCount	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisTag	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisValue	ours	no	-	read	Android-only functions; fonts.rs
+APerformanceHint_getManager	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_createSession	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_getPreferredUpdateRateNanos	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_updateTargetWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_reportActualWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_closeSession	ours	no	-	read	Android-only functions; process.rs
+android_res_nquery	ours	no	-	read	Android-only functions; sockets.rs
+android_res_nresult	ours	no	-	read	Android-only functions; sockets.rs

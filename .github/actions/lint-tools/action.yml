@@ -6,9 +6,9 @@ description: >-
 runs:
   using: composite
   steps:
-    - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+    - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
       with:
-        tool: shfmt@3.14.1,typos@1.52.2
+        tool: shfmt@3.14.1,typos@1.53.0
     # shellcheck 0.12.0 is the version Homebrew ships; its release tarball, checked against the
     # release's SHA-256, so CI and contributors lint with the same one (#2929).
     - name: Install shellcheck

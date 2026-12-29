@@ -2,7 +2,7 @@
 //! machine are the Mac's; there is no network, as on a phone in airplane mode.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{put, set_errno, unsupported};
 use crate::sys;
@@ -458,6 +458,111 @@ struct Kept {
     address: [u8; 28],
 }
 
+/// Android's `struct hostent`.
+#[repr(C)]
+pub struct HostEntry {
+    name: *const c_char,
+    aliases: *const *const c_char,
+    family: c_int,
+    length: c_int,
+    addresses: *const *const u8,
+}
+/// The last answer of the functions below, which the next one on the same thread takes the place of.
+struct Host {
+    name: std::ffi::CString,
+    address: [u8; 16],
+    /// The address and the end of its list; the second is the end of the aliases too.
+    list: [*const u8; 2],
+    entry: HostEntry,
+}
+thread_local! {
+    static HOST: std::cell::RefCell<Option<Box<Host>>> = const { std::cell::RefCell::new(None) };
+    static HOST_ERROR: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
+}
+fn host(name: &str, address: IpAddr) -> *const HostEntry {
+    let (family, length, mut bytes) = match address {
+        IpAddr::V4(a) => (2, 4, a.octets().to_vec()),
+        IpAddr::V6(a) => (10, 16, a.octets().to_vec()),
+    };
+    bytes.resize(16, 0);
+    let none = std::ptr::null();
+    let mut h = Box::new(Host {
+        name: std::ffi::CString::new(name).unwrap_or_default(),
+        address: bytes.try_into().unwrap_or_default(),
+        list: [none; 2],
+        entry: HostEntry { name: std::ptr::null(), aliases: std::ptr::null(), family, length, addresses: std::ptr::null() },
+    });
+    h.list[0] = h.address.as_ptr();
+    h.entry.name = h.name.as_ptr();
+    h.entry.addresses = h.list.as_ptr();
+    h.entry.aliases = (&raw const h.list[1]).cast();
+    HOST.with_borrow_mut(|last| &raw const last.insert(h).entry)
+}
+/// HOST_NOT_FOUND
+fn no_host() -> *const HostEntry {
+    HOST_ERROR.set(1);
+    std::ptr::null()
+}
+pub extern "C" fn host_error() -> *mut c_int {
+    HOST_ERROR.with(std::cell::Cell::as_ptr)
+}
+/// As [`getaddrinfo`]: numbers and this machine's own names.
+pub unsafe extern "C" fn gethostbyname2(name: *const c_char, family: c_int) -> *const HostEntry {
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    let address = match (name, family) {
+        ("localhost", 2) => Some(Ipv4Addr::LOCALHOST.into()),
+        ("ip6-localhost", 10) => Some(Ipv6Addr::LOCALHOST.into()),
+        (n, 2) => n.parse::<Ipv4Addr>().ok().map(IpAddr::from),
+        (n, 10) => n.parse::<Ipv6Addr>().ok().map(IpAddr::from),
+        _ => None,
+    };
+    let Some(address) = address else {
+        say!("a library asked for the address of a name: there is no network here");
+        return no_host();
+    };
+    host(name, address)
+}
+pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *const HostEntry {
+    unsafe { gethostbyname2(name, 2) }
+}
+pub unsafe extern "C" fn gethostbyaddr(address: *const c_void, length: u32, family: c_int) -> *const HostEntry {
+    // SAFETY: the caller's address, of the length it says.
+    let address: IpAddr = match (family, length) {
+        (2, 4..) => unsafe { address.cast::<[u8; 4]>().read_unaligned() }.into(),
+        (10, 16..) => unsafe { address.cast::<[u8; 16]>().read_unaligned() }.into(),
+        _ => return no_host(),
+    };
+    match address {
+        IpAddr::V4(Ipv4Addr::LOCALHOST) => host("localhost", address),
+        IpAddr::V6(Ipv6Addr::LOCALHOST) => host("ip6-localhost", address),
+        _ => no_host(),
+    }
+}
+/// Android knows no protocol by name or number.
+pub extern "C" fn no_protocol(_name_or_number: *const c_void) -> *const c_void {
+    std::ptr::null()
+}
+
+/// A question for a name server gets a file, which can be read at once, and then the answer that a phone without a network
+/// gives.
+pub unsafe extern "C" fn name_query(_network: u64, _name: *const c_char, _class: c_int, _kind: c_int, _flags: u32) -> c_int {
+    say!("a library asked for the address of a name: there is no network here");
+    let mut ends = [-1; 2];
+    // SAFETY: a place for two, and the second is this function's own.
+    unsafe {
+        if super::files::pipe(ends.as_mut_ptr().cast()) != 0 {
+            return -super::errno();
+        }
+        sys::close(ends[1]);
+    }
+    ends[0]
+}
+pub extern "C" fn name_result(file: c_int, _code: *mut c_int, _answer: *mut u8, _size: usize) -> c_int {
+    // SAFETY: the file of `name_query`, which this ends.
+    unsafe { sys::close(file) };
+    -3
+}
+
 /// Numbers and this machine's own name; any other name is one to ask the network for.
 pub unsafe extern "C" fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const Found, to: *mut *mut Found) -> c_int {
     // SAFETY: strings or null, and hints or null, says the caller.
@@ -544,6 +649,67 @@ pub unsafe extern "C" fn freeaddrinfo(mut at: *mut Found) {
         at = one.found.next;
     }
 }
+
+/// Android's `struct ifaddrs`.
+#[repr(C)]
+pub struct Interface {
+    next: *mut Interface,
+    name: *const c_char,
+    flags: c_uint,
+    address: *mut u8,
+    mask: *mut u8,
+    /// Where its other end is, or whom it reaches at once: nobody.
+    far: *mut u8,
+    data: *mut c_void,
+}
+/// One of a list, with its address and mask beside it.
+#[repr(C)]
+struct KeptInterface {
+    interface: Interface,
+    address: [u8; 28],
+    mask: [u8; 28],
+}
+
+/// The network interfaces: the loopback one alone, by both its addresses, as on a phone in flight mode. The host's own are its user's,
+/// and nothing here reaches a network by them.
+pub unsafe extern "C" fn getifaddrs(to: *mut *mut Interface) -> c_int {
+    let (mut four, mut four_mask) = ([0; 28], [0; 28]);
+    let (mut six, mut six_mask) = ([0; 28], [0; 28]);
+    for b in [&mut four, &mut four_mask] {
+        b[..2].copy_from_slice(&INET.to_le_bytes());
+    }
+    for b in [&mut six, &mut six_mask] {
+        b[..2].copy_from_slice(&INET6.to_le_bytes());
+    }
+    four[4..8].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    four_mask[4] = 0xff;
+    six[8..24].copy_from_slice(&Ipv6Addr::LOCALHOST.octets());
+    six_mask[8..24].fill(0xff);
+    let mut first = std::ptr::null_mut();
+    for (address, mask) in [(six, six_mask), (four, four_mask)] {
+        let null = std::ptr::null_mut();
+        // IFF_UP, IFF_LOOPBACK and IFF_RUNNING.
+        let interface =
+            Interface { next: first, name: c"lo".as_ptr(), flags: 0x49, address: null, mask: null, far: null, data: null.cast() };
+        let one = Box::into_raw(Box::new(KeptInterface { interface, address, mask }));
+        // SAFETY: just made.
+        unsafe {
+            (*one).interface.address = (&raw mut (*one).address).cast();
+            (*one).interface.mask = (&raw mut (*one).mask).cast();
+        }
+        first = one.cast();
+    }
+    // SAFETY: room for one, says the caller.
+    unsafe { to.write(first) };
+    0
+}
+pub unsafe extern "C" fn freeifaddrs(mut at: *mut Interface) {
+    while !at.is_null() {
+        // SAFETY: `getifaddrs` made each of them, as a `KeptInterface`.
+        let one = unsafe { Box::from_raw(at.cast::<KeptInterface>()) };
+        at = one.interface.next;
+    }
+}
 pub extern "C" fn gai_strerror(n: c_int) -> *const c_char {
     const SAID: [&CStr; 15] = [
         c"Success",
@@ -601,10 +767,19 @@ pub unsafe extern "C" fn inet_addr(from: *const c_char) -> u32 {
 }
 
 /// No interface of a phone's is here.
-pub extern "C" fn if_indextoname(_n: c_uint, _to: *mut c_char) -> *const c_char {
+pub unsafe extern "C" fn if_indextoname(n: c_uint, to: *mut c_char) -> *const c_char {
+    if n == 1 {
+        // SAFETY: room for 16, says the caller.
+        unsafe { to.copy_from_nonoverlapping(c"lo".as_ptr(), 3) };
+        return to;
+    }
     refuse_none(6).unwrap_or(std::ptr::null())
 }
-pub extern "C" fn if_nametoindex(_name: *const c_char) -> c_uint {
+pub unsafe extern "C" fn if_nametoindex(name: *const c_char) -> c_uint {
+    // SAFETY: a string, says the caller.
+    if unsafe { CStr::from_ptr(name) } == c"lo" {
+        return 1;
+    }
     set_errno(19);
     0
 }

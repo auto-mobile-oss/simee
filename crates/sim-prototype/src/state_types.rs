@@ -43,8 +43,8 @@ pub(crate) fn state_type_errors(spec: &Value, ctx: &Ctx<'_>, data: &RepeatData<'
         .or_else(|| check_errors(&nodes, &actions, state))
 }
 
-/// The walked nodes and actions less those under an iOS `bottomAccessory`, which is validated
-/// structurally but never drawn (`excludeAccessoryReferences`).
+/// The walked nodes and actions less those under an iOS `bottomAccessory` that is never drawn: one
+/// on anything but a bar (`excludeAccessoryReferences`).
 fn rendered<'c, 'a>(ctx: &'c Ctx<'a>) -> (Vec<&'c Located<'a>>, Vec<&'c Located<'a>>) {
     let ignored: Vec<String> = ctx
         .nodes

@@ -34,17 +34,30 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
-/// The answer of `simee host-app`, with whether it exited 0.
+/// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
+/// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
+/// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
+/// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-    simee.arg("host-app").args(args).arg("--json");
-    // Linux has no sandbox yet, and an app isn't run without one unasked.
-    if !cfg!(target_os = "macos") {
-        simee.arg("--no-sandbox");
+    let run = |unconfined: bool| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").args(args).arg("--json");
+        if unconfined {
+            simee.arg("--no-sandbox");
+        }
+        simee.output().expect("simee runs")
+    };
+    let mut out = run(false);
+    let refused = String::from_utf8_lossy(&out.stderr).contains("it can't be confined");
+    if refused && std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none() {
+        eprintln!("NOT CONFINED: this kernel can't confine the app, so it runs as you: {}", String::from_utf8_lossy(&out.stderr).trim());
+        out = run(true);
     }
-    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        assert_eq!(v["sandboxed"], true, "the app ran unconfined, where it must be confined: {v:#}");
+    }
     (out.status.success(), v)
 }
 
@@ -80,7 +93,10 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
-    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    // On Linux `host_app` above says what it did where the kernel can't confine, and CI's `SIMEE_REQUIRE_SANDBOX` makes that a failure.
+    if cfg!(target_os = "macos") {
+        assert_eq!(v["sandboxed"], true);
+    }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
@@ -228,6 +244,92 @@ fn a_media_session_opens() {
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// What the fixture's screen says of its PendingIntents, of the system's own package and of the phone, as an Android 16
+/// emulator does.
+const ASKED: &[&str] = &[
+    "none yet: null",
+    "a broadcast: [true, true, false, true, false, false, true]",
+    "an activity: [true, true, true, false, false, false, false]",
+    "a service: [true, true, false, false, true, false, true]",
+    "a foreground service: [true, true, false, false, false, true, true]",
+    "the same: [true, true, false, false]",
+    "parceled: true",
+    "neither: IllegalArgumentException",
+    "open to all: IllegalArgumentException",
+    "canceled: false canceled null",
+    "as made: 1 null 5, true true 7",
+    "filled in: 1 x 5, true true 7",
+    "changed: 2 null 5, true true 7",
+    "not changed: 1 null 5, true true 7",
+    "once: 1 null 5, true true 7",
+    "and no more: CanceledException",
+    "a service started: service: 3 0 1",
+    "own result: 9 1 y",
+    "an activity's: -1 2",
+];
+
+/// The same screen's lines about the system and the phone, for any version of Android.
+const PHONE: &[&str] = &[
+    "its signers: (1, true)",
+    "its permissions: true",
+    "its uid: 1000",
+    "signed alike: [-3, 0, -4]",
+    "nobody: NameNotFoundException",
+    "nobody's uid: NameNotFoundException",
+    "number: true",
+    "storage: [true, true]",
+    "features: [true, true, true, true, true, true]",
+    "screen on: true",
+    "routes: [true, true]",
+    "installed by: [null, com.android.shell, null]",
+    "its services: [Working]",
+    "touch: 3",
+    "exact alarms: false",
+    "playback session: 16",
+    "switched off: [0, 0, false, 1, 1, false, 0, 0, false]",
+    "all files: [false, false]",
+    "operations: [1, 1, 3, 0, 0]",
+    "fonts: [Roboto-Regular.ttf, true, true, true, false]",
+    "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
+    "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
+    "drawn: true 0",
+    "services: [true, true, true, true, false, false]",
+];
+
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_asks_for_what_a_phone_has() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-asking");
+    let apk = dir.join("asking.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][0]["texts"][0].as_str().unwrap_or_default();
+    let lines: Vec<&str> = said.lines().collect();
+    let missing: Vec<&&str> = ASKED.iter().chain(PHONE).filter(|l| !lines.contains(l)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    if cfg!(target_os = "macos") {
+        assert!(lines.contains(&"kernel: [Linux, aarch64, Linux, Dalvik]"), "{said}");
+    }
+
+    // One built for Android 9 gets that version's rules: it needn't say whether another may change what it sends.
+    let old = dir.join("old.apk");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let manifest = manifest.replace("android:targetSdkVersion=\"36\"", "android:targetSdkVersion=\"28\"");
+    std::fs::write(dir.join("AndroidManifest.xml"), manifest).expect("written");
+    pack(&dir.join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &old).expect("packed as before");
+    let (passed, v) = host_app(&[old.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    // Its first text is the title such an app's bar has.
+    let said = v["steps"][0]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
+    for line in ["neither: PendingIntent{", "open to all: PendingIntent{"] {
+        assert!(said.lines().any(|l| l.starts_with(line)), "{line}: {said}");
+    }
 }
 
 /// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
