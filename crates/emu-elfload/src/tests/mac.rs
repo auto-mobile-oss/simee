@@ -43,7 +43,7 @@ fn load(m: &Made) -> Result<Library, String> {
 
 fn word(l: &Library, at: u64) -> u64 {
     // SAFETY: the callers ask for words of a segment that may be read.
-    unsafe { ((l.image.address() + at) as *const u64).read() }
+    unsafe { ((l.exports.base + at) as *const u64).read() }
 }
 
 /// Calls JNI_OnLoad with nothing.
@@ -272,6 +272,30 @@ fn a_library_may_be_larger_than_a_branch_reaches() {
     // The writable segment's size in memory.
     m.put(m.header(1) + 40, 130 << 20);
     assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
+#[test]
+fn a_library_may_be_built_for_smaller_pages() {
+    for by in [0x1000, 0x2000, 0x3000, 0x4000] {
+        let mut m = Made::new();
+        m.behind(by);
+        m.put(m.header(0) + 48, 0x1000);
+        m.put(m.header(1) + 48, 0x1000);
+        // PT_GNU_RELRO, the first 4 KB of what is written.
+        let seal = [4 << 32 | 0x6474_e552, DYNAMIC, DYNAMIC + by, 0, 0x1000, 0x1000, 1];
+        (0..).zip(seal).for_each(|(i, v)| m.put(m.header(3) + 8 * i, v));
+        m.put(52, 56 << 16 | 4 << 32);
+        m.relocation(0, DATA + by, 1027, CODE + by);
+        m.tag(7, RELAS + by);
+        m.tag(8, 24);
+        let l = load(&m).unwrap();
+        assert_eq!((l.exports.base % 0x1000, on_load(&l)), (0, 0x1_0001), "{by:#x}");
+        assert_eq!(word(&l, DATA + by), l.exports.base + CODE + by, "{by:#x}");
+        // What is written later is on a page with the end of what isn't.
+        // SAFETY: the made library's own variable, which nothing else reads or writes.
+        unsafe { ((l.exports.base + DATA + by) as *mut u64).write_volatile(7) };
+        assert_eq!(word(&l, DATA + by), 7);
+    }
 }
 
 #[test]

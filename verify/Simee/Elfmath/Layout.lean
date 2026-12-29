@@ -53,10 +53,11 @@ theorem Good.segment (h : Good n l) {s : Segment} (hs : s ∈ l.segments.val) :
 theorem size_file (s : Segment) : Size s true = s.filesz.val := rfl
 theorem size_room (s : Segment) : Size s false = s.memsz.val := rfl
 
-/-- A page that has a byte of `s` has none of another kind. -/
+/-- Of a page that has a byte of `s`, all bytes are written or none is, as `s` is. -/
 theorem Good.one_kind (h : Good n l) {s t : Segment} (hs : s ∈ l.segments.val) (ht : t ∈ l.segments.val)
     {y : Nat} (h1 : s.vaddr.val / 16384 ≤ y / 16384)
-    (h2 : y / 16384 ≤ (s.vaddr.val + s.memsz.val - 1) / 16384) (hy : Holds t y 1) : t.kind = s.kind := by
+    (h2 : y / 16384 ≤ (s.vaddr.val + s.memsz.val - 1) / 16384) (hy : Holds t y 1) :
+    t.kind = .Variable ↔ s.kind = .Variable := by
   obtain ⟨h0, -⟩ := h.segment hs
   refine (h.1.one_kind_a_page hs ht (x := max s.vaddr.val (y / 16384 * 16384)) ?_ hy ?_).symm
   · unfold Holds
@@ -84,14 +85,16 @@ theorem fill_spec (h : Good n l) (i : Usize) :
   · simp only [hc, ite_false, spec_ok]
     scalar_tac
 
-/-- `pages` never panics. The pages are whole, inside the image, hold the segment, and have no byte
-of another kind: protecting them for `kind` takes nothing from another segment. -/
+/-- `pages` never panics. The pages are whole, inside the image, and hold the segment. All their
+bytes are written if it is, and none otherwise: no page is protected for writing and for running,
+and protecting them for `kind` takes writing from no segment. -/
 theorem pages_spec (h : Good n l) (i : Usize) :
     l.pages i ⦃ r => match r with
       | some p => p.start.val % 16384 = 0 ∧ p.len.val % 16384 = 0 ∧ p.start.val + p.len.val ≤ l.span.val ∧
           (∃ s ∈ l.segments.val, s.kind = p.kind ∧ p.start.val ≤ s.vaddr.val ∧
             s.vaddr.val + s.memsz.val ≤ p.start.val + p.len.val) ∧
-          ∀ y, p.start.val ≤ y → y < p.start.val + p.len.val → ∀ t ∈ l.segments.val, Holds t y 1 → t.kind = p.kind
+          ∀ y, p.start.val ≤ y → y < p.start.val + p.len.val → ∀ t ∈ l.segments.val, Holds t y 1 →
+            (t.kind = .Variable ↔ p.kind = .Variable)
       | none => l.segments.val.length ≤ i.val ⦄ := by
   unfold Layout.pages
   have hlen : (Slice.len l.segments).val = l.segments.val.length := Slice.len_val l.segments
@@ -158,8 +161,7 @@ theorem sealed_spec (h : Good n l) (x len : U64) :
       rintro _ rfl
       dsimp only
       refine ⟨rfl, by omega, by omega, by omega, by omega, by omega, fun y h1 h2 t ht hy => ?_⟩
-      rw [← hk]
-      exact h.one_kind hmem ht (by omega) (by omega) hy
+      exact (h.one_kind hmem ht (by omega) (by omega) hy).mpr hk
     · simp [hc]
 
 /-- `part` never panics. What it answers is all of `len` bytes inside the file, the ones that the
@@ -253,8 +255,7 @@ theorem slot_spec (h : Good n l) (x : U64) :
         reduceCtorEq, false_implies, implies_true, Option.some.injEq]
       rintro _ rfl
       refine ⟨rfl, hz', by omega, fun b hb u hu hku y hy hpage => hku ?_⟩
-      rw [← hk]
-      exact (h.1.one_kind_a_page hmem hu (x := x.val + b) (by unfold Holds; omega) hy hpage).symm
+      exact (h.1.one_kind_a_page hmem hu (x := x.val + b) (by unfold Holds; omega) hy hpage).mp hk
   · simp [hz]
 
 /-- `array` never panics. Its words are aligned and all in one segment. -/

@@ -49,6 +49,11 @@ fn an_image_that_cannot_be_mapped_is_refused() {
     // Built for 4 KB pages: code and variables share a 16 KB one, where the later protection would win.
     assert_eq!(plan(&[code, data(0x1000)], 0x2000), None);
     assert_eq!(plan(&[code, data(0x3000)], 0x2000), None);
+    // Constants may lie beside code, but not beside variables, whatever is between.
+    let constants = |vaddr| seg(0, 0x1000, vaddr, 0x1000, SegmentKind::Constant);
+    assert_eq!(plan(&[code, constants(0x1000)], 0x2000), Some(0x4000));
+    assert_eq!(plan(&[constants(0), data(0x1000)], 0x2000), None);
+    assert_eq!(plan(&[code, constants(0x1000), data(0x2000)], 0x2000), None);
     // One kind may share a page, but not overlap.
     assert_eq!(plan(&[data(0), data(0x1000)], 0x2000), Some(0x4000));
     assert_eq!(plan(&[data(0), data(0xfff)], 0x2000), None);
