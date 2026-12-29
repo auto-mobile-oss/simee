@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use sim_core::duo::{self, Screen};
 use sim_core::hid::Orientation;
-use sim_coresim::{Device, Display, ExecOutput};
+use sim_coresim::{Device, ExecOutput};
 
 use crate::params::{err, opt_bool, opt_orientation, str_param};
 
