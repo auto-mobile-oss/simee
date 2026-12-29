@@ -6149,7 +6149,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     // admitted and paced as one, so a wait never starts a phone and leaves its watch waiting.
     let units: Vec<Vec<Target>> = if targets.len() > 1 {
         let ids: Vec<(Platform, String)> = targets.iter().map(|t| (t.item.platform, t.udid.clone())).collect();
-        let links = crate::links::device_links_of(s, None);
+        let links = crate::links::links_beside(s, Some(targets[0].item.platform));
         sim_core::link::boot_units(&ids, &links).into_iter().map(|u| u.into_iter().map(|i| targets[i].clone()).collect()).collect()
     } else {
         targets.into_iter().map(|t| vec![t]).collect()
@@ -6961,7 +6961,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     }
     // The device's links, as `devices` lists them (#427).
     if method == "info" && result["device"].is_object() {
-        let links = crate::links::device_links_of(s, None);
+        let links = crate::links::links_beside(s, Platform::parse(result["device"]["platform"].as_str().unwrap_or("")));
         crate::links::put_links(&links, &mut result["device"]);
     }
     Ok(result)
@@ -8091,6 +8091,10 @@ pub(crate) mod tests {
         let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
         assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the service was asked");
+        // `info` lists the same links as `devices`, from the same files.
+        let info = call(&mut s, "info", &json!({"device": "visor"})).expect("info");
+        assert_eq!(info["device"]["links"], json!([]), "{info}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "`info` asked the service");
 
         // Linked with a simulator, whose state only the service knows.
         let link = json!({"links": [{"id": "lnk-0000000a", "kind": "network", "mechanism": "udp", "rev": 1, "members": [
@@ -8099,6 +8103,9 @@ pub(crate) mod tests {
         std::fs::write(dir.join("links.json"), link.to_string()).expect("links.json");
         call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
         assert!(asked.load(Ordering::SeqCst) > 0, "the simulator's side needs the service");
+        asked.store(0, Ordering::SeqCst);
+        call(&mut s, "info", &json!({"device": "visor"})).expect("info");
+        assert!(asked.load(Ordering::SeqCst) > 0, "and `info`'s does");
         let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
         assert!(r["devices"].as_array().is_some_and(|d| d.len() == 2 && d.iter().all(|d| d.get("links").is_none())), "{r}");
     }
