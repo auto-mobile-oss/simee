@@ -49,6 +49,11 @@ fn an_image_that_cannot_be_mapped_is_refused() {
     // Built for 4 KB pages: code and variables share a 16 KB one, where the later protection would win.
     assert_eq!(plan(&[code, data(0x1000)], 0x2000), None);
     assert_eq!(plan(&[code, data(0x3000)], 0x2000), None);
+    // Constants may lie beside code, but not beside variables, whatever is between.
+    let constants = |vaddr| seg(0, 0x1000, vaddr, 0x1000, SegmentKind::Constant);
+    assert_eq!(plan(&[code, constants(0x1000)], 0x2000), Some(0x4000));
+    assert_eq!(plan(&[constants(0), data(0x1000)], 0x2000), None);
+    assert_eq!(plan(&[code, constants(0x1000), data(0x2000)], 0x2000), None);
     // One kind may share a page, but not overlap.
     assert_eq!(plan(&[data(0), data(0x1000)], 0x2000), Some(0x4000));
     assert_eq!(plan(&[data(0), data(0xfff)], 0x2000), None);
@@ -124,12 +129,16 @@ fn the_code_to_look_through_and_the_room_behind_it() {
     assert_eq!((w.part().offset(), w.part().size(), w.count()), (0x15b4, 0x108, 0x42));
     assert_eq!((w.site(0x41).map(Site::at), w.site(0x42)), (Some(0x16b8), None));
     assert_eq!((l.words(0x15b6, 4), l.words(0x5b40, 4), l.words(0x1b3c, 8)), (None, None, None));
-    let room = |count, each| l.room(count, each).map(|r| (r.at(), r.size()));
+    let room = |count, each| l.room(0, count, each).map(|r| (r.at(), r.size()));
     assert_eq!((room(0, 68), room(1, 68), room(241, 68)), (Some((0xc000, 0)), Some((0xc000, 0x4000)), Some((0xc000, 0x8000))));
     assert_eq!((room(REACH / 64, 68), room(u64::MAX, 68), room(1, u64::MAX)), (None, None, None));
     let large = [seg(0, 4, 0, LARGEST, SegmentKind::Code)];
     let l = Layout::new(&large, 4).expect("1 GB");
-    assert_eq!((l.room(0, 68).is_some(), l.room(1, 68)), (true, None));
+    assert_eq!((l.room(0, 0, 68).is_some(), l.room(0, 1, 68)), (true, None));
+    // What counts is how far the first instruction that branches is: 0x4000 of the reach are the room's own.
+    let near = LARGEST - (REACH - 0x4000);
+    assert_eq!(l.room(near, 1, 68).map(|r| (r.at(), r.size())), Some((LARGEST, 0x4000)));
+    assert_eq!((l.room(near - 4, 1, 68), l.room(near, 241, 68), l.room(LARGEST + 4, 1, 68)), (None, None, None));
     assert!(Layout::new(&[seg(0, 4, 0, LARGEST + 1, SegmentKind::Code)], 4).is_none());
 }
 
@@ -218,8 +227,12 @@ fn instructions_that_are_not_the_hosts_are_named() {
     assert_eq!(foreign(0xd53b_d053), Some(Foreign::Read(19)));
     assert_eq!((foreign(0xd51b_d040), foreign(0xd51b_d05f)), (Some(Foreign::Write), Some(Foreign::Write)));
     assert_eq!((foreign(0xd400_0001), foreign(0xd41f_ffe1)), (Some(Foreign::Call), Some(Foreign::Call)));
-    // hvc, brk, mrs xzr, msr TPIDRRO_EL0, ret.
-    assert!([0xd400_0002, 0xd420_0000, 0xd53b_d05f, 0xd51b_d060, 0xd65f_03c0].iter().all(|&w| foreign(w).is_none()));
+    // mrs x9, CTR_EL0 and mrs x30, CTR_EL0.
+    assert_eq!((foreign(0xd53b_0029), foreign(0xd53b_003e)), (Some(Foreign::Caches(9)), Some(Foreign::Caches(30))));
+    // hvc, brk, mrs xzr, msr TPIDRRO_EL0, ret, mrs x31, CTR_EL0, mrs x0, DCZID_EL0.
+    assert!(
+        [0xd53b_003f, 0xd53b_00e0, 0xd400_0002, 0xd420_0000, 0xd53b_d05f, 0xd51b_d060, 0xd65f_03c0].iter().all(|&w| foreign(w).is_none())
+    );
 }
 
 #[test]
@@ -258,4 +271,56 @@ fn packed_as_apple_does() {
     });
     assert_eq!(places, [0, 1, 2, 4, 8, 16, 24, 32]);
     assert_eq!((packed(0, 0), packed(u64::MAX, 8)), (None, None));
+}
+
+/// `n` as signed LEB128.
+fn leb(n: i64, to: &mut std::vec::Vec<u8>) {
+    let mut n = n;
+    loop {
+        let (byte, rest) = (n as u8 & 127, n >> 7);
+        if rest == 0 && byte < 64 || rest == -1 && byte >= 64 {
+            return to.push(byte);
+        }
+        to.push(byte | 128);
+        n = rest;
+    }
+}
+
+#[test]
+fn androids_packed_relocations_come_one_by_one() {
+    let table = |numbers: &[i64]| {
+        let mut t = std::vec::Vec::from(*b"APS2");
+        numbers.iter().for_each(|&n| leb(n, &mut t));
+        t
+    };
+    let read = |t: &[u8]| {
+        let mut w = PackedWalk::start(t, 100)?;
+        let mut all = std::vec::Vec::new();
+        while w.left() != 0 {
+            all.push(w.next(t).map(|r| (r.at, r.info, r.addend as i64))?);
+        }
+        Some(all)
+    };
+    // Three that share step and kind, with an addend each; an empty group; two with nothing shared and no addends; one
+    // that shares its addend, which adds to the last, now 0.
+    let numbers = [6, 0x1000, 3, 2 | 1 | 8, 8, 1027, 0x4000, 16, -32, 0, 0, 2, 0, 0x100, 1 << 32 | 1025, -8, 257, 1, 4 | 8, -5, 8, 1027];
+    let t = table(&numbers);
+    let expected = [
+        (0x1008, 1027, 0x4000),
+        (0x1010, 1027, 0x4010),
+        (0x1018, 1027, 0x3ff0),
+        (0x1118, 1 << 32 | 1025, 0),
+        (0x1110, 257, 0),
+        (0x1118, 1027, -5),
+    ];
+    assert_eq!(read(&t).as_deref(), Some(&expected[..]));
+    for short in 0..t.len() {
+        assert_eq!(read(&t[..short]), None, "{short} bytes");
+    }
+    assert_eq!(PackedWalk::start(&t, 5), None, "more than there is room for");
+    assert_eq!(read(&table(&[-1, 0])), None, "2^64 - 1 of them");
+    let mut long = std::vec::Vec::from(*b"APS2");
+    long.extend([255; 10]);
+    assert_eq!(read(&long), None, "a number that doesn't end");
+    assert_eq!(read(&table(&[0, 0])), Some(std::vec![]));
 }

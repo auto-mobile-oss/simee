@@ -42,7 +42,7 @@ env:
   # Accepts the Android SDK License (and a preview license) for the SDK packages emu -provision
   # downloads (#3029, #3622): CI has no terminal to ask at.
   SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
-  # The stock emulator, 37.3.10, the same pinned release as software-mode.yml.
+  # The stock emulator, 37.3.10, the same pinned release as bench-linux.yml.
   STOCK_ZIP: emulator-linux_x64-16970787.zip
   STOCK_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
   PACKAGES: >-

@@ -1,6 +1,5 @@
 //! The same instruction from a second decoder (yaxpeax-x86, written apart from iced-x86), and whether
-//! the two agree on its length, operation and operands. Shared by tests/agree.rs and the
-//! `x86_coverage` example, which compares every instruction a guest ran.
+//! the two agree on its length, operation and operands. For tests/agree.rs.
 
 use simee_emu_x86dec::{Fault, Insn, Mode, Model, Operand, Reg, decode};
 

@@ -263,12 +263,13 @@ pub fn selects_class(filter: Option<&str>, class: &str) -> bool {
     glob(pattern, class) || class.match_indices('$').any(|(i, _)| glob(pattern, &class[..i]))
 }
 
-/// Whether a filter can mean something: not empty, and no part empty.
+/// Whether a filter can mean something: not empty, no part empty and no control character. A space is a name's own: a
+/// Kotlin test can be called `` `adds two numbers` ``.
 pub fn check_filter(filter: &str) -> Result<(), String> {
     let (class, method) = split_filter(filter);
-    if class.is_empty() || method.is_some_and(str::is_empty) || filter.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if class.is_empty() || method.is_some_and(str::is_empty) || filter.chars().any(char::is_control) {
         return Err(format!(
-            "filter `{filter}` isn't `Class`, `Class#method` or `pkg.*`: a class name with `*` for any run of characters, and after `#` a method name the same way, no spaces"
+            "filter `{filter}` isn't `Class`, `Class#method` or `pkg.*`: a class name with `*` for any run of characters, and after `#` a method name the same way, no control characters"
         ));
     }
     Ok(())

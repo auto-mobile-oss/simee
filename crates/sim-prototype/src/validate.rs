@@ -750,8 +750,8 @@ fn validate_text(text: &str, decoded: Option<&Value>, options: &ValidationOption
     validate_decoded(value, options, limits, decoded.is_none().then_some(text))
 }
 
-/// A bottom accessory is not part of the rendered tree: the checks after the walk do not see its
-/// nodes or actions (AutoMobile's `excludeAccessoryReferences`).
+/// A bottom accessory of anything but a bar is not drawn: the checks after the walk do not see its
+/// nodes or actions (AutoMobile's `excludeAccessoryReferences`). A bar's is placed before this.
 fn exclude_accessory_references(ctx: &mut Ctx<'_>) {
     let ignored: Vec<String> = ctx
         .nodes
@@ -793,7 +793,19 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits, 
     if let Some(error) = walk(spec, rule, "", &mut ctx, 0) {
         return Err(error);
     }
+    let placed = crate::accessory::placed(spec);
+    let Some(placed) = placed else {
+        exclude_accessory_references(&mut ctx);
+        return checked(spec, options, limits, source, &ctx);
+    };
+    placed.locate(&mut ctx);
     exclude_accessory_references(&mut ctx);
+    // The text's key order has no accessory at the place the copy has it.
+    checked(&placed.spec, options, limits, None, &ctx).map_err(|e| fail(placed.authored(&e.path), e.message))
+}
+
+/// The checks after the walk, over the tree that is drawn.
+fn checked(spec: &Value, options: &ValidationOptions, limits: &Limits, source: Option<&str>, ctx: &Ctx<'_>) -> Result<(), ValidationError> {
     // AutoMobile's order: inbound links (the end of its walk), routes and shared elements, the
     // layout checks, scroll linked motion, then the host vocabulary: string tables (where its
     // generated value, data action and request checks would precede them) and the platform checks
@@ -802,21 +814,21 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits, 
     // rules). The behavior checks (shimmer, loops, keyframes, charts, linkify) and the node
     // references (tooltips, pagers, stacks) follow, then the state types.
     let repeats = crate::repeat::RepeatData::new(spec, limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
-    let semantic = crate::links::inbound_links_error(spec, &ctx)
-        .or_else(|| crate::routes::routes_error(spec, &ctx))
-        .or_else(|| crate::shared_element::shared_element_error(spec, &ctx))
-        .or_else(|| crate::semantic::layout_errors(spec, &ctx, &repeats))
+    let semantic = crate::links::inbound_links_error(spec, ctx)
+        .or_else(|| crate::routes::routes_error(spec, ctx))
+        .or_else(|| crate::shared_element::shared_element_error(spec, ctx))
+        .or_else(|| crate::semantic::layout_errors(spec, ctx, &repeats))
         .or_else(|| crate::widgets::scroll_motion_error(spec, &ctx.nodes, ctx.limits.count("MAX_PROTOTYPE_SCROLL_BINDINGS")))
-        .or_else(|| crate::request_checks::action_errors(spec, &ctx))
+        .or_else(|| crate::request_checks::action_errors(spec, ctx))
         .or_else(|| crate::strings::strings_error(spec, &ctx.nodes, source))
-        .or_else(|| crate::request_checks::reserved_test_tag_error(&ctx))
+        .or_else(|| crate::request_checks::reserved_test_tag_error(ctx))
         .or_else(|| crate::platform_blocks::root_block_errors(spec))
         .or_else(|| crate::platform::platform_errors(spec))
-        .or_else(|| crate::policy::secure_storage_action_errors(spec, &ctx, crate::platform::emit_name_error))
+        .or_else(|| crate::policy::secure_storage_action_errors(spec, ctx, crate::platform::emit_name_error))
         .or_else(|| crate::timers::timer_errors(&ctx.actions, limits.count("MAX_PROTOTYPE_TIMERS")))
-        .or_else(|| crate::semantic::behavior_errors(spec, &ctx))
-        .or_else(|| crate::semantic::reference_errors(spec, &ctx))
-        .or_else(|| crate::state_types::state_type_errors(spec, &ctx, &repeats));
+        .or_else(|| crate::semantic::behavior_errors(spec, ctx))
+        .or_else(|| crate::semantic::reference_errors(spec, ctx))
+        .or_else(|| crate::state_types::state_type_errors(spec, ctx, &repeats));
     if let Some(error) = semantic {
         return Err(error);
     }
@@ -832,7 +844,7 @@ fn validate_decoded(spec: &Value, options: &ValidationOptions, limits: &Limits, 
         return Err(error);
     }
     if options.library
-        && let Some(error) = crate::policy::library_errors(spec, &ctx)
+        && let Some(error) = crate::policy::library_errors(spec, ctx)
     {
         return Err(error);
     }

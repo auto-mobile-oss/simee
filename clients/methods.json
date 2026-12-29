@@ -11272,9 +11272,18 @@
     },
     {
       "deprecated": null,
-      "description": "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
+      "description": "Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call",
       "input_schema": {
         "properties": {
+          "backend": {
+            "description": "iOS only",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
@@ -11293,6 +11302,10 @@
             ],
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "to": {
             "type": "string"
           }
@@ -11306,6 +11319,9 @@
       "name": "relocate",
       "output_schema": {
         "properties": {
+          "backend_used": {
+            "type": "string"
+          },
           "blocked": {
             "type": "string"
           },
@@ -11332,6 +11348,9 @@
           "executed": {
             "type": "boolean"
           },
+          "fallback_reason": {
+            "type": "string"
+          },
           "files": {
             "type": "number"
           },
@@ -11356,10 +11375,81 @@
           "plan_token": {
             "type": "string"
           },
+          "previous_udid": {
+            "type": "string"
+          },
+          "relocated": {
+            "properties": {
+              "checkpoint_failed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "checkpointed": {
+                "type": "number"
+              },
+              "files": {
+                "type": "number"
+              },
+              "links": {
+                "type": "number"
+              },
+              "reindexed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "relocate_s": {
+                "type": "number"
+              },
+              "verified": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "files",
+              "links",
+              "checkpointed",
+              "verified",
+              "relocate_s"
+            ],
+            "type": "object"
+          },
+          "repathed": {
+            "properties": {
+              "dropped": {
+                "type": "number"
+              },
+              "files": {
+                "type": "number"
+              },
+              "left": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "links": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "files",
+              "links",
+              "dropped",
+              "left"
+            ],
+            "type": "object"
+          },
           "resumes": {
             "type": "boolean"
           },
           "to": {
+            "type": "string"
+          },
+          "udid": {
             "type": "string"
           }
         },
@@ -11379,9 +11469,10 @@
         ],
         "type": "object"
       },
-      "parameters": "device, to, dry_run?(true), plan_token?",
+      "parameters": "device, to, dry_run?(true), plan_token?; iOS: set?, backend?(auto|native|stock)",
       "platforms": [
-        "Android"
+        "Android",
+        "iOS"
       ],
       "toolsets": [
         "lifecycle"
@@ -21003,7 +21094,7 @@
     },
     {
       "deprecated": null,
-      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
       "input_schema": {
         "properties": {
           "activity": {
@@ -21019,6 +21110,12 @@
               "stock"
             ],
             "type": "string"
+          },
+          "grant": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "install": {
             "type": "boolean"
@@ -21295,7 +21392,7 @@
         ],
         "type": "object"
       },
-      "parameters": "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+      "parameters": "apk, activity?, steps?, grant?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
       "platforms": [
         "Android"
       ],
@@ -25232,7 +25329,7 @@
     },
     {
       "deprecated": null,
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`",
       "input_schema": {
         "properties": {
           "android_keycode": {
@@ -32918,7 +33015,7 @@
     },
     {
       "deprecated": null,
-      "description": "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
+      "description": "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): native through CoreSimulator, stock `simctl addmedia`, then the device's Photos library read, up to 10 s, until it lists each file: indexed, asset_id (PHAsset's localIdentifier), a reason with indexed: false (a file the device refuses, such as a damaged or VP9 video; the others are still added, and a call that adds none is an error) or null (the library can't be read), and a warning for a file it took but read no picture from. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
       "input_schema": {
         "properties": {
           "album": {
@@ -32967,6 +33064,12 @@
           "added": {
             "items": {
               "properties": {
+                "asset_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "device_path": {
                   "type": "string"
                 },
@@ -32974,7 +33077,10 @@
                   "type": "string"
                 },
                 "indexed": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 },
                 "kind": {
                   "type": "string"
@@ -32983,6 +33089,9 @@
                   "type": "string"
                 },
                 "path": {
+                  "type": "string"
+                },
+                "reason": {
                   "type": "string"
                 },
                 "scan": {
@@ -32996,6 +33105,9 @@
                     "string",
                     "null"
                   ]
+                },
+                "warning": {
+                  "type": "string"
                 }
               },
               "required": [
@@ -33036,9 +33148,13 @@
     },
     {
       "deprecated": null,
-      "description": "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; documents: its top), the local File Provider's storage found by its app group (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+      "description": "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; documents: its top), the local File Provider's storage found by its app group (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
       "input_schema": {
         "properties": {
+          "any_type": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
           "backend": {
             "enum": [
               "auto",
@@ -33158,7 +33274,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
       "platforms": [
         "Android",
         "iOS"
@@ -41945,12 +42061,16 @@
     },
     {
       "deprecated": null,
-      "description": "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
+      "description": "Crash reports for this device, newest first; bundle_id keeps that app's. iOS entries are host file paths of reports for programs in the device's runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), or with details: true, `failures_watch`'s entries without the report's text: {at, kind, tag (the report's bug_type), process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text, or with details: true, `failures_watch`'s entries, text included (report). Android: the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, after an `incomplete:` line (with details, an entry of kind incomplete, the note in its summary) when a tag's dump was cut. A report whose app had used something the device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list, always as without details, details: true's entries under details), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
       "input_schema": {
         "properties": {
           "bundle_id": {
-            "description": "Android only; Android: or `package`",
+            "description": "Android: or `package`",
             "type": "string"
+          },
+          "details": {
+            "default": false,
+            "type": "boolean"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -41990,7 +42110,82 @@
             "type": "array"
           },
           {
+            "items": {
+              "properties": {
+                "at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "crash",
+                    "watchdog",
+                    "anr",
+                    "native_crash",
+                    "incomplete"
+                  ],
+                  "type": "string"
+                },
+                "package": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "pid": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "process": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "report": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tag": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "at",
+                "kind",
+                "tag",
+                "process",
+                "pid",
+                "package",
+                "summary"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
             "properties": {
+              "details": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "pending": {
                 "type": [
                   "boolean",
@@ -42038,7 +42233,7 @@
           }
         ]
       },
-      "parameters": "device, wait_ms?; iOS: set?; Android: bundle_id?",
+      "parameters": "device, bundle_id?, details?(false), wait_ms?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -44984,7 +45179,7 @@
     },
     {
       "deprecated": null,
-      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+      "description": "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a locked device answers: {count, source: \"store\", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: \"screen\" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
       "input_schema": {
         "properties": {
           "backend": {
@@ -45015,6 +45210,14 @@
           },
           "set": {
             "description": "iOS only",
+            "type": "string"
+          },
+          "source": {
+            "description": "iOS only",
+            "enum": [
+              "store",
+              "screen"
+            ],
             "type": "string"
           }
         },
@@ -45216,6 +45419,100 @@
                         "null"
                       ]
                     },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "posted_ms": {
+                      "type": "number"
+                    },
+                    "subtitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "thread": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "app",
+                    "identifier",
+                    "title",
+                    "subtitle",
+                    "text",
+                    "thread",
+                    "posted_ms",
+                    "updated_ms"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "enum": [
+                  "store"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "count",
+              "notifications",
+              "source",
+              "backend_used"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "backend_used": {
+                "enum": [
+                  "native"
+                ],
+                "type": "string"
+              },
+              "count": {
+                "type": "number"
+              },
+              "fallback_reason": {
+                "type": "string"
+              },
+              "notifications": {
+                "items": {
+                  "properties": {
+                    "app": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "stacked": {
                       "type": "boolean"
                     },
@@ -45249,19 +45546,26 @@
                 },
                 "type": "array"
               },
+              "source": {
+                "enum": [
+                  "screen"
+                ],
+                "type": "string"
+              },
               "warning": {
                 "type": "string"
               }
             },
             "required": [
               "count",
-              "notifications"
+              "notifications",
+              "source"
             ],
             "type": "object"
           }
         ]
       },
-      "parameters": "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, bundle_id?, backend?(auto|native|stock); iOS: source?(store|screen), set?",
       "platforms": [
         "Android",
         "iOS"
@@ -45272,7 +45576,7 @@
     },
     {
       "deprecated": null,
-      "description": "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
+      "description": "The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error",
       "input_schema": {
         "properties": {
           "backend": {
@@ -45304,6 +45608,10 @@
             ],
             "type": "string"
           },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
           "wait_ms": {
             "description": "milliseconds",
             "type": "integer"
@@ -45316,204 +45624,326 @@
       },
       "name": "notifications_watch",
       "output_schema": {
-        "properties": {
-          "added": {
-            "items": {
-              "properties": {
-                "actions": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "again": {
-                  "type": "boolean"
-                },
-                "big_text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "bundle_id": {
-                  "type": "string"
-                },
-                "channel": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "clearable": {
-                  "type": "boolean"
-                },
-                "conversation_title": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "entries": {
-                  "items": {
-                    "properties": {
-                      "sender": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
+        "anyOf": [
+          {
+            "properties": {
+              "added": {
+                "items": {
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "type": "string"
                       },
-                      "text": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      }
+                      "type": "array"
                     },
-                    "required": [
-                      "sender",
-                      "text"
-                    ],
-                    "type": "object"
+                    "again": {
+                      "type": "boolean"
+                    },
+                    "big_text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "channel": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "clearable": {
+                      "type": "boolean"
+                    },
+                    "conversation_title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "entries": {
+                      "items": {
+                        "properties": {
+                          "sender": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "text": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sender",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "group_summary": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "number"
+                    },
+                    "importance": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "lines": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "ongoing": {
+                      "type": "boolean"
+                    },
+                    "picture": {
+                      "type": "boolean"
+                    },
+                    "posted_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "sub_text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tag": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
                   },
-                  "type": "array"
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "id",
+                    "tag",
+                    "channel",
+                    "importance",
+                    "title",
+                    "text",
+                    "sub_text",
+                    "big_text",
+                    "lines",
+                    "conversation_title",
+                    "entries",
+                    "ongoing",
+                    "clearable",
+                    "group_summary",
+                    "picture",
+                    "actions",
+                    "posted_ms",
+                    "updated_ms",
+                    "again"
+                  ],
+                  "type": "object"
                 },
-                "group_summary": {
-                  "type": "boolean"
-                },
-                "id": {
-                  "type": "number"
-                },
-                "importance": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "key": {
-                  "type": "string"
-                },
-                "lines": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "ongoing": {
-                  "type": "boolean"
-                },
-                "picture": {
-                  "type": "boolean"
-                },
-                "posted_ms": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "sub_text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "tag": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "text": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "title": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "updated_ms": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                }
+                "type": "array"
               },
-              "required": [
-                "key",
-                "bundle_id",
-                "id",
-                "tag",
-                "channel",
-                "importance",
-                "title",
-                "text",
-                "sub_text",
-                "big_text",
-                "lines",
-                "conversation_title",
-                "entries",
-                "ongoing",
-                "clearable",
-                "group_summary",
-                "picture",
-                "actions",
-                "posted_ms",
-                "updated_ms",
-                "again"
-              ],
-              "type": "object"
+              "backend_used": {
+                "enum": [
+                  "native",
+                  "stock"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "type": "string"
+              },
+              "fallback_reason": {
+                "type": "string"
+              },
+              "removed": {
+                "items": {
+                  "properties": {
+                    "bundle_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
             },
-            "type": "array"
-          },
-          "backend_used": {
-            "enum": [
-              "native",
-              "stock"
+            "required": [
+              "cursor",
+              "added",
+              "removed",
+              "backend_used"
             ],
-            "type": "string"
+            "type": "object"
           },
-          "cursor": {
-            "type": "string"
-          },
-          "fallback_reason": {
-            "type": "string"
-          },
-          "removed": {
-            "items": {
-              "properties": {
-                "bundle_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+          {
+            "properties": {
+              "added": {
+                "items": {
+                  "properties": {
+                    "again": {
+                      "type": "boolean"
+                    },
+                    "app": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bundle_id": {
+                      "type": "string"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "posted_ms": {
+                      "type": "number"
+                    },
+                    "subtitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "thread": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "updated_ms": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id",
+                    "app",
+                    "identifier",
+                    "title",
+                    "subtitle",
+                    "text",
+                    "thread",
+                    "posted_ms",
+                    "updated_ms",
+                    "again"
+                  ],
+                  "type": "object"
                 },
-                "key": {
-                  "type": "string"
-                }
+                "type": "array"
               },
-              "required": [
-                "key",
-                "bundle_id"
-              ],
-              "type": "object"
+              "backend_used": {
+                "enum": [
+                  "native"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "type": "string"
+              },
+              "removed": {
+                "items": {
+                  "properties": {
+                    "bundle_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bundle_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "enum": [
+                  "store"
+                ],
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "cursor",
+              "added",
+              "removed",
+              "source",
+              "backend_used"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "cursor",
-          "added",
-          "removed",
-          "backend_used"
-        ],
-        "type": "object"
+        ]
       },
-      "parameters": "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
+      "parameters": "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
-        "Android"
+        "Android",
+        "iOS"
       ],
       "toolsets": [
         "settings"
@@ -45521,11 +45951,10 @@
     },
     {
       "deprecated": null,
-      "description": "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+      "description": "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
       "input_schema": {
         "properties": {
           "absent": {
-            "description": "Android only",
             "type": "boolean"
           },
           "action": {
@@ -45558,7 +45987,6 @@
             "type": "string"
           },
           "cursor": {
-            "description": "Android only",
             "type": "string"
           },
           "device": {
@@ -45594,6 +46022,10 @@
           },
           "title": {
             "type": "string"
+          },
+          "unlock": {
+            "description": "iOS only",
+            "type": "boolean"
           }
         },
         "required": [
@@ -45644,8 +46076,18 @@
           "kept": {
             "type": "number"
           },
+          "locked": {
+            "type": "boolean"
+          },
           "notification": {
             "type": "object"
+          },
+          "source": {
+            "enum": [
+              "store",
+              "screen"
+            ],
+            "type": "string"
           },
           "waited_ms": {
             "type": "number"
@@ -45660,7 +46102,7 @@
         ],
         "type": "object"
       },
-      "parameters": "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
+      "parameters": "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, cursor?, absent?, backend?(auto|native|stock); iOS: unlock?, set?",
       "platforms": [
         "Android",
         "iOS"

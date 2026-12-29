@@ -393,10 +393,28 @@ fn nearest(b: &Big, e: i64, more: bool) -> (u128, bool) {
     if top > 16383 { (INFINITE, true) } else { (((top + 16383) as u128) << 112 | m & FRACTION, false) }
 }
 
-/// A `double` that is 0 or normal, which this holds exactly.
-#[cfg(test)]
+/// A `double`, all of which this holds exactly.
 pub fn of(d: f64) -> u128 {
     let bits = u128::from(d.to_bits());
     let sign = bits >> 63 << 127;
-    if d == 0.0 { sign } else { sign | ((bits >> 52 & 0x7ff) + 16383 - 1023) << 112 | (bits & ((1 << 52) - 1)) << 60 }
+    let fraction = bits & ((1 << 52) - 1);
+    match bits >> 52 & 0x7ff {
+        0 if fraction == 0 => sign,
+        // Below the smallest normal one: the first bit that is set goes in front of the point.
+        0 => {
+            let up = fraction.leading_zeros() - 75;
+            sign | u128::from(16383 - 1022 - up) << 112 | fraction << up << 60 & FRACTION
+        }
+        0x7ff => sign | INFINITE | fraction << 60,
+        e => sign | (e + 16383 - 1023) << 112 | fraction << 60,
+    }
+}
+
+/// Which of two is the larger; `None` when one is no number.
+pub fn order(a: u128, b: u128) -> Option<std::cmp::Ordering> {
+    let place = |q: u128| {
+        let size = (q & !SIGN).cast_signed();
+        (q & !SIGN <= INFINITE).then_some(if q & SIGN == 0 { size } else { -size })
+    };
+    Some(place(a)?.cmp(&place(b)?))
 }

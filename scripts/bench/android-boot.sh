@@ -23,8 +23,8 @@
 # Default: "emu stock stock-gpu" on a Mac, "emu stock" elsewhere. A second arm of one tool gets an AVD
 # of its own, so its cold boot is a first boot too. The result names the renderer each arm ran.
 # On x86_64 Linux emu runs the guest on its own board, on KVM or without it on simee's own CPU;
-# EMU_X86_BOARD=qemu in the environment (or an arm emu:EMU_X86_BOARD=qemu) measures it in QEMU. The
-# result's note says what ran it.
+# v0.6.0's emu, the last one with QEMU (BENCH_EMU=<its path>), measures it in QEMU with EMU_X86_BOARD=qemu in
+# the environment or an arm emu:EMU_X86_BOARD=qemu. The result's note says what ran it.
 #
 # --api N picks system-images/android-N/TAG/ABI (--tag default, --abi the host's: x86_64 on an
 # x86_64 host, else arm64-v8a) in place of --image.

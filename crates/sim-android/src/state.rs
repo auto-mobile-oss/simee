@@ -290,6 +290,8 @@ impl Android {
         if !emu_avd::try_lock_within(&lock, SETTLE) {
             return Err(format!("{name} is running (its instance lock is held); shut it down before erasing it"));
         }
+        // A clone that never got its names goes first: with the mark there and no user data, it would come back.
+        emu_avd::golden_clone::discard(&disks).map_err(|e| e.to_string())?;
         for f in emu_avd::CLONED_DISKS {
             for p in [disks.join(f), disks.join(format!(".{f}.partial"))] {
                 match std::fs::remove_file(&p) {
@@ -302,15 +304,9 @@ impl Android {
         let Some(golden) = self.env.golden_key(avd).ok().and_then(|key| self.env.find_golden(&key)) else {
             return Ok(None);
         };
-        for (f, _) in &golden.disks {
-            if let Err(e) = emu_avd::golden::clone_file_atomic(&golden.dir.join(f), &disks.join(f)) {
-                // Half a golden is neither state: leave none of it, so the next boot is a first one.
-                for f in emu_avd::CLONED_DISKS {
-                    let _ = std::fs::remove_file(disks.join(f));
-                }
-                return Err(format!("restoring {name}'s user data from golden {}: {e}", golden.key.name));
-            }
-        }
+        // Half a golden is neither state: a failure leaves none of it, so the next boot is a first one.
+        emu_avd::golden_clone::fill(&golden, &disks)
+            .map_err(|e| format!("restoring {name}'s user data from golden {}: {e}", golden.key.name))?;
         drop(lock);
         Ok(Some(golden.key.name))
     }
@@ -625,6 +621,7 @@ esac
         std::fs::write(dir.join("userdata-qemu.img"), "stock's").expect("stock's own");
         let config = std::fs::read_to_string(dir.join("config.ini")).expect("config");
         assert_eq!(f.android.erase(&device), Ok(Some(golden)));
+        f.android.env.finish_clone(device.avd.as_ref().expect("avd")).expect("its disks under their names");
         for d in emu_avd::CLONED_DISKS {
             assert_eq!(disk(&dir, d), Some(format!("settled {d}")), "{d} is the golden's");
         }

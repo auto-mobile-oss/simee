@@ -68,6 +68,11 @@ every later AVD of that image from a clone of it (#226).
 - **Later AVDs.** `-create-avd NAME2` finds the golden, clones its disks into `NAME2/simee/` (a
   reflink where the file system has them, else a copy that keeps the image's holes; APFS clones the
   files) and returns: the first start of NAME2 is a warm boot.
+- **A clone and the drive.** A reflink is on the drive when `-create-avd` returns. A copy (ext4) isn't: writing it out takes a second or
+  more, so NAME2's next start does that while the guest boots (#3273, `crates/emu-avd/src/golden_clone.rs`). Until it has booted, its disks are
+  `.userdata.img.first-boot` and so on, beside `golden-clone`, which holds the host's boot id. If the host has restarted since, the start
+  clones the golden again, the one the image has now, and says so; if there is none any more, NAME2 has a first boot. So a device that
+  was made and never started depends on its golden across a restart of the host. `simee clone` and an export put the disks on the drive first.
 - **Where, and the key.** `<avd home>/.simee-golden/<api>_<tag>_<abi>_<id>/` holds the disks and
   `golden.ini`; it is on the AVDs' file system so reflinks work, and `emu -list-avds` doesn't see
   it. `<id>` is the BLAKE3 of the image's identity, computed as #170's bundles compute it (API
@@ -96,25 +101,6 @@ every later AVD of that image from a clone of it (#226).
   build refuses at once instead of waiting 30 minutes. While it waits, it prints a progress line every 30 s.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.
-- **In CI (#214).** `.github/workflows/software-mode.yml`'s TCG leg caches `.simee-golden/` (about
-  570 MB, packed sparse and zstd'd) under `golden-android-36-default-x86_64-<image>-<format>-v1`:
-  `<image>` is a hash of the system image's `source.properties`, `<format>` of `emu-ext4`, this
-  module's `golden.rs` and the build in `apps/emu/src/golden.rs`; bump `-v1` for a change to
-  userdata's contents none of them shows. A hit makes `-create-avd` clone the golden, so the boot
-  skips the first-boot work. Pull requests only restore (a miss is a `-no-golden` first boot, as
-  before); main saves on a miss, which builds the golden in that run, and deletes the family's
-  older entries, so one entry sits in the repository's 10 GB cache. The golden's own id (every
-  image file's hash) still decides whether it is used: a cache for another image is never cloned.
-  Measured on GitHub's `ubuntu-latest` runners (hosted VMs, not a quiet host; 2026-12-01): the
-  entry is 557 MB, and main's one build of it took 267 s. Pull requests' `boot (tcg)` jobs
-  before the cache (12 runs, `-no-golden`) took a median 222 s to `boot completed` (p90 278 s)
-  and 359 s for the whole job (p90 437 s); with a cache hit (54 runs) 92 s (p90 135 s) and
-  246 s (p90 309 s). Each number is the job log's `emu: boot completed in` line and the check
-  run's start and end; reproduce with `gh api repos/auto-mobile-oss/simee/actions/jobs/<job id>/logs`. Caveats: the runs with the cache
-  start at 06:13, before #1254 (07:22) stopped an incomplete golden from being saved, so a few early
-  hits may have restored an incomplete entry, which can only have slowed them; and the runs without
-  and with the cache come from different times of day (00:54 to 04:19 against 06:13 to 14:34), so
-  runner load isn't matched.
 - **Guest identity is duplicated**, as with `-clone-avd` and #170's bundle imports
   (`emu_avd::bundle::DUPLICATED_IDENTITY`): `android_id` and the per-app SSAIDs live in the
   encrypted user data, which emu can't edit offline, so every AVD made from one golden is the same

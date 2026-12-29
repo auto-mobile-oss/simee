@@ -85,7 +85,7 @@ def _version_of(path: str) -> str:
     return said.group(1)
 
 
-def find_simee(executable: Optional[PathArg] = None, install_dir: Optional[PathArg] = None) -> Found:
+def find_simee(*, executable: Optional[PathArg] = None, install_dir: Optional[PathArg] = None) -> Found:
     """The `simee` to use: `executable`, else the one in `install_dir`, in `$SIMEE_INSTALL_DIR`, on `PATH`,
     or in `~/.simee/bin`. It has to run and say its version.
 
@@ -126,6 +126,7 @@ def _default_dir() -> str:
 
 
 def install_simee(
+    *,
     install_dir: Optional[PathArg] = None,
     version: Optional[str] = None,
     replace: bool = False,

@@ -4,6 +4,7 @@ package simee.host
 import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 
 /** The window's nodes as uiautomator dumps them, from the same AccessibilityNodeInfo a device gives. */
@@ -14,7 +15,11 @@ class Dump(root: View) {
 
   init {
     index(root)
-    write(root.createAccessibilityNodeInfo(), 0)
+    // An accessibility tool, which simee is, sees what an app marks as sensitive.
+    val manager = root.context.getSystemService(AccessibilityManager::class.java)
+    fun tool(on: Boolean) = method(AccessibilityManager::class.java, "setRequestFromAccessibilityTool", 1).on(manager, on)
+    tool(true)
+    try { write(root.createAccessibilityNodeInfo(), 0) } finally { tool(false) }
     out.append("</hierarchy>")
   }
 

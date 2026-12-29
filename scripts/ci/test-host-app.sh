@@ -26,6 +26,8 @@ printf '#!/bin/sh\necho "$@" >>"%s/bazel.calls"\n' "$work" >"$work/bin/bazel"
 printf '#!/bin/sh\n[ -e "%s/server" ]\n' "$work" >"$work/bin/pgrep"
 # macOS's realpath and mktemp serve; curl must never be asked.
 printf '#!/bin/sh\nexit 22\n' >"$work/bin/curl"
+# `start`'s background shell begins late, as on a busy runner, so that `wait` comes first.
+printf '#!/bin/sh\nsleep 1\nexec "$@"\n' >"$work/bin/nohup"
 chmod +x "$work"/bin/*
 
 passes=$'test result: ok. 4 passed; 0 failed'

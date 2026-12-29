@@ -2,35 +2,9 @@
 //! The cases of the C loader's `loader_test.c` that need no Java; `java` and `registers` have the others. Its timings
 //! are not ported yet.
 
-use std::cell::Cell;
-
+use super::guard;
 use super::made::*;
 use crate::library::{File, Library, Source};
-use crate::sys;
-
-/// Pages between two that nobody may touch, and how many areas this thread has.
-pub mod guard {
-    use super::*;
-    const PAGE: usize = 16384;
-    thread_local!(pub static AREAS: Cell<isize> = const { Cell::new(0) });
-
-    pub fn map(size: usize) -> Option<*mut u8> {
-        let all = sys::map(size + 2 * PAGE, sys::NONE)?;
-        AREAS.set(AREAS.get() + 1);
-        // SAFETY: inside the pages that were just made.
-        unsafe {
-            let at = all.add(PAGE);
-            assert_eq!(sys::mprotect(at.cast(), size, sys::READ | sys::WRITE), 0);
-            Some(at)
-        }
-    }
-
-    pub fn unmap(at: *mut u8, size: usize) {
-        AREAS.set(AREAS.get() - 1);
-        // SAFETY: `at` is one `map` answered for this size.
-        assert_eq!(unsafe { sys::munmap(at.sub(PAGE).cast(), size + 2 * PAGE) }, 0);
-    }
-}
 
 /// One library alone, with nothing but Android's own to look in.
 pub fn alone(bytes: &[u8]) -> Result<Library, String> {
@@ -43,7 +17,7 @@ fn load(m: &Made) -> Result<Library, String> {
 
 fn word(l: &Library, at: u64) -> u64 {
     // SAFETY: the callers ask for words of a segment that may be read.
-    unsafe { ((l.image.address() + at) as *const u64).read() }
+    unsafe { ((l.exports.base + at) as *const u64).read() }
 }
 
 /// Calls JNI_OnLoad with nothing.
@@ -62,6 +36,20 @@ pub fn ends(test: &str, what: &str) -> bool {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
     false
+}
+
+/// An app that sends its standard error somewhere else, as one does that logs it, doesn't lose what the loader says.
+#[test]
+fn what_the_loader_says_stays_on_the_first_standard_error() {
+    if !ends("mac::what_the_loader_says_stays_on_the_first_standard_error", "said: later") {
+        return;
+    }
+    crate::said::keep();
+    let elsewhere = std::fs::File::create("/dev/null").unwrap();
+    // SAFETY: an open file in place of another, in this process alone.
+    assert_eq!(unsafe { crate::sys::dup2(std::os::fd::AsRawFd::as_raw_fd(&elsewhere), 2) }, 2);
+    crate::said::line(format_args!("said: later"));
+    std::process::exit(97);
 }
 
 #[test]
@@ -105,6 +93,11 @@ fn initializers() {
     m.initializers(INITS, &[CODE]);
     m.packed(&[INITS]);
     assert_eq!(load(&m).unwrap().init.len(), 1);
+    m.tag(12, CODE + 12);
+    let l = load(&m).unwrap();
+    assert_eq!((l.init.len(), l.init[0].address() - l.init[1].address()), (2, 12), "the old kind first");
+    m.tag(12, DATA);
+    assert_eq!(load(&m).unwrap_err(), "an initializer is not in its code");
 }
 
 #[test]
@@ -138,13 +131,32 @@ fn write_of_thread_pointer() {
     }
 }
 
+/// A library's own `svc`, without the C library: the answer is the kernel's, and nothing but x0 changes.
 #[test]
 fn supervisor_call() {
-    if ends("mac::supervisor_call", "made.so called the instruction svc (a Linux system call), which the host doesn't have") {
+    let run = |before: &[u32], number: u32, after: &[u32]| {
         let mut m = Made::new();
-        m.code(&[0xd400_0001]);
-        on_load(&load(&m).unwrap());
+        // movz x8, #number; svc #0; and ret at the end
+        m.code(&[before, &[0xd280_0008 | number << 5, 0xd400_0001], after, &[0xd65f_03c0]].concat());
+        on_load(&load(&m).unwrap())
+    };
+    assert_eq!(run(&[], 172, &[]), std::process::id() as i32, "getpid");
+    // movn x0, #0
+    assert_eq!(run(&[0x9280_0000], 57, &[]), -9, "close(-1) is EBADF, below 0");
+    // movz x1, #7 and x17, #5; then add x0, x1, x17; add x0, x0, x8
+    assert_eq!(run(&[0xd280_00e1, 0xd280_00b1], 178, &[0x8b11_0020, 0x8b08_0000]), 7 + 5 + 178, "the other registers stay");
+    if ends("mac::supervisor_call", "syscall: the number 219 is not supported on the host") {
+        run(&[], 219, &[]);
     }
+}
+
+/// A Mac ends a process that reads the size of its caches' lines, as every library that changes code does.
+#[test]
+fn the_size_of_a_cache_line() {
+    let mut m = Made::new();
+    // mrs x0, CTR_EL0; mrs x9, CTR_EL0; sub x9, x9, x0; add x0, x0, x9; ret
+    m.code(&[0xd53b_0020, 0xd53b_0029, 0xcb00_0129, 0x8b09_0000, 0xd65f_03c0]);
+    assert_eq!(on_load(&load(&m).unwrap()), 0x4_0004);
 }
 
 #[test]
@@ -217,6 +229,49 @@ fn relocations_only_into_data() {
     assert_eq!(load(&m).unwrap_err(), refused, "a bitmap past the end");
 }
 
+/// A branch reaches 128 MB: the library may be larger, but not what lies between its first changed instruction and its end.
+#[test]
+fn a_library_may_be_larger_than_a_branch_reaches() {
+    let made = || {
+        let mut m = Made::new();
+        // mrs x3, TPIDR_EL0, and JNI_OnLoad as it was.
+        m.code(&[0xd53b_d043, 0x5280_0020, 0x72a0_0020, 0xd65f_03c0]);
+        m
+    };
+    let mut m = made();
+    m.behind(300 << 20);
+    let l = load(&m).unwrap();
+    assert_eq!((l.reads, on_load(&l)), (1, 0x1_0001));
+    let mut m = made();
+    // The writable segment's size in memory.
+    m.put(m.header(1) + 40, 130 << 20);
+    assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
+#[test]
+fn a_library_may_be_built_for_smaller_pages() {
+    for by in [0x1000, 0x2000, 0x3000, 0x4000] {
+        let mut m = Made::new();
+        m.behind(by);
+        m.put(m.header(0) + 48, 0x1000);
+        m.put(m.header(1) + 48, 0x1000);
+        // PT_GNU_RELRO, the first 4 KB of what is written.
+        let seal = [4 << 32 | 0x6474_e552, DYNAMIC, DYNAMIC + by, 0, 0x1000, 0x1000, 1];
+        (0..).zip(seal).for_each(|(i, v)| m.put(m.header(3) + 8 * i, v));
+        m.put(52, 56 << 16 | 4 << 32);
+        m.relocation(0, DATA + by, 1027, CODE + by);
+        m.tag(7, RELAS + by);
+        m.tag(8, 24);
+        let l = load(&m).unwrap();
+        assert_eq!((l.exports.base % 0x1000, on_load(&l)), (0, 0x1_0001), "{by:#x}");
+        assert_eq!(word(&l, DATA + by), l.exports.base + CODE + by, "{by:#x}");
+        // What is written later is on a page with the end of what isn't.
+        // SAFETY: the made library's own variable, which nothing else reads or writes.
+        unsafe { ((l.exports.base + DATA + by) as *mut u64).write_volatile(7) };
+        assert_eq!(word(&l, DATA + by), 7);
+    }
+}
+
 #[test]
 fn a_refusal_gives_memory_back() {
     let mut m = Made::new();
@@ -258,4 +313,31 @@ fn the_fixture_apps_library_is_the_one_made_here() {
     }
     assert!(std::fs::read(path).unwrap() == made.bytes, "src/tests/libfixture.so is stale");
     assert_eq!(on_load(&load(&made).unwrap()), 0x1_0006);
+}
+
+/// What Kotlin's `Natives` packs is read as it was written, and nothing shorter is.
+#[test]
+fn what_java_packs_for_a_window_is_read_whole_or_not_at_all() {
+    use crate::window::{Rect, Shape, within, words};
+    let ints = |all: &[i32]| all.iter().flat_map(|n| n.to_ne_bytes()).collect::<Vec<u8>>();
+    let whole = |bytes: &[u8], read: &dyn Fn(&[u8]) -> bool| (0..bytes.len()).all(|n| !read(&bytes[..n])) && read(bytes);
+
+    // A key: its kind, source, device, action, flags and meta, two times, and its code, repeats and scan code.
+    let key = [ints(&[1, 0x101, 4, 0, 8, 0]), 5i64.to_ne_bytes().to_vec(), 6i64.to_ne_bytes().to_vec(), ints(&[29, 0, 30])].concat();
+    assert!(whole(&key, &|b| crate::input::read(b).is_some()));
+    let numbers: Vec<i32> = (0..crate::configuration::NUMBERS as i32).collect();
+    let configuration = [b"enUS".to_vec(), ints(&numbers)].concat();
+    assert!(whole(&configuration, &|b| crate::configuration::read(b).is_some()));
+
+    let shape = |width, height, format| words(Shape { width, height, format });
+    assert_eq!((shape(3, 1, 4), shape(1080, 2400, 1), shape(16384, 16384, 1)), (Some(1), Some(1_296_000), Some(134_217_728)));
+    for (w, h, f) in [(0, 1, 1), (1, -1, 1), (16385, 1, 1), (i32::MAX, i32::MAX, 1), (1, 1, 0), (1, 1, 22)] {
+        assert_eq!(shape(w, h, f), None, "{w}x{h} format {f}");
+    }
+
+    let all = Rect { left: 0, top: 0, right: 100, bottom: 50 };
+    let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
+    let part = |left, top, right, bottom| sides(within(Rect { left, top, right, bottom }, all));
+    assert_eq!((part(10, 20, 30, 40), part(-5, -5, 500, 10)), ([10, 20, 30, 40], [0, 0, 100, 10]));
+    assert_eq!((part(5, 5, 5, 9), part(200, 0, 300, 50)), (sides(all), sides(all)), "a part that is empty is all of it");
 }

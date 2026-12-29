@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use anyhow::Context;
 use emu_hvf::GuestRam;
 pub use emu_kvm::Error;
-use emu_kvm::{Exit, Kicks, Kvm, LongMode, Msi, Table, Vcpu, Vm};
+use emu_kvm::{CpuidLeaf, Exit, Kicks, Kvm, LongMode, Msi, SPARE_VCPU, Table, Vcpu, Vm};
 
 use super::kvm_notify::Doorbells;
 use super::{ApicInfo, Eoi, QueueNotify};
@@ -104,6 +104,10 @@ impl Hypervisor {
         let vm = Arc::new(kvm.create_vm(0).context("creating the KVM VM")?);
         vm.reserve_real_mode_pages(KVM_RESERVED_BASE)?;
         vm.split_irqchip()?;
+        // The renderer's buffers come and go all the time.
+        if let Err(e) = vm.keep_mappings_of_other_slots() {
+            eprintln!("emu: each graphics buffer that goes costs the guest its memory mappings: {e}");
+        }
         let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
         super::kvm_raw::set_current(&vm);
         Ok(Hypervisor {
@@ -199,6 +203,9 @@ impl Hypervisor {
             }
             vcpus.push(Some(vcpu));
         }
+        if let Err(e) = self.add_spare(&host, count) {
+            eprintln!("emu: graphics buffers come to the guest page by page: {e}");
+        }
         if let Some(Some(first)) = vcpus.first() {
             self.bind_clock(first, cpus.count())?;
         }
@@ -215,6 +222,16 @@ impl Hypervisor {
         })
     }
 
+    /// The vCPU that fills new graphics buffers ([`Vm::make_ready`]), where this kernel can.
+    fn add_spare(&self, host: &[CpuidLeaf], cpus: u32) -> Result<(), Error> {
+        if self.vm.can_make_ready() {
+            let spare = self.vm.create_vcpu(SPARE_VCPU)?;
+            spare.set_cpuid(host, 0, cpus, self.kvm.tsc_deadline())?;
+            self.vm.set_spare_vcpu(spare);
+        }
+        Ok(())
+    }
+
     /// vCPU `idx`'s loop: runs the guest, serves each exit, until the machine stops.
     fn run(&self, cpus: &Cpus, idx: usize, vcpu: Vcpu, eoi: &Eoi) -> Result<(), Error> {
         let mut vcpu = self.kicks.register(idx, vcpu);
@@ -228,7 +245,7 @@ impl Hypervisor {
         let mut seen = Seen::default();
         while !cpus.is_stopping() {
             if let Some(gate) = gate {
-                pass(gate, idx, &mut seen, &vcpu)?;
+                pass(gate, idx, &mut seen, &vcpu, &self.vm)?;
             }
             let t = cpus.entering_guest();
             let exit = vcpu.run();
@@ -286,7 +303,7 @@ impl Hypervisor {
 /// vCPU `idx` before it enters the guest: waits while the guest clock holds it, then moves its TSC
 /// where the clock says. Its timer is put away meanwhile: it runs on the host's time, so it would fire
 /// in a frozen guest, and KVM works out when it fires only as it is armed.
-fn pass(gate: &Gate, idx: usize, seen: &mut Seen, vcpu: &Vcpu) -> Result<(), Error> {
+fn pass(gate: &Gate, idx: usize, seen: &mut Seen, vcpu: &Vcpu, vm: &Vm) -> Result<(), Error> {
     let mut armed = Ok(None);
     let offset = gate.pass(idx, seen, || {
         armed = vcpu.tsc_deadline().and_then(|at| vcpu.set_tsc_deadline(None).map(|()| at));
@@ -295,6 +312,9 @@ fn pass(gate: &Gate, idx: usize, seen: &mut Seen, vcpu: &Vcpu) -> Result<(), Err
     if let Some(offset) = offset {
         // The gate's offset is the host's counter less the guest's, KVM's the other way round.
         vcpu.set_tsc_offset(offset.wrapping_neg())?;
+        if idx == 0 {
+            vm.set_spare_tsc_offset(offset.wrapping_neg())?;
+        }
         vcpu.notify_paused();
     }
     if let Some(at) = armed? {

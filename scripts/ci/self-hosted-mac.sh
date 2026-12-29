@@ -109,8 +109,8 @@ enforce_cap() { # when (for the notice)
 setup() {
   # Only the owner's same-repository pull requests, pushed and started by the owner (the
   # workflow's expression).
-  # The nightly run (`schedule`) on this repository and a push to its main (post-merge-mac.yml,
-  # #4220: code that is already merged) are the other eligible events.
+  # The scheduled runs of this repository and a push to its main (post-merge-mac.yml, #4220: code that is
+  # already merged) are the other eligible events.
   if [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee ]]; then
     :
   elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee && ${GITHUB_REF:-} == refs/heads/main ]]; then
@@ -163,6 +163,8 @@ setup() {
     # when it changed.
     echo "SIGN_RUN_STAMPS=$root/sign-run-stamps"
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+    # The owner's build scheduler, which mac-grant.sh asks for cores: its socket is under the owner's HOME.
+    echo "SIMEE_CI_WAAAGH_DIR=$HOME/.claude/orchestrate"
     echo "HOME=$job/home"
     echo "TMPDIR=$job/tmp"
     echo "SIMEE_STATE_DIR=$state/state"

@@ -1,7 +1,10 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_app_module")
+load("//bazel/android:notices.bzl", "third_party_notices")
 load("//ondevice/android/prototype-app-shell:shell.bzl", "SHELL_DEPS", "SHELL_PROGUARD_SPECS", "SHELL_TEST_DEPS")
+
+_DEPS = SHELL_DEPS + ["//ondevice/android/prototype-map-maplibre"]
 
 # The `map` template (#4684): the app shell of the directory above and MapLibre, for a prototype with a
 # `map` node. Its own are its name, application id, module, capabilities and stamp points.
@@ -14,6 +17,7 @@ android_app_module(
     manifest = ":manifest",
     extra_srcs = ["//ondevice/android/prototype-app-shell:shell_srcs"],
     res = ["//ondevice/android/prototype-app-shell:shell_res"],
+    assets = [":notices"],
     compose = True,
     serialization = True,
     robolectric_sdks = [26],
@@ -23,7 +27,17 @@ android_app_module(
         "@maven//:io_mockk_mockk",
         "@maven//:org_maplibre_gl_android_sdk",
     ],
-    deps = SHELL_DEPS + ["//ondevice/android/prototype-map-maplibre"],
+    deps = _DEPS,
+)
+
+# The libraries in the APK and their license texts, which stamping keeps (#5713).
+third_party_notices(
+    name = "notices",
+    out = "src/main/assets/licenses.txt",
+    licenses = ["//ondevice/android/protoviewer:reviewed_licenses"],
+    notices = "notices.json",
+    text_of = "The simee prototype app",
+    deps = _DEPS,
 )
 
 sh_test(

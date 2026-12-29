@@ -116,7 +116,7 @@ offered, too long), one shape for every memory operand, and flags in RFLAGS' lay
 
 ## Method
 
-`scripts/bench/x86-coverage.sh` boots a new AVD under an unmodified QEMU 11.1.3, run as a program, with
+[`scripts/bench/x86-coverage.sh`](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/bench/x86-coverage.sh), last in v0.6.0, booted a new AVD under an unmodified QEMU 11.1.3, run as a program, with
 its own `-d in_asm` log and the `hotblocks` plugin it ships. The log has each translated block's bytes and
 the plugin how often each block ran. `x86_coverage record` joins the two and keeps counts only: no bytes of the image are stored.
 
@@ -140,6 +140,8 @@ instructions in API 30's files (kernel 5.4, 1,152 files) and 99.6% in API 36's a
 
 ## Repeat it
 
+The script and its workflow went with emu's QEMU, so start from a branch at tag v0.6.0:
+
 ```bash
 gh workflow run x86-coverage.yml --ref <branch> -F images='[36]' -F models='["Nehalem", "max"]'
 gh run download <run>       # x86-coverage-36-Nehalem/{first-boot,use,static}.tsv and facts.txt
@@ -148,5 +150,4 @@ cargo run --release -p simee-emu-x86dec --example x86_coverage -- head executed.
 cargo run --release -p simee-emu-x86dec --example x86_coverage -- static FILE...
 ```
 
-The workflow can be dispatched once it is on `main`; until then, run `scripts/bench/x86-coverage.sh` on an
-x86_64 Linux host.
+Or run that tag's `scripts/bench/x86-coverage.sh` on an x86_64 Linux host.

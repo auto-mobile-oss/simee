@@ -48,19 +48,55 @@ pub extern "C" fn error() -> *const c_char {
     answer.ok().flatten().unwrap_or(std::ptr::null())
 }
 
-/// `dlopen`: who asks is told by where it returns to, as on Android.
-#[unsafe(naked)]
-pub extern "C" fn open() {
-    std::arch::naked_asm!("mov x2, x30", "b {f}", f = sym open_from)
+crate::arch::caller_address!(
+    /// `dlopen`: who asks is told by where it returns to, as on Android.
+    pub open, open_from, 2
+);
+crate::arch::caller_address!(
+    /// `dlsym`, in the same way.
+    pub symbol, symbol_from, 2
+);
+crate::arch::caller_address!(
+    /// `android_dlopen_ext`, in the same way.
+    pub open_more, open_more_from, 3
+);
+
+/// `android_dlextinfo`.
+#[repr(C)]
+pub struct More {
+    flags: u64,
+    reserved: [u64; 2],
+    relro_file: c_int,
+    file: c_int,
+    offset: i64,
+    namespace: usize,
 }
 
-/// `dlsym`, in the same way.
-#[unsafe(naked)]
-pub extern "C" fn symbol() {
-    std::arch::naked_asm!("mov x2, x30", "b {f}", f = sym symbol_from)
+pub unsafe extern "C" fn open_more_from(name: *const c_char, flags: c_int, more: *const More, from: u64) -> u64 {
+    // SAFETY: null, or what its caller filled in.
+    let Some(more) = (unsafe { more.as_ref() }) else { return unsafe { open_from(name, flags, from) } };
+    // A library that is open already, under any name.
+    const FILE: u64 = 0x10;
+    if more.flags & !FILE != 0 {
+        unsupported("android_dlopen_ext", "the flags", more.flags as i64);
+    }
+    if more.flags & FILE == 0 {
+        // SAFETY: as `open`'s.
+        return unsafe { open_from(name, flags, from) };
+    }
+    let mut path = [0 as c_char; 1024];
+    // SAFETY: F_GETPATH writes at most that many bytes, with their end.
+    if unsafe { sys::fcntl(more.file, 50, path.as_mut_ptr()) } != 0 {
+        say(format!("dlopen failed: {} is no open file", more.file));
+        return 0;
+    }
+    // SAFETY: the path just written.
+    unsafe { open_from(path.as_ptr(), flags, from) }
 }
 
-unsafe extern "C" fn open_from(name: *const c_char, flags: c_int, from: u64) -> u64 {
+/// `__loader_dlopen`, by which Android's own `dlopen` says who asks. An app that finds it can name another's address,
+/// and then sees what that one would.
+pub unsafe extern "C" fn open_from(name: *const c_char, flags: c_int, from: u64) -> u64 {
     if name.is_null() {
         return PROCESS;
     }
@@ -75,11 +111,11 @@ unsafe extern "C" fn open_from(name: *const c_char, flags: c_int, from: u64) -> 
     }
 }
 
-unsafe extern "C" fn symbol_from(from_library: u64, name: *const c_char, from: u64) -> u64 {
+pub unsafe extern "C" fn symbol_from(from_library: u64, name: *const c_char, from: u64) -> u64 {
     // SAFETY: `dlsym` asks its caller for a string.
     let name = unsafe { CStr::from_ptr(name) };
     let found = match (from_library, library(from_library)) {
-        (NEXT, _) => unsupported("dlsym", "RTLD_NEXT", -1),
+        (NEXT, _) => loads::next(name, from),
         (PROCESS, _) => crate::bionic::find(name),
         (0, _) => loads::find(None, name, from),
         (_, Some(l)) => loads::find(Some(l), name, from),

@@ -266,7 +266,7 @@ check "guest_cpu: KVM" "$(cpu_said "emu: guest CPU on KVM, on simee's own x86 bo
 check "guest_cpu: simee's own CPU" "$(
   cpu_said "emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board" "guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board"
 )"
-check "guest_cpu: QEMU" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
+check "guest_cpu: QEMU (v0.6.0's emu)" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
 check "guest_cpu: a Mac's log says none" "$(cpu_said "emu: hello" "")"
 echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
 boot_once

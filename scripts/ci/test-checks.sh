@@ -46,6 +46,7 @@ before=(
   'scripts/go-client.sh --require'
   'scripts/python-client.sh --require'
   'python3 -I scripts/check-package-files.py'
+  'bash scripts/host-art/test-dex-names.sh'
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""

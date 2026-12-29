@@ -43,7 +43,7 @@ check true "emu-gfxstream" crates/emu-gfxstream/src/lib.rs
 check true "the on-device iOS project" ondevice/ios/project.yml
 check true "the post-merge Mac workflow" .github/workflows/post-merge-mac.yml
 check true "the self-hosted Mac action" .github/actions/self-hosted-mac/action.yml
-check true "the macOS lint action" .github/actions/macos-lint/action.yml
+check false "the macOS lint action, which only the nightly run uses" .github/actions/macos-lint/action.yml
 check true "the routing script" scripts/ci/mac-pool-routing.sh
 check true "this script" scripts/ci/mac-pr-scope.sh
 check true "the Mac's crate list" .config/macos-tests.txt

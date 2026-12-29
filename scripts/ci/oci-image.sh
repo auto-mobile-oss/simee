@@ -132,12 +132,12 @@ boot second-boot.txt
 stop
 echo "::endgroup::"
 
-# A container policy under which simee's own CPU can't make code, and no KVM. The volume has the AVD and no QEMU.
+# A container policy under which simee's own CPU can't make code, and no KVM. The volume has the AVD.
 echo "::group::Nothing to run a guest"
 echo '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["memfd_create"],"action":"SCMP_ACT_ERRNO","errnoRet":1}]}' >"$out/no-code.json"
 for command in serve "simee boot ci"; do
   # shellcheck disable=SC2086 # the command's words
-  refuses "run code from a memfd" --security-opt "seccomp=$out/no-code.json" -v "$volume:/data" "$image" $command
+  refuses "run code from a memory file" --security-opt "seccomp=$out/no-code.json" -v "$volume:/data" "$image" $command
 done
 echo "::endgroup::"
 

@@ -56,6 +56,7 @@
         @Environment(\.prototypePalette) private var palette
         private var colors: ComponentColors { ComponentColors(palette: palette) }
         private var options: PrototypeTextFieldOptions { PrototypeTextFieldOptions(node: node) }
+        private var platform: Bool { model.spec?.theme?.drawsPlatformInputs == true }
         let node: PrototypeNode
         let model: PrototypeModel
         @State private var draft: PrototypeTextDraft
@@ -72,8 +73,13 @@
         @ViewBuilder var body: some View {
             let _: Int = clippingRevision
             if node.type == "searchBar" {
+                let side: CGFloat = platform ? 44 : 48
+                let quiet = platform ? Color(UIColor.secondaryLabel) : nil
                 HStack(spacing: 8) {
-                    if let symbol = prototypeSymbol(node.leadingIcon) { PrototypeGlyph(symbol: symbol) }
+                    // iOS shows the glass in every search field.
+                    if let symbol = prototypeSymbol(node.leadingIcon) ?? (platform ? "magnifyingglass" : nil) {
+                        PrototypeGlyph(symbol: symbol).foregroundColor(quiet)
+                    }
                     field
                         .submitLabel(.search)
                         .prototypeIdentifier(node.testTag ?? node.id)
@@ -81,7 +87,8 @@
                     if !draft.text.isEmpty {
                         Button { draft.type("") } label: {
                             PrototypeGlyph(symbol: "xmark.circle.fill")
-                                .frame(width: 48, height: 48)
+                                .foregroundColor(quiet)
+                                .frame(width: side, height: side)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -93,7 +100,8 @@
                             ZStack {
                                 if let symbol = prototypeSymbol(action.icon) { PrototypeGlyph(symbol: symbol) }
                             }
-                            .frame(width: 48, height: 48)
+                            .foregroundColor(quiet)
+                            .frame(width: side, height: side)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -101,8 +109,8 @@
                         .prototypeIdentifier(node.partIdentifier("actions.\(index)"))
                     }
                 }
-                .padding(.leading, 16)
-                .frame(minHeight: 56)
+                .padding(.leading, platform ? 12 : 16)
+                .frame(minHeight: platform ? 44 : 56)
             } else if node.trailingIcon != nil || node.leadingIcon != nil {
                 HStack(spacing: 4) {
                     if let symbol = prototypeSymbol(node.leadingIcon) {
@@ -254,8 +262,31 @@
             }
         }
 
+        /// `filled` on the gray iOS puts under its search fields, else the system's bordered field.
+        @ViewBuilder private var platformInput: some View {
+            let shape = RoundedRectangle(cornerRadius: node.variant == "filled" ? 10 : 6, style: .continuous)
+            Group {
+                if node.variant == "filled" {
+                    accessibleInput.textFieldStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .background { shape.fill(Color(UIColor.tertiarySystemFill)).accessibilityHidden(true) }
+                } else {
+                    accessibleInput.textFieldStyle(.roundedBorder)
+                }
+            }
+            .overlay {
+                if model.fieldError(node).isError {
+                    shape.stroke(Color(UIColor.systemRed), lineWidth: 1).accessibilityHidden(true)
+                }
+            }
+        }
+
         @ViewBuilder private var chromedInput: some View {
-            if node.variant == "outlined" {
+            if platform {
+                platformInput
+            } else if node.variant == "outlined" {
                 accessibleInput.textFieldStyle(.plain)
                     .padding(12)
                     .overlay {
@@ -404,10 +435,15 @@
         var cornerRadius: Double = 12
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: cornerRadius)
-            let defaultFill = node.variant == "filled" || node.variant == nil
-                ? colors.surfaceHigh
-                : colors.surface
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: platform ? .continuous : .circular)
+            let filled = node.variant == "filled" || node.variant == nil
+            // iOS's own surfaces, unless the theme has colors.
+            let defaultFill = platform && model.spec?.theme?.colors == nil
+                ? Color(filled ? UIColor.secondarySystemBackground : .secondarySystemGroupedBackground)
+                : filled ? colors.surfaceHigh : colors.surface
+            let outline = platform ? Color(UIColor.separator) : colors.outline
+            let shadow = platform ? (opacity: 0.1, radius: 8.0, y: 2.0) : (opacity: 0.2, radius: 2.0, y: 1.0)
             VStack(alignment: .leading, spacing: style?.spacing ?? 0) {
                 ForEach(node.drawnChildren(holds: model.holds, stacks: model.stacks), id: \.identity) { entry in
                     NodeView(node: entry.node, model: model, inStackSlot: true)
@@ -431,8 +467,11 @@
             .background(shape.fill(
                 style?.gradient == nil ? colors.authored(style?.background) ?? defaultFill : .clear
             ))
-            .overlay(shape.stroke(node.variant == "outlined" ? colors.outline : .clear, lineWidth: 1))
-            .shadow(color: node.variant == "elevated" ? .black.opacity(0.2) : .clear, radius: 2, y: 1)
+            .overlay(shape.stroke(node.variant == "outlined" ? outline : .clear, lineWidth: 1))
+            .shadow(
+                color: node.variant == "elevated" ? .black.opacity(shadow.opacity) : .clear,
+                radius: shadow.radius, y: shadow.y
+            )
         }
     }
 
@@ -500,10 +539,15 @@
         }
 
         private func row(isOn: Bool) -> some View {
-            HStack(spacing: 16) {
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
+            // A cell of the system's list is 52 points high since iOS 26, 44 before.
+            let cell: CGFloat = if #available(iOS 26, *) { 52 } else { 44 }
+            return HStack(spacing: 16) {
                 if let symbol = prototypeSymbol(node.leadingIcon) {
                     PrototypeGlyph(symbol: symbol)
-                        .foregroundColor(colors.authored(style?.color) ?? colors.contentVariant)
+                        .foregroundColor(
+                            colors.authored(style?.color) ?? (platform ? colors.primary : colors.contentVariant)
+                        )
                 }
                 // Drawn as written, so an inserted value loses its shield here (#18628).
                 VStack(alignment: .leading, spacing: 2) {
@@ -519,20 +563,35 @@
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: node.supporting == nil ? 56 : 72, alignment: .leading)
+            .frame(
+                maxWidth: .infinity,
+                minHeight: platform ? cell + (node.supporting == nil ? 0 : 12) : node.supporting == nil ? 56 : 72,
+                alignment: .leading
+            )
             .contentShape(Rectangle())
         }
 
         @ViewBuilder
         private func trailing(isOn: Bool) -> some View {
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
             switch node.trailing {
+            case .switch where platform:
+                PrototypePlatformSwitchMark(isOn: isOn)
+            case .checkbox where platform:
+                PrototypePlatformCheckMark(isOn: isOn)
             case .switch:
                 PrototypeSwitchTrack(isOn: isOn)
             case .checkbox:
                 PrototypeGlyph(symbol: isOn ? "checkmark.square.fill" : "square")
             case let .icon(name):
                 if let symbol = prototypeSymbol(name) {
-                    PrototypeGlyph(symbol: symbol).foregroundColor(colors.contentVariant)
+                    if platform {
+                        // As the system draws a cell's chevron.
+                        PrototypeGlyph(symbol: symbol).font(.footnote.weight(.semibold))
+                            .foregroundColor(Color(UIColor.tertiaryLabel))
+                    } else {
+                        PrototypeGlyph(symbol: symbol).foregroundColor(colors.contentVariant)
+                    }
                 }
             default:
                 EmptyView()
@@ -809,19 +868,22 @@
         let text: String
         let style: Style?
         let tagged: Bool
+        /// As iOS draws a tab's: larger, and in its colors for a theme without its own (`system`).
+        var platform = false
+        var system = false
 
         var body: some View {
-            let fill = colors.authored(style?.background) ?? colors.error
+            let fill = colors.authored(style?.background) ?? (system ? Color(UIColor.systemRed) : colors.error)
             if text.isEmpty {
                 Circle().fill(fill).frame(width: 6, height: 6)
                     .accessibilityElement()
                     .accessibilityHidden(!tagged)
             } else {
                 Text(text)
-                    .font(.caption2.weight(.medium))
-                    .foregroundColor(colors.authored(style?.color) ?? colors.onError)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 16, minHeight: 16)
+                    .font(platform ? .footnote : .caption2.weight(.medium))
+                    .foregroundColor(colors.authored(style?.color) ?? (system ? .white : colors.onError))
+                    .padding(.horizontal, platform ? 5 : 4)
+                    .frame(minWidth: platform ? 18 : 16, minHeight: platform ? 18 : 16)
                     .background(Capsule().fill(fill))
             }
         }
@@ -865,7 +927,7 @@
                         .accessibilityLabel("In progress")
                 }
             } else if let fraction {
-                ProgressView(value: fraction).progressViewStyle(.linear)
+                ProgressView(value: fraction).progressViewStyle(.linear).tint(colors.primary)
             } else {
                 IndeterminateBar(animated: animated)
             }
@@ -1172,8 +1234,14 @@
                             retainedDrawers.removeAll { $0 === node }
                         }
                     } else if node.type == "menu" {
-                        PrototypeMenuOverlay(node: node, model: model)
-                            .reportFrame(key: "modal.\(index)", model: model)
+                        Group {
+                            if #available(iOS 17.4, *), model.spec?.theme?.drawsPlatformInputs == true {
+                                PrototypePlatformMenuOverlay(node: node, model: model)
+                            } else {
+                                PrototypeMenuOverlay(node: node, model: model)
+                            }
+                        }
+                        .reportFrame(key: "modal.\(index)", model: model)
                     } else if node.type == "popover", model.windowSize.width >= prototypePopoverMinWidth {
                         PrototypePopoverOverlay(node: node, model: model)
                             .reportFrame(key: "modal.\(index)", model: model)
@@ -1316,18 +1384,7 @@
             case let .text(text):
                 Text(text).font(.body).foregroundColor(colors.contentVariant)
             case .content:
-                if let child = node.child {
-                    // A child taller than the screen scrolls, so the title and buttons stay on screen
-                    // (the alarm fixture's wheel and calendar overflow an iPhone below the host bar).
-                    // The scroll view is named after the dialog, and its indicator is hidden: UIKit
-                    // exposes a visible indicator as its own "Vertical scroll bar" element (#10899).
-                    ViewThatFits(in: .vertical) {
-                        NodeView(node: child, model: model)
-                        ScrollView(.vertical) { NodeView(node: child, model: model) }
-                            .scrollIndicators(.hidden)
-                            .accessibilityLabel(node.dialogContentLabel(title: title, text: text))
-                    }
-                }
+                PrototypeDialogContent(node: node, model: model, title: title, text: text)
             case .button:
                 EmptyView()
             }
@@ -1342,6 +1399,29 @@
             .buttonStyle(.borderless)
             .frame(minHeight: 44)
             .prototypeIdentifier(identifier)
+        }
+    }
+
+    /// A dialog's `child`. One taller than the screen scrolls, so the title and buttons stay on screen
+    /// (the alarm fixture's wheel and calendar overflow an iPhone below the host bar). The scroll view
+    /// is named after the dialog, and its indicator is hidden: UIKit exposes a visible indicator as its
+    /// own "Vertical scroll bar" element (#10899).
+    @MainActor
+    struct PrototypeDialogContent: View {
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let title: String
+        let text: String?
+
+        var body: some View {
+            if let child = node.child {
+                ViewThatFits(in: .vertical) {
+                    NodeView(node: child, model: model)
+                    ScrollView(.vertical) { NodeView(node: child, model: model) }
+                        .scrollIndicators(.hidden)
+                        .accessibilityLabel(node.dialogContentLabel(title: title, text: text))
+                }
+            }
         }
     }
 

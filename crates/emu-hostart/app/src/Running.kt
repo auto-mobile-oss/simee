@@ -10,7 +10,11 @@ import android.content.res.CompatibilityInfo
 import android.os.Binder
 import android.os.IBinder
 
-/** The app's own services, as an ActivityManager runs them, all in the app's one process. */
+/**
+ * The app's own services, as an ActivityManager runs them, all in the app's one process: also one that its manifest puts
+ * in another, unless that throws as it is made there, as a browser's do. Then it is as if that process had died: whoever
+ * binds to it is never connected.
+ */
 class Running(private val app: App, private val stack: Stack, private val permissions: Permissions) {
   private class Service(val info: android.content.pm.ServiceInfo) {
     val token = Binder()
@@ -30,7 +34,24 @@ class Running(private val app: App, private val stack: Stack, private val permis
 
   private fun created(intent: Intent): Service? {
     val info = app.service(intent) ?: return null
-    return services.getOrPut(info.name) { Service(info).also { process.scheduleCreateService(it.token, info, asIs, state) } }
+    return services.getOrPut(info.name) {
+      Service(info).also { if (info.processName == app.info.processName) process.scheduleCreateService(it.token, info, asIs, state) else apart(it) }
+    }
+  }
+
+  /** What scheduleCreateService does, for a service of another process. */
+  private fun apart(s: Service) {
+    val data = Class.forName("android.app.ActivityThread\$CreateServiceData").getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+    data.set("token", s.token)
+    data.set("info", s.info)
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      try {
+        method(ActivityThread::class.java, "handleCreateService", 1).on(stack.thread, data)
+      } catch (t: Throwable) {
+        val why = generateSequence(t) { it.cause }.last()
+        StoodIn.add(StoodIn.OUTSIDE, "the app's process ${s.info.processName}: ${s.info.name} doesn't start in this one ($why)")
+      }
+    }
   }
 
   private fun name(s: Service) = ComponentName(app.name, s.info.name)
@@ -76,15 +97,20 @@ class Running(private val app: App, private val stack: Stack, private val permis
     return true
   }
 
+  val broadcasts = Broadcasts(app, permissions, state) { process }
+
+  /** Starts a service of the app's; null of another's, which is said. */
+  fun startOwn(intent: Intent): ComponentName? = start(intent) ?: run { outside(intent); null }
+
   private fun outside(intent: Intent) = StoodIn.add(StoodIn.OUTSIDE, "another app's service: ${intent.component?.flattenToShortString() ?: intent.action}")
 
   val answers: Map<String, Answer> =
     mapOf<String, Answer>(
-      "startService" to { a -> start(a[1] as Intent) ?: run { outside(a[1] as Intent); null } },
+      "startService" to { a -> startOwn(a[1] as Intent) },
       "stopService" to { a -> if (stop(app.service(a[1] as Intent)?.let { services[it.name] }, -1)) 1 else 0 },
       "stopServiceToken" to { a -> stop(services.values.find { it.token === a[1] }, a[2] as Int) },
       "bindServiceInstance" to { a -> bind(a[2] as Intent, a[4] as android.app.IServiceConnection).also { if (it == 0) outside(a[2] as Intent) } },
       "unbindService" to { a -> unbind(a[0]) },
       "publishService" to { a -> publish(a[0], a[2] as IBinder?) },
-    ) + Broadcasts(app, permissions, state) { process }.answers
+    ) + broadcasts.answers
 }

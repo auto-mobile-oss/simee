@@ -18,6 +18,9 @@ use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
 use crate::x86::inject::Inject;
 use crate::x86::pio::{ClockNanos, GuestNanos};
+/// Why simee's own CPU can't run ([`soft_usable`]).
+#[cfg(hv_kvm_x86)]
+pub use emu_x86soft::Error as SoftError;
 
 /// Names a guest's CPU on x86-64 Linux: `kvm`, as without it, `soft` for simee's own CPU, or `interpreter` for that one without
 /// translated code. `emu` and the `x86_boot` example read it.
@@ -48,8 +51,8 @@ pub fn named_cpu() -> anyhow::Result<Option<Cpu>> {
 
 /// Whether simee's own CPU can run guests on this host, with translated code. The error says what is missing.
 #[cfg(hv_kvm_x86)]
-pub fn soft_usable() -> anyhow::Result<()> {
-    Ok(emu_x86soft::usable()?)
+pub fn soft_usable() -> Result<(), SoftError> {
+    emu_x86soft::usable()
 }
 
 /// What [`CPU_VAR`]'s value `var` asks for.

@@ -74,6 +74,9 @@ fn a_call_is_checked_before_anything_runs() {
         (json!({"apk": "/a", "steps": ["screenshot /no/such/dir/x.png"]}), "/no/such/dir"),
         (json!({"apk": "/a", "timeout_s": 0}), "from 1 to 3600"),
         (json!({"apk": "/a", "strict": "yes"}), "strict"),
+        (json!({"apk": "/a", "grant": "android.permission.CAMERA"}), "is a list"),
+        (json!({"apk": "/a", "grant": ["CAMERA"]}), "holds permissions"),
+        (json!({"apk": "/a", "grant": ["a.b\nc.d"]}), "holds permissions"),
     ] {
         let e = Request::parse(&p).err().unwrap_or_else(|| panic!("{p} parsed"));
         assert!(e.contains(needle), "{p}: {e}");
@@ -138,20 +141,16 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
     };
     let runtime = h.open_runtime(&LINUX_X86_64, h.installed_runtime(&LINUX_X86_64, false).expect("there")).expect("opens");
     let native = app::Native { dir: root.into(), library: root.join("libhostapp.so") };
+    let app = apk(root, &["classes.dex"]);
+    // Read for who signed the system.
+    let resources = root.join("framework-res.apk");
+    std::fs::copy(&app, &resources).expect("copied");
     launch(
         &h,
         &req,
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready {
-            runtime,
-            framework,
-            resources: "/fw/res.apk".into(),
-            native,
-            sandbox: None,
-            stubs: root.join("missing.so"),
-            apk: "/a.apk".into(),
-        },
+        &Ready { runtime, framework, resources, native, sandbox: None, stubs: root.join("missing.so"), opengl: None, apk: app.into() },
     )
     .expect("answers")
 }

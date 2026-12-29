@@ -1,12 +1,12 @@
 name: x86 guest compare
 
-# What a guest sees of simee's own x86 board on KVM, of QEMU with emu's devices and of the stock
-# emulator (#4822): one API 36 image boots on each in turn, and scripts/ci/x86-guest-diff.py fails on
+# What a guest sees of simee's own x86 board on KVM and of the stock emulator (#4822): one API 36
+# image boots on each in turn, and scripts/ci/x86-guest-diff.py fails on
 # a difference that scripts/ci/x86-guest-differences.toml doesn't explain. The guest's clocks are held
 # against the host's for ten minutes on simee's board. And kvm-unit-tests, KVM's own guest programs, on
-# simee's board and on QEMU (scripts/ci/kvm-unit-tests.sh).
+# simee's board and on Ubuntu's QEMU, the reference (scripts/ci/kvm-unit-tests.sh).
 #
-# Weekly: three boots and a stock emulator to download are too much for each pull request. Dispatch it
+# Weekly: two boots and a stock emulator to download are too much for each pull request. Dispatch it
 # on a branch that changes what the guest sees.
 
 on:
@@ -62,8 +62,7 @@ jobs:
       - name: Provision
         run: |
           sudo apt-get install -yq --no-install-recommends libnss3 libasound2t64 acpica-tools
-          # The board is named so that it fetches a QEMU, which a host with KVM doesn't need otherwise.
-          EMU_X86_BOARD=qemu target/release/emu -provision 36 -tag default -abi x86_64
+          target/release/emu -provision 36 -tag default -abi x86_64
           target/release/emu -provision-renderer
           stock="$RUNNER_TEMP/stock-sdk"
           mkdir -p "$stock"
@@ -75,11 +74,11 @@ jobs:
         run: |
           EMU=target/release/emu scripts/ci/x86-guest-compare.sh "$ANDROID_HOME/platform-tools/adb" cmp \
             system-images/android-36/default/x86_64 compare 600 \
-            native=target/release/emu qemu=target/release/emu "stock=$RUNNER_TEMP/stock-sdk"
+            native=target/release/emu "stock=$RUNNER_TEMP/stock-sdk"
       - name: Differences
         if: ${{ !cancelled() }}
         run: |
-          python3 -I scripts/ci/x86-guest-diff.py compare scripts/ci/x86-guest-differences.toml native qemu stock | tee compare/differences.txt
+          python3 -I scripts/ci/x86-guest-diff.py compare scripts/ci/x86-guest-differences.toml native stock | tee compare/differences.txt
           { cat compare/*/drift.txt; cat compare/differences.txt; } | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}
         run: for d in compare/*/facts/acpi; do (cd "$d" && for t in DSDT APIC FACP HPET; do iasl -d "$t" || true; done) > /dev/null 2>&1; done
