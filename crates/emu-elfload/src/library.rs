@@ -128,10 +128,12 @@ impl File {
         let base = image.base();
         let block = variables.map(|t| Block { slot, size: t.size() });
         let exports = Arc::new(Exports::new(&tables, base, image.span(), block));
+        // The headers' places are the image's.
+        let start = base - self.headers.shift;
         for (at, size) in self.headers.code() {
-            crate::bionic::signals::is_code(base + at, base + at + size);
+            crate::bionic::signals::is_code(start + at, start + at + size);
         }
-        let segments = self.headers.segments.iter().map(|s| (base + s.vaddr, base + s.vaddr + s.memsz)).collect();
+        let segments = self.headers.segments.iter().map(|s| (start + s.vaddr, start + s.vaddr + s.memsz)).collect();
         Ok(Part { file: self, tables, image, variables, exports, segments })
     }
 }

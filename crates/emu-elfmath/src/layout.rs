@@ -125,7 +125,8 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// The pages of segment `i`: none has a byte of another kind.
+    /// The pages of segment `i`: a written one's have no byte of another kind, and the others' none that is written.
+    /// Constants may lie beside code in a library built for smaller pages: those pages have to run.
     pub fn pages(self, i: usize) -> Option<Pages> {
         if i < self.segments.len() {
             let s = self.segments[i];

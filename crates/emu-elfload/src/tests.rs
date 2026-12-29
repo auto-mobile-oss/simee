@@ -68,5 +68,5 @@ fn what_no_library_says_is_refused() {
     assert_eq!(refused(&|m| m.tag(0x6000_000f, RELAS)), "its relocations have no addends (DT_REL)", "packed");
     assert_eq!(refused(&|m| m.tag(4, 0)), "its symbols can't be counted");
     assert_eq!(refused(&|m| m.tag(6, NAMES + 4)), "its symbols can't be counted");
-    assert!(refused(&|m| m.put(m.header(1) + 48, 0x1000)).contains("aligned to 4096"), "built for 4 KB pages");
+    assert!(refused(&|m| m.put(m.header(1) + 48, 0x800)).contains("aligned to 2048"), "no page is that small");
 }
