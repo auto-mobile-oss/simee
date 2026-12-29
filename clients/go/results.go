@@ -191,14 +191,17 @@ type AddMediaResult struct {
 
 // AddMediaResultAddedItem is part of a result.
 type AddMediaResultAddedItem struct {
+	AssetID    *string `json:"asset_id,omitzero"`
 	DevicePath *string `json:"device_path,omitzero"`
 	Format     string  `json:"format"`
 	Indexed    *bool   `json:"indexed,omitzero"`
 	Kind       string  `json:"kind"`
 	Name       *string `json:"name,omitzero"`
 	Path       string  `json:"path"`
+	Reason     *string `json:"reason,omitzero"`
 	Scan       *string `json:"scan,omitzero"`
 	URI        *string `json:"uri,omitzero"`
+	Warning    *string `json:"warning,omitzero"`
 }
 
 // Admission is part of a result.
@@ -1324,12 +1327,13 @@ type CrashReportsResult struct {
 // CrashReportsResultItem is part of a result.
 type CrashReportsResultItem struct {
 	At *string `json:"at"`
-	// One of "crash", "watchdog".
+	// One of "crash", "watchdog", "anr", "native_crash", "incomplete".
 	Kind    string   `json:"kind"`
 	Package *string  `json:"package"`
-	Path    string   `json:"path"`
+	Path    *string  `json:"path,omitzero"`
 	PID     *float64 `json:"pid"`
 	Process *string  `json:"process"`
+	Report  *string  `json:"report,omitzero"`
 	Summary *string  `json:"summary"`
 	Tag     *string  `json:"tag"`
 }

@@ -176,9 +176,16 @@ on the network and a native library that doesn't load here always make a run ine
 - A `PendingIntent` is kept and sent as on a phone (immutable, one shot, changed, canceled) as long as the app or a library in it
   sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
 - An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
-  that a phone goes by.
-- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
-  and says it has no OpenGL, which an app may need for its own renderer.
+  that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16 and runs on it, or when its manifest says so
+  (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
+- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
+- On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
+  as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene
+  is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one. There is no Vulkan
+  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL.
+- All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
+  there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
+  A browser can then show its home page, and no web page.
 - A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
   app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
   a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
@@ -186,10 +193,11 @@ on the network and a native library that doesn't load here always make a run ine
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
   nothing there.
-- An app can draw by itself with a `Canvas` in a `SurfaceView`, and on a Mac from its native library in a window or surface
-  (`ANativeWindow_lock`), as an activity in a library (`NativeActivity`) does. A screenshot shows both. What is drawn in a
-  `TextureView` isn't shown yet, an `ImageReader` gets no picture drawn with a `Canvas`, and an app with its own OpenGL or Vulkan renderer stops at the first function it asks for
-  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a phone.
+- An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and on a Mac from its native library in a window
+  or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
+  `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
+  (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
+  phone.
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
   for a result, which another app might have changed. Of the system's own

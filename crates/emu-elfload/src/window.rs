@@ -81,9 +81,9 @@ pub fn told(e: Env, name: &std::ffi::CStr, signature: &std::ffi::CStr, arguments
     Some(bytes)
 }
 
-/// The window of a Surface, held once more; none for one that is gone, or that the framework's own code has.
+/// The window of a Surface or a SurfaceTexture, held once more; none for one that is gone, or that the framework's own code has.
 pub fn of(e: Env, surface: Object) -> Option<*mut Window> {
-    let bytes = told(e, c"windowOf", c"(Landroid/view/Surface;)[B", &[surface as i64])?;
+    let bytes = told(e, c"windowOf", c"(Ljava/lang/Object;)[B", &[surface as i64])?;
     let id = i64::from_le_bytes(bytes.try_into().ok()?);
     let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
     for w in all.iter() {
@@ -241,12 +241,25 @@ pub extern "C" fn post(w: &Window) -> c_int {
         return NOT_NOW;
     }
     s.locked = false;
-    let Some(vm) = vm() else { return NO_WINDOW };
-    let Shape { width, height, format } = s.drawn;
-    let bytes = width as i64 * height as i64 * if format == 4 { 2 } else { 4 };
     let at = s.pixels.as_mut_ptr().cast();
+    give(w, s.drawn, at);
+    0
+}
+
+/// The size of the next picture; none once the window is gone.
+pub fn size(w: &Window) -> Option<(c_int, c_int)> {
+    let own = own(w)?;
+    let asked = state(w).asked;
+    let size = if asked.width != 0 { (asked.width, asked.height) } else { (own.width, own.height) };
+    words(Shape { width: size.0, height: size.1, format: 1 }).map(|_| size)
+}
+
+/// Has these pixels, which fill that shape, be what the window shows. They are copied before this answers.
+pub fn give(w: &Window, shape: Shape, at: *mut std::ffi::c_void) {
+    let Some(vm) = vm() else { return };
+    let Shape { width, height, format } = shape;
+    let bytes = width as i64 * height as i64 * if format == 4 { 2 } else { 4 };
     jni::here(vm, |e| {
-        // Copied before this answers, so the library may draw on.
         let buffer = e.buffer(at, bytes);
         ask(
             e,
@@ -256,7 +269,6 @@ pub extern "C" fn post(w: &Window) -> c_int {
         );
         e.drop_local(buffer);
     });
-    0
 }
 
 /// How the picture is turned and which colors it has: as it is, and the usual ones.

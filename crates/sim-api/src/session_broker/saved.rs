@@ -129,11 +129,11 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// Each report, named by what it says: iOS names host files (with `details` as an entry's `path`), which
-/// keep their names, and Android has text.
+/// keep their names, and Android has text (an entry's `report`).
 fn reports(dir: &Path, result: &Value) -> Result<(), String> {
     // With `wait_ms` the list is under `reports`.
     for report in result.as_array().or_else(|| result["reports"].as_array()).into_iter().flatten() {
-        let Some(report) = report.as_str().or_else(|| report["path"].as_str()) else { continue };
+        let Some(report) = report.as_str().or_else(|| report["path"].as_str()).or_else(|| report["report"].as_str()) else { continue };
         let file = Path::new(report);
         match file.file_name().filter(|_| file.is_absolute() && !report.contains('\n')) {
             Some(name) => {
@@ -200,7 +200,7 @@ mod tests {
         let drained = json!({"reports": out, "pending": false, "unreported": []});
         let other = d.join("Other-2026.ips");
         std::fs::write(&other, b"{}").expect("report");
-        let details = json!([{"process": "Other", "path": other}]);
+        let details = json!([{"process": "Other", "path": other}, {"process": "com.a", "report": out[0]}, {"kind": "incomplete"}]);
         for out in [&out, &drained, &details] {
             assert_eq!(&keep(&art, "crash_reports", out.clone(), 7, &mut no_export), out);
         }

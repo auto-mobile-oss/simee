@@ -2485,7 +2485,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
          device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): \
-         native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
+         native through CoreSimulator, stock `simctl addmedia`, then \
+         the device's Photos library read, up to 10 s, until it lists each file: indexed, asset_id (PHAsset's localIdentifier), a reason with indexed: false (a file the device refuses, such as \
+         a damaged or VP9 video; the others are still added, and a call that adds none is an error) or null (the library can't be read), and a warning for a file it took but read no picture from. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
@@ -3346,15 +3348,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "crash_reports",
-        "device, bundle_id?, wait_ms?; iOS: details?(false), set?",
+        "device, bundle_id?, details?(false), wait_ms?; iOS: set?",
         "Crash reports for this device, newest first; bundle_id keeps that app's. iOS entries are host file paths of reports for programs in the device's \
          runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), or with details: true, `failures_watch`'s entries without the report's text: {at, kind, tag (the report's bug_type), \
-         process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text. Android: \
+         process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text, or with details: true, `failures_watch`'s entries, text included (report). Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut. A report whose app had used something the \
+         after an `incomplete:` line (with details, an entry of kind incomplete, the note in its summary) when a tag's dump was cut. A report whose app had used something the \
          device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
          for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or \
-         before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list; on iOS always paths, with \
+         before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list, always as without details, \
          details: true's entries under details), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
          still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is \
          known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one \

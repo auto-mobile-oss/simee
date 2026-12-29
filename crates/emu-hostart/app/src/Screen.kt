@@ -138,6 +138,7 @@ class Screen {
       dirty.setEmpty()
       drew = true
       Spans.of("draw") {
+        Surfaces.layers(w.view)
         recording.setPosition(0, 0, w.view.width, w.view.height)
         w.view.draw(recording.beginRecording(w.view.width, w.view.height))
         recording.endRecording()
@@ -221,14 +222,14 @@ class Screen {
   private fun rendered(v: View): Bitmap {
     val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
     try {
-      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.draw(v, b)
+      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.let { r -> Surfaces.withTextures(v) { r.draw(v, b) } }
       return b
     } catch (t: Throwable) {
       println(t.stackTraceToString())
       StoodIn.add(StoodIn.OUTSIDE, "the renderer: a window drawn in software", null)
     }
     b.eraseColor(0)
-    v.draw(Canvas(b))
+    Surfaces.withTextures(v) { v.draw(Canvas(b)) }
     return b
   }
 

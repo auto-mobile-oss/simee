@@ -35,7 +35,10 @@ include!(concat!(env!("OUT_DIR"), "/library.rs"));
 pub const LIBRARY: Option<&[u8]> = None;
 
 /// Says something on ART's standard error, where the caller of `host_app` reads it.
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 macro_rules! say {
     ($($t:tt)*) => { crate::said::line(format_args!("loader: {}", format_args!($($t)*))) };
 }
@@ -50,10 +53,19 @@ mod os;
 use arch::arm64::calls;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 use arch::arm64::thunk;
+#[cfg(all(any(in_process, test), target_os = "linux", target_arch = "x86_64"))]
+use arch::x86_64::thunk;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+use os::host::sys;
+#[cfg(all(any(in_process, test), target_os = "linux", target_arch = "x86_64"))]
+use os::linux::{bionic, thread};
 #[cfg(any(in_process, test))]
-use os::macos::errno;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-use os::macos::sys;
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[forbid(unsafe_code)]
+mod errno;
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]
@@ -74,7 +86,14 @@ mod wide;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 #[cfg_attr(not(in_process), allow(dead_code))]
 mod activity;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod android;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod assets;
@@ -88,19 +107,44 @@ mod configuration;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod dl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod gl;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod input;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-mod jni;
+mod java_gl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod jni;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 #[forbid(unsafe_code)]
 mod library;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod loads;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod looper;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod memory;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod thread;

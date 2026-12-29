@@ -33,13 +33,17 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/WebView.kt"),
     include_str!("../app/src/Windows.kt"),
     include_str!("../app/keep.txt"),
+    include_str!("../app/fixture/Apart.kt"),
     include_str!("../app/fixture/Asking.kt"),
+    include_str!("../app/fixture/Back.kt"),
     include_str!("../app/fixture/Broadcasts.kt"),
     include_str!("../app/fixture/Browsing.kt"),
     include_str!("../app/fixture/Drawing.kt"),
     include_str!("../app/fixture/Granted.kt"),
+    include_str!("../app/fixture/JavaGl.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
+    include_str!("../app/fixture/OpenGl.kt"),
     include_str!("../app/fixture/Playing.kt"),
     include_str!("../app/fixture/Sharing.kt"),
 ];
@@ -73,7 +77,8 @@ fn every_native_the_program_declares_is_in_the_c_file() {
         // These are `emu-elfload`'s.
         assert_eq!(
             here,
-            !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts", "activities"].contains(&name),
+            !name.starts_with("missing")
+                && !["loader", "ready", "proc", "threadId", "systemFonts", "activities", "openGl", "openGlClasses"].contains(&name),
             "{name}"
         );
     }
@@ -190,6 +195,7 @@ echo '{"event":"done"}' >> "$R"
                 framework: &framework(),
                 resources: &resources,
                 native: &native,
+                opengl: None,
                 sandbox: None,
                 canceled: &|| false,
             },
@@ -270,6 +276,7 @@ cat > /dev/null
                 framework: &framework(),
                 resources: &resources,
                 native: &native,
+                opengl: None,
                 sandbox: None,
                 canceled: &|| false,
             },

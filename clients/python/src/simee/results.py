@@ -202,11 +202,14 @@ class _AddMediaResultAddedItem(TypedDict):
 
 
 class AddMediaResultAddedItem(_AddMediaResultAddedItem, total=False):
+    asset_id: Optional[str]
     device_path: str
-    indexed: bool
+    indexed: Optional[bool]
     name: str
+    reason: str
     scan: Optional[str]
     uri: Optional[str]
+    warning: str
 
 
 class _Admission(TypedDict):
@@ -1327,15 +1330,19 @@ class CrashReportsResult(_CrashReportsResult, total=False):
     pending_unknown: str
 
 
-class CrashReportsResultItem(TypedDict):
+class _CrashReportsResultItem(TypedDict):
     at: Optional[str]
-    kind: Literal["crash", "watchdog"]
+    kind: Literal["crash", "watchdog", "anr", "native_crash", "incomplete"]
     package: Optional[str]
-    path: str
     pid: Optional[float]
     process: Optional[str]
     summary: Optional[str]
     tag: Optional[str]
+
+
+class CrashReportsResultItem(_CrashReportsResultItem, total=False):
+    path: str
+    report: str
 
 
 class CrashReportsResultUnreportedItem(TypedDict):

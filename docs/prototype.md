@@ -717,11 +717,22 @@ mismatch and on a fixture that now matches but is still listed
 | `segmentedButton` | `UISegmentedControl` |
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
-| `listItem` | the Material row, with the `switch` or `checkbox` above at its end; the whole row toggles it |
+| `listItem` | a row as high as a cell of the system's list, with a cell's tint and chevron, and the `switch` or `checkbox` above at its end; the whole row toggles it |
+| `snackbar` | a floating panel, on glass since iOS 26: iOS has no snackbar |
+| `tooltip` | a light bubble like the system's tips |
+| `drawer` | a panel in the system's background: iOS has no drawer |
+| `popover` | a glass panel beside its parent in a wide window, a sheet in a narrow one |
+| `chart` | Swift Charts, under every design |
+| `videoPlayer` | the controls in a dark floating capsule, like the system's player |
+| `adaptive` | drawn like the system's split view and tab bar: a sidebar when wide, a floating bar when narrow, a back button with a chevron, a sheet for the supporting pane |
 | `textField` | the system's bordered field, or its gray fill for `filled`, with the label above it |
 | `searchBar` | drawn as the system's search field, which has no room for a spec's results and buttons |
 | `iconButton` | the system's round button; there is no outlined one, so `outlined` is gray |
 | `progress` | the system's bar and spinner; a bar without a value and a ring that fills are drawn |
+| `chip` | a gray capsule, filled while selected: iOS has no chip |
+| `card` | a rounded panel in the system's surface colors: iOS has no card |
+| `fab` | the system's prominent button, round or a capsule, on glass since iOS 26 |
+| `badge` | drawn like a tab's |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
 | `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
