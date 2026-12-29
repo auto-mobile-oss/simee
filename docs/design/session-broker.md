@@ -573,10 +573,14 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **Created**: when no device matches at all, or when others hold every match and the host has room for one
   more (#5918), under the host's verdict, the farm's ceiling and its caps. Every match held stays `device_cap` on a host
   that doesn't admit another, for a client that may not make one, for a requirement that names an app by id or a
-  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Two opens at the same moment don't pass a limit
-  together: each takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
+  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Two callers at the same moment don't pass a limit
+  together: each open takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
   devices of earlier tickets that don't run yet, for each limit in what it counts (an AVD that is off counts as 4 vCPUs, as in
-  `farm_status`). Boots outside a session (`boot`, `boot_many`, a pool's pass) take none and can still race an open. With `admission: wait`, the first of
+  `farm_status`). While a ceiling or a cap is set, boots outside a session (`boot`, `boot_many`, a pool's pass) take a ticket in
+  the same book and count the others' (#5922, [farm.md](../farm.md) "Places"). A device named by two tickets counts once, so
+  the `boot` a session makes for its own device isn't held by the session's ticket. An open's ticket names its device
+  before it is made, by the session's id, and a device that an open's ticket names is held to every other open, as a leased one
+  is (#5960); a ticket that a boot outside a session took holds no device. With `admission: wait`, the first of
   the opens waiting for the same devices gets the one made. A device that is made and fails is deleted, and the
   open waits for the held ones as before, without making a second. `sim_core::broker::requirement::provision` picks the device type and runtime from
   what is installed. Without a defaults source an omitted `os` is the newest installed release that

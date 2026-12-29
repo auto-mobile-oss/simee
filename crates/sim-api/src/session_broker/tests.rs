@@ -10,6 +10,7 @@ use super::*;
 
 mod alerts;
 mod another;
+mod boots;
 mod feed;
 mod liveness;
 mod requests;
