@@ -164,7 +164,20 @@ fn boot_by(
     let mut plan = super::boot_plan(p, 1, false, || super::build_shapers(&[d.info().runtime_id]))?;
     plan.stock = stock;
     plan.charged = called.elapsed();
-    let mut timed = super::boot_device(d, &plan, &crate::progress::launching)?;
+    // A boot canceled on its way: the device this call started is shut down, by whoever let go of
+    // the call when it runs apart from its caller (`methods::boot_one`), else here. One another
+    // caller booted is left as it was.
+    let launched = std::cell::Cell::new(false);
+    let launching = || crate::progress::launching().inspect(|()| launched.set(true));
+    let mut timed = super::boot_device(d, &plan, &launching, &crate::progress::call_canceled).map_err(|e| {
+        if !launched.get() || crate::progress::caller_left() || !e.starts_with(crate::settle::CANCELED) {
+            return e;
+        }
+        match super::shutdown_device(d) {
+            Ok(()) => format!("{e}; this call had started it, so it was shut down"),
+            Err(why) => format!("{e}; this call had started it, and shutting it down failed ({why})"),
+        }
+    })?;
     // The device's saved camera links (#323): its feed and the device-wide injection.
     crate::camera::ios_booted(&mut crate::camera_host::Backend(s), &crate::camera_host::PROCESS, &d.info().udid);
     // `ready: "ui"` (#2485): then SpringBoard's screen readable, before the boot's deadline

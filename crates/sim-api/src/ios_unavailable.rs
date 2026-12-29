@@ -95,6 +95,10 @@ impl ClonePlan {
         None
     }
 
+    pub(crate) fn warning(&self) -> Option<&str> {
+        None
+    }
+
     pub(crate) fn cloned(&self) -> Vec<Value> {
         Vec::new()
     }

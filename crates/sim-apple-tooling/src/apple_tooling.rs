@@ -860,6 +860,8 @@ mod tests {
             created_unix: 1,
             set: None,
             profile: None,
+            settled: true,
+            unsettled: None,
         };
         inv.goldens = vec![GoldenMark { golden: golden.clone(), cloning: true }];
         let v = inventory(&inv, None);

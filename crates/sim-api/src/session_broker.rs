@@ -999,6 +999,8 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
             Ok(()) => return Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
+                // Nothing of this open's is left to shut down where its boot undid itself.
+                let target = prepare::Target { booted: target.booted || ready.boot_undone, ..target };
                 let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 let (why, app) = match fail {
                     Fail::Device(why) => (format!("{}: {why}", d.id), None),

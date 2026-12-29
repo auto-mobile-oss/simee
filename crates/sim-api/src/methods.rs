@@ -427,7 +427,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
-         none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
+         none; `warning` when the golden was kept unsettled); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
          they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled \
          first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. \
          Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; \
@@ -735,7 +735,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "golden_ensure",
         "device_type, runtime, name?, rebuild?(false), profile?(slim|slim-wallpaper|automobile), timeout_s?, settle_cpu_pct?, settle_window_s?, \
-         settle_foreground?(true), settle_timeout_s?, set?",
+         settle_foreground?(true), settle_timeout_s?, on_unsettled?(delete|keep), set?",
         "The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many \
          {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once \
          until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, \
@@ -744,14 +744,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on \
          iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and \
          every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another \
-         profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them \
+         profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle in settle_timeout_s \
+         deletes the device and fails, naming the busiest process; on_unsettled keep records it all the same (`golden.settled: false`, its last \
+         load in `golden.unsettled`; `boot_many {clone_from}` warns), and a later call boots that one again until it settles instead of a \
+         new one (`settled_again`). A canceled call, or one whose client has gone, shuts down the boot it started at the next settle sample \
+         and answers `canceled` with the timings so far. `devices` labels goldens, `tooling_inventory` lists them \
          as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one",
     ),
     (
         "golden_list",
         "set?",
         "The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, \
-         created_unix, and whether each can still be cloned (`valid`, else `stale_reason`)",
+         created_unix, whether each can still be cloned (`valid`, else `stale_reason`), and whether its boot settled (`settled`, else its \
+         last load in `unsettled`)",
     ),
     (
         "rename",
@@ -4344,6 +4349,7 @@ impl FakeBoots {
     }
 
     fn one(&self, id: &str) -> Result<(), String> {
+        crate::progress::launching()?;
         (self.boot)(id)?;
         self.running.lock().expect("running").push(json!({"id": id, "platform": "android", "form_factor": "phone"}));
         Ok(())
@@ -6011,7 +6017,10 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
         Ok(mut result) => {
             note_boot_many(s, &q, &result);
             result["cloned"] = Value::Array(plan.cloned());
-            Ok(result)
+            Ok(match plan.warning() {
+                Some(w) => with_warning(result, w),
+                None => result,
+            })
         }
         Err(e) => Err(format!("{e}; {}", crate::ios::discard_clones(&mut s.ios, &plan))),
     }
@@ -6683,7 +6692,8 @@ impl<B: Booter> BootHook for Window<B> {
             if let Some(d) = st.done.get_mut(i) {
                 *d = Some(device.clone());
             }
-            st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
+            let up = device["error"].as_str().is_none_or(|e| e.starts_with(crate::settle::CANCELED_BOOTING));
+            st.stop.is_some() && st.ours.get(i) == Some(&true) && up
         };
         if let Some(id) = self.ids.get(i) {
             self.give_back(|d| d == id);
@@ -6841,6 +6851,7 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     }
     let launch = std::sync::Arc::new(std::sync::Mutex::new(Launch::default()));
     let (theirs, undo, ask) = (fleet.clone(), vec![udid.clone()], launch.clone());
+    let start = std::time::Instant::now();
     // The boot's own steps (#2380: service, boot requested, ...) come back here for the caller.
     let (steps, stepped) = std::sync::mpsc::channel();
     let relay = || stepped.try_iter().for_each(|p| crate::progress::relay(&p));
@@ -6859,8 +6870,10 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
                 }
             };
             let r = crate::progress::with_relay(steps, || crate::progress::with_launch_hook(hook, || theirs.run("boot", &q)));
-            // Came up after its caller left: shut down if this call booted it.
-            if h.give(r).is_some() && lock(&ask).launched {
+            // Came up after its caller left: shut down if this call booted it. Not when its settle
+            // wait heard of the cancel: the caller has shut it down, and another may have booted it.
+            let late = |r: Result<Value, String>| !r.is_err_and(|e| e.starts_with(crate::settle::CANCELED_SETTLING));
+            if h.give(r).is_some_and(late) && lock(&ask).launched {
                 theirs.shut_down(platform, &undo);
             }
         },
@@ -6876,10 +6889,14 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
         st.launched
     };
     if launched {
+        let after = crate::settle::round(start.elapsed().as_secs_f64());
         fleet.shut_down(platform, std::slice::from_ref(&udid));
-        Err(format!("boot was canceled while {udid} was booting; this call had started it, so it was shut down"))
+        Err(format!("boot was canceled after {after} s, while {udid} was booting; this call had started it, so it was shut down"))
     } else {
-        Err(format!("boot was canceled while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"))
+        let after = crate::settle::round(start.elapsed().as_secs_f64());
+        Err(format!(
+            "boot was canceled after {after} s, while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"
+        ))
     }
 }
 
@@ -11191,7 +11208,8 @@ pub(crate) mod tests {
         let hooks = canceling_after(&heard, &fleet, &["d0"]);
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
-        assert_eq!(err, "boot was canceled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
+        assert!(err.starts_with("boot was canceled after "), "{err}");
+        assert!(err.ends_with(" s, while it waited on d0, which this call hadn't booted (another had), so it was left as it was"), "{err}");
         assert!(fleet.shut.lock().expect("shut").is_empty());
         assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
     }
@@ -11211,7 +11229,8 @@ pub(crate) mod tests {
         let err =
             with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
         assert!(canceled_at.lock().expect("at").expect("canceled").elapsed() < Duration::from_secs(1));
-        assert_eq!(err, "boot was canceled while d0 was booting; this call had started it, so it was shut down");
+        assert!(err.starts_with("boot was canceled after "), "{err}");
+        assert!(err.ends_with(" s, while d0 was booting; this call had started it, so it was shut down"), "{err}");
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"]);
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
         // Not canceled: the boot's own result.
@@ -11220,6 +11239,80 @@ pub(crate) mod tests {
         let r = with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d1"}), "d1".into(), Platform::Android)).expect("booted");
         assert_eq!(r["devices"][0]["device"], "d1");
         assert!(fleet.shut.lock().expect("shut").is_empty());
+    }
+
+    /// A backend whose devices come up at once and never settle, sampled every [`Settling::EVERY`].
+    #[derive(Default)]
+    struct Settling {
+        shut: std::sync::Mutex<Vec<String>>,
+        /// How each boot ended, and when.
+        ended: std::sync::Mutex<Vec<(String, std::time::Instant)>>,
+    }
+
+    impl Settling {
+        const EVERY: Duration = Duration::from_millis(300);
+
+        fn settle(&self, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
+            let settled = crate::settle::tests::beside_busy(Self::EVERY, Duration::from_secs(600)).finish(canceled)?;
+            let e = settled.canceled_after(crate::settle::Rule::default(), 0.1, 0.5);
+            self.ended.lock().expect("ended").push((e.clone(), std::time::Instant::now()));
+            Err(e)
+        }
+    }
+
+    impl Booter for Settling {
+        fn run(&self, _: &str, _: &Value) -> Result<Value, String> {
+            crate::progress::launching()?;
+            self.settle(&call_canceled)
+        }
+
+        fn boot_many(&self, _: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+            hook.start(0).and_then(|()| hook.launching(0))?;
+            let e = self.settle(&|| hook.canceled()).expect_err("never settles");
+            let device = json!({"device": "d0", "error": e});
+            hook.finished(0, &device);
+            Ok(json!({"devices": [device], "failed": 1, "unsettled": 0}))
+        }
+
+        fn shut_down(&self, _: Platform, ids: &[String]) {
+            self.shut.lock().expect("shut").extend(ids.iter().cloned());
+        }
+    }
+
+    #[test]
+    fn boots_canceled_while_they_settle_end_their_wait_and_shut_down_once() {
+        for many in [false, true] {
+            let fleet = std::sync::Arc::new(Settling::default());
+            let heard = std::sync::Arc::default();
+            let (hooks, canceled_at) = watching(&heard, |_| false);
+            let at = canceled_at.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                *at.lock().expect("at") = Some(std::time::Instant::now());
+            });
+            let said = with_call_hooks(hooks, || {
+                if many {
+                    let mut tally = Tally { total: 1, ..Tally::default() };
+                    let r = boot_window(&fleet, &json!({}), &targets(1, &[]), 1, &mut tally).expect("partial");
+                    assert_eq!(r["canceled"], true, "{r}");
+                    r["devices"][0]["error"].as_str().unwrap_or_default().to_owned()
+                } else {
+                    boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Ios).expect_err("canceled")
+                }
+            });
+            let canceled_at = canceled_at.lock().expect("at").expect("canceled");
+            // One sample interval, and slack for a loaded host.
+            assert!(canceled_at.elapsed() < Settling::EVERY + Duration::from_secs(5), "{:?}", canceled_at.elapsed());
+            assert!(said.contains("canceled") && said.contains("shut down"), "{said}");
+            // Its own wait ends too, and the device isn't shut down again: another call may have it.
+            while fleet.ended.lock().expect("ended").is_empty() {
+                assert!(canceled_at.elapsed() < Duration::from_secs(10), "the settle wait went on");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(fleet.ended.lock().expect("ended")[0].0.starts_with(crate::settle::CANCELED_SETTLING));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"], "many: {many}");
+        }
     }
 
     #[test]
@@ -12318,6 +12411,8 @@ pub(crate) mod tests {
             created_unix: 7,
             set: None,
             profile: None,
+            settled: true,
+            unsettled: None,
         };
         let mut v = json!({"udid": "U-1"});
         put_golden(&mut v, Some(&g));

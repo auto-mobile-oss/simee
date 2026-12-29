@@ -456,7 +456,7 @@ does ([api.md](api.md), "Stopping a server"):
    `xctrace` ended, for up to 30 s), every iOS device's kept log stream (a subscribed `logs`)
    is signaled, and the process exits 130 (SIGINT) or 143 (SIGTERM). A second signal exits at once.
 
-Closing stdin is a different goodbye: the server waits up to 10 s for its requests and exits 0. It also finishes the recordings it holds first, with the same 600 s bound and log lines as above.
+Closing stdin is a different goodbye: the server waits up to 10 s for its requests, cancels those (and the tasks) that still run, gives them 10 s to undo themselves and exits 0. It also finishes the recordings it holds first, with the same 600 s bound and log lines as above.
 
 ## Sources
 

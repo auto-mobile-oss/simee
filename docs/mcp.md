@@ -95,7 +95,7 @@ declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a h
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
-stdin closes, after answering the requests it has in flight (waiting at most 10 s), then finishes the recordings it holds (up to 600 s, logged on stderr).
+stdin closes, after answering the requests it has in flight (waiting at most 10 s, or until nothing reads its stdout, then canceling what still runs and giving it 10 s to undo itself), then finishes the recordings it holds (up to 600 s, logged on stderr).
 
 ### Conformance
 
@@ -781,6 +781,8 @@ a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
     other one and `canceled: true`, and the canceled task keeps it as its `result`: listeners
     hear the task again (`notifications/tasks`, still `cancelled`) once that result is in.
   - `boot` shuts down the device it was booting, if it started it (by the same rule).
+  - `golden_ensure` stops at the next settle sample, shuts down and deletes the device it was
+    building and frees the build lock; `session_open` gives back the device it was preparing.
   - `create`, `clone` and `import` delete the device they made, if the cancel came while they ran.
   - A call waiting for the host to admit its devices (`admission: "wait"`) stops waiting and starts
     nothing.
@@ -1132,9 +1134,9 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   carries a valid token, or at once with `--no-auth`); 503 past either, each on its own thread
   (no async runtime), and 32 sessions. A session with no request for an hour is closed, its `GET`
   stream with it (the stream's pings don't count as use).
-- A waiting response checks every 15 s that its client is still there (an event stream sends a
-  comment), and a client that has gone (a write to it fails, or the connection is reset) cancels its
-  request. A client that only shut down its sending side is still served: if it accepts
+- A waiting response looks every 0.5 s whether its client is still there (an event stream sends a
+  comment every 15 s, and at every look once the client has stopped sending), and a client that has
+  gone (a write to it fails, or the connection is reset) cancels its request. A client that only shut down its sending side is still served: if it accepts
   `text/event-stream` its response becomes a stream whose pings tell whether it is still reading;
   otherwise its call runs to the end.
 

@@ -85,7 +85,7 @@ pub fn serve_stdio(backend: Arc<dyn Backend>) -> std::io::Result<()> {
 /// [`serve_stdio`] serving `toolsets` (`simee mcp --tools`, `--disable-tools`).
 pub fn serve_stdio_with(backend: Arc<dyn Backend>, toolsets: Toolsets) -> std::io::Result<()> {
     let timing = server::Timing::from_env().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    serve_with(backend, std::io::stdin().lock(), stdout_sink(), toolsets, timing)
+    serve_lines(&Server::with_timing(backend, stdout_sink(), timing, toolsets), std::io::stdin().lock(), &stdout_gone)
 }
 
 /// [`serve_stdio_with`] bound to the open broker session `session` (`simee mcp --session`): its calls
@@ -94,7 +94,7 @@ pub fn serve_stdio_session(backend: Arc<dyn Backend>, toolsets: Toolsets, sessio
     let timing = server::Timing::from_env().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let binding = bind::bind(session, backend, &Safety::shared(), timing.session).map_err(std::io::Error::other)?;
     let server = Server::with_safety(binding.backend.clone(), stdout_sink(), timing, toolsets, binding.safety.clone());
-    serve_lines(&server, std::io::stdin().lock())
+    serve_lines(&server, std::io::stdin().lock(), &stdout_gone)
 }
 
 /// Serves the lines of `input` to completion, answering through `sink`.
@@ -110,10 +110,28 @@ pub fn serve_with(
     toolsets: Toolsets,
     timing: server::Timing,
 ) -> std::io::Result<()> {
-    serve_lines(&Server::with_timing(backend, sink, timing, toolsets), input)
+    serve_lines(&Server::with_timing(backend, sink, timing, toolsets), input, &|| false)
 }
 
-fn serve_lines(server: &Server, mut input: impl BufRead) -> std::io::Result<()> {
+/// Whether nothing reads our stdout any more.
+fn stdout_gone() -> bool {
+    #[cfg(unix)]
+    {
+        sim_api::hung_up(std::io::stdout())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// How often a server whose input ended looks whether its client still reads.
+const CLIENT_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Serves `input` until it ends. A client that only finished sending still gets the answers to its
+/// requests, for as long as [`drain::DRAIN`]; then, or as soon as `gone` says nobody reads them, what
+/// still runs is canceled and given as long again to undo itself, since the process ends after this.
+fn serve_lines(server: &Server, mut input: impl BufRead, gone: &dyn Fn() -> bool) -> std::io::Result<()> {
     // The client's responses to a question arrive on this same stream.
     server.ask_clients_to_confirm(server::ELICIT_TIMEOUT);
     let mut line = Vec::new();
@@ -127,6 +145,8 @@ fn serve_lines(server: &Server, mut input: impl BufRead) -> std::io::Result<()> 
             server.handle_line(text.trim_end());
         }
     }
-    server.drain(drain::DRAIN);
+    let until = std::time::Instant::now() + drain::DRAIN;
+    while !gone() && !server.drain(CLIENT_LOOK) && std::time::Instant::now() < until {}
+    server.hang_up(drain::DRAIN);
     Ok(())
 }

@@ -726,6 +726,34 @@ fn a_cancelled_request_is_not_answered() {
     assert!(rig.quiet());
 }
 
+/// Until `n` calls of `method` run.
+fn until_called(fake: &Fake, method: &str, n: usize) {
+    let deadline = Instant::now() + WAIT;
+    while fake.called(method).len() < n {
+        assert!(Instant::now() < deadline, "{method} was not called {n} times within {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_client_that_hangs_up_cancels_its_calls_and_tasks() {
+    let rig = Rig::new();
+    let gate = rig.fake.gate("boot");
+    rig.send_modern("tools/call", json!({"name": "boot", "arguments": {"device": "phone"}}), false);
+    until_called(&rig.fake, "boot", 1);
+    rig.with_tasks("tools/call", json!({"name": "boot", "arguments": {"device": "tablet"}}));
+    until_called(&rig.fake, "boot", 2);
+    std::thread::scope(|scope| {
+        let hung_up = scope.spawn(|| rig.server.hang_up(WAIT));
+        std::thread::sleep(SHORT);
+        assert!(!hung_up.is_finished(), "it waits for them to undo themselves");
+        gate.release();
+        hung_up.join().expect("no panic");
+    });
+    let saw = rig.fake.saw_cancel.lock().expect("saw_cancel").clone();
+    assert_eq!(saw, [("boot".to_owned(), true), ("boot".to_owned(), true)], "both saw the cancel before the hang-up ended");
+}
+
 #[test]
 fn listening_acknowledges_first_then_sends_what_changed() {
     let rig = Rig::new();

@@ -1623,6 +1623,28 @@ fn a_client_that_half_closes_still_gets_its_response() {
     }
 }
 
+/// (#6042) Long before the next ping.
+#[test]
+fn a_client_that_goes_cancels_its_call_within_a_second_or_two() {
+    let rig = Rig::with(|c| c.limits.ping = Duration::from_secs(600));
+    let gate = rig.fake.gate("boot");
+    let body = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": modern(json!({"name": "boot", "arguments": {"device": "phone"}}), false)})
+        .to_string();
+    let mut client = rig.client();
+    client.write_request("POST", &[("Accept", "application/json, text/event-stream")], body.as_bytes());
+    let deadline = Instant::now() + WAIT;
+    while rig.fake.called("boot").is_empty() {
+        assert!(Instant::now() < deadline, "boot was not called");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(client);
+    // Two looks: the first write draws the reset the second one fails on.
+    std::thread::sleep(super::PEER_LOOK * 5);
+    gate.release();
+    rig.until_answered("boot");
+    assert_eq!(*rig.fake.saw_cancel.lock().expect("saw_cancel"), [("boot".to_owned(), true)]);
+}
+
 #[test]
 fn the_default_recheck_and_linger_are_a_second_and_half_a_second() {
     // Tests shorten both; a server keeps these.

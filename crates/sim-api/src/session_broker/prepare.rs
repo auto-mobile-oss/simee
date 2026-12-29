@@ -95,6 +95,8 @@ pub(super) struct Ready {
     pub phases: AcquisitionPhases,
     /// What the device is put at first; a device made for the session is at it already.
     pub baseline: Option<Baseline>,
+    /// Its boot was canceled, and undid itself: the device is off, or another call booted it.
+    pub boot_undone: bool,
     /// What the session's end puts the device back to.
     pub reset_baseline: Option<ResetBaseline>,
     /// The apps on the device that weren't before: removed when the session ends.
@@ -230,6 +232,7 @@ pub(super) fn prepare(
             p["ready"] = json!("ui");
         }
         let booted = t.call("boot", &p);
+        ready.boot_undone = booted.is_err() && crate::progress::call_canceled();
         deadline.check("boot")?;
         let booted = booted.map_err(|e| Fail::Device(format!("boot: {e}")))?;
         if booted["ui_ready"] == false {
@@ -314,8 +317,14 @@ pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, instal
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
 /// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
-/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone.
+/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone. A session
+/// whose opening was canceled is undone all the same ([`crate::progress::undoing`]): a canceled
+/// `shutdown` stops nothing.
 pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
+    crate::progress::undoing(|| undo(t, target, installed, fault))
+}
+
+fn undo(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {

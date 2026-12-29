@@ -93,7 +93,7 @@ impl Host {
     }
 
     fn table(&self) -> Table<'_> {
-        Table { host: self, s: self.session(), booted: Vec::new() }
+        Table { host: self, s: self.session(), booted: Vec::new(), undone: Vec::new() }
     }
 
     fn limit(&self, limits: &Value) {
@@ -160,6 +160,8 @@ struct Table<'a> {
     s: Session,
     /// What each `boot` answered.
     booted: Vec<Value>,
+    /// The `shutdown`s and `delete`s that ran: a call canceled by then stops them, as the table does.
+    undone: Vec<String>,
 }
 
 impl Methods for Table<'_> {
@@ -197,6 +199,10 @@ impl Methods for Table<'_> {
             "golden_list" | "apps" => Ok(json!([])),
             "reset" => Ok(json!({"clean": true})),
             "shutdown" | "delete" => {
+                if crate::progress::call_canceled() {
+                    return Err(format!("`{method}` was canceled; nothing was done"));
+                }
+                self.undone.push(method.to_owned());
                 self.host.stop(&id);
                 Ok(Value::Null)
             }
@@ -384,6 +390,28 @@ fn a_session_boots_its_own_device_in_the_last_place() {
             assert_eq!((t.booted.len(), &t.booted[0]["admission"]["verdict"]), (1, &json!("admit")), "{tag}: {:?}", t.booted);
             assert_eq!((host.running(), host.places().len()), (1, 0));
         }
+    }
+}
+
+/// An open canceled while the device it makes boots (#6042): the device, its lease and its places go.
+#[test]
+fn a_canceled_open_undoes_the_boot_it_waits_for() {
+    // One it makes, then one that is off and free.
+    for off in [&[][..], &["x"]] {
+        let host = Host::new(&format!("canceled-{}", off.len()), &[], off, &json!({"ceiling": 1}));
+        host.leases.lock().expect("leases").values_mut().for_each(String::clear);
+        host.set(None, Goes::Held);
+        let how = host.how.clone();
+        let hooks =
+            crate::CallHooks { canceled: Box::new(move || !how.0.lock().expect("boots").begun.is_empty()), progress: Box::new(|_| {}) };
+        let mut t = host.table();
+        let refused = crate::with_call_hooks(hooks, || open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000))
+            .expect_err("canceled");
+        assert!(refused.contains("canceled"), "{refused}");
+        assert_eq!(t.undone, if off.is_empty() { vec!["shutdown", "delete"] } else { vec![] }, "{refused}");
+        assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
+        assert_eq!((host.running(), host.places().len()), (0, 0), "and its places");
+        host.set(None, Goes::Fails);
     }
 }
 

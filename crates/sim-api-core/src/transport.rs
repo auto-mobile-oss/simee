@@ -48,6 +48,34 @@ pub fn set_timeouts(stream: &Stream, timeout: Option<std::time::Duration>) -> st
     }
 }
 
+/// Whether the reader of what is written to `fd` (a socket, a pipe) has gone: closed, not only done
+/// sending. A client that shut down its sending side still reads its reply, so it isn't gone. Asks
+/// for writability alone, which a half-closed peer still has (asking to read would report its end
+/// of input as a hangup on macOS).
+#[cfg(unix)]
+pub fn hung_up(fd: impl std::os::fd::AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+    let now = Timespec { tv_sec: 0, tv_nsec: 0 };
+    poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0) && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+}
+
+/// A check of whether the client on `stream` has gone ([`hung_up`]), to keep apart from the stream
+/// while a call runs; `None` where it can't be asked (Windows: a pipe says so only to a read or a
+/// write).
+pub fn gone_check(stream: &Stream) -> Option<Box<dyn Fn() -> bool>> {
+    #[cfg(unix)]
+    {
+        let stream = stream.try_clone().ok()?;
+        Some(Box::new(move || hung_up(&stream)))
+    }
+    #[cfg(windows)]
+    {
+        let _ = stream;
+        None
+    }
+}
+
 /// The longest path a Unix socket can have here, in bytes: `sockaddr_un`'s `sun_path` (104 on
 /// macOS and the BSDs, 108 on Linux) less the NUL that ends it.
 #[cfg(unix)]
@@ -113,6 +141,29 @@ pub fn pair() -> (Stream, Stream) {
         let listener = Listener::bind(&path).expect("bind");
         let ours = Stream::connect(&path).expect("connect");
         (ours, listener.accept().expect("accept").0)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    #[test]
+    fn a_client_is_gone_once_it_closes_not_when_it_is_only_done_sending() {
+        let (mut ours, theirs) = pair();
+        let gone = gone_check(&theirs).expect("a check");
+        assert!(!gone(), "open");
+        ours.write_all(b"unread").expect("write");
+        ours.shutdown(std::net::Shutdown::Write).expect("half-close");
+        assert!(!gone(), "done sending, still reading");
+        drop(ours);
+        assert!(gone(), "closed, with its request still unread");
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        assert!(!hung_up(&writer));
+        drop(reader);
+        assert!(hung_up(&writer), "a pipe nobody reads");
     }
 }
 

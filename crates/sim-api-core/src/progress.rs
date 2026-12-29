@@ -4,10 +4,11 @@
 //! of an `install`) and its waits ([`call_progress`]), and asks [`call_canceled`] at its safe
 //! points. [`interruptible_watching`] runs a backend call on a thread of its own, so a call that can't look
 //! at the flag itself (a boot in flight) is let go of at once, and undoes what it finishes after.
-//! Without hooks (the CLI, the socket API) a call runs as it always has, until the process shuts
-//! down: then [`call_canceled`] is true for every call.
+//! The socket server puts hooks on its calls too, whose flag is its client gone (#6042). Without
+//! hooks (the CLI's own calls) a call runs as it always has, until the process shuts down: then
+//! [`call_canceled`] is true for every call. What a canceled call undoes runs in [`undoing`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -52,10 +53,38 @@ pub fn has_call_hooks() -> bool {
     HOOKS.with(|h| h.borrow().is_some())
 }
 
-/// Whether the caller of the call on this thread canceled it, or the process is shutting down
-/// (a SIGINT or SIGTERM, [`crate::shutdown`]): every call in flight stops at its next safe point.
+thread_local! {
+    static LEFT: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    static UNDOING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread runs a job ([`interruptible_watching`]) whose caller has let go of it: the
+/// caller undoes what it knows of the job, and the job what it finishes after.
+pub fn caller_left() -> bool {
+    LEFT.with(|l| l.borrow().as_ref().is_some_and(|left| left()))
+}
+
+/// Runs `f`, a canceled call's undoing (the shutdown and delete of a device it made), with
+/// [`call_canceled`] false on this thread: a step that stops when canceled would undo nothing.
+pub fn undoing<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UNDOING.with(|u| u.set(self.0));
+        }
+    }
+    let _restore = Restore(UNDOING.with(|u| u.replace(true)));
+    f()
+}
+
+/// Whether the caller of the call on this thread canceled it (or, on a job's thread, has let go
+/// of the job), or the process is shutting down (a SIGINT or SIGTERM, [`crate::shutdown`]): every
+/// call in flight stops at its next safe point.
 pub fn call_canceled() -> bool {
-    crate::shutdown::shutting_down() || HOOKS.with(|h| h.borrow().as_ref().is_some_and(|h| (h.canceled)()))
+    if UNDOING.with(Cell::get) {
+        return false;
+    }
+    crate::shutdown::shutting_down() || caller_left() || HOOKS.with(|h| h.borrow().as_ref().is_some_and(|h| (h.canceled)()))
 }
 
 fn report(p: &Progress) {
@@ -82,7 +111,8 @@ thread_local! {
 /// Runs `f` (a watched call's work on a thread of its own, [`interruptible_watching`]) with every
 /// step it reports sent to `tx`, for the watching thread to [`relay`] to its caller (#2380: a
 /// watched `boot`'s stages). Unlike [`with_call_hooks`] it makes the thread no watched one: the
-/// call runs as an unwatched call would, and can't be canceled from here.
+/// call runs as an unwatched call would; it hears of a cancel once its caller has let go of it
+/// ([`caller_left`]).
 pub fn with_relay<R>(tx: Sender<Progress>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Sender<Progress>>);
     impl Drop for Restore {
@@ -212,6 +242,11 @@ impl<T> Handoff<T> {
         *lock(&self.gone) = true;
         rx.try_recv().ok()
     }
+
+    /// Whether the caller has left.
+    fn left(&self) -> bool {
+        *lock(&self.gone)
+    }
 }
 
 /// [`interruptible_watching`] with nothing to report while it waits.
@@ -222,7 +257,8 @@ pub fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Handoff<T>
 
 /// Runs `job` on a thread of its own while this thread watches the caller's cancel flag: the result
 /// the job gives, or `None` as soon as the caller cancels (checked every 20 ms). A job given back
-/// its result by [`Handoff::give`] undoes it: its caller is gone. Without hooks on this thread
+/// its result by [`Handoff::give`] undoes it: its caller is gone. From then on [`call_canceled`] is
+/// true on the job's thread, so its own waits end too. Without hooks on this thread
 /// (nothing can cancel), runs `job` here. Calls `watch` on this thread each time it looks at the
 /// cancel flag (every 20 ms while the job runs elsewhere), so the call can report what its job has
 /// done so far: the progress hooks belong to this thread. Without hooks it is never called.
@@ -240,7 +276,11 @@ pub fn interruptible_watching<T: Send + 'static>(
     let theirs = handoff.clone();
     let thread = std::thread::Builder::new()
         .name(format!("simee-{name}"))
-        .spawn(move || job(&theirs))
+        .spawn(move || {
+            let gone = theirs.clone();
+            LEFT.with(|l| *l.borrow_mut() = Some(Box::new(move || gone.left())));
+            job(&theirs);
+        })
         .map_err(|e| format!("cannot start a thread for `{name}`: {e}"))?;
     let ended = || format!("`{name}` ended without a result (its thread panicked)");
     loop {
@@ -356,6 +396,31 @@ mod tests {
         flag.store(false, Ordering::Relaxed);
         let got = with_call_hooks(hooks(&flag, &heard), || interruptible("t", |_: &Handoff<u32>| panic!("boom")));
         assert!(got.expect_err("panicked").contains("panicked"));
+    }
+
+    #[test]
+    fn a_job_whose_caller_left_hears_the_cancel_and_undoing_ignores_it() {
+        let (flag, heard) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let (tx, rx) = channel();
+        let cancel = flag.clone();
+        let got = with_call_hooks(hooks(&flag, &heard), || {
+            interruptible("t", move |_: &Handoff<u32>| {
+                tx.send((call_canceled(), caller_left())).ok();
+                cancel.store(true, Ordering::Relaxed);
+                let end = Instant::now() + Duration::from_secs(10);
+                while !call_canceled() && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                tx.send((call_canceled(), caller_left())).ok();
+                tx.send((undoing(call_canceled), call_canceled())).ok();
+            })
+        });
+        assert_eq!(got, Ok(None));
+        let said = || rx.recv_timeout(Duration::from_secs(10)).expect("the job's word");
+        assert_eq!(said(), (false, false), "while its caller waits");
+        assert_eq!(said(), (true, true), "once its caller left");
+        assert_eq!(said(), (false, true), "not while it undoes, and again after");
+        with_call_hooks(hooks(&flag, &heard), || assert!(call_canceled() && !caller_left() && !undoing(call_canceled)));
     }
 
     #[test]

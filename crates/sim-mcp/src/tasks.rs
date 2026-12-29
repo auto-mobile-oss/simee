@@ -409,6 +409,22 @@ impl Tasks {
         true
     }
 
+    /// Cancels every working task: their client has gone.
+    pub fn cancel_all(&self) {
+        let working: Vec<String> = {
+            let table = self.lock();
+            table.entries.iter().filter(|(_, e)| matches!(e.state, State::Working)).map(|(id, _)| id.clone()).collect()
+        };
+        for id in working {
+            self.cancel(&id);
+        }
+    }
+
+    /// Whether a task's call still runs, a canceled task's included.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
+    }
+
     /// Starts telling `sink` about these tasks, under `subscription`. `acknowledge` is called first
     /// with the ids that exist, before any notification can be sent for them.
     pub fn subscribe(&self, subscription: Value, ids: &[String], sink: Sink, acknowledge: impl FnOnce(&[String])) {

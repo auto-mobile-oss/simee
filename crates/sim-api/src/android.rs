@@ -1279,6 +1279,7 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
 fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
     crate::settle::Tree {
         cpu: sample.procs.iter().map(|p| (p.pid, crate::settle::Cpu { total_s: p.cpu_s, background_s: 0.0 })).collect(),
+        names: sample.procs.iter().map(|p| (p.pid, p.name.clone())).collect(),
         springboard: sample.boot_completed && sample.running("system_server"),
     }
 }
@@ -1300,24 +1301,14 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
     let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
-    // The samples of the last window, for naming the busiest process if the wait runs out.
-    let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();
     let sample = || {
         let s = adb.cpu_sample().ok()?;
-        let tree = settle_tree(&s);
-        let t = s.uptime_s;
-        recent.push_back(s);
-        while recent.len() > 2 && recent.front().is_some_and(|f| t - f.uptime_s > rule.window.as_secs_f64()) {
-            recent.pop_front();
-        }
-        Some((t, tree))
+        Some((s.uptime_s, settle_tree(&s)))
     };
     let settler = crate::settle::settler(rule, false, traced);
-    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let Some(at) = at else {
-        let busiest = recent.front().zip(recent.back()).and_then(|(a, b)| sim_android::settle::busiest(a, b));
-        return Err(crate::settle::not_settled_busiest(&settler, rule, timeout, busiest));
-    };
+    let settled = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
+    let Some(at) = settled.at else { return Err(settled.error(rule, timeout)) };
+    let settler = settled.settler;
     let settle_s = crate::settle::round(at);
     // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
     // that can't be read doesn't hold the answer up.

@@ -254,14 +254,30 @@ impl Server {
         }
     }
 
-    /// Waits until the requests in flight have been answered, or `timeout` passes. (Tasks and
-    /// subscriptions aren't requests in flight.)
-    pub fn drain(&self, timeout: Duration) {
+    /// Waits until the requests in flight have been answered, or `timeout` passes; whether they
+    /// all were. (Tasks and subscriptions aren't requests in flight.)
+    pub fn drain(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut running = lock(&self.inner.running);
         while *running > 0 {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return };
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
             running = self.inner.idle.wait_timeout(running, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
+    /// The one client of this server has gone (#6042): cancels its requests and tasks still
+    /// running, as it could have itself, and waits up to `timeout` for them to stop and undo what
+    /// they made (a boot shuts its device down).
+    pub fn hang_up(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        for canceled in lock(&self.inner.inflight).values() {
+            canceled.store(true, Ordering::Relaxed);
+        }
+        self.inner.tasks.cancel_all();
+        self.drain(timeout);
+        while self.inner.tasks.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

@@ -292,6 +292,8 @@ pub use transcode::tear as tear_transcode;
 mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
+#[cfg(unix)]
+pub use sim_api_core::transport::hung_up;
 mod wear;
 // The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -824,7 +826,22 @@ fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send 
     let mut session = make();
     // A socket connection is a lease holder of its own; its close ends the leases it holds.
     session.lease.bind();
-    serve_stream(stream, true, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
+    serve_waiting(stream, |m, p| mcp_front::run(mcp_front::front(), m, p, &mut |m, p| methods::call(&mut session, m, p)));
+}
+
+/// [`serve_stream`] for the API's connections: a client that goes while its call boots devices
+/// cancels it (#6042), as an MCP client's cancel does, so the call stops at its next safe point and
+/// undoes what it made. A client that only finished sending is still there. Every other method
+/// runs to its end, whether or not anyone still listens.
+pub(crate) fn serve_waiting(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
+    let gone: Option<std::rc::Rc<dyn Fn() -> bool>> = transport::gone_check(&stream).map(std::rc::Rc::from);
+    serve_stream(stream, true, |m, p| match &gone {
+        Some(gone) if matches!(m, "boot" | "boot_many" | "golden_ensure" | "session_open") => {
+            let gone = std::rc::Rc::clone(gone);
+            with_call_hooks(CallHooks { canceled: Box::new(move || gone()), progress: Box::new(|_| {}) }, || call(m, p))
+        }
+        _ => call(m, p),
+    });
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes. Only the API's own
