@@ -563,7 +563,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("erase", "null"),
     (
         "reset",
-        "{action: string, device: string, clean?: boolean, uninstalled?: [string], cleared?: [string], missing?: [string],
+        "{action: string, device: string, clean?: boolean, uninstalled?: [string], cleared?: [string], missing?: [string], files_removed?: [string]|null, files?: number|null, files_error?: string, files_ms?: number,
             settings_put?: number, settings_deleted?: number, ignored?: [string], kept?: [string], kept_rows?: [string], failed?: [{step: string, target: string, error: string}],
             read_ms?: number, apps_ms?: number, settings_ms?: number, reset_ms?: number, settings_path?: string, apps?: number,
             settings_rows?: number, record?: string, capture_ms?: number, captured_unix?: number, at_baseline?: boolean,
@@ -866,7 +866,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "app_info",
-        r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean,
+        r#"{platform: "android"|"ios", bundle_id: string, version: string|null, build: string|null, debuggable: boolean, hidden?: boolean|null, suspended?: boolean|null,
             install_time: string|null, deep_links: [string], backend_used: "native"|"stock", fallback_reason?: string,
             min_sdk?: number|null, target_sdk?: number|null, update_time?: string|null, apk?: string|null,
             launcher_activities?: [string], intent_filters?: [{activity: string, actions: [string], categories: [string],
@@ -1077,13 +1077,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "add_media",
-        "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
+        "{added: [{path: string, kind: string, format: string, name?: string, replaced?: boolean, device_path?: string, scan?: string|null, \
          uri?: string|null, indexed?: boolean|null, asset_id?: string|null, reason?: string, warning?: string}], album?: string, \
          commands?: [string], note?: string}",
     ),
     (
         "add_files",
-        "{added: [{path: string, format: string, mime: string, name: string, device_path: string, uri: string|null, \
+        "{added: [{path: string, format: string, mime: string, name: string, replaced?: boolean, device_path: string, uri: string|null, \
          scan?: string|null, indexed?: boolean, listed?: boolean}], location: string, directory: string, commands?: [string], \
          note: string}",
     ),
@@ -1608,12 +1608,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "host_app",
-        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: number,
-            steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
+        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, platform: "android"|"ios", package?: string, activity?: string, bundle_id?: string, start_ms?: number,
+            steps: [{step: string, ok: boolean, ms: number, activity?: string, home?: boolean, settled?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
-            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean,
-            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: number},
-            runtime: {release: string, api: number}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi?: number, scale?: number},
+            runtime: {release: string, api?: number, build?: string}, pid: number, duration_ms: number, timeout_s: number, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
         "host_test",
@@ -1664,13 +1664,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "session_close",
         r#"{session: string, state: "closed"|"failed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
             lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
-            reset_left?: object, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, system_alert_policy?: object, created?: boolean, installed?: [string]}"#,
+            reset_left?: object, uninstalled?: [string], cleared?: [string], failed?: [{step: string, target: string, error: string}], files_removed?: [string]|null, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", already_closed?: boolean, label?: string, system_alert_policy?: object, created?: boolean, installed?: [string]}"#,
     ),
     (
         "session_status",
         r#"{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string, system_alert_policy?: object,
-            released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}|{state: "opening"}"#,
+            released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object, uninstalled?: [string], cleared?: [string], failed?: [{step: string, target: string, error: string}], files_removed?: [string]|null}|{state: "opening"}"#,
     ),
     (
         "session_watch",
@@ -1681,7 +1681,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "sessions",
         r#"{sessions: [{session: string, state: "open"|"closed"|"failed", device: string, platform: "android"|"ios", owner: string,
             admission?: "reuse"|"create", requirement: object, lease: {owner: string}, liveness: {one_shot: boolean, idle_s: number, heartbeat_s?: number, owner_gone_s?: number}, receipt: object, close_reason?: string, label?: string, system_alert_policy?: object,
-            released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object}]}"#,
+            released?: boolean, reset?: boolean, clean?: boolean, reset_reason?: "no_baseline"|"baseline_mismatch"|"reset_failed"|"reset_incomplete"|"device_gone"|"remote", reset_error?: string, reset_left?: object, uninstalled?: [string], cleared?: [string], failed?: [{step: string, target: string, error: string}], files_removed?: [string]|null}]}"#,
     ),
     (
         "device_incidents",

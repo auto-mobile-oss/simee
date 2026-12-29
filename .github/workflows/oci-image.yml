@@ -6,12 +6,19 @@ name: Container image
 # it would push. On a pull request that changes the image, or by hand on any branch
 # (`gh workflow run oci-image.yml --ref <branch>`), it builds simee and emu itself. The path filter leaves out the
 # crates: linux-x86-boot.yml boots their changes on the same runner, outside a container. Pushes nothing.
+# `gh workflow run oci-image.yml -f published=0.7.0` builds nothing either: it tests that version's published image,
+# pulled with no sign-in, as a user gets it.
 on:
   workflow_dispatch:
+    inputs:
+      published:
+        description: "Test this version's published image instead of building one, e.g. 0.7.0"
+        type: string
   pull_request:
     paths:
       - "packaging/oci/**"
       - "scripts/ci/oci-image.sh"
+      - "scripts/ci/oci-video.sh"
       - ".github/workflows/oci-image.yml"
   workflow_call:
     inputs:
@@ -49,18 +56,22 @@ jobs:
         with:
           name: dist-x86_64-unknown-linux-gnu
           path: dist
-      - if: ${{ !inputs.version }}
+      - if: ${{ !inputs.version && !inputs.published }}
         uses: ./.github/actions/rust-toolchain
       # main's entry of the same two crates, never saved here, as linux-x86-boot.yml's `user` job.
-      - if: ${{ !inputs.version }}
+      - if: ${{ !inputs.version && !inputs.published }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: software-mode
           save-if: false
+      # OpenH264's assembly, as release.yml's Linux build.
+      - if: ${{ !inputs.version && !inputs.published }}
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
       - name: Build simee and emu, packed as a release packs them
-        if: ${{ !inputs.version }}
+        if: ${{ !inputs.version && !inputs.published }}
         run: |
-          cargo build --locked --release -p simee-emu -p simee
+          cargo build --locked --release -p simee-emu -p simee --features simee/openh264
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           name="simee-v$version-$TARGET"
           mkdir -p "dist/$name/emulator"
@@ -69,7 +80,16 @@ jobs:
           cd dist
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Pull the published image, signed in to nothing
+        if: inputs.published
+        env:
+          PUBLISHED: ${{ inputs.published }}
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}:$PUBLISHED"
+          DOCKER_CONFIG="$(mktemp -d)" docker pull "$name"
+          docker tag "$name" simee:test
       - name: Build the image
+        if: ${{ !inputs.published }}
         run: |
           archives=(dist/simee-v*-"$TARGET".tar.gz)
           [ "${#archives[@]}" = 1 ]
@@ -99,6 +119,7 @@ jobs:
             for boot in first second; do
               if [ -s "oci-image/$boot-boot.txt" ]; then echo "- $boot boot: $(cat "oci-image/$boot-boot.txt")"; else echo "- no $boot boot"; fi
             done
+            if [ -s oci-image/video.txt ]; then sed 's/^/- /' oci-image/video.txt; else echo "- no video"; fi
             echo "- size: $(docker image ls --format '{{.Size}}' simee:test)"
           } >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}

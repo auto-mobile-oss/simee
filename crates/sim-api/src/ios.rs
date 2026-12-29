@@ -4073,6 +4073,7 @@ fn applied_answer(p: &Value, keys: &[&str]) -> Value {
 /// addmedia` (in the device's own set). Either way the library is read back ([`photo_library`], #5590).
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
     crate::android_media::refuse_ios_album(p)?;
+    crate::android_media::refuse_ios_replace(p)?;
     let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: media is added to a booted device's Photos library".into());

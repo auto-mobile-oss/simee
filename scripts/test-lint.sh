@@ -23,7 +23,7 @@ not() { ! "$@" >/dev/null 2>&1; }
 
 fixture="$work/repo"
 mkdir -p "$fixture/scripts" "$fixture/docs" "$fixture/.github/workflows"
-cp "$repo/scripts/lint.sh" "$fixture/scripts/lint.sh"
+cp "$repo/scripts/lint.sh" "$repo/scripts/cores.sh" "$fixture/scripts/"
 for config in .shellcheckrc .editorconfig _typos.toml .yamllint.yml lychee.toml; do
   [[ -f $repo/$config ]] && cp "$repo/$config" "$fixture/$config"
 done

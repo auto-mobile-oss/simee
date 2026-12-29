@@ -59,6 +59,34 @@ pub struct AndroidPackage {
     pub apk_signing_version: Option<u32>,
     /// The package's activities' intent filters, each once.
     pub filters: Vec<IntentFilter>,
+    /// Its state for each user the device has, in the order printed.
+    pub users: Vec<UserState>,
+}
+
+/// A package's `User <id>:` line (#5586): `None` where the release doesn't print the word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserState {
+    pub user: u32,
+    pub hidden: Option<bool>,
+    pub suspended: Option<bool>,
+}
+
+impl AndroidPackage {
+    /// The package's state for `user`, or for the only user there is.
+    pub fn state_for(&self, user: Option<u32>) -> UserState {
+        match (user, self.users.as_slice()) {
+            (_, [only]) => *only,
+            (Some(user), all) => all.iter().find(|u| u.user == user).copied().unwrap_or_default(),
+            (None, _) => UserState::default(),
+        }
+    }
+}
+
+/// A `User 0: ceDataInode=1 installed=true hidden=false suspended=false ...` line.
+fn user_state(line: &str) -> Option<UserState> {
+    let (user, rest) = line.strip_prefix("User ")?.split_once(':')?;
+    let flag = |name| field(rest, name).and_then(|v| v.parse().ok());
+    Some(UserState { user: user.parse().ok()?, hidden: flag("hidden"), suspended: flag("suspended") })
 }
 
 fn indent(line: &str) -> usize {
@@ -183,6 +211,9 @@ pub fn parse_dumpsys_package(text: &str, package: &str) -> Option<AndroidPackage
             break;
         }
         let body = line.trim();
+        if let Some(state) = user_state(body) {
+            pkg.users.push(state);
+        }
         if let Some(v) = body.strip_prefix("versionName=") {
             pkg.version_name.get_or_insert_with(|| v.to_owned());
         }
@@ -234,8 +265,10 @@ pub fn android_deep_links(filters: &[IntentFilter]) -> Vec<String> {
     out
 }
 
-/// `app_info`'s Android answer: the package, and its base APK's signing (`None`: not read).
-pub fn android_json(pkg: &AndroidPackage, signing: Option<&crate::apk_sign::Signing>) -> Value {
+/// `app_info`'s Android answer: the package, its base APK's signing (`None`: not read), and its state for
+/// `user`, the current one (`None`: not known, which matters only on a device with several).
+pub fn android_json(pkg: &AndroidPackage, signing: Option<&crate::apk_sign::Signing>, user: Option<u32>) -> Value {
+    let state = pkg.state_for(user);
     let launchers: Vec<&str> = pkg.filters.iter().filter(|f| f.is_launcher()).map(|f| f.activity.as_str()).collect();
     let mut launcher_activities: Vec<String> = Vec::new();
     for a in launchers {
@@ -251,6 +284,8 @@ pub fn android_json(pkg: &AndroidPackage, signing: Option<&crate::apk_sign::Sign
         "min_sdk": pkg.min_sdk,
         "target_sdk": pkg.target_sdk,
         "debuggable": pkg.debuggable,
+        "hidden": state.hidden,
+        "suspended": state.suspended,
         "install_time": pkg.first_install_time,
         "update_time": pkg.last_update_time,
         "signing": signing.unwrap_or_else(|| json!({"scheme": null, "certificates": []})),
@@ -439,6 +474,26 @@ Queries:
     }
 
     #[test]
+    fn a_hidden_or_suspended_package_says_so_for_the_current_user() {
+        let state = |text: &str, user| {
+            let v = android_json(&parse_dumpsys_package(text, "com.example.app").expect("installed"), None, user);
+            (v["hidden"].clone(), v["suspended"].clone())
+        };
+        assert_eq!(state(DUMPSYS, None), (json!(false), json!(false)));
+        assert_eq!(state(&DUMPSYS.replace("hidden=false", "hidden=true"), None), (json!(true), json!(false)));
+        assert_eq!(state(&DUMPSYS.replace("suspended=false", "suspended=true"), Some(0)), (json!(false), json!(true)));
+        // A release that doesn't print the word, and a package with no such line.
+        assert_eq!(state(&DUMPSYS.replace(" suspended=false", ""), None), (json!(false), Value::Null));
+        assert_eq!(state(&DUMPSYS.replace("    User 0:", "    Users:"), None), (Value::Null, Value::Null));
+        // A car's user 10 is the current one; which one is current isn't guessed.
+        let two = DUMPSYS
+            .replace("      gids=[3003]", "      gids=[3003]\n    User 10: ceDataInode=7 installed=true hidden=true suspended=false");
+        assert_eq!(state(&two, Some(10)), (json!(true), json!(false)));
+        assert_eq!(state(&two, Some(0)), (json!(false), json!(false)));
+        assert_eq!(state(&two, None), (Value::Null, Value::Null));
+    }
+
+    #[test]
     fn only_the_packages_activity_filters_each_once() {
         let p = parse_dumpsys_package(DUMPSYS, "com.example.app").expect("installed");
         let names: Vec<(&str, usize)> = p.filters.iter().map(|f| (f.activity.as_str(), f.actions.len())).collect();
@@ -464,12 +519,12 @@ Queries:
     fn the_android_answer_names_launchers_and_deep_links() {
         let p = parse_dumpsys_package(DUMPSYS, "com.example.app").expect("installed");
         let signing = crate::apk_sign::Signing { scheme: Some("v3"), certificates: vec!["ab".into()] };
-        let v = android_json(&p, Some(&signing));
+        let v = android_json(&p, Some(&signing), None);
         assert_eq!(v["launcher_activities"], json!(["com.example.app/.MainActivity"]));
         assert_eq!(v["deep_links"], json!(["https://example.com/items*", "https://example.com/about", "myapp://open:8080"]));
         assert_eq!(v["signing"], json!({"scheme": "v3", "certificates": [{"sha256": "ab"}]}));
         assert_eq!((v["version"].as_str(), v["build"].as_str()), (Some("1.4.2"), Some("42")));
-        assert_eq!(android_json(&p, None)["signing"], json!({"scheme": null, "certificates": []}));
+        assert_eq!(android_json(&p, None, None)["signing"], json!({"scheme": null, "certificates": []}));
         let bare = IntentFilter {
             actions: vec!["android.intent.action.VIEW".into()],
             categories: vec!["android.intent.category.BROWSABLE".into()],

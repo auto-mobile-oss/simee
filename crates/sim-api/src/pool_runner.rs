@@ -365,7 +365,13 @@ fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now:
 fn capture_baselines(t: &mut dyn Methods, pool: &str, book: &mut Book, pass: &mut Pass) {
     for r in book.members.iter_mut().filter(|r| r.created && !r.baseline && r.member.state == MemberState::Idle && !r.member.lost) {
         match t.call("reset", &json!({"device": r.member.id, "action": "capture", "owner": owner_name(pool)})) {
-            Ok(_) => r.baseline = true,
+            // Not taken again: a session may have had the device by then, and its files would pass for the device's own.
+            Ok(v) => {
+                if let Some(e) = v["files_error"].as_str() {
+                    pass.errors.push(format!("the baseline of {} has no files, so a reset leaves those sessions add: {e}", r.member.id));
+                }
+                r.baseline = true;
+            }
             Err(e) => pass.errors.push(format!("recording the baseline of {}: {e}", r.member.id)),
         }
     }
@@ -1014,6 +1020,7 @@ mod tests {
                     self.devices.remove(params["device"].as_str().expect("device"));
                     Ok(Value::Null)
                 }
+                "reset" if self.failing.contains("reset files") => Ok(json!({"files": null, "files_error": "no /sdcard"})),
                 "erase" | "reset" => Ok(json!({})),
                 "runtimes" => Ok(json!([{"identifier": "system-images;android-36;google_apis;arm64-v8a", "name": "Android 36",
                     "version": "36", "build": "1", "available": true, "platform": "android"}])),
@@ -1213,6 +1220,15 @@ mod tests {
         let (mut t, mut book) = (t, book);
         run_pass(&mut t, &c, &mut book, 0, 5);
         assert_eq!((t.called("create").len(), t.called("reset").len()), (1, 1));
+
+        // One whose files couldn't be read is said once, and not taken again after a session had the device.
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.failing.insert("reset files");
+        let one = config(r#"{"requirements":{"platform":"android","form_factor":"phone"},"warm_min":1}"#);
+        let pass = run_pass(&mut t, &one, &mut book, 0, 0);
+        assert!(pass.errors.iter().any(|e| e.contains("no /sdcard")) && book.members[0].baseline, "{pass:?}");
+        run_pass(&mut t, &one, &mut book, 0, 5);
+        assert_eq!(t.called("reset").len(), 1);
 
         // Candidates first.
         let c = config(r#"{"requirements":{"platform":"android"},"warm_min":2,"candidates":["a"]}"#);

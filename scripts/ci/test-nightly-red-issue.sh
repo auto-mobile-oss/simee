@@ -23,7 +23,7 @@ cat >"$bin/gh" <<'STUB'
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
   "api --paginate "*"/jobs?"*) cat "$FAKE_JOBS" ;;
-  "api "*"/workflows/ci.yml/runs?"*) cat "$FAKE_RUNS" ;;
+  "api "*"/workflows/"*"/runs?"*) cat "$FAKE_RUNS" ;;
   "api "*"/compare/"*) cat "$FAKE_COMPARE" ;;
   "issue list"*) cat "$FAKE_ISSUES" ;;
   "issue create"*) if [ -n "${FAKE_LABEL_FAIL:-}" ] && [[ $* == *--label* ]]; then exit 1; fi ;;
@@ -71,6 +71,23 @@ check "a failed label doesn't stop the issue" "$(is test "$(grep -c '^issue crea
 run FAKE_ISSUES="$work/issues-open.json"
 check "an open issue with the title gets a comment" "$(is grep -q '^issue comment 7 ' "$work/log")"
 check "…and no second issue" "$(is test -z "$(grep '^issue create' "$work/log")")"
+
+# Another scheduled workflow (#4108): its own title, label and history, and every job that failed.
+cp "$work/jobs.json" "$work/jobs-nightly.json"
+echo '{"jobs":[{"name":"images (3)","conclusion":"success","steps":[]},
+ {"name":"images (8)","conclusion":"failure","steps":[{"number":7,"name":"Boot","conclusion":"failure"}]},
+ {"name":"harness (watch)","conclusion":"failure","steps":[{"number":9,"name":"Harness","conclusion":"failure"}]}]}' >"$work/jobs.json"
+other=(NIGHTLY_WORKFLOW=x86-images.yml "NIGHTLY_WHAT=Weekly x86 images run" NIGHTLY_LABEL=x86-images-red)
+run "${other[@]}" NIGHTLY_ISSUE_DRY_RUN=1
+check "another workflow: its own title" "$(is grep -qx 'Weekly x86 images run failed on main' <<<"$out")"
+# shellcheck disable=SC2016 # backticks matched literally
+check "…its first failed job" "$(is grep -qF 'First failing: step `Boot` of job `images (8)`' <<<"$out")"
+# shellcheck disable=SC2016
+check "…and all of them" "$(is grep -qF 'Failed jobs: `images (8)`, `harness (watch)`' <<<"$out")"
+check "…compared with its own green run" "$(is grep -q 'workflows/x86-images.yml/runs' "$work/log")"
+run "${other[@]}" FAKE_ISSUES="$work/issues-open.json"
+check "…in an issue of its own, with its label" "$(is grep -q '^issue create .*--label x86-images-red' "$work/log")"
+mv "$work/jobs-nightly.json" "$work/jobs.json"
 
 echo '{"workflow_runs":[]}' >"$work/runs.json"
 run NIGHTLY_ISSUE_DRY_RUN=1

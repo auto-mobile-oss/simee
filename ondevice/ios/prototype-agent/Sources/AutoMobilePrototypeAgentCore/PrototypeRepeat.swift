@@ -422,6 +422,10 @@ enum PrototypeRepeat {
             list("end", in: &swipe)
             fields["swipeActions"] = .object(swipe)
         }
+        PrototypeM3Expressive.mapMenus(&fields) { entry in
+            string("label", in: &entry)
+            string("trailingText", in: &entry)
+        }
         if case let .array(checks)? = fields["checks"] {
             fields["checks"] = .array(checks.map { check in
                 guard case var .object(rule) = check else { return check }
@@ -573,6 +577,14 @@ extension PrototypeRepeat {
         for part in ["navigationIcon", "confirm", "dismiss", "action"] {
             if case let .object(member)? = fields[part] {
                 try validateEmitActions(member["onTap"], path: "\(path).\(part).onTap", scope: scope)
+            }
+        }
+        for (key, items) in PrototypeM3Expressive.menus {
+            guard case let .array(entries)? = fields[key]?.objectFields?[items] else { continue }
+            for (index, entry) in entries.enumerated() {
+                try validateEmitActions(
+                    entry.objectFields?["onTap"], path: "\(path).\(key).\(items)[\(index)].onTap", scope: scope
+                )
             }
         }
         if case let .array(actions)? = fields["actions"] {
@@ -761,6 +773,7 @@ struct PrototypeRepeatInstance {
             bindList("end", in: &swipe) { bindPartFields(&$0) }
             fields["swipeActions"] = .object(swipe)
         }
+        PrototypeM3Expressive.mapMenus(&fields) { bindPartFields(&$0) }
         guard case let .string(type)? = fields["type"] else { return }
         switch type {
         case "topAppBar":
