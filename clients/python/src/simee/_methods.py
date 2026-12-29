@@ -1034,7 +1034,7 @@ class Methods:
         return self.call("install", {k: v for k, v in params.items() if v is not None})
 
     def apk_check(self, *, path: str, device: Optional[str] = None, paths: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, **extra: Any) -> _r.ApkCheckResult:
-        """Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error Platforms: Android."""
+        """Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, reason}], package, version_code, version_name}: read `not_checked` before trusting `nothing_found`. The versions are the base's; `version_name` is null when the manifest has none, or names a resource (then `not_checked` says so). An `install` the package manager refuses has the matching findings in its error Platforms: Android."""
         params: Dict[str, Any] = {"path": path, "device": device, "paths": paths, "platform": platform}
         params.update(extra)
         return self.call("apk_check", {k: v for k, v in params.items() if v is not None})
@@ -1682,7 +1682,7 @@ class Methods:
         return self.call("act", {k: v for k, v in params.items() if v is not None})
 
     def global_action(self, *, action: Literal["back", "home", "recents", "notifications", "quick_settings", "power_dialog", "toggle_split_screen", "lock_screen", "take_screenshot", "keycode_headsethook", "accessibility_button", "accessibility_button_chooser", "accessibility_shortcut", "accessibility_all_apps", "dismiss_notification_shade", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "dpad_center", "menu", "media_play_pause"], device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> _r.GlobalActionResult:
-        """Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's Platforms: Android, iOS."""
+        """Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning when it didn't); the others answer unsupported. Errors as observe's Platforms: Android, iOS."""
         params: Dict[str, Any] = {"action": action, "device": device, "platform": platform, "set": set}
         params.update(extra)
         return self.call("global_action", {k: v for k, v in params.items() if v is not None})
@@ -2833,7 +2833,7 @@ METHOD_HASHES: Dict[str, int] = {
     "repair_input": 0xc62b222744deebff,
     "open_url": 0x78fd8c12d0985a5a,
     "install": 0x18b45d01becb67b3,
-    "apk_check": 0x17c4568862e3b389,
+    "apk_check": 0xa331745ba58b10e0,
     "uninstall": 0xa455e57e75872f90,
     "launch": 0xe831fc08400a44d9,
     "terminate": 0x5aa24a7427bd7e9b,
@@ -2941,7 +2941,7 @@ METHOD_HASHES: Dict[str, int] = {
     "watch": 0x0745b555c5d403f0,
     "observe_stop": 0x072741d45f9d83d0,
     "act": 0x3abe08b5eedae11e,
-    "global_action": 0xbd2b27ba615eb732,
+    "global_action": 0x1474daf94af8ea3c,
     "hit_test": 0xe46215eba4f1a7e3,
     "wait_for": 0xdd06f478b2e9edd0,
     "nav_graph": 0x0f9333e94926c8ca,

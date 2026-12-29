@@ -60,7 +60,7 @@ def _common(test_skip):
         args += ["--skip", t]
     return files, src_files, env, test_env, args
 
-def _integration(tests, programs, no_harness, aliases, compile_data, data, deps, rustc_env, **kwargs):
+def _integration(tests, programs, no_harness, aliases, compile_data, data, deps, rustc_env, env, **kwargs):
     """A crate's integration tests: `tests` is each one's name to its root file, `programs` each program's name, as Cargo
     has it, to its target, and `no_harness` the tests with a `main` of their own."""
 
@@ -88,6 +88,8 @@ def _integration(tests, programs, no_harness, aliases, compile_data, data, deps,
             proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
             deps = all_crate_deps(normal = True, normal_dev = True) + deps,
             use_libtest_harness = test not in no_harness,
+            # A `main` of its own can't list its tests, which bazel/one_process.sh asks for.
+            env = env | ({"SIMEE_ONE_PROCESS": "0"} if test in no_harness else {}),
             **kwargs
         )
 

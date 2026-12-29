@@ -78,7 +78,9 @@ jobs:
             target
             ${{ runner.temp }}/simee-cache-stamp
       # The `linux` job's linker, which its entry was built with. nasm: OpenH264, as below.
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
+        timeout-minutes: 10
+      - run: scripts/ci/nasm.sh
         timeout-minutes: 10
       - uses: ./.github/actions/mold
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since

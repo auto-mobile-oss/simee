@@ -83,9 +83,13 @@ pub fn candidates(kind: &Kind, explicit: Option<PathBuf>, exe: Option<&Path>) ->
     if let Some(path) = explicit {
         return vec![path];
     }
-    let mut dirs = exe.into_iter().flat_map(Path::ancestors).skip(1);
-    let beside: Vec<PathBuf> = dirs.by_ref().take(2).map(|d| d.join("prototype-template").join(kind.apk)).collect();
-    beside.into_iter().chain(dirs.next().map(|root| root.join("ondevice/out/android").join(kind.apk))).collect()
+    let around = |exe: PathBuf| {
+        let mut dirs = exe.ancestors().skip(1);
+        let mut found: Vec<PathBuf> = dirs.by_ref().take(2).map(|d| d.join("prototype-template").join(kind.apk)).collect();
+        found.extend(dirs.next().map(|root| root.join("ondevice/out/android").join(kind.apk)));
+        found
+    };
+    exe.map(crate::exe::invoked_and_linked).unwrap_or_default().into_iter().flat_map(around).collect()
 }
 
 /// The error when none of them is a file.

@@ -7,6 +7,7 @@
     @MainActor
     private func performPrototypeAccessibilityEscape(_ model: PrototypeModel?) -> Bool {
         guard let model else { return false }
+        if model.media?.exitFullscreen() == true { return true }
         if model.popTopmostStack() { return true }
         guard model.hasEscape else { return false }
         model.dismiss(reason: .user)
@@ -38,6 +39,10 @@
         override func loadView() {
             view = PrototypeLayersView(model: model)
         }
+
+        // A video over the whole window hides the bars; it is drawn in the top layer.
+        override var childForStatusBarHidden: UIViewController? { top }
+        override var childForHomeIndicatorAutoHidden: UIViewController? { top }
 
         override func viewDidLoad() {
             super.viewDidLoad()

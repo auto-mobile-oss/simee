@@ -20,6 +20,8 @@
 //!   Pressing the button again ends it too.
 //! - **The outline** of the hovered (else selected) node is drawn over the screen only while the
 //!   pane shows for the stage's device ([`layer`]); it is a window element, never in a screenshot.
+//!   The element the screen reader's last move went to has its own box there, wider, in orange and
+//!   under the node's ([`crate::reader_outline`], #6047).
 //!
 //! Coordinates: `observe` boxes are device pixels of the frame's first display; the screen shown
 //! may be another size (emu streams a large panel downscaled), so points are scaled by the
@@ -156,6 +158,11 @@ impl Inspector {
         }
     }
 
+    /// The feed's newest frame, held back or not; `None` once the feed failed or was let go.
+    pub fn newest(&self) -> Option<&Frame> {
+        self.held.as_ref().filter(|_| self.error.is_none())
+    }
+
     /// Shows the tree held back while Pick was on, and goes on following.
     pub fn resume(&mut self) {
         let Some(device) = self.device.clone() else { return };
@@ -286,22 +293,34 @@ fn outline() -> rune::Color {
     tok::accent(0, true)
 }
 
-/// The hovered (else selected) node's box over the screen, inert; nothing unless the pane shows for
-/// the stage's device.
+/// The screen reader's outline color.
+fn reader_outline() -> rune::Color {
+    tok::accent(3, true)
+}
+
+/// The boxes over the screen, inert: the screen reader's element's, then the hovered (else selected)
+/// node's; nothing unless the pane shows for the stage's device. On one element both show: the
+/// reader's border is the wider, and the node's covers its outer half.
 pub fn layer(device: El, s: &State) -> El {
     if !on_stage(s) {
         return device;
     }
-    let Some(b) = s.debug.a11y.model.highlight() else { return device };
-    let (w, h) = s.screen_size();
-    let (dw, dh) = s.debug.a11y.display().unwrap_or((w as f32, h as f32));
+    let i = &s.debug.a11y;
     let (vw, vh) = s.screen_points;
     if vw <= 0.0 || vh <= 0.0 {
         return device;
     }
-    let (kx, ky) = (vw / dw, vh / dh);
-    let r = rect_pt(b, kx, ky);
-    device.child(el().key("a11y-outline").absolute(r[0], r[1]).size(r[2], r[3]).border(2.0, outline()).instant_changes().inert())
+    let boxed = |device: El, key: &'static str, b: Bounds, (dw, dh): (f32, f32), width: f32, color: rune::Color| {
+        let r = rect_pt(b, vw / dw, vh / dh);
+        device.child(el().key(key).absolute(r[0], r[1]).size(r[2], r[3]).border(width, color).instant_changes().inert())
+    };
+    let device = match s.debug.reader.outlined().filter(|_| i.newest().is_some()) {
+        Some((b, display)) => boxed(device, "reader-outline", b, display, 4.0, reader_outline()),
+        None => device,
+    };
+    let Some(b) = i.model.highlight() else { return device };
+    let (w, h) = s.screen_size();
+    boxed(device, "a11y-outline", b, i.display().unwrap_or((w as f32, h as f32)), 2.0, outline())
 }
 
 fn rect_pt(b: Bounds, kx: f32, ky: f32) -> [f32; 4] {

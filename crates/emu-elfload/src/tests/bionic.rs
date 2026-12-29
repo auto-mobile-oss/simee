@@ -737,6 +737,119 @@ fn a_block_that_cleans_up_does_it_when_asked() {
     }
 }
 
+/// The order is Android's: the thread's variables, its cleanup blocks, the last first, then its keys. What the blocks point
+/// to is on the thread's own stack.
+#[test]
+fn a_thread_that_exits_runs_its_cleanup_blocks() {
+    static SEEN: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+    extern "C" fn saw(n: *mut c_void) {
+        // SAFETY: a number of the thread's below.
+        SEEN.lock().unwrap().push(unsafe { *n.cast::<i32>() });
+    }
+    extern "C" fn run(key: *mut c_void) -> *mut c_void {
+        let (mut blocks, n) = ([[0usize; 3]; 3], [1i32, 2, 3, 4, 5]);
+        // SAFETY: numbers and blocks that outlive the thread, whose stack they are on.
+        unsafe {
+            let push = f!(c"__pthread_cleanup_push", fn(*mut [usize; 3], extern "C" fn(*mut c_void), *const i32));
+            f!(c"pthread_setspecific", fn(u32, *const i32) -> c_int)(*key.cast::<u32>(), &n[0]);
+            f!(c"__cxa_thread_atexit_impl", fn(extern "C" fn(*mut c_void), *const i32, *mut c_void) -> c_int)(saw, &n[4], key);
+            push(&mut blocks[0], saw, &n[1]);
+            push(&mut blocks[1], saw, &n[2]);
+            push(&mut blocks[2], saw, &n[3]);
+            f!(c"__pthread_cleanup_pop", fn(*mut [usize; 3], c_int))(&mut blocks[2], 0);
+            f!(c"pthread_exit", fn(usize))(77);
+        }
+        unreachable!("the thread ended")
+    }
+    // SAFETY: places for a thread, a key and a result, as Android's headers declare them.
+    unsafe {
+        let (mut thread, mut key, mut result) = (std::ptr::null_mut::<c_void>(), 0u32, 0usize);
+        assert_eq!(f!(c"pthread_key_create", fn(*mut u32, extern "C" fn(*mut c_void)) -> c_int)(&mut key, saw), 0);
+        let create =
+            f!(c"pthread_create", fn(*mut *mut c_void, *const c_void, extern "C" fn(*mut c_void) -> *mut c_void, *mut u32) -> c_int);
+        assert_eq!(create(&mut thread, std::ptr::null(), run, &mut key), 0);
+        assert_eq!(f!(c"pthread_join", fn(*mut c_void, *mut usize) -> c_int)(thread, &mut result), 0);
+        assert_eq!((result, &*SEEN.lock().unwrap()), (77, &vec![5, 3, 2, 1]));
+    }
+}
+
+#[test]
+fn wide_text_is_copied_and_compared() {
+    fn w(s: &str) -> Vec<u32> {
+        s.chars().map(u32::from).chain([0]).collect()
+    }
+    let compared = |name: &CStr, a: &str, b: &str, n: usize| {
+        // SAFETY: strings that end, and a number that the one that takes none doesn't look at.
+        unsafe { named::<unsafe extern "C" fn(*const u32, *const u32, usize) -> c_int>(name)(w(a).as_ptr(), w(b).as_ptr(), n).signum() }
+    };
+    assert_eq!([2, 3, 9].map(|n| compared(c"wcsncmp", "abc", "abx", n)), [0, -1, -1]);
+    assert_eq!((compared(c"wcsncmp", "ab", "abc", 9), compared(c"wcsncmp", "b", "a", 0)), (-1, 0));
+    assert_eq!((compared(c"wcscasecmp", "\u{c9}tude", "\u{e9}TUDE", 0), compared(c"wcscasecmp", "a", "B", 0)), (0, -1));
+    assert_eq!((compared(c"wcsncasecmp", "ABc", "abx", 2), compared(c"wcsncasecmp", "ABd", "abC", 3)), (0, 1));
+    // SAFETY: strings that end, and buffers of the sizes said.
+    unsafe {
+        // `wchar_t` has no sign.
+        let top = [0x8000_0000u32, 0];
+        assert!(f!(c"wcsncmp", fn(*const u32, *const u32, usize) -> c_int)(top.as_ptr(), w("a").as_ptr(), 1) > 0);
+        let mut to = [9u32; 5];
+        assert_eq!(
+            (f!(c"wcslcpy", fn(*mut u32, *const u32, usize) -> usize)(to.as_mut_ptr(), w("ab").as_ptr(), 4), to),
+            (2, [97, 98, 0, 9, 9])
+        );
+        assert_eq!(
+            (f!(c"wcslcat", fn(*mut u32, *const u32, usize) -> usize)(to.as_mut_ptr(), w("cd").as_ptr(), 4), to),
+            (4, [97, 98, 99, 0, 9])
+        );
+        f!(c"wcsncpy", fn(*mut u32, *const u32, usize) -> *mut u32)(to.as_mut_ptr(), w("z").as_ptr(), 4);
+        assert_eq!(to, [122, 0, 0, 0, 9]);
+        let text = w("host art");
+        let found = f!(c"wcsstr", fn(*const u32, *const u32) -> *const u32);
+        assert_eq!(
+            (found(text.as_ptr(), w("art").as_ptr()).offset_from(text.as_ptr()), found(text.as_ptr(), w("x").as_ptr()).is_null()),
+            (5, true)
+        );
+        let alnum = f!(c"iswalnum", fn(u32) -> c_int);
+        assert_eq!([0x37, 0xe9, 0x20].map(|c| alnum(c) != 0), [true, true, false]);
+        let wide = f!(c"mbstowcs", fn(*mut u32, *const c_char, usize) -> usize);
+        assert_eq!((wide(to.as_mut_ptr(), c"a\u{20ac}".as_ptr(), 5), &to[..3]), (2, &[97, 0x20ac, 0][..]));
+        assert_eq!(
+            (wide(std::ptr::null_mut(), c"a\u{20ac}b".as_ptr(), 0), wide(to.as_mut_ptr(), c"\xe2\x82".as_ptr(), 5)),
+            (3, usize::MAX)
+        );
+    }
+}
+
+#[test]
+fn a_timer_is_set_and_read() {
+    // The time the process runs, which no other test asks a signal for: an hour, then none.
+    let hour = [[0i64, 0], [3600, 500_000]];
+    let mut was = [[7i64; 2]; 2];
+    // SAFETY: two pairs of numbers each.
+    unsafe {
+        let set = f!(c"setitimer", fn(c_int, *const [[i64; 2]; 2], *mut [[i64; 2]; 2]) -> c_int);
+        assert_eq!((set(1, &hour, &mut was), was), (0, [[0; 2]; 2]));
+        assert_eq!((set(1, &[[0; 2]; 2], &mut was), was[0], (3590..=3600).contains(&was[1][0])), (0, [0, 0], true));
+        assert_eq!((set(9, &hour, std::ptr::null_mut()), errno()), (-1, 22));
+    }
+}
+
+#[test]
+fn a_temporary_file_has_no_name() {
+    // SAFETY: a stream, and buffers of the sizes said.
+    unsafe {
+        let f = f!(c"tmpfile", fn() -> *mut c_void)();
+        assert!(!f.is_null());
+        assert!(f!(c"fputs", fn(*const c_char, *mut c_void) -> c_int)(c"kept".as_ptr(), f) >= 0);
+        f!(c"rewind", fn(*mut c_void))(f);
+        let mut read = [0u8; 8];
+        assert_eq!(
+            (f!(c"fread", fn(*mut u8, usize, usize, *mut c_void) -> usize)(read.as_mut_ptr(), 1, 8, f), &read[..4]),
+            (4, &b"kept"[..])
+        );
+        assert_eq!(f!(c"fclose", fn(*mut c_void) -> c_int)(f), 0);
+    }
+}
+
 #[test]
 fn a_threads_number_is_a_small_one() {
     // SAFETY: they take nothing.

@@ -1888,7 +1888,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); \
          required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. \
          Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, \
-         reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error",
+         reason}], package, version_code, version_name}: read `not_checked` before trusting `nothing_found`. The versions are the base's; \
+         `version_name` is null when the manifest has none, or names a resource (then `not_checked` says so). An `install` the package manager refuses has the matching findings in its error",
     ),
     (
         "uninstall",
@@ -3139,7 +3140,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
          an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on \
          an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), \
-         all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's",
+         all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning \
+         when it didn't); the others answer unsupported. Errors as observe's",
     ),
     (
         "hit_test",
@@ -4992,15 +4994,28 @@ fn resolve_query(s: &mut Session, p: &Value, query: &str) -> Result<(Platform, S
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
     // chosen one's full info itself.
-    let mut all = if only == Some(Platform::Android) { Vec::new() } else { simulators(s)? };
+    // The namespace's own set has no simulators until something makes it (#6025): its error is for a query no Android
+    // device matches. Any other set that isn't there is mistyped, and `booted` must not mean an Android device then.
+    let mut unmade = None;
+    let mut all = match only {
+        Some(Platform::Android) => Vec::new(),
+        _ => match simulators(s) {
+            Err(e) if crate::shutdown_all::lacks_own_set(s, &s.ios.set()) => {
+                unmade = Some(e);
+                Vec::new()
+            }
+            listed => listed?,
+        },
+    };
     all.extend(android);
+    let none = || unmade.unwrap_or_else(|| format!("no device matches `{query}`"));
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
         // No AVD or simulator matched: an adb serial names a device simee doesn't run (#2116).
         Selection::None if only != Some(Platform::Ios) => {
-            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(|| format!("no device matches `{query}`"))
+            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(none)
         }
-        Selection::None => Err(format!("no device matches `{query}`")),
+        Selection::None => Err(none()),
         Selection::Ambiguous => Err(sim_core::device::ambiguous(&all, query, "a UDID or `platform`")),
     }
 }
@@ -5565,7 +5580,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 
 /// The iOS device set the call uses: its `set`, else the environment's, else the default set
 /// (#409). An unusable one fails only the methods that connect to the simulator service.
-fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
+pub(crate) fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
     #[cfg(test)]
     if let Some(env) = &s.fake_env_set {
         return crate::params::device_set_with(p, env.as_deref());
@@ -5578,6 +5593,31 @@ fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
 /// one a call naming no set uses, and the one a camera's `device:` source is found in.
 pub(crate) fn environment_set(s: &Session) -> Result<Option<String>, String> {
     device_set(s, &Value::Null)
+}
+
+/// Refuses the iOS device set `set` when nothing has made it. `devices` answers that such a set has no
+/// devices (#6025); what decides from the list that a session's or a pool's device is gone, or makes
+/// another, asks this too: the set may be mistyped, or on a volume that isn't mounted.
+pub(crate) fn set_made(set: &Result<Option<String>, String>) -> Result<(), String> {
+    match set {
+        Ok(Some(set)) if !std::path::Path::new(set).is_dir() => {
+            Err(format!("invalid argument: {}", sim_core::device::missing_device_set(set)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What `list` answers for the iOS device set `set`, refused when the set isn't made ([`set_made`]) before
+/// the listing or after it: a volume mounted, or gone, meanwhile makes the answer no evidence. A host
+/// without simulators has no set to look at.
+pub(crate) fn listed_in(set: &Result<Option<String>, String>, list: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    if !cfg!(target_os = "macos") {
+        return list();
+    }
+    set_made(set)?;
+    let listed = list()?;
+    set_made(set)?;
+    Ok(listed)
 }
 
 /// How a lifecycle call heeds the admission verdict (#275).
