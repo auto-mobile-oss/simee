@@ -281,10 +281,16 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 if let Some((page, _)) = gone {
                     then.jumps.retain(|(t, _), [va, _]| *t != table || (*va ^ page) & PAGE_MASK != 0);
                 }
-                // Now and then more than a line has room for.
-                let (many, one_line) = if r.one_in(8) { (24, true) } else { (r.next(4), false) };
+                // Now and then more than two lines have room for, of which each is the other one for some addresses of the other.
+                let (many, two_lines) = if r.one_in(8) { (24, true) } else { (r.next(4), false) };
+                let low = r.next(64);
                 for _ in 0..many {
-                    let pc = if one_line { va & !63 | r.next(64) } else { va & PAGE_MASK | r.next(4096) };
+                    let pc = if two_lines {
+                        let line = if r.one_in(2) { 0 } else { area::jump_other(low) as u64 };
+                        (va & !63 | if r.one_in(3) { low } else { r.next(64) }) ^ line
+                    } else {
+                        va & PAGE_MASK | r.next(4096)
+                    };
                     let block = Block { of, id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
                     // To where it is, or the first empty place of its two lines, or the first. Then one of its line goes to its other line,
