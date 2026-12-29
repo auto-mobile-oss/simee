@@ -636,23 +636,22 @@ pub extern "C" fn rwlockattr_init(_a: *mut c_long) -> c_int {
     0
 }
 
-/// Android's `__pthread_cleanup_t`: the one before it, what to call, and with what.
-#[repr(C)]
-pub struct Cleanup {
-    before: *mut Cleanup,
-    call: extern "C" fn(*mut c_void),
-    with: *mut c_void,
+/// The two are a block of C, `pthread_cleanup_push(...); ... pthread_cleanup_pop(run);`, over a variable of the caller's for
+/// Android's own list. The list here is the thread's: one that ends inside a block runs it at its end.
+pub extern "C" fn cleanup_push(_variable: *mut c_void, call: extern "C" fn(*mut c_void), with: *mut c_void) {
+    thread::with(|t, _| t.cleanup_push(Destructor(call as usize as u64), with as u64));
 }
-
-/// The two are a block of C, `pthread_cleanup_push(...); ... pthread_cleanup_pop(run);`, over a variable of the caller's.
-/// A thread that ends inside one runs it, but only by `pthread_exit`, which isn't here, or by being canceled, which
-/// Android doesn't have.
-pub unsafe extern "C" fn cleanup_push(c: *mut Cleanup, call: extern "C" fn(*mut c_void), with: *mut c_void) {
-    unsafe { c.write(Cleanup { before: std::ptr::null_mut(), call, with }) };
-}
-pub unsafe extern "C" fn cleanup_pop(c: *mut Cleanup, run: c_int) {
-    if run != 0 {
-        let c = unsafe { &*c };
-        (c.call)(c.with);
+pub unsafe extern "C" fn cleanup_pop(_variable: *mut c_void, run: c_int) {
+    let last = thread::with(|t, _| t.cleanup_pop());
+    if let Some((call, with)) = last.filter(|_| run != 0) {
+        // SAFETY: what `cleanup_push` was given.
+        unsafe { std::mem::transmute::<usize, extern "C" fn(*mut c_void)>(call.0 as usize)(with as *mut c_void) };
     }
+}
+/// The Mac ends the thread on top of the caller's own stack, so what its cleanup blocks point to is still there when
+/// [`thread`]'s end calls them: after the thread's local variables' destructors and before its keys', as on Android.
+pub unsafe extern "C" fn exit(value: *mut c_void) -> ! {
+    // The block that has them called, for a thread that asked for nothing yet.
+    thread::with(|_, _| ());
+    unsafe { sys::pthread_exit(value) }
 }
