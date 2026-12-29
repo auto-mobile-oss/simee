@@ -340,7 +340,7 @@ fn press(remote: &mut dyn Remote, node: &Refused<'_>, at: (i32, i32)) -> Result<
         remote.tap(spot(select))?;
         remote.wait(SELECT_GAP);
         let selecting = |why: String| format!("after the tap that puts VoiceOver's focus on the element, {why}");
-        let (now, reached) = until(remote, |s| node.focused(s)).map_err(&selecting)?;
+        let (now, reached) = until(remote, |s| node.focused(s)).map_err(selecting)?;
         // Without a move of the focus, the app may have had the tap: VoiceOver not ready, or gone.
         if !sr::went(first.stop.as_ref(), now.stop.as_ref(), false) {
             let why = now.unread.map(|e| format!(": {e}")).unwrap_or_default();
