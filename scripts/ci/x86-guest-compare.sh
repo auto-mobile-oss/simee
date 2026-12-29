@@ -51,7 +51,7 @@ for machine in "$@"; do
   "$creator" -create-avd "$avd" -sysdir "$image" -no-golden
   start=$(date +%s%3N)
   case $name in
-    native) EMU_X86_BOARD=native EMU_QEMU=/nonexistent "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
+    native) EMU_X86_BOARD=native "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
     qemu) "$what" -avd "$avd" -port "$port" -profile full -no-audio -verbose >"$dir/host.log" 2>&1 & ;;
     stock)
       ANDROID_HOME=$what ANDROID_SDK_ROOT=$what "$what/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio \
