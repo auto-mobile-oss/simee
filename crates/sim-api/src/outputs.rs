@@ -750,7 +750,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_audit",
         r#"{source: string, passed: boolean, level: "aa"|"aaa", region?: {x: number, y: number, width: number, height: number}, fail_on: "error"|"warning"|"never", findings: [object], summary: {*: number}, truncated?: {total: number, omitted: number, omitted_by_rule: {*: number}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: number}, backend_used?: string, fallback_reason?: string}"#,
     ),
-    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, checked?: boolean, skipped?: "already-checked"}"#),
+    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: {held_still: boolean, waited_ms: number, reads: number}}"#),
     ("swipe", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, found?: boolean, swipes?: number, moved_swipes?: number, reached_end?: boolean, elapsed_ms?: number, element?: object}"#),
     ("scroll", "{strokes?: number, via?: string, target?: object, found?: boolean, swipes?: number, moved_swipes?: number, reached_end?: boolean, elapsed_ms?: number, element?: object}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number, system_alerts?: object}"),

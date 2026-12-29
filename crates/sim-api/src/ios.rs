@@ -773,7 +773,10 @@ fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)
     settle_home_press(&udid);
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, &env, restart)
-        .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
+        .inspect(|&pid| {
+            crate::observe_ios::launched(&udid, pid);
+            crate::by_selector::launched(&udid);
+        })
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
 }
