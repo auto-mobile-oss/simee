@@ -24,6 +24,18 @@ fn time(
     before: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
     body: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
 ) -> (f64, Counters) {
+    time_in(rig::Size::default(), engine, rounds, prepare, before, body)
+}
+
+/// The same in a guest of another size.
+fn time_in(
+    size: rig::Size,
+    engine: Engine,
+    rounds: u32,
+    prepare: impl Fn(&Guest),
+    before: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
+    body: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
+) -> (f64, Counters) {
     let code = assemble(64, CODE, |a| {
         before(a)?;
         // Once to have it translated.
@@ -48,7 +60,7 @@ fn time(
         exit(a)
     });
     let runs = (0..3).map(|_| {
-        let guest = Guest::new(engine, &code);
+        let guest = Guest::with(engine, size, &code);
         prepare(&guest);
         let ran = guest.run();
         (f64::from(ran.said[0]) * 256.0 / tsc_hz() as f64 * 1e9 / f64::from(rounds), ran.counters)
@@ -673,5 +685,59 @@ fn speed_of_a_write_beside_code() {
             a.call(r13)
         });
         println!("{engine:?}: {:.0} ns to store to code, translate it again and run it, {counters:?}", on - call);
+    }
+}
+
+/// Loads that each say where the next is, over all cache lines of more and more memory in 4 KiB pages, and the same on the host.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_random_loads() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x80_0000;
+    const TABLES: u64 = 0x20_0000;
+    let size = rig::Size { cpus: 1, ram: 0x500_0000, code_cache: 8 << 20 };
+    // A cycle through all of them (Sattolo).
+    let cycle = |lines: usize| {
+        let mut next: Vec<u32> = (0..lines as u32).collect();
+        let mut x = 0x1234_5677_89ab_cdefu64;
+        for i in (1..lines).rev() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            next.swap(i, (x % i as u64) as usize);
+        }
+        next
+    };
+    for kib in [256usize, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10] {
+        let next = cycle(kib * 16);
+        let prepare = |g: &Guest| {
+            g.word(ROOT + 0x1008, TABLES | 7);
+            for n in 0..32 {
+                let table = TABLES + 0x1000 * (n + 1);
+                g.word(TABLES + 8 * n, table | 7);
+                for i in 0..512 {
+                    g.word(table + 8 * i, (FROM + ((n * 512 + i) << 12)) | 0x67);
+                }
+            }
+            for (i, to) in next.iter().enumerate() {
+                g.word(FROM + 64 * i as u64, AT + 64 * u64::from(*to));
+            }
+        };
+        let (ns, c) = time_in(
+            size,
+            *engines().last().expect("one"),
+            if cfg!(target_os = "linux") { 4_000_000 } else { 40_000 },
+            prepare,
+            |a| a.mov(rbx, AT),
+            |a| a.mov(rbx, qword_ptr(rbx)),
+        );
+        let mut own = vec![0usize; kib * 128];
+        next.iter().enumerate().for_each(|(i, to)| own[i * 8] = *to as usize * 8);
+        let mut at = 0;
+        (0..1_000_000).for_each(|_| at = own[at]);
+        let begun = std::time::Instant::now();
+        (0..4_000_000).for_each(|_| at = own[at]);
+        let host = begun.elapsed().as_nanos() as f64 / 4e6;
+        println!("LOADS {kib} KiB: {ns:.1} ns, on the host {host:.1} ({}), {} walks", at % 2, c.walks);
     }
 }
