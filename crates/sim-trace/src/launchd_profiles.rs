@@ -217,6 +217,9 @@ const LATE12: &str = "with the 11 others added with it: a clone settled in 20.1 
 const CUT3: &str = "with the other two: a settled slim clone 632.7 MB and 81 processes against 664.8 MB and 85 (median of 3 against 3, \
                     30 s after settling); mediaremoted 9.1, mobiletimerd 8.8 and biomed 7.7 MB, and AppIntentsLiveEntityService (5.8) \
                     no longer starts (smoke numbers, iOS 27.2, loaded host, #2735)";
+/// What the three at the table's end saved together (docs/farm.md).
+const ACCOUNT6: &str = "with the other two: a slim iPhone 17 Pro 705 MB and 69 processes against 746 MB and 73 on iOS 26.5, 561 MB and 75 \
+                        against 587 MB and 79 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
 /// What the three account daemons at the table's end saved together (docs/farm.md).
 const ACCOUNT3: &str = "with the other two: a slim iPhone 17 Pro 747 MB and 73 processes against 785 MB and 77 on iOS 26.5, 581 MB and 78 \
                         against 591 MB and 80 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
@@ -433,6 +436,24 @@ pub const SLIM: &[Job] = &[
         ACCOUNT3,
         "iCloud Keychain and end-to-end encrypted iCloud data; the device's own keychain stays (securityd is kept)",
     ),
+    measured(
+        "com.apple.appleaccountd",
+        "the Apple Account's services (sign-in state, recovery contacts, inheritance), with no Apple Account on a test device",
+        ACCOUNT6,
+        "signing in to an Apple Account in Settings; iCloud sync is off already (cloudd)",
+    ),
+    measured(
+        "com.apple.featureaccessd",
+        "iCloud subscription features, with no Apple Account on a test device",
+        ACCOUNT6,
+        "iCloud+ features",
+    ),
+    measured(
+        "com.apple.ManagedSettingsAgent",
+        "Screen Time's and parental controls' restrictions, beside the Screen Time agents `slim` turns off already",
+        ACCOUNT6,
+        "the ManagedSettings framework: an app's shields and restrictions don't apply",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -554,7 +575,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 90);
+        assert_eq!(SLIM.len(), 93);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -629,8 +650,19 @@ mod tests {
         // #2735 on iOS 26.5: each of the four was off alone for 3 boots. With dmd off 2 never finished
         // (datamigrator stayed up); with any of the others off all did.
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[87..], ["com.apple.askpermissiond", "com.apple.ind", "com.apple.cdpd"]);
+        assert_eq!(labels[87..90], ["com.apple.askpermissiond", "com.apple.ind", "com.apple.cdpd"]);
         assert!(KEPT.iter().any(|k| k.label == "com.apple.dmd"));
+    }
+
+    #[test]
+    fn the_account_and_restriction_jobs_are_the_tables_tail() {
+        // #2735 on iOS 26.5: each off alone, 3 of 3 boots finished. appprotectiond's and managedassetsd's
+        // did too, and they stay on: app launches may ask the first, and what needs the second isn't known.
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[90..], ["com.apple.appleaccountd", "com.apple.featureaccessd", "com.apple.ManagedSettingsAgent"]);
+        for kept in ["com.apple.appprotectiond", "com.apple.managedassetsd"] {
+            assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
+        }
     }
 
     #[test]
