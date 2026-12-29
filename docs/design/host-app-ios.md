@@ -51,9 +51,22 @@ programs, each with a profile of its own (`sim_core::host_app_ios::profiles`):
 | The shader compiler, the runtime's `MTLCompilerService` | the same, with a folder of its own for temporary files and no network |
 | The launcher, which serves the GPU to the app through macOS's `MTLSimImplementation`, as CoreSimulator does | the GPU, its own shader cache, one file saying how the run ended, and signals to its own children |
 
-The launcher runs each program through itself: that process confines itself, tries a file outside, 127.0.0.1, starting a program and
-signaling its parent, and becomes the program only if all four were stopped. The app starts suspended, and runs only once the
+The launcher runs each program through itself: that process confines itself, tries to read and write a file outside, 127.0.0.1, starting a
+program and signaling its parent, and becomes the program only if all five were stopped. The app starts suspended, and runs only once the
 launcher has confined itself too. If any of it fails, nothing of the app runs.
+
+None of the three can leave the run's process group, which is how a run is ended; the app is also ended by its own PID and start time. The launcher
+watches the process that started it and ends the run when that is gone. simee keeps a record of each run, so the next one removes the folder a killed
+simee left.
+
+The launcher's source has no switch for a test: the tests that need one without a sandbox change a copy of its text. Xcode's compiler gets none of
+simee's environment, and is always the one of macOS's own `xcrun`.
+
+**What no profile stops [verified]**, macOS 27.3.1 with SIP off, with a process of our own that had a marker in its environment: `sysctl`'s `KERN_PROCARGS2` gives
+the arguments and environment of any process of the same user. Denying `sysctl-read`, `sysctl*` or `process-info*` didn't change it, nor did a filter of
+system calls (`syscall-unix`) that names `sysctl`: that filter stops `access`, `getegid` and `setpgid` here, but not `sysctl`, `sysctlbyname`, `umask` or
+`getpid`. Answering the call in the app instead would hold back only code that goes through the library. So it is a limit, and
+[host-app.md](../host-app.md) says so.
 
 The profiles hold back a mistake or a curious library, not a determined attacker: the app has the GPU driver and the
 launcher's Metal service to attack. So only your own apps.
@@ -65,8 +78,8 @@ Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**,
   Without the profile each one worked.
 
 Then with the launcher that `host_app` uses and all three confined **[verified]**, same Mac and day: Playground screens on both versions were
-pixel for pixel those of a run with the GPU service open. The four checks are tests in `crates/sim-hostapp/src/run_tests.rs`, each also
-with a launcher compiled to confine nothing, where each one works.
+pixel for pixel those of a run with the GPU service open. The checks are tests in `crates/sim-hostapp/src/run_tests.rs`, each also
+with a launcher that was changed to confine nothing, where each one works.
 
 ## System Integrity Protection
 

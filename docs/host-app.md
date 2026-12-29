@@ -242,7 +242,7 @@ simee host-app MyApp.app --step 'tap Settings' --step 'screenshot settings.png' 
 ```
 
 **Run only apps you built yourself.** The sandbox holds back a mistake, not an attacker: the app reaches the GPU driver and the service that
-hands it the GPU.
+hands it the GPU, and it can read what your other programs were started with ([more](#the-sandbox-on-ios)).
 
 ### What it needs on iOS
 
@@ -264,8 +264,18 @@ processes, and the app ends with its call (#5838 is about one that stays).
 ### The sandbox on iOS
 
 The app, the runtime's shader compiler and the process that serves the GPU are each confined, and there is no switch for it: `--no-sandbox` is
-refused. The app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
-`--network`, and it can't start or signal another program.
+refused. Of your files the app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
+`--network`, and it can't start or signal another program. The run ends with simee, also when simee is killed; a folder that stays behind then goes
+with the next run.
+
+What the sandbox **doesn't** keep from the app:
+
+- **The arguments and environment of your other running programs.** An app that asks macOS for them by process number gets them, with any
+  password or token that was passed that way. macOS 27.3.1 doesn't ask the sandbox about it, and no rule we tried changes that. The list of processes
+  and their paths are refused, but the numbers are easy to try one by one.
+- **Which files exist.** It can't read or list your folders, but for any path it names it learns whether something is there, how large it is and its dates.
+- **Your Mac's own servers, with `--network`.** That switch lets the app connect anywhere, this Mac's `localhost` and local network included, and
+  also listen for connections itself.
 
 Shaders that the app builds from source go through the runtime's compiler, which reads and writes its own folder and the system's files,
 wherever a link or an `#include` of the app leads.
@@ -277,6 +287,8 @@ wherever a link or an `#include` of the app leads.
 - HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
   works, tried with a server on 127.0.0.1. An app that keeps App Transport Security on refuses plain HTTP itself.
 - One screen: light theme, portrait, one window.
+- An `observe` or `screenshot` as the very first step may miss an element that the app names late, a moment after iOS's accessibility libraries
+  are loaded. A `tap` on a text waits up to a second for it.
 - `UIAccessibility` says that nothing is on while the app starts, and that it is once the first screen stands still: iOS loads some 480
   libraries for it, which takes longer than the app's own start. Every step after that answers with the screen's texts.
 - No stock path yet (#5583): do the same steps on a booted simulator with `launch`, `tap` and `observe`.

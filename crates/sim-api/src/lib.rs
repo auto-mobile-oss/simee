@@ -154,6 +154,7 @@ mod ios;
 mod kill_profile;
 mod last_action;
 mod lease;
+mod left;
 mod plan_run;
 mod plan_runs;
 mod plan_suite;

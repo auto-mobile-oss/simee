@@ -32,9 +32,27 @@ static const double kSettleEvery = 0.05, kSettleMost = 3;
 
 static NSString *inRun(NSString *name) { return [@(getenv("HOME")) stringByAppendingPathComponent:name]; }
 
+// What JSON can say of `v`: a number that is none is left out, and half a character of UTF-16 becomes a question mark.
+static id sayable(id v) {
+  if ([v isKindOfClass:NSString.class])
+    return [[NSString alloc] initWithData:[v dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES] encoding:NSUTF8StringEncoding] ?: @"";
+  if ([v isKindOfClass:NSNumber.class]) return isfinite([v doubleValue]) ? v : nil;
+  if ([v isKindOfClass:NSArray.class]) {
+    NSMutableArray *a = [NSMutableArray new];
+    for (id one in v) [a addObject:sayable(one) ?: NSNull.null];
+    return a;
+  }
+  if (![v isKindOfClass:NSDictionary.class]) return v;
+  NSMutableDictionary *d = [NSMutableDictionary new];
+  for (id key in v) d[sayable(key)] = sayable(v[key]);
+  return d;
+}
+static NSData *json(id event) {
+  return [NSJSONSerialization isValidJSONObject:event] ? [NSJSONSerialization dataWithJSONObject:event options:0 error:nil] : nil;
+}
 static void writeEvent(NSDictionary *event) {
   static FILE *out;
-  NSData *line = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+  NSData *line = json(event) ?: json(sayable(event));
   @synchronized(NSFileManager.class) {
     if (!out) out = fopen(inRun(@"results.jsonl").fileSystemRepresentation, "a");
     if (!out || !line) return;
@@ -272,7 +290,8 @@ static NSMutableDictionary *element(id o, int depth, int *count, NSMutableArray 
   n[@"class"] = @(object_getClassName(o));
   n[@"identifier"] = said(o, @selector(accessibilityIdentifier));
   CGRect f = [o accessibilityFrame];
-  if (!CGRectIsNull(f) && !CGRectIsInfinite(f)) n[@"frame"] = @[ @(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height) ];
+  if (isfinite(f.origin.x) && isfinite(f.origin.y) && isfinite(f.size.width) && isfinite(f.size.height) && !CGRectIsInfinite(f))
+    n[@"frame"] = @[ @(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height) ];
   SEL type = sel_registerName("_accessibilityAutomationType");
   if ([o respondsToSelector:type]) n[@"type"] = @(((NSInteger (*)(id, SEL))[o methodForSelector:type])(o, type));
   if ([o isAccessibilityElement]) {
@@ -384,8 +403,8 @@ static BOOL says(NSDictionary *n, NSString *text, BOOL head) {
     if (n[key] && [n[key] caseInsensitiveCompare:text] == NSOrderedSame) return YES;
   return NO;
 }
-// Where a touch goes: the point given in pixels, or the middle of the first element with the text.
-static NSString *target(NSDictionary *step, CGPoint *p) {
+// Where a touch goes: the point given in pixels, or the middle of the first element with the text; *missing when nothing says it.
+static NSString *target(NSDictionary *step, CGPoint *p, BOOL *missing) {
   NSString *text = step[@"text"];
   if (!text) {
     *p = CGPointMake([step[@"x"] doubleValue] / kScale, [step[@"y"] doubleValue] / kScale);
@@ -404,13 +423,24 @@ static NSString *target(NSDictionary *step, CGPoint *p) {
     }
   }
   if (outside) return [NSString stringWithFormat:@"“%@” is outside the screen: swipe to it first", text];
+  *missing = YES;
   return [NSString stringWithFormat:@"nothing on the screen says “%@”; it says: %@", text, [texts(leaves) componentsJoinedByString:@" | "]];
 }
-static void act(NSDictionary *step, NSMutableDictionary *did, void (^then)(NSString *)) {
+// An app names some elements only a moment after accessibility was switched on or a screen came up: a text gets this long to appear.
+static const double kNamed = 1;
+static void act(NSDictionary *step, NSMutableDictionary *did, double since, void (^then)(NSString *)) {
   NSString *what = step[@"do"], *wrong;
   CGPoint p;
+  if ([@[ @"tap", @"hold", @"swipe" ] containsObject:what]) {
+    BOOL missing = NO;
+    wrong = target(step, &p, &missing);
+    if (missing && CACurrentMediaTime() - since < kNamed)
+      return after(kSettleEvery, ^{
+        act(step, did, since, then);
+      });
+    if (wrong) return then(wrong);
+  }
   if ([what isEqual:@"tap"] || [what isEqual:@"hold"]) {
-    if ((wrong = target(step, &p))) return then(wrong);
     did[@"x"] = @(lround(p.x * kScale));
     did[@"y"] = @(lround(p.y * kScale));
     return press(p, [what isEqual:@"tap"] ? 0.08 : 0.8, ^{
@@ -419,7 +449,6 @@ static void act(NSDictionary *step, NSMutableDictionary *did, void (^then)(NSStr
   }
   if ([what isEqual:@"swipe"]) {
     CGPoint to = CGPointMake([step[@"to_x"] doubleValue] / kScale, [step[@"to_y"] doubleValue] / kScale);
-    if ((wrong = target(step, &p))) return then(wrong);
     if (!CGRectContainsPoint(screen(), to)) return then(@"the swipe ends outside the screen");
     finger(p, YES, 3);
     return drag(p, to, CACurrentMediaTime(), [step[@"ms"] doubleValue] / 1000, ^{
@@ -455,7 +484,7 @@ static void run(NSArray<NSDictionary *> *steps, NSUInteger i, BOOL still) {
       settle(CACurrentMediaTime(), 0, 0, then);
     });
   };
-  act(step, did, ^(NSString *wrong) {
+  act(step, did, began, ^(NSString *wrong) {
     wait(^(BOOL still) {
       NSString *bad = wrong;
       if (!bad && [step[@"do"] isEqual:@"screenshot"]) bad = picture(step[@"path"]);
@@ -534,7 +563,7 @@ void startSteps(void) {
 // libAccessibility reads are answered directly: no until the first screen shows, then yes.
 #define SWITCH(name)                                                                                                                       \
   extern int name(void) __attribute__((weak_import));                                                                                      \
-  static int on##name(void) { return accessible; }                                                                                                  \
+  static int on##name(void) { return accessible; }                                                                                         \
   INTERPOSE(on##name, name)
 SWITCH(_AXSAutomationEnabled)
 SWITCH(_AXSApplicationAccessibilityEnabled)

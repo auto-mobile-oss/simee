@@ -402,3 +402,40 @@ fn an_app_reaches_nothing_outside_its_folder() {
     }
     assert!(!root.join("outside").exists());
 }
+
+/// A simee that is killed in the middle of a run: its processes end by themselves, and the next run removes its folder.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn a_killed_simee_leaves_nothing_after_the_next_run() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-killed");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let app = tries(&root, &[]);
+    let tmp = root.join("tmp");
+    std::fs::create_dir(&tmp).expect("a folder");
+    let run = |step: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_simee"));
+        c.args(["host-app", &app, "--runtime", WALKED[0].0, "--json", "--step", step])
+            .env("TMPDIR", &tmp)
+            .stdout(std::process::Stdio::null());
+        c.spawn().expect("simee")
+    };
+    let folders = || std::fs::read_dir(&tmp).expect("the folder").flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let mut killed = run("swipe 600,2000 600,1900 10000");
+    let started = || {
+        let results = folders().into_iter().find_map(|f| std::fs::read_to_string(f.join("run/results.jsonl")).ok())?;
+        serde_json::from_str::<Value>(results.lines().next()?).ok()?["pid"].as_u64()
+    };
+    let pid = (0..600).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        started()
+    });
+    killed.kill().expect("killed");
+    killed.wait().expect("reaped");
+    let pid = pid.expect("the app started").to_string();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let left = Command::new("/bin/ps").args(["-p", &pid, "-o", "command="]).output().expect("ps");
+    assert!(!String::from_utf8_lossy(&left.stdout).contains("Tries"), "the app is still there");
+    assert!(!folders().is_empty(), "nobody was there to remove it");
+    assert!(run("observe").wait().expect("a run").success());
+    assert_eq!(folders(), Vec::<std::path::PathBuf>::new());
+}

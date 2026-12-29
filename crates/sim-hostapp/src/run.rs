@@ -79,6 +79,8 @@ pub struct Request<'a> {
     pub timeout: Duration,
     /// The most output bytes kept, from the end.
     pub output_limit: usize,
+    /// Called once with the launcher's PID, which is also the group's, as soon as it started.
+    pub on_start: &'a (dyn Fn(u32) + Sync),
     /// Asked while waiting: true ends the run's processes and the wait.
     pub canceled: &'a (dyn Fn() -> bool + Sync),
 }
@@ -183,6 +185,48 @@ fn command(req: &Request<'_>) -> Result<Command> {
     Ok(c)
 }
 
+/// When a process started, which with its PID names it: on the clock that `launch.c`'s `name_app` uses.
+#[cfg(target_os = "macos")]
+fn start_of(pid: i32) -> Option<u64> {
+    sim_coresim::procs::usage(pid).map(|u| u.start_ns)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_of(_: i32) -> Option<u64> {
+    None
+}
+
+/// Ends the app by its own PID, should it have left the run's group. `named` is the launcher's file, with when it started: a PID
+/// that is another process's by now isn't signaled.
+fn end_app(named: &str) {
+    let mut words = named.split_whitespace();
+    let (Some(pid), Some(start)) = (words.next().and_then(|w| w.parse::<i32>().ok()), words.next().and_then(|w| w.parse::<u64>().ok()))
+    else {
+        return;
+    };
+    if pid > 1 && start_of(pid) == Some(start) {
+        #[cfg(unix)]
+        if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Runs the launcher's `command` to its end, its deadline or a cancel, and leaves none of the run's processes.
+fn supervise(command: &mut Command, control: &Path, req: &Limits<'_>) -> Result<launch::Supervised> {
+    let seen = launch::supervise(command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled);
+    end_app(&launch::read_text(&control.join("app"), 1 << 10)?);
+    Ok(seen?)
+}
+
+/// What [`supervise`] takes of a [`Request`].
+struct Limits<'a> {
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &'a (dyn Fn(u32) + Sync),
+    canceled: &'a (dyn Fn() -> bool + Sync),
+}
+
 /// Does the run. An error means that the app didn't start; anything the app did is in the outcome.
 pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let model = req.device_types.join(format!("{}.simdevicetype", pure::MODEL));
@@ -193,8 +237,10 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
             req.device_types.display()
         )));
     }
-    let seen = launch::supervise(&mut command(req)?, Leftovers::Kill, req.timeout, req.output_limit, &|_| {}, req.canceled)?;
-    let ended = launch::read_text(&req.work.join("control/ended"), 4 << 10)?;
+    let control = req.work.join("control");
+    let limits = Limits { timeout: req.timeout, output_limit: req.output_limit, on_start: req.on_start, canceled: req.canceled };
+    let seen = supervise(&mut command(req)?, &control, &limits)?;
+    let ended = launch::read_text(&control.join("ended"), 4 << 10)?;
     let report = pure::parse(&launch::read_text(&req.work.join("run/results.jsonl"), MAX_RESULTS)?);
     let end = pure::end(&ended);
     let on = || format!("{} on macOS {}", req.runtime.label(), macos());
@@ -203,7 +249,8 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
             return Err(Error::Unavailable(format!("macOS has no `{name}`, which host_app needs for iOS ({})", on())));
         }
         Some(End::Unconfined(why)) => return Err(Error::Unconfined(why.clone())),
-        Some(End::Failed(why)) => return Err(Error::Setup(format!("the app didn't start: {why}"))),
+        // Once it had started, what it did is worth more than the error alone.
+        Some(End::Failed(why)) if report.started.is_none() => return Err(Error::Setup(format!("the app didn't start: {why}"))),
         _ => {}
     }
     if let Some(name) = &report.unavailable {

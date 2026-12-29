@@ -51,8 +51,10 @@ impl Native {
 
 /// How the compilers are started, and what names their Xcode.
 pub struct Toolchain<'a> {
-    /// `xcrun`, with the Xcode simee uses.
+    /// `xcrun`. What it gets of the environment is [`clang`]'s to say.
     pub xcrun: &'a dyn Fn() -> Command,
+    /// The Xcode simee uses.
+    pub developer_dir: String,
     /// The Xcode's directory and build.
     pub identity: String,
 }
@@ -63,7 +65,9 @@ pub fn xcode() -> Result<Toolchain<'static>> {
         .map_err(|e| Error::Setup(format!("host_app builds a small library with Xcode the first time, and there is none to use: {e}")))?;
     // Beside `Contents/Developer`; it changes with each Xcode, also one installed over another.
     let version = Path::new(&dir).parent().map(|c| c.join("version.plist")).and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
-    Ok(Toolchain { xcrun: &sim_apple_tooling::xcode_host::xcrun, identity: format!("{dir}\0{}", hex(&Sha256::digest(version))) })
+    // macOS's own `xcrun`, also where `SIMEE_XCRUN` names another for simee's other work: this builds the sandbox's launcher.
+    let xcrun = &|| Command::new("/usr/bin/xcrun");
+    Ok(Toolchain { xcrun, identity: format!("{dir}\0{}", hex(&Sha256::digest(version))), developer_dir: dir })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -122,7 +126,21 @@ pub fn build(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str, canceled:
     clang(xcode, &tmp, "iphonesimulator", &[&simulator[..], &app].concat(), &out.library, canceled)?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&tmp, &dir).map_err(Error::io(&dir))?;
+    remove_old(cache, &dir);
     Ok(made)
+}
+
+/// How long a build is kept that another one was made after: a run may still be starting from it, and somebody may go back.
+const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Removes the builds of long ago but for `this`. One that is wanted after all is made again.
+fn remove_old(cache: &Path, this: &Path) {
+    for entry in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let old = || entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > KEPT);
+        if entry.file_name().to_string_lossy().starts_with("native-") && entry.path() != this && old() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 const LAUNCHER: [&str; 4] = ["-O1", "-Wno-deprecated-declarations", "-Wl,-sectcreate,__TEXT,__info_plist,info.plist", "launch.c"];
@@ -138,18 +156,39 @@ fn write_sources(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The launcher alone, with more options for its compiler. One of them builds one that doesn't confine, to see that what the
-/// sandbox stops works without it: no build outside the tests has it.
+/// The launcher alone, with these texts of its source replaced first. The product has no switch for any of it.
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) fn launcher_for_test(dir: &Path, xcode: &Toolchain<'_>, flags: &[&str]) -> Result<PathBuf> {
+pub(crate) fn launcher_for_test(dir: &Path, xcode: &Toolchain<'_>, changes: &[(&str, &str)]) -> Result<PathBuf> {
     write_sources(dir)?;
+    let source = dir.join("launch.c");
+    let mut text = std::fs::read_to_string(&source).map_err(Error::io(&source))?;
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "launch.c has this once: {from}");
+        text = text.replace(from, to);
+    }
+    std::fs::write(&source, text).map_err(Error::io(&source))?;
     let out = dir.join("simee-host-app");
-    clang(xcode, dir, "macosx", &[flags, &LAUNCHER].concat(), &out, &|| false)?;
+    clang(xcode, dir, "macosx", &LAUNCHER, &out, &|| false)?;
     Ok(out)
 }
 
+/// Makes a launcher that doesn't confine, to see that what the sandbox stops works without it.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) const UNCONFINED: [(&str, &str); 2] = [
+    (
+        "static int confined(const char *path, char *why, size_t room) {\n",
+        "static int confined(const char *path, char *why, size_t room) {\n  if (path) return 1;\n",
+    ),
+    (
+        "static const char *leaks(const char *profile, int network) {\n",
+        "static const char *leaks(const char *profile, int network) {\n  if (profile) return NULL;\n",
+    ),
+];
+
+/// One compiler run. It gets none of simee's environment: clang takes options from there, which would be in a build that is kept.
 fn clang(xcode: &Toolchain<'_>, dir: &Path, sdk: &str, args: &[&str], out: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let mut command = (xcode.xcrun)();
+    command.env_clear().env("DEVELOPER_DIR", &xcode.developer_dir).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     command.args(["--sdk", sdk, "clang"]).args(args).arg("-o").arg(out).current_dir(dir);
     let seen = launch::supervise(&mut command, Leftovers::Kill, COMPILE, 16 << 10, &|_| {}, canceled)?;
     if seen.canceled {

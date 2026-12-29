@@ -21,7 +21,12 @@ fn go(cache: &Path, bin: &Path, identity: &str, runtime: &str) -> (Result<Native
         runs.set(runs.get() + 1);
         Command::new(bin)
     };
-    let made = build(cache, &Toolchain { xcrun: &xcrun, identity: identity.into() }, runtime, &|| false);
+    let made = build(
+        cache,
+        &Toolchain { xcrun: &xcrun, identity: identity.into(), developer_dir: "/X/Contents/Developer".into() },
+        runtime,
+        &|| false,
+    );
     (made, runs.get())
 }
 
@@ -41,7 +46,7 @@ fn it_is_built_once_and_again_when_xcode_or_the_runtime_changes() {
         assert_eq!(runs, 3, "{identity} {runtime}");
     }
     let args = std::fs::read_to_string(&first.launcher).expect("the launcher's command line");
-    assert!(args.contains("--sdk macosx clang") && !args.contains("UNCONFINED"), "{args}");
+    assert!(args.contains("--sdk macosx clang") && !args.contains("-D"), "{args}");
     assert!(std::fs::read_to_string(&first.library).expect("the library's").contains("--sdk iphonesimulator"));
 }
 
@@ -52,7 +57,7 @@ fn a_change_of_simee_is_built_again() {
     let bin = fake(&dir, "");
     let made = go(&dir, &bin, "xcode 1", "24B8117").0.expect("built");
     let xcrun = || Command::new(&bin);
-    let xcode = Toolchain { xcrun: &xcrun, identity: "xcode 1".into() };
+    let xcode = Toolchain { xcrun: &xcrun, identity: "xcode 1".into(), developer_dir: "/X".into() };
     let of = |simee: &str, sources: &[(&str, &str)]| directory(&dir, &xcode, "24B8117", simee, sources);
     let this = env!("CARGO_PKG_VERSION");
     assert_eq!(made, Native::at(&of(this, &SOURCES)), "the build is where this simee looks");
@@ -99,21 +104,81 @@ fn a_cancel_ends_the_build() {
     let dir = Scratch::new("hostapp-native");
     let bin = fake(&dir, "sleep 60");
     let xcrun = || Command::new(&bin);
-    let made = build(&dir.join("cache"), &Toolchain { xcrun: &xcrun, identity: "x".into() }, "y", &|| true);
+    let made = build(&dir.join("cache"), &Toolchain { xcrun: &xcrun, identity: "x".into(), developer_dir: "/X".into() }, "y", &|| true);
     assert!(made.expect_err("canceled").to_string().contains("canceled"));
 }
 
-/// The one list of private names is what the sources use: a method called or replaced by name has to be in it.
+/// The compilers get what they need and nothing else of simee's environment, whatever it says.
 #[test]
-fn every_private_name_in_the_sources_is_looked_up_first() {
+fn the_compilers_get_none_of_simees_environment() {
+    let dir = Scratch::new("hostapp-native");
+    let bin = fake(&dir, &format!("/usr/bin/env >> '{}'", dir.join("env").display()));
+    let xcrun = || {
+        let mut c = Command::new(&bin);
+        c.env("CCC_OVERRIDE_OPTIONS", "+-DX").env("SDKROOT", "/elsewhere");
+        c
+    };
+    let xcode = Toolchain { xcrun: &xcrun, identity: "x".into(), developer_dir: "/X/Contents/Developer".into() };
+    build(&dir.join("cache"), &xcode, "y", &|| false).expect("built");
+    let env = std::fs::read_to_string(dir.join("env")).expect("what it got");
+    // The shell that the fake is adds some of its own.
+    let own = ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+    let got: std::collections::BTreeSet<&str> = env.lines().filter_map(|l| l.split('=').next()).filter(|n| !own.contains(n)).collect();
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), ["DEVELOPER_DIR", "PATH"], "{env}");
+    assert!(env.contains("DEVELOPER_DIR=/X/Contents/Developer"));
+}
+
+/// No option, and no text in the source, builds a launcher that confines less.
+#[test]
+fn the_launchers_source_has_no_switch() {
+    let launcher = SOURCES.iter().find(|(n, _)| *n == "launch.c").expect("the launcher").1;
+    for word in ["#if", "getenv", "TEST"] {
+        assert!(!launcher.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn builds_of_long_ago_are_removed_when_another_is_made() {
+    let dir = Scratch::new("hostapp-native");
+    let bin = fake(&dir, "");
+    let old = go(&dir, &bin, "xcode 1", "y").0.expect("built");
+    let recent = go(&dir, &bin, "xcode 2", "y").0.expect("built");
+    let of = |n: &Native| n.launcher.parent().expect("its directory").to_owned();
+    let long_ago = std::time::SystemTime::now() - KEPT - Duration::from_secs(60);
+    std::fs::File::open(of(&old)).and_then(|d| d.set_modified(long_ago)).expect("made old");
+    std::fs::create_dir(dir.join("other")).expect("something else");
+    let this = go(&dir, &bin, "xcode 3", "y").0.expect("built");
+    assert!(!of(&old).exists() && recent.is_built() && this.is_built() && dir.join("other").exists());
+}
+
+/// What the sources ask the Objective-C runtime or the loader for by a name in quotes is in the one list, which is checked before
+/// anything is changed; or it is here, since a missing one is allowed for where it is used. A private method called as a
+/// plain message (`[x _name]`) isn't seen by this.
+#[test]
+fn a_private_name_in_quotes_is_looked_up_first() {
+    const ALLOWED_FOR: [&str; 3] = ["BKSWorkspace", "_accessibilityAutomationType", "accessibilityPlaceholderValue"];
     let names = SOURCES.iter().find(|(n, _)| *n == "names.h").expect("the list").1;
-    for (file, text) in SOURCES.iter().filter(|(n, _)| n.ends_with(".m")) {
-        for call in ["swap(\"", "swapClass(\"", "dlsym(RTLD_DEFAULT, \""] {
+    // The call, and which text in quotes after it is the name.
+    let calls = [
+        ("swap(\"", 2),
+        ("swapClass(\"", 2),
+        ("dlsym(RTLD_DEFAULT, \"", 0),
+        ("objc_getClass(\"", 0),
+        ("NSClassFromString(@\"", 0),
+        ("sel_registerName(\"", 0),
+        ("NSSelectorFromString(@\"", 0),
+    ];
+    let mut missing = Vec::new();
+    for (file, text) in SOURCES.iter().filter(|(n, _)| n.ends_with(".m") || *n == "ports.c") {
+        for (call, nth) in calls {
             for at in text.match_indices(call).map(|(i, _)| i + call.len()) {
-                let rest: Vec<&str> = text[at..].split('"').collect();
-                let name = if call.starts_with("dlsym") { rest[0] } else { rest[2] };
-                assert!(names.contains(name), "{file}: {name} isn't in names.h");
+                let name = text[at..].split('"').nth(nth).expect("a name");
+                let listed = ["\"", "\"-", "\"+"].iter().any(|before| names.contains(&format!("{before}{name}\"")));
+                if !listed && !ALLOWED_FOR.contains(&name) {
+                    missing.push(format!("{file}: {name}"));
+                }
             }
         }
     }
+    assert_eq!(missing, Vec::<String>::new());
 }

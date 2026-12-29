@@ -25,6 +25,13 @@ sim-apple-tooling.workspace = true
 sim-core.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# `procs::usage`: when a process started, which with its PID names it.
+sim-coresim.workspace = true
+
 [dev-dependencies]
 # `scratch::Scratch`, the test directories.
 sim-core = { workspace = true, features = ["testing"] }

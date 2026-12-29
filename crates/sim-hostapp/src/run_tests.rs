@@ -69,6 +69,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
         shader_cache: Path::new("/shaders"),
         timeout,
         output_limit: 4096,
+        on_start: &|_| {},
         canceled: &|| false,
     })
 }
@@ -119,6 +120,38 @@ fn a_missing_name_and_a_broken_sandbox_are_errors_that_say_so() {
     assert!(matches!(&e, Error::Unavailable(t) if t.contains("this iOS has no `-[CAContext x]`")), "{e}");
 }
 
+/// What the app did before stays in the answer.
+#[test]
+fn a_run_that_failed_after_the_app_started_keeps_its_steps() {
+    let dir = Scratch::new("hostapp-run");
+    let failed = "echo 'failed the runtime'\\''s shader compiler didn'\\''t answer' > \"$CONTROL/ended\"; exit 1";
+    let e = go(&dir, failed, LONG).expect_err("not started").to_string();
+    assert!(e.contains("the app didn't start: the runtime's shader compiler didn't answer"), "{e}");
+    let started = r#"printf '{"event":"started","pid":7}\n{"event":"step","ok":true,"texts":["a"]}\n' > "$RUN/results.jsonl""#;
+    let out = go(&dir, &format!("{started}\n{failed}"), LONG).expect("what it did");
+    assert_eq!((out.report.steps.len(), out.report.status(&out.ending, out.end.as_ref(), 2)), (1, "crash"));
+    let e = out.report.error(&out.ending, out.end.as_ref(), &["observe".into(), "tap B".into()]).expect("why");
+    assert_eq!(e, "the run was ended in step 2 (`tap B`): the runtime's shader compiler didn't answer");
+}
+
+/// A process that isn't the one the launcher wrote down is left alone, whatever its PID.
+#[test]
+fn only_the_process_that_was_written_down_is_ended() {
+    let mut other = Command::new("sleep").arg("60").spawn().expect("sleep");
+    let pid = i32::try_from(other.id()).expect("a pid");
+    for named in ["".to_owned(), "x y".into(), pid.to_string(), format!("{pid} 1"), "0 0".into(), "-1 0".into()] {
+        end_app(&named);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(other.try_wait().expect("asked").is_none());
+    if let Some(start) = start_of(pid) {
+        end_app(&format!("{pid} {start}"));
+    } else {
+        other.kill().expect("killed");
+    }
+    assert!(!other.wait().expect("reaped").success());
+}
+
 #[test]
 fn a_deadline_ends_the_processes() {
     let dir = Scratch::new("hostapp-run");
@@ -149,11 +182,13 @@ mod sandbox {
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 static void say(const char *what, int could) { printf("%s: %s\n", what, could ? "yes" : strerror(errno)); }
 int main(void) {
@@ -167,14 +202,21 @@ int main(void) {
   errno = posix_spawn(&p, args[0], 0, 0, args, none);
   say("start", !errno);
   say("signal", !kill(getppid(), 0));
+  say("leave its group", !setpgid(0, 0));
+  size_t n = 0;
+  int all[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL}, me[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+  char path[4096];
+  say("list processes", !sysctl(all, 3, 0, &n, 0, 0) && n);
+  say("look at a process", proc_pidpath(getppid(), path, sizeof path) > 0);
+  say("look at itself", !sysctl(me, 4, 0, &n, 0, 0) && proc_pidpath(getpid(), path, sizeof path) > 0);
 }
 "#;
 
-    /// What the program said under the launcher built with `flags`, confined by the profile that `which` picks.
-    fn said(dir: &Path, flags: &[&str], network: bool, which: &dyn Fn(pure::Profiles, &Path) -> String) -> String {
+    /// What the program said under the launcher with these `changes`, confined by the profile that `which` picks.
+    fn said(dir: &Path, changes: &[(&str, &str)], network: bool, which: &dyn Fn(pure::Profiles, &Path) -> String) -> String {
         let dir = std::fs::canonicalize(dir).expect("a real path");
         let xcode = native::xcode().expect("Xcode");
-        let launcher = native::launcher_for_test(&dir.join("cache"), &xcode, flags).expect("the launcher");
+        let launcher = native::launcher_for_test(&dir.join("cache"), &xcode, changes).expect("the launcher");
         let (source, program) = (dir.join("tries.c"), dir.join("tries"));
         std::fs::write(&source, TRIES).expect("source");
         let built = (xcode.xcrun)().args(["--sdk", "macosx", "clang", "-o"]).arg(&program).arg(&source).status().expect("clang");
@@ -213,11 +255,17 @@ int main(void) {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// What it says when each thing it may not do answers `no`.
+    fn stopped(no: &str) -> String {
+        format!(
+            "read: {no}\nwrite: {no}\nown folder: yes\nconnect: {no}\nstart: {no}\nsignal: {no}\nleave its group: {no}\nlist processes: {no}\nlook at a process: {no}\nlook at itself: yes\n"
+        )
+    }
+
     #[test]
     fn the_app_is_stopped_from_everything_outside_its_folder() {
         let dir = Scratch::new("hostapp-sandbox");
-        let no = "Operation not permitted";
-        let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: {no}\nstart: {no}\nsignal: {no}\n");
+        let want = stopped("Operation not permitted");
         assert_eq!(said(&dir, &[], false, &|p, _| p.app), want);
         // The shader compiler's allows its own program, which isn't this one.
         let compiler =
@@ -234,38 +282,43 @@ int main(void) {
     #[test]
     fn the_gpu_service_is_stopped_from_everything_but_its_shader_cache() {
         let dir = Scratch::new("hostapp-sandbox");
-        let no = "Operation not permitted";
-        let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: {no}\nstart: {no}\nsignal: {no}\n");
+        let want = stopped("Operation not permitted");
         assert_eq!(said(&dir, &[], false, &gpu), want);
     }
 
     #[test]
     fn without_the_sandbox_each_of_those_works() {
         let dir = Scratch::new("hostapp-sandbox");
-        let all = "read: yes\nwrite: yes\nown folder: yes\nconnect: yes\nstart: yes\nsignal: yes\n";
-        assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false, &|p, _| p.app), all);
-        assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false, &gpu), all, "the GPU service");
+        let all = stopped("yes");
+        assert_eq!(said(&dir, &native::UNCONFINED, false, &|p, _| p.app), all);
+        assert_eq!(said(&dir, &native::UNCONFINED, false, &gpu), all, "the GPU service");
     }
 
     #[test]
     fn the_network_switched_on_opens_nothing_else() {
         let dir = Scratch::new("hostapp-sandbox");
-        let no = "Operation not permitted";
-        let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: yes\nstart: {no}\nsignal: {no}\n");
+        let want = stopped("Operation not permitted").replace("connect: Operation not permitted", "connect: yes");
         assert_eq!(said(&dir, &[], true, &|p, _| p.app), want);
     }
 
+    /// The launcher's own five tries, each with a profile that stops the ones before it. What else a profile has to stop
+    /// (`stopped` above) isn't tried at a run.
     #[test]
-    fn a_profile_that_stops_nothing_is_noticed() {
+    fn a_profile_that_leaves_one_of_the_launchers_tries_open_is_noticed() {
         let dir = Scratch::new("hostapp-sandbox");
         let xcode = native::xcode().expect("Xcode");
         let launcher = native::launcher_for_test(&dir.join("cache"), &xcode, &[]).expect("the launcher");
         let profile = dir.join("open.sb");
         for (text, wants) in [
             ("(version 1)(allow default)", "unconfined a file outside the run's folder could be read"),
-            ("(version 1)(allow default)(deny file-read-data)", "unconfined the network could be used"),
+            ("(version 1)(allow default)(deny file-read-data)", "unconfined a file outside the run's folder could be written"),
+            ("(version 1)(allow default)(deny file-read-data)(deny file-write*)", "unconfined the network could be used"),
             (
-                "(version 1)(allow default)(deny file-read-data)(deny network*)(deny process-fork)",
+                "(version 1)(allow default)(deny file-read-data)(deny file-write*)(deny network*)",
+                "unconfined another program could be started",
+            ),
+            (
+                "(version 1)(allow default)(deny file-read-data)(deny file-write*)(deny network*)(deny process-fork)",
                 "unconfined the process that started it could be signaled",
             ),
             ("(version 1)(no such thing)", "unconfined the profile didn't load"),

@@ -175,13 +175,22 @@ pub struct Profiles {
     pub gpu: String,
 }
 
-/// What all three get: the system's own files, and nothing of the user's.
+/// What all three get: the system's own files, and nothing of the user's. Each stays in the run's process group, which is how a run
+/// is ended.
+///
+/// About the Mac's other processes, the profile takes away their list and what `proc_info` says of each. It can't take away
+/// `KERN_PROCARGS2`, a process's arguments and environment by its PID: macOS 27.3.1 asks no profile about it, neither by name nor
+/// by system call (docs/host-app.md, "The sandbox on iOS").
 const BASE: &str = r#"(version 1)
 (deny default)
 (import "system.sb")
 (deny network*)
+(deny syscall-unix (syscall-number SYS_setpgid SYS_setsid))
 (allow signal (target self))
+(deny process-info*)
+(allow process-info* (target self))
 (allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc.all") (sysctl-name-prefix "kern.proc.uid") (sysctl-name-prefix "kern.proc.ruid"))
 (allow file-read* (literal "/") (literal "/private/etc/localtime") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library"))
 (allow file-read-metadata)
 (allow file-write* (literal "/dev/null"))
@@ -389,6 +398,7 @@ impl Report {
             },
             _ => match end {
                 Some(End::Signal(n)) => format!("the app was ended by signal {n} {reached}"),
+                Some(End::Failed(why)) => format!("the run was ended {reached}: {why}"),
                 _ => format!("the run's processes ended {reached}"),
             },
         })

@@ -6,9 +6,11 @@
 //! version.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sim_android::host::Native;
 use sim_core::apple_runtime::Runtime;
 use sim_core::host_app::{Step, StoodIn};
 use sim_core::host_app_ios as pure;
@@ -20,6 +22,7 @@ use sim_hostapp::{native, support};
 
 use crate::host_app::{steps_of, timeout_of};
 use crate::host_test::{OUTPUT_KEPT, OUTPUT_SHOWN, WorkDir, optional_path, tail_text};
+use crate::left;
 use crate::params::{opt_bool, str_param};
 
 /// What the call asked for, checked.
@@ -123,6 +126,12 @@ fn act(req: &Request, found: &Found) -> Result<Value, String> {
     let cache = sim_core::dirs::cache_subdir("host-app-ios");
     let native = span("start.native", || native::build(&cache, &native::xcode()?, &found.runtime.build, canceled)).map_err(text)?;
     let shaders = run::shader_cache().map_err(text)?;
+    let records = left::records("host-app-ios");
+    if let Some(records) = &records {
+        left::end(records, &Native, &left::kill_group);
+    }
+    // Dropped after the folder: a record without a folder is harmless, and a folder without a record stays.
+    let record = Mutex::new(None);
     let work = WorkDir::new(&std::env::temp_dir())?;
     crate::progress::call_progress("running the app on the iOS runtime's libraries");
     let out = run::run(&run::Request {
@@ -137,6 +146,9 @@ fn act(req: &Request, found: &Found) -> Result<Value, String> {
         shader_cache: &shaders,
         timeout: req.timeout,
         output_limit: OUTPUT_KEPT,
+        on_start: &|pid| {
+            *record.lock().unwrap_or_else(|p| p.into_inner()) = records.as_deref().and_then(|to| left::record(to, &Native, pid, &[&work.0]))
+        },
         canceled,
     })
     .map_err(text)?;
