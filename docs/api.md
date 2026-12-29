@@ -1180,10 +1180,16 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {bundle_id}` keeps one app's reports, on both platforms. On iOS the list is of report files' paths, and
+  `details: true` (#5588) lists `failures_watch`'s entries without the report's text instead, so a caller can tell which process
+  each is for: `{at, kind, tag, process, pid, package, summary, path}`, `package` being the bundle id and `tag` the report's
+  `bug_type`. What a report doesn't say is null. A report that names no app stays in the whole list and is never `bundle_id`'s.
+  With `wait_ms`, `reports` stays the paths and the entries are under `details`. Android refuses `details: true`; each
+  report's first line says as much there.
 - `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
   instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
   captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
-  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process (`bundle_id`'s alone, if given) by its pid. A crash after the call began isn't
   waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
   `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
   On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
