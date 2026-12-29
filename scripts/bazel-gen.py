@@ -11,7 +11,7 @@ root BUILD.bazel gets one filegroup per crate for the files above `crates/` (doc
   scripts/bazel-gen.py --check    # exit 1 when a BUILD file is stale
   scripts/bazel-gen.py --packages # `-p <crate>` for each crate it covers, for the same `cargo test`
 """
-import difflib, json, os, re, subprocess, sys
+import difflib, json, os, re, subprocess, sys, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
@@ -111,14 +111,17 @@ CFGS = {
     "simee-emu": ["soft", "boots"],
     "simee-emu-vmm": ["hv_x86", "hv_kvm_x86", "boots"],
 }
-# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need a program Cargo builds first
-# (`CARGO_BIN_EXE_*`: simee, simee-emu, simee-emu-container), Chromium (simee-whep-tests) or a Mac (simee-coresim).
+# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need Chromium (simee-whep-tests) or
+# a Mac (simee-coresim).
 INTEGRATION = {
+    "simee",
     "simee-aap",
     "simee-api",
     "simee-audio",
     "simee-camera",
     "simee-core",
+    "simee-emu",
+    "simee-emu-container",
     "simee-emu-elfload",
     "simee-emu-ext4",
     "simee-emu-gfxstream",
@@ -139,8 +142,15 @@ INTEGRATION = {
 }
 # Integration test files Bazel leaves to Cargo, by crate, each with why.
 INTEGRATION_SKIP = {
+    # Every test in them is ignored or for a Mac: they need a device, the SDK or an installed runtime.
+    "simee": {"e2e_host_app", "e2e_host_app_ios", "e2e_host_test", "e2e_prototype_host_art"},
     "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
 }
+# The codecs CI's `linux` job turns on for its tests. Their crates are optional dependencies, which crate_universe leaves
+# out of @crates: they come from @codecs (bazel/codecs/Cargo.toml).
+CODECS = "simee/openh264,simee/hevc,simee/vp9,simee/av1"
+# Crates whose tests check recordings with ffmpeg: they get it, and fail without it.
+FFMPEG = {"simee-api", "simee-api-record", "simee-encode", "simee-recording"}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
@@ -158,9 +168,9 @@ def exists_exact(rel):
         cur = os.path.join(cur, part)
     return True
 
-def metadata():
+def metadata(*args):
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--filter-platform", TARGET, "--locked"],
+        ["cargo", "metadata", "--format-version", "1", "--filter-platform", TARGET, "--locked", *args],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout
     return json.loads(out)
@@ -189,14 +199,14 @@ def literals(path):
     return out
 
 
-def outside_files(pkg_dir, sub="src"):
+def outside_files(pkg_dir, sub="src", skip=()):
     """Files outside `pkg_dir` that its sources (or, with "tests", its integration tests) name by a path that exists (relative to the source
     file, the crate or the repository root)."""
     found = set()
     src = os.path.join(ROOT, pkg_dir, sub)
     for base, _, files in os.walk(src):
         for f in files:
-            if not f.endswith(".rs"):
+            if not f.endswith(".rs") or f[:-3] in skip:
                 continue
             for lit in literals(os.path.join(base, f)):
                 if "/" not in lit and not lit.startswith(".."):
@@ -222,9 +232,38 @@ def package_of(path):
     return None
 
 
+def outside_deps(m):
+    """Each workspace crate's dependencies from outside the workspace, by name."""
+    pk, ws = {p["id"]: p["name"] for p in m["packages"]}, set(m["workspace_members"])
+    return {pk[n["id"]]: {pk[d["pkg"]] for d in n["deps"] if d["pkg"] not in ws} for n in m["resolve"]["nodes"] if n["id"] in ws}
+
+
+def pins():
+    """What the two copies of a pin disagree on: ffmpeg's, and the codec crates' versions."""
+    def read(f):
+        return open(os.path.join(ROOT, f), encoding="utf-8").read()
+
+    fetch, module = read("scripts/ci/ffmpeg-fetch.sh"), read("MODULE.bazel")
+    for name in ("TAG", "ASSET", "SHA256"):
+        if (value := re.search(rf"^{name}=(\S+)$", fetch, re.M)[1]) not in module:
+            yield f"MODULE.bazel's ffmpeg isn't scripts/ci/ffmpeg-fetch.sh's: {name}={value}"
+
+    def lock(f):
+        return set(re.findall(r'^name = "(.+)"\nversion = "(.+)"\nsource', read(f), re.M))
+
+    for name, version in sorted(lock("bazel/codecs/Cargo.lock") - lock("Cargo.lock")):
+        yield (f"bazel/codecs/Cargo.lock has {name} {version}, which Cargo.lock hasn't: copy Cargo.lock over it and run "
+               "`cargo metadata --format-version 1 >/dev/null` in bazel/codecs")
+
+
 def main():
     check = "--check" in sys.argv
-    m = metadata()
+    if wrong := list(pins()):
+        print("\n".join(wrong), file=sys.stderr)
+        return 1
+    m = metadata("--features", CODECS)
+    without = outside_deps(metadata())
+    codecs = {n: deps - without[n] for n, deps in outside_deps(m).items()}
     pk = {p["id"]: p for p in m["packages"]}
     ws_ids = set(m["workspace_members"])
     by_name = {pk[i]["name"]: pk[i] for i in ws_ids}
@@ -281,9 +320,13 @@ def main():
                     data.add(f"//{pkg_dir[owner]}:testdata")
             elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "tear", "target") or f.startswith("ondevice/out"):
                 continue
+            elif f.startswith("ondevice/ios/") and os.path.isdir(os.path.join(ROOT, f)):
+                continue  # A folder of the iOS package, which tests read on a Mac only.
             elif f.endswith("/*"):
                 top.add(f'glob(["{f}"])')
             elif os.path.isdir(os.path.join(ROOT, f)):
+                if home := package_of(f + "/x"):
+                    raise SystemExit(f"{d} reads {f}/, a folder of the package //{home}, which no glob of the root's can reach")
                 # docs/ holds images no test reads.
                 ex = ', exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]' if f.startswith("docs") else ""
                 top.add(f'glob(["{f}/**"]{ex})')
@@ -326,6 +369,10 @@ def main():
             args.append(f"    crate_features = {json.dumps(features)},")
         if n in CFGS:
             args.append(f"    cfgs = {json.dumps(CFGS[n])},")
+        if codecs[n]:
+            args.append("    codecs = [\n" + "".join(f'        "@codecs//:{x}",\n' for x in sorted(codecs[n])) + "    ],")
+        if n in FFMPEG:
+            args.append("    ffmpeg = True,")
         if n in OPTIMIZED:
             args.append("    optimized = True,")
         if deps:
@@ -343,8 +390,19 @@ def main():
         if tests:
             root = os.path.join(ROOT, d)
             args.append("    integration = {\n" + "".join(f'        "{t["name"]}": "{os.path.relpath(t["src_path"], root)}",\n' for t in tests) + "    },")
-            if more := data_labels(n, outside_files(d, "tests"), "_integration_files") - data:
+            if more := data_labels(n, outside_files(d, "tests", INTEGRATION_SKIP.get(n, ())), "_integration_files") - data:
                 args.append("    integration_data = [\n" + "".join(f'        "{x}",\n' for x in sorted(more)) + "    ],")
+            with open(p["manifest_path"], "rb") as f:
+                own_main = sorted(t["name"] for t in tomllib.load(f).get("test", []) if not t.get("harness", True))
+            if own_main:
+                args.append(f"    no_harness = {json.dumps(own_main)},")
+            bins = {t["name"]: os.path.relpath(t["src_path"], root) for t in p["targets"] if t["kind"] == ["bin"]}
+            started = "".join(open(t["src_path"], encoding="utf-8").read() for t in tests)
+            if not lib and list(bins) != [n]:
+                (program,) = bins
+                args.append(f'    program = "{program}",')
+            elif lib and (own := {b: f for b, f in sorted(bins.items()) if f"CARGO_BIN_EXE_{b}\"" in started}):
+                args.append("    programs = {\n" + "".join(f'        "{b}": "{f}",\n' for b, f in own.items()) + "    },")
         macro = "simee_library" if lib else "simee_binary"
         builds[os.path.join(d, "BUILD.bazel")] = (
             HEADER + f'load("//bazel:crate.bzl", "{macro}")\n\nexports_files(["Cargo.toml"])\n\n'

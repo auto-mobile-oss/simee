@@ -45,7 +45,10 @@ class Device:
         # Awake, unlocked and upright, whatever an interrupted run left. simctl can do none of it.
         self.simee("wake_and_unlock")
         self.simee("rotate", orientation="portrait")
+        self.displays = self.screens()
         self.width, self.height = self.picture()[:2]
+        # An iPhone Duo's inner screen: Settings is a list beside a page, and "portrait" is the wide way up.
+        self.inner = len(self.displays) > 1 and min(self.width, self.height) > 1500
         self.dismiss_gestures()
 
     def dismiss_gestures(self):
@@ -58,10 +61,25 @@ class Device:
         return run_tool([self.xcrun, "simctl", verb, *flags, self.udid, *words], check=check, binary=binary)
 
     def picture(self):
-        """(width, height, BGRA rows from the top) of a simctl screenshot."""
+        """(width, height, BGRA rows from the top) of a simctl screenshot, of the screen in use on a phone
+        with two (an iPhone Duo's other one is exactly black)."""
         path = os.path.join(self.tmp, "screen.bmp")
-        self.ctl("io", "screenshot", "--type=bmp", path)
-        return bitmap(path)
+        shot = None
+        for display in self.displays:
+            self.ctl("io", "screenshot", "--type=bmp", *display, path)
+            shot = bitmap(path)
+            if len(self.displays) == 1 or any(max(line[x] for line in shot[2][::97] for x in range(c, len(line), 388)) for c in (0, 1, 2)):
+                # The one in use is read first the next time.
+                self.displays.sort(key=lambda d: d != display)
+                return shot
+        return shot
+
+    def screens(self):
+        """The `--display` words of each screen simctl can capture; one without them where there is only one."""
+        path = os.path.join(self.tmp, "screen.bmp")
+        done = subprocess.run([self.xcrun, "simctl", "io", self.udid, "screenshot", "--type=bmp", path], capture_output=True, text=True)
+        named = re.findall(r"--display=\d+", done.stderr) if "Cannot choose between" in done.stderr else []
+        return [[d] for d in named] or [[]]
 
     def text(self):
         """The text on the screen: (text, x, y, width, height) each, in the screen's pixels."""
@@ -104,7 +122,8 @@ class Device:
     def settings_page(self):
         """Settings at the top of its first page, through simctl. A new process takes about 4 s to draw
         that page, so one that already shows it is only brought to the front."""
-        first = lambda: self.shows("Settings", "Apple Account", "General")  # noqa: E731
+        words = ("General", "Accessibility") if self.inner else ("Settings", "Apple Account", "General")
+        first = lambda: self.shows(*words)  # noqa: E731
         if SETTINGS in self.apps():
             self.ctl("launch", SETTINGS)
             try:
@@ -133,7 +152,9 @@ class Device:
         for last in (False, False, True):
             self.simee("tap", x=x, y=y)
             touch = until(lambda: self.page.since(mark, ["touchstart"]), "a tap on the page")[-1]
-            fx, fy = self.page.field_at(touch, x, y, self.width / touch["w"])
+            fx, fy = self.page.field_at(touch, x, y, touch["ratio"])
+            # Two taps close together are a double tap to Safari on an iPhone Duo's inner screen.
+            time.sleep(0.6)
             self.simee("tap", x=fx, y=fy)
             try:
                 until(lambda: self.page.since(mark, ["focus"]), "the page's field focused", timeout=1.5)
@@ -184,7 +205,8 @@ def nodes(frame):
 
 def moved(before, after):
     """How far up the words both screens show went, in pixels; 0 when they share none. A word is one
-    that each screen shows once, so that no icon or search field misread for a letter counts."""
+    that each screen shows once, so that no icon or search field misread for a letter counts. Where some
+    moved, those that stayed (the pane beside the one scrolled) don't count."""
 
     def once(lines):
         seen = [t[0] for t in lines]
@@ -192,6 +214,7 @@ def moved(before, after):
 
     old, new = once(before), once(after)
     ups = [old[t] - new[t] for t in old if t in new]
+    ups = [u for u in ups if abs(u) > 5] or ups
     return statistics.median(ups) if ups else 0
 
 
@@ -266,8 +289,10 @@ def hit(d):
 @rows('tapOn --selector {"text":"General"}', "tap (`selector`)")
 def tap_on(d):
     d.settings_page()
-    d.simee("tap", selector={"text": "General"}, search_ms=3000)
-    until(lambda: d.shows("About"), "the General page")
+    # The page beside the list is General's already.
+    row, inside = ("Accessibility", "VoiceOver") if d.inner else ("General", "About")
+    d.simee("tap", selector={"text": row}, search_ms=3000)
+    until(lambda: d.shows(inside), f"the {row} page")
 
 
 @rows("launchApp --appId com.apple.Preferences --coldBoot true", "launch (`restart`)")
@@ -279,7 +304,10 @@ def cold(d):
 
 
 def scrolled(d, y1, y2):
-    x = d.width // 2
+    # Over the list, not the page beside it.
+    x = d.width // (6 if d.inner else 2)
+    # Above the search field at the bottom of an iPhone Duo's shorter screens.
+    y1, y2 = (min(y, d.height - 350) for y in (y1, y2))
     d.simee("swipe", x1=x, y1=y1, x2=x, y2=y2, duration_ms=300)
     time.sleep(0.8)
     return d.text()
@@ -291,8 +319,12 @@ def swipe(d):
     before = d.text()
     d.simee("swipe", direction="up")
     time.sleep(0.8)
-    up = moved(before, d.text())
-    require(up > 200, f"read back: the list moved up {up:.0f} px")
+    after = d.text()
+    up = moved(before, after)
+    # An iPhone Duo's outer screen is short enough for a swipe to bring all new rows.
+    rows_seen = [{t[0] for t in lines} for lines in (before, after)]
+    past = [("General" in seen, "Privacy & Security" in seen) for seen in rows_seen] == [(True, False), (False, True)]
+    require(up > 200 or past, f"read back: the list moved up {up:.0f} px")
 
 
 @rows('swipeAt --from {"x":200,"y":300} --to {"x":200,"y":600}', "swipe")
@@ -308,7 +340,7 @@ def tap_at(d):
     mark = d.browse()
     d.simee("tap", x=d.width // 2, y=d.height // 2)
     touch = until(lambda: d.page.since(mark, ["touchstart"]), "the page touched")[0]
-    x = touch["touches"][0][0] * d.width / touch["w"]
+    x = touch["touches"][0][0] * touch["ratio"]
     require(abs(x - d.width / 2) < 6, f"read back: the page was touched at x {x:.0f}, not {d.width / 2:.0f}")
 
 
@@ -316,7 +348,7 @@ def paths(d, mark):
     """Each touch event's points in screen pixels, x exact and y from the page's own top."""
     events = until(lambda: d.page.since(mark, ["touchend"]) and d.page.since(mark, ["touchstart", "touchmove"]), "touches on the page")
     time.sleep(0.2)
-    return [[(x * d.width / e["w"], y * d.width / e["w"]) for x, y in e["touches"]] for e in events]
+    return [[(x * e["ratio"], y * e["ratio"]) for x, y in e["touches"]] for e in events]
 
 
 @rows("pinchOn --direction out", "pinch")
@@ -393,6 +425,7 @@ def home_screen(d):
 def list_apps(d):
     want = set(plist(d.ctl("listapps", binary=True)))
     listed = d.simee("apps", all=True)
+    listed = listed["apps"] if isinstance(listed, dict) else listed
     got = {a if isinstance(a, str) else a["bundle_id"] for a in listed}
     require(got == want, f"read back: simctl lists {len(want)} apps, apps {len(got)}; they differ in {sorted(got ^ want)[:4]}")
 
@@ -604,7 +637,8 @@ def open_link(d):
     until(lambda: d.page.visited(path) and d.front() == SAFARI, "the link loaded by Safari in front", timeout=10)
 
 
-def turned(d, mark, wide):
+def turned(d, mark, landscape):
+    wide = landscape is not d.inner
     until(lambda: any((e["w"] > e["h"]) is wide for e in d.page.since(mark, ["resize"])), f"the page {'wider than tall' if wide else 'taller than wide'}")
 
 
@@ -680,11 +714,18 @@ def snapshot(d):
 @rows("recentApps", "global_action (`recents`)")
 def recents(d):
     d.settings_page()
-    wide = next(t[3] for t in d.text() if t[0] == "Apple Account")
+
+    def size():
+        """The width of a line and the height between two rows, None for one that isn't whole on the screen."""
+        lines = {t[0]: t for t in d.text()}
+        gap = abs(lines["General"][2] - lines["Camera"][2]) if {"General", "Camera"} <= set(lines) else None
+        return lines["Apple Account"][3] if "Apple Account" in lines else None, gap
+
+    before = size()
     d.simee("global_action", action="recents")
 
     def card():
-        return any(t[0] == "Apple Account" and t[3] < wide * 0.9 for t in d.text())
+        return any(b and a and a < b * 0.9 for b, a in zip(before, size()))
 
     until(card, "Settings as a card smaller than the screen")
     d.simee("button", button="home")

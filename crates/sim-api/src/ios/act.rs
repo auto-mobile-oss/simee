@@ -264,7 +264,7 @@ fn global_refusal(action: &str, form: Option<FormFactor>) -> Result<(), String> 
     if ios_act::global(action, false).is_none() {
         return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}")));
     }
-    if action != "home" && !matches!(form, Some(FormFactor::Phone | FormFactor::Tablet)) {
+    if action != "home" && !matches!(form, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) {
         return Err(coded(code::UNSUPPORTED, format!("`{action}` runs on an iPhone or iPad; other Apple devices run home only")));
     }
     Ok(())
@@ -303,6 +303,7 @@ mod tests {
     fn a_global_action_runs_where_the_device_has_it() {
         for action in ios_act::GLOBALS {
             assert_eq!(global_refusal(action, Some(FormFactor::Phone)), Ok(()));
+            assert_eq!(global_refusal(action, Some(FormFactor::Foldable)), Ok(()), "an iPhone Duo is an iPhone");
             assert_eq!(global_refusal(action, Some(FormFactor::Watch)).is_ok(), action == "home", "{action}");
         }
         assert!(global_refusal("back", Some(FormFactor::Phone)).expect_err("back").starts_with("unsupported: "));
