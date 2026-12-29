@@ -810,6 +810,14 @@ pub(crate) fn control_center(w: &Window) -> bool {
     w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
 }
 
+/// The window of notification banners, while it shows one. It is there without one too, and draws nothing then.
+pub(crate) fn banner(w: &Window) -> bool {
+    fn labeled(n: &A11yNode) -> bool {
+        n.label.as_deref().is_some_and(|l| !l.trim().is_empty()) || n.children.iter().any(labeled)
+    }
+    w.kind == WindowKind::System && w.class.as_deref() == Some("SBBannerWindow") && labeled(&w.root)
+}
+
 /// SpringBoard's window for Notification Center and the lock screen.
 pub const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
 /// What an open cover sheet holds: the tray's clock (what an empty tray shows), its list, or one of
