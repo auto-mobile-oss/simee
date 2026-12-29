@@ -297,7 +297,8 @@ window's element count) with nothing over the point. When it doesn't, the focus 
 or VoiceOver was started some other way before iOS 27.2 and leaves touches to the app, no double tap is
 sent: `accepted: false` and `no_tap`. Once the first tap was sent, a focus that never moved or a
 screen that changed without the double tap is `ambiguous`: VoiceOver may have left that tap to the
-app. So are two taps too far apart for one double tap. The read after the
+app. So are two taps too far apart for one double tap. A change in the moment
+between the last read and the double tap can still misplace the press, as it can any tap. The read after the
 refusal says whether VoiceOver is switched on, so with it off nothing more is asked. An action is sent once:
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
 numbers above are ever sent, and the helper itself refuses any other number from any client: others

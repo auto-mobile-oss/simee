@@ -194,15 +194,23 @@ fn size(frame: &ObserveFrame) -> Result<(f64, f64), String> {
 
 /// Sends `gesture` on the screen `seen` shows. TalkBack takes a double tap anywhere. VoiceOver presses
 /// where the finger was when the app refuses its activate action, not where its element is (iOS 26.5
-/// and 27.2), so the double tap goes on the element, and nowhere when no point of it shows.
+/// and 27.2), so the double tap goes on the middle of what shows of the element, and nowhere when it has no box on
+/// the screen. What may be over it isn't asked: the caller chose the gesture.
 fn send(remote: &mut dyn Remote, reader: sr::Reader, gesture: Gesture, seen: &Seen) -> Result<Option<String>, String> {
     let (w, h) = size(&seen.frame)?;
     let mut at = (w / 2.0, h / 2.0);
     if (reader, gesture) == (sr::Reader::VoiceOver, Gesture::DoubleTap) {
-        let (own, n) = sr::focused(&seen.frame).ok_or("no element has VoiceOver's focus to activate: move it with next or first")?;
-        let (x, y) = ios_press::press_point(&seen.frame, own.id, &n.key)
-            .map_err(|why| format!("VoiceOver's element can't be double tapped: {why}"))?;
-        at = (f64::from(x), f64::from(y));
+        let (_, n) = sr::focused(&seen.frame).ok_or("no element has VoiceOver's focus to activate: move it with next or first")?;
+        at = n
+            .bounds
+            .and_then(|b| {
+                let middle = |start: i32, length: i32, end: f64| {
+                    let (from, to) = (f64::from(start).max(0.0), (f64::from(start) + f64::from(length)).min(end));
+                    (to > from).then_some((from + to) / 2.0)
+                };
+                Some((middle(b.x, b.width, w)?, middle(b.y, b.height, h)?))
+            })
+            .ok_or("VoiceOver's element isn't on the screen to double tap: scroll to it")?;
     }
     remote.gesture(gesture, (w, h), at)
 }
@@ -246,6 +254,18 @@ impl<'a> Refused<'a> {
     fn of(frame: &ObserveFrame, window: i64, key: &'a str, element: Option<&str>) -> Result<Self, String> {
         let look = look(frame, window, key).ok_or("the read after the refusal doesn't show the element")?;
         Ok(Self { window, key, look, element: element.map(str::to_owned) })
+    }
+
+    /// [`Refused::of`] from what the reader kept of the read after the refusal (`IosActed::refused_in`).
+    #[cfg(any(target_os = "macos", test))]
+    fn kept(refused_in: Option<&(Value, Option<String>)>, window: i64, key: &'a str) -> Result<Self, String> {
+        let (frame, element) = refused_in.ok_or("the read after the refusal wasn't kept")?;
+        Self::of(&ObserveFrame::from_value(frame)?, window, key, element.as_deref())
+    }
+
+    /// A point of it nothing covers in `seen`, `activation` first when the app gave one.
+    fn point(&self, seen: &Seen, activation: Option<(f64, f64)>) -> Result<(i32, i32), String> {
+        ios_press::press_point_at(&seen.frame, self.window, self.key, activation)
     }
 
     fn focused(&self, seen: &Seen) -> bool {
@@ -297,7 +317,7 @@ pub(crate) enum Pressed {
 fn press(remote: &mut dyn Remote, node: &Refused<'_>, at: (i32, i32)) -> Result<Pressed, String> {
     let part = |at: i32, from: i32, length: i32| f64::from(at - from) / f64::from((length - 1).max(1));
     let activation = node.look.bounds.map(|b| (part(at.0, b.x, b.width), part(at.1, b.y, b.height)));
-    let point = |s: &Seen| ios_press::press_point_at(&s.frame, node.window, node.key, activation);
+    let point = |s: &Seen| node.point(s, activation);
     let spot = |(x, y): (i32, i32)| (f64::from(x), f64::from(y));
     let first = match see(remote) {
         Ok(first) => first,
@@ -353,10 +373,7 @@ pub(crate) fn press_ios(
     refused_in: Option<&(Value, Option<String>)>,
     at: (i32, i32),
 ) -> Result<Pressed, String> {
-    let node = refused_in
-        .ok_or_else(|| "the read after the refusal wasn't kept".to_owned())
-        .and_then(|(frame, element)| Refused::of(&ObserveFrame::from_value(frame)?, window, key, element.as_deref()));
-    match node {
+    match Refused::kept(refused_in, window, key) {
         Ok(node) => press(&mut Device { udid, set: None, reader, input: Input::Ios(ios), began: Instant::now() }, &node, at),
         Err(why) => Ok(Pressed::Nothing(why)),
     }
@@ -421,10 +438,14 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
                         // The refused action may show late, and the screen may have moved on.
                         let was = Refused::of(&seen.frame, w.id, &n.key, seen.stop.as_ref().and_then(sr::Stop::element));
                         let now = see(remote)?;
-                        was.and_then(|was| was.still(&now)).map_err(|e| format!("{refused}, and no double tap was sent: {e}"))?;
+                        let aimed = was.and_then(|was| was.still(&now).and_then(|()| Ok((size(&now.frame)?, was.point(&now, None)?))));
+                        let (size, (x, y)) = aimed.map_err(|e| {
+                            format!("{refused}, and no double tap was sent: {e} (`via: gesture` sends it without this check)")
+                        })?;
                         seen = now;
                         notes.push(format!("{refused}, so {title}'s double tap was sent"));
-                        notes.extend(send(remote, req.reader, g, &seen).map_err(|e| format!("{refused}, then: {e}"))?);
+                        let sent = remote.gesture(g, size, (f64::from(x), f64::from(y)));
+                        notes.extend(sent.map_err(|e| format!("{refused}, then: {e}"))?);
                         out["via"] = json!(Via::Gesture.as_str());
                         out["gesture"] = json!(g.name());
                     }

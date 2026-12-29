@@ -270,11 +270,10 @@ fn a_voiceover_double_tap_goes_on_the_part_of_the_element_that_shows() {
         (r.map(|_| ()), f.tapped)
     };
     assert_eq!(tap(sr::Reader::VoiceOver, 0), (Ok(()), Some((200.0, 240.0))));
-    let (r, tapped) = tap(sr::Reader::VoiceOver, 800);
-    assert!(r.is_ok() && tapped.is_some_and(|(x, y)| (x, y) == (899.0, 239.0)), "{tapped:?}");
+    assert_eq!(tap(sr::Reader::VoiceOver, 800), (Ok(()), Some((900.0, 240.0))));
     assert_eq!(tap(sr::Reader::TalkBack, 0), (Ok(()), Some((500.0, 1000.0))));
     let (r, tapped) = tap(sr::Reader::VoiceOver, 1000);
-    assert!(r.unwrap_err().contains("can't be double tapped") && tapped.is_none());
+    assert!(r.unwrap_err().contains("isn't on the screen") && tapped.is_none());
 }
 
 #[test]
@@ -527,6 +526,21 @@ fn a_refused_activate_is_double_tapped_only_while_the_element_is_as_it_was() {
     {
         let mut f = refusing(f);
         let e = go(&mut f, json!({"action": "activate"})).unwrap_err();
-        assert!(e.contains(why) && f.log == ["click k2"], "{e}: {:?}", f.log);
+        assert!(e.contains(why) && e.contains("via: gesture") && f.log == ["click k2"], "{e}: {:?}", f.log);
     }
+    // The caller's own gesture is sent whatever is over the element.
+    let mut f = Form { banner: true, ..voiceover(Some(2)) };
+    go(&mut f, json!({"action": "activate", "via": "gesture"})).unwrap();
+    assert_eq!((f.log.as_slice(), f.tapped), (["double_tap".to_owned()].as_slice(), Some((200.0, 240.0))));
+}
+
+#[test]
+fn the_read_kept_after_a_refusal_is_what_the_node_is_checked_against() {
+    let frame = serde_json::to_value(voiceover(None).read().unwrap().0).unwrap();
+    let kept = (frame, Some("e2".to_owned()));
+    let node = Refused::kept(Some(&kept), 1, "k2").unwrap();
+    assert_eq!((node.look.label.as_deref(), node.look.states[0], node.element.as_deref()), (Some("Wi-Fi"), Some(false), Some("e2")));
+    assert_eq!(press(&mut voiceover(Some(2)), &node, (200, 240)), Ok(Pressed::Sent((200, 240))));
+    assert!(Refused::kept(Some(&kept), 1, "gone").is_err_and(|e| e.contains("doesn't show the element")));
+    assert!(Refused::kept(None, 1, "k2").is_err_and(|e| e.contains("wasn't kept")));
 }
