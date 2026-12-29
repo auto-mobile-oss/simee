@@ -109,6 +109,15 @@ filegroup(
     visibility = ["//apps/emu:__pkg__"],
 )
 
+# Files above crates/ that crates/emu-x86dec's tests read.
+filegroup(
+    name = "simee_emu_x86dec_integration_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86dec:__pkg__"],
+)
+
 # Files above crates/ that crates/emu-x86gen's tests read.
 filegroup(
     name = "simee_emu_x86gen_repo_files",
@@ -131,14 +140,28 @@ filegroup(
 filegroup(
     name = "simee_mcp_repo_files",
     srcs = [
+        "clients/go/enums.go",
         "clients/go/methods.go",
         "clients/go/results.go",
+        "clients/go/schema/schemas.json",
+        "clients/go/table.go",
         "clients/methods.json",
         "clients/python/src/simee/_methods.py",
         "clients/python/src/simee/results.py",
+        "clients/python/src/simee/schemas.json",
         "docs/mcp.md",
     ] + glob(["docs/api/methods/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["ondevice/test/fixtures/prototype-concepts/**"]),
     visibility = ["//crates/sim-mcp:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-prototype's tests read.
+filegroup(
+    name = "simee_prototype_integration_files",
+    srcs = [
+        "ondevice/schemas/prototype-asset-contract.json",
+        "ondevice/test/fixtures/prototype-media-transport/cases.json",
+    ] + glob(["ondevice/test/fixtures/prototype-bundle/**"]) + glob(["ondevice/test/fixtures/prototype-spec/action-traces/**"]),
+    visibility = ["//crates/sim-prototype:__pkg__"],
 )
 
 # Files above crates/ that crates/sim-prototype's tests read.
@@ -157,6 +180,15 @@ filegroup(
         "demos/scene/spin.yaml",
     ],
     visibility = ["//apps/simee:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-rtc's tests read.
+filegroup(
+    name = "simee_rtc_integration_files",
+    srcs = [
+        "tests/mediamtx/mediamtx.yml",
+    ],
+    visibility = ["//crates/sim-rtc:__pkg__"],
 )
 
 # Files above crates/ that crates/sim-whep-tests's tests read.

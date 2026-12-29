@@ -277,6 +277,7 @@ mod swipe_edge;
 mod system_alert;
 mod system_alert_ios;
 mod system_alert_policy;
+mod table_hash;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]
@@ -530,12 +531,13 @@ pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::{output_def, output_schema, output_schema_with_refs};
+pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs, with_unparked};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
+pub use table_hash::{method_hashes, table_hash};
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
@@ -1976,7 +1978,7 @@ mod tests {
         let threads = Threads::new(make);
         for n in 1..=3 {
             let mut client = connect_to(&threads);
-            assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+            assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
             drop(client);
             wait_until("the thread waits for the next connection", || threads.idle().len() == 1);
             assert_eq!(made.lock().expect("made").len(), n, "a session of its own for each connection");
@@ -1991,7 +1993,7 @@ mod tests {
         let threads = Threads::with_limits(make, 2, Duration::from_millis(300));
         let mut clients: Vec<Client> = (0..4).map(|_| connect_to(&threads)).collect();
         for client in &mut clients {
-            assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+            assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
         }
         let ids = made.lock().expect("made").clone();
         assert_eq!(ids.len(), 4);
@@ -2002,7 +2004,7 @@ mod tests {
         wait_until("idle threads end after a while", || threads.idle().is_empty());
         // A connection after that is served on a new thread.
         let mut client = connect_to(&threads);
-        assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+        assert_eq!(client.call("identity", &Value::Null), Ok(table_hash::identity()));
         assert!(!ids.contains(made.lock().expect("made").last().expect("made")));
     }
 

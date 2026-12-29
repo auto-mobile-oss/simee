@@ -338,10 +338,10 @@ impl Client {
 
 /// Whether two identities are one build, executable and environment. Not their `directories`: those
 /// that change what a call does are in `env` already, and the rest (a server's own log directory)
-/// may differ.
+/// may differ. Nor `table_hash`, which only a server's answer has ([`crate::table_hash::identity`]) and `build` implies.
 fn same_process(a: &Value, b: &Value) -> bool {
     let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
-    let compared = |(key, _): &(&String, &Value)| *key != "directories";
+    let compared = |(key, _): &(&String, &Value)| *key != "directories" && *key != "table_hash";
     a.iter().filter(compared).eq(b.iter().filter(compared))
 }
 
@@ -471,7 +471,9 @@ mod tests {
         assert_eq!(id["env"].as_str().map(str::len), Some(16));
         assert_ne!(fnv(["a", "b"]), fnv(["ab"]), "parts are delimited");
         let mut s = crate::Session::default();
-        assert_eq!(crate::call_method(&mut s, "identity", &Value::Null).as_ref(), Ok(id));
+        let mut answer = crate::call_method(&mut s, "identity", &Value::Null).expect("identity");
+        assert_eq!(answer.as_object_mut().and_then(|a| a.remove("table_hash")), Some(json!(crate::table_hash::table_hash())));
+        assert_eq!(answer, *id);
     }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -620,7 +622,7 @@ mod handshake_tests {
         let path = socket("match");
         crate::serve_in_background(path.clone()).expect("serve");
         let mut client = Client::handshake(&path, HANDSHAKE_TIMEOUT).expect("same build");
-        assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+        assert_eq!(client.call("identity", &Value::Null), Ok(crate::table_hash::identity()));
         std::fs::remove_file(path).ok();
     }
 

@@ -331,6 +331,9 @@ opt-level = 3
 # `-provision` checks each multi-GB system image download's SHA-1.
 [profile.dev.package.sha1]
 opt-level = 3
+# `host_app` hashes an APK it hasn't seen, tens to hundreds of megabytes.
+[profile.dev.package.sha2]
+opt-level = 3
 [profile.dev.package.cpal]
 opt-level = 2
 

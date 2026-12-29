@@ -33,8 +33,12 @@ with simee.Client() as client:
   extra keywords pass through, so a parameter newer than the client still works. `client.call(name,
   params)` calls any method by name.
 - Results are plain dicts. `simee.results` types them: `client.devices()` returns `List[DevicesResultItem]`
-  to a type checker and an editor, and keys a result may lack are optional ones. Numbers are `float`, as JSON
-  has one number type.
+  to a type checker and an editor, and keys a result may lack are optional ones. Counts, bytes, ports, pids and
+  whole milliseconds are `int`; a number that may have a fraction is `float`.
+- When it first connects, a client compares the server's method table with its own (`simee.TABLE_HASH`) and issues a
+  `simee.TableMismatchWarning` once when they differ. `Client(table_check=False)` turns that off.
+- `simee.schema` has an example reply of every method (`example`) and checks a reply against its schema (`check`): for your
+  own tests ([docs/clients.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md#results)).
 - `client.follow(client.logs_watch, device=...)` follows a feed: `logs_watch`, `watch` (the UI), `failures_watch`,
   `prefs_watch` or `sdk_events`. It yields each answer that has news, on a connection of its own, until the loop is
   left or the server ends the feed.
@@ -61,7 +65,7 @@ with simee.Client() as client:
 
 ## Generated code
 
-`src/simee/_methods.py`, `src/simee/results.py` and `../methods.json` (the method table for a client in any
+`src/simee/_methods.py`, `src/simee/results.py`, `src/simee/schemas.json` and `../methods.json` (the method table for a client in any
 language: [docs/clients.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md)) are generated from the API's method table. Never edit them: run
 `cargo xtask docs` after changing an API method and commit the result. A test
 (`generated_clients_are_current` in `crates/sim-mcp`) fails when they are stale.
