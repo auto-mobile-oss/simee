@@ -11,7 +11,7 @@ func prototypeAccessibilityGrouping(type: String, tappable: Bool) -> Accessibili
         "radioGroup", "segmentedButton", "select", "menu", "contextMenu", "popover", "topAppBar", "tabBar",
         "bottomNav", "searchBar",
         "dialog", "snackbar",
-        "bottomSheet", "drawer", "map", "webView", "videoPlayer",
+        "bottomSheet", "drawer", "map", "webView", "videoPlayer", "adaptive",
     ].contains(type) {
         return .contain
     }

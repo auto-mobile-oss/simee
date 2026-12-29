@@ -40,6 +40,11 @@ final class PrototypePlatformControlsTests: XCTestCase {
         }
     }
 
+    /// Its tag names the layout only: without this SwiftUI gives it to every element inside.
+    func testAnAdaptiveLayoutKeepsTheTagsInsideIt() {
+        XCTAssertEqual(prototypeAccessibilityGrouping(type: "adaptive", tappable: false), .contain)
+    }
+
     func testSegmentsShareTheWidthAndMirrorInRightToLeft() {
         let size = CGSize(width: 300, height: 32)
         let ltr = PrototypeSegments(count: 3, size: size, rightToLeft: false)
