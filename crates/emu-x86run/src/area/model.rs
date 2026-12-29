@@ -293,20 +293,18 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     };
                     let block = Block { of, id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    // To where it is, or an empty place of its first line, or the first. Then one of that line goes to its other line, and
+                    // To where it is, or an empty place of its first line, or the first. Then one of that line goes to the other of its lines, and
                     // what was in the first place to where that was.
-                    let line = |pc: u64, other: bool| {
-                        let first = (area::jump_offset(pc) ^ if other { area::jump_other(pc) } else { 0 }) / 16;
-                        std::array::from_fn::<_, 4, _>(|way| (table, first ^ way))
-                    };
-                    let [first, other] = [line(pc, false), line(pc, true)];
+                    let line = |first: usize| std::array::from_fn::<_, 4, _>(|way| (table, first ^ way));
+                    let first = area::jump_offset(pc) / 16;
+                    let [first, other] = [line(first), line(first ^ (area::jump_other(pc) / 16))];
                     let there = first.iter().chain(&other).find(|k| then.jumps.get(k).is_some_and(|[va, _]| *va == pc));
                     let to = there.or_else(|| first.iter().find(|k| !then.jumps.contains_key(k))).copied();
                     let to = to.unwrap_or_else(|| {
                         *dropped.entry(("a jump", "full line")).or_default() += 1;
                         let from = first[roll(&mut dice)];
                         let (was, moves) = (then.jumps[&first[0]], then.jumps[&from]);
-                        let other = line(moves[0], true);
+                        let other = line(from.1 ^ (area::jump_other(moves[0]) / 16));
                         let to = other.iter().find(|k| !then.jumps.contains_key(k)).copied().unwrap_or_else(|| {
                             *dropped.entry(("a jump", "full other line")).or_default() += 1;
                             other[roll(&mut dice)]

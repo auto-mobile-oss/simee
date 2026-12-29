@@ -959,7 +959,7 @@ impl Area {
     }
 
     /// Where the entry for `va` goes: where one is already, so that there are never two, or else in its first line, where it is found sooner.
-    /// When that is full it gets its first place, and one of the four that were there, by chance, goes to its own other line, to an empty
+    /// When that is full it gets its first place, and one of the four that were there, by chance, goes to the other of its own two lines, to an empty
     /// place or to that of another, by chance too, which goes for good. So as many addresses as there are places all get one in the end,
     /// whatever ran before, and what nobody asks for any more makes room; in turns, or with the one from the first place always kept, they
     /// can go round for ever with an address too many.
@@ -981,7 +981,8 @@ impl Area {
         }
         let (was, first) = line[0];
         let (moves, from) = line[roll(&mut self.dice)];
-        let other = self.jump_line(view, jumps, area::jump_offset(moves) ^ area::jump_other(moves));
+        // The first one of its lines, if this is the other. So `to` is never in this line, where it could be the first place.
+        let other = self.jump_line(view, jumps, from ^ area::jump_other(moves));
         let to = empty(&other).unwrap_or_else(|| other[roll(&mut self.dice)].1);
         self.code_pages(table).note_move(moves);
         self.move_jump(view, jumps, from, to, moves);

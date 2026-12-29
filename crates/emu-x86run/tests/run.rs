@@ -1098,6 +1098,34 @@ fn more_addresses_than_a_line_has_room_for_have_their_other_lines() {
     }
 }
 
+/// Each address keeps its own block while others put it from one of its lines into the other and back.
+#[test]
+fn an_address_that_moves_keeps_its_block() {
+    let page = 0x40_2000u64;
+    let first = area::jump_offset(page);
+    // Those of one line, and of four more some that have it for their other line, among others that crowd them out of their first one.
+    let mut run: Vec<u64> = (0..8).map(|i| page + 7 * i).collect();
+    for line in [1u64, 3, 5, 7] {
+        let guests = [line, line - 1].map(|low| page + 64 * line + low);
+        assert!(guests.iter().all(|&pc| (area::jump_offset(pc) ^ area::jump_other(pc)) / 64 == first / 64));
+        run.extend(guests);
+        run.extend((0..6).map(|i| page + 64 * line + 16 + 7 * i));
+    }
+    let mut guest = Numbers::new();
+    let mut last = vec![None; run.len()];
+    let mut chance = 1u32;
+    for n in 1..2000 {
+        chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let i = (chance >> 16) as usize % run.len();
+        guest.set(run[i], n);
+        last[i] = Some(u64::from(n));
+        for (&pc, &last) in run.iter().zip(&last) {
+            let says = guest.go(pc);
+            assert!(says.is_none() || says == last, "{pc:#x} says {says:?} and not {last:?}, after {n}");
+        }
+    }
+}
+
 /// An address in two places would keep the older entry after the newer one is gone.
 #[test]
 fn an_address_is_in_the_jump_cache_once() {
