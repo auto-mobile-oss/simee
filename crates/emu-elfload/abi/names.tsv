@@ -162,7 +162,7 @@ __memcpy_chk	same	yes	-	read
 __memmove_chk	same	yes	-	read	
 __memset_chk	same	yes	-	read	
 __read_chk	same	yes	-	read	
-__poll_chk	same	yes	pollfd #poll	read	
+__poll_chk	same	yes	pollfd #poll	measured	
 __readlink_chk	same	yes	-	read	
 __strcat_chk	same	yes	-	read	
 __strchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
@@ -594,7 +594,7 @@ if_nametoindex	same	yes	-	read
 inet_addr	same	yes	in_addr	measured	
 inet_ntop	same	yes	in_addr in6_addr #socket	measured	
 inet_pton	same	yes	in_addr in6_addr #socket	measured	
-inet_aton	same	yes	in_addr	read	
+inet_aton	same	yes	in_addr	measured	
 listen	same	yes	#socket	measured	
 recv	same	yes	sockaddr socklen_t #socket	measured	
 recvfrom	same	yes	sockaddr socklen_t #socket	measured	
@@ -642,7 +642,7 @@ mkdir	same	yes	-	read
 mkstemp	same	yes	-	read	
 mkstemp64	same	yes	-	read	
 readlinkat	same	yes	#file	measured	
-faccessat	shim	yes	#file	read	Android refuses every flag, glibc knows two
+faccessat	shim	yes	#file	measured	Android refuses every flag, glibc knows two
 open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 opendir	same	yes	-	read	

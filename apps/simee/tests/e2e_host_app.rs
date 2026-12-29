@@ -422,6 +422,30 @@ const OPENGL: &[&str] = &[
     "gone: 1",
 ];
 
+/// Services that the manifest puts in other processes: one runs here, and one that can't start leaves the app running.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_service_of_another_process_fails_alone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-apart");
+    let apk = dir.join("apart.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let (passed, v) = host_app(&[
+        apk.to_str().expect("a path"),
+        "--activity",
+        "simee.fixture.broadcasts.Apart",
+        "--step",
+        "swipe 500,1500 500,1490 500",
+        "--step",
+        "observe",
+    ]);
+    assert!(passed, "{v:#}");
+    assert_eq!(v["steps"][1]["texts"][0], "Far: bound true\nBroken: bound true\nFar: connected true\n", "{v:#}");
+    let listed = v.to_string();
+    assert!(listed.contains("simee.fixture.broadcasts:broken") && !listed.contains("simee.fixture.broadcasts:far"), "{v:#}");
+}
+
 /// A permission that is given in the settings: denied at first, given by `--grant`, and one the manifest lacks ends the run.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
