@@ -651,7 +651,8 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -741,7 +742,8 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
