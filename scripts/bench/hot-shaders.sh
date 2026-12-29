@@ -58,6 +58,17 @@ since_mark() {
   bench_sample "$ARM" "$1: emu CPU per frame, ms" "$(awk -v a="$M_E" -v b="$e" -v f="$2" 'BEGIN { printf "%.2f", (b - a) * 1000 / f }')"
   bench_sample "$ARM" "$1: frames per second" "$(awk -v s="$M_T" -v t="$t" -v f="$2" 'BEGIN { printf "%.2f", f / (t - s) }')"
 }
+# calm SCENE: waits until the guest used less than 0.25 cores over 15 s, for 10 minutes at most. Play Store images update
+# their apps after a boot, on 2 to 3 cores for minutes, which is not what is measured (#5968).
+calm() {
+  local a b i
+  for i in $(seq 0 40); do
+    a=$(guest); sleep 15; b=$(guest)
+    awk -v a="$a" -v b="$b" 'BEGIN { exit !((b - a) / 15 < 0.25) }' && break
+  done
+  echo "$BENCH_ROUND $ARM $1: calm after $i more waits" >>"$evidence/facts.txt"
+  [ "$i" -lt 40 ] || problem "$1: never calm"
+}
 # Host-side swipes (the display socket), so no `input` process starts in the guest.
 swipes() {
   local i
@@ -74,6 +85,7 @@ settings() {
   sh_ am start -W -n $app/.Settings >"$evidence/$BENCH_ROUND-$ARM-start.txt"
   bench_sample "$ARM" "Settings: start, ms" "$(sed -n 's/^TotalTime: //p' "$evidence/$BENCH_ROUND-$ARM-start.txt" | grep . || echo failed)"
   sleep 10
+  calm "Settings scroll"
   sh_ dumpsys gfxinfo $app reset >/dev/null
   mark
   swipes 10
@@ -195,11 +207,13 @@ measure() {
     gzip -c "$jitlog".* >"$evidence/$BENCH_ROUND-$ARM-jitlog.txt.gz" 2>/dev/null || true
     return 0
   fi
+  calm idle
   mark
   sleep "$window"
   since_mark idle
   settings
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-settings.png" >/dev/null 2>&1 || problem "screenshot failed"
+  calm "launcher swipes"
   mark
   if out=$(BENCH_CALL_TIMEOUT=300 bench_jank "$evidence/$BENCH_ROUND-$ARM-jank.log" "$serial" "$BOOT_PID"); then
     since_mark "launcher swipes" "$(jank_field frames "$out")"
@@ -224,6 +238,10 @@ avd_base="bench-hs-$$" limit=300 jitlog=/dev/null
 read -r -a order <<<"$arms"
 n=${#order[@]}
 start=${ARM_OFFSET:-0}
+# The host's adb key is there before the first device: one made at the same time as emu's can replace it (#5662).
+"$BENCH_ADB" start-server
+for _ in $(seq 1 20); do [ -s "$HOME/.android/adbkey.pub" ] && break; sleep 1; done
+ls -l "$HOME/.android/adbkey.pub"
 for ARM in "${order[@]}"; do
   BENCH_ROUND=0
   avd_create "$avd_base-$ARM" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
