@@ -1290,19 +1290,22 @@ emu -avd phone -accel off   # simee's own CPU even where KVM is usable (-accel o
 
 ### Limits of simee's own CPU
 
-**Three crashes without an explanation** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 345 rounds of
-continuous use on this CPU, the API 36 Play Store image had three: in WebView, in the
-garbage collector of Android's runtime (ART) in the Google app, and in Google Maps. KVM beside it had none in 401 rounds, and neither
-had the other images tried this way on this CPU, API 36 `default` and Google TV. Two may be the image's own fault. The one in WebView: its
-graphics driver sometimes refuses a valid call, on KVM too, and refusing that call on purpose there gives the same crash. The one in
-Maps followed a failed start of graphics, which that driver can cause when two threads start Vulkan at once; the first step of it, a list
-with extensions missing, also came up on a Mac's own CPU. If an app crashes here and not elsewhere, run it on a host
-with KVM, or with v0.6.0 in [QEMU](#in-qemu-until-v060), and add what you saw to that issue.
+**Races in Android's own code show more often than on KVM** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)). In 345 rounds of
+continuous use on this CPU, the API 36 Play Store image had three crashes, and none in 401 rounds on KVM beside it. The other images tried this
+way on this CPU, API 36 `default` and Google TV, had none either. The fault that each of the three points to has since been seen on KVM:
 
-What is still not known there: on this CPU the guest's graphics driver refuses to give an image its memory (`vkBindImageMemory`) about 3.5
-times as often per try as on KVM (95% interval 2.0 to 5.8; one
-[run](https://github.com/auto-mobile-oss/simee/actions/runs/51986219276) on one hosted machine, an EPYC 9V45), and a mistake of ours in the order of memory accesses isn't ruled out. It
-isn't shown either that any of the three crashes came from the faults named here.
+| Crash | Fault in the guest | On KVM |
+| --- | --- | --- |
+| WebView | the graphics driver sometimes refuses to give an image its memory (`vkBindImageMemory`) while another thread makes images | [refuses too](https://github.com/auto-mobile-oss/simee/actions/runs/51986219276); a call refused on purpose gives [the same crash](https://github.com/auto-mobile-oss/simee/actions/runs/51961094469) |
+| the Google app, in the garbage collector of Android's runtime (ART) | the collector meets a proxy class that is half made | [4 of 20 rounds](https://github.com/auto-mobile-oss/simee/actions/runs/51986241253) of a test app |
+| Google Maps | two threads that start Vulkan at once can be told a list with extensions missing | [6.7% of processes](https://github.com/auto-mobile-oss/simee/actions/runs/51989359154) of a test that does that, 5.3% on this CPU |
+
+That those faults are what happened in the three crashes themselves can't be shown any more. The collector's race comes more often here because the
+guest is slower: KVM made [about as slow](https://github.com/auto-mobile-oss/simee/actions/runs/52090432832) has it about as often. The graphics driver's refusals are not explained that way: on
+two hosted machines they came [11.7 times as often per try](https://github.com/auto-mobile-oss/simee/actions/runs/52605680056) as on KVM (95% interval 5.6 to 22.9), and 7.2 times
+as often as on KVM held to the same speed. [A small program](https://github.com/auto-mobile-oss/simee/actions/runs/52634028818) with the same kind of race showed no fault of this CPU, but
+one isn't ruled out ([#6134](https://github.com/auto-mobile-oss/simee/issues/6134)). If an
+app crashes here and not elsewhere, run it on a host with KVM, and open an issue with what you saw.
 
 **API 35 with 16 KB pages (`google_apis_ps16k`) crashes now and then, on KVM too.** Of 18 first boots on GitHub's hosted runners,
 5 had a crash in Android's own code on this CPU and 7 on KVM; `system_server` was among them in 1 and in 3, and Android restarted
@@ -1312,9 +1315,11 @@ shipped, and none of 36 without `page_shift=14` on the kernel's command line
 
 **On a slow host, Automotive images before API 36 can lose their apps** ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). The API 34 and API 35
 images boot and draw. But their audio service and car service have time limits that a slow host can miss, and then the
-launcher, System UI and other apps can go down with the service. On GitHub's hosted runners that happened in 4 of 8 boots of API 35 and in none of 10 of
-API 34 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51985515261)), after one second boot of each where it did. KVM had none in 18
-boots, but with each vCPU held to 12% of a CPU it had 4 of 8 on API 35, so it is the speed, not a wrong result. The limits can't be
+launcher, System UI and other apps can go down with the service. It is the speed, not a wrong result: KVM had none of it in 18 boots, but 4 failures in
+8 boots of API 35 with each vCPU held to 12% of a CPU. On this CPU it was 4 of 8 boots of API 35 and none of 10 of
+API 34 on 2026-12-26 ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51985515261)). On 2026-12-29, with a faster version of this CPU, it was
+[none of 24 boots](https://github.com/auto-mobile-oss/simee/actions/runs/52605798879) of API 35. That run had no EPYC 7763, the host on which 3 of the 4 failures came, so expect them on a host that slow.
+In 10 of the 12 first boots the car service crashed once, early, and started again by itself; no app went with it. The limits can't be
 changed: they are constants in Android 14 and 15, and the multiplier below doesn't reach them. API 36.1 had none of this in two boots.
 
 ### Images tried on simee's own CPU
