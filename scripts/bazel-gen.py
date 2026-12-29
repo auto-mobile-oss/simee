@@ -126,6 +126,10 @@ INTEGRATION = {
     "simee-prototype",
     "simee-rtc",
 }
+# Integration test files Bazel leaves to Cargo, by crate, each with why.
+INTEGRATION_SKIP = {
+    "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
+}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
@@ -324,7 +328,7 @@ def main():
         skip = SKIP.get(n, []) + CURL.get(n, [])
         if skip:
             args.append("    test_skip = [\n" + "".join(f'        "{x}",\n' for x in skip) + "    ],")
-        tests = sorted((t for t in p["targets"] if t["kind"] == ["test"]), key=lambda t: t["name"]) if n in INTEGRATION else []
+        tests = sorted((t for t in p["targets"] if t["kind"] == ["test"] and t["name"] not in INTEGRATION_SKIP.get(n, ())), key=lambda t: t["name"]) if n in INTEGRATION else []
         if tests:
             root = os.path.join(ROOT, d)
             args.append("    integration = {\n" + "".join(f'        "{t["name"]}": "{os.path.relpath(t["src_path"], root)}",\n' for t in tests) + "    },")
