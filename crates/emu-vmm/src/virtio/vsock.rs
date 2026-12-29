@@ -28,8 +28,6 @@ const OP_CREDIT_REQUEST: u16 = 7;
 
 const RXQ: usize = 0;
 const TXQ: usize = 1;
-/// Receive buffer we advertise per connection.
-const BUF_ALLOC: u32 = 256 * 1024;
 const MAX_PKT: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,7 +83,7 @@ impl Hdr {
 }
 
 pub struct Vsock {
-    guest_cid: u64,
+    host: Host,
     registry: Arc<PipeRegistry>,
     events: Sender<WorkerEvent>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -112,8 +110,9 @@ pub fn event_channel() -> (Sender<WorkerEvent>, Receiver<WorkerEvent>) {
 }
 
 impl Vsock {
-    pub fn new(guest_cid: u64, registry: Arc<PipeRegistry>, events: Sender<WorkerEvent>, rx: Receiver<WorkerEvent>) -> Vsock {
-        Vsock { guest_cid, registry, events, rx: Some(rx), worker: None, paused: None, next: FIRST }
+    /// `window` is how many bytes the guest may have on their way on one connection (`guest_kernel::vsock_window`).
+    pub fn new(guest_cid: u64, window: u32, registry: Arc<PipeRegistry>, events: Sender<WorkerEvent>, rx: Receiver<WorkerEvent>) -> Vsock {
+        Vsock { host: Host { guest_cid, buf_alloc: window }, registry, events, rx: Some(rx), worker: None, paused: None, next: FIRST }
     }
 
     fn start(&mut self, mut w: Worker) -> Result<(), String> {
@@ -175,7 +174,7 @@ impl VirtioDevice for Vsock {
         3
     }
     fn read_config(&self, offset: u64, data: &mut [u8]) {
-        let cfg = self.guest_cid.to_le_bytes();
+        let cfg = self.host.guest_cid.to_le_bytes();
         for (i, b) in data.iter_mut().enumerate() {
             *b = cfg.get(offset as usize + i).copied().unwrap_or(0);
         }
@@ -186,7 +185,7 @@ impl VirtioDevice for Vsock {
         self.stop_worker();
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
         let (rxq, txq) = (Queue::new(rxq, event_idx), Queue::new(txq, event_idx));
-        let mut w = Worker::new(act.mem, act.irq, rxq, txq, self.guest_cid, self.registry.clone(), self.events.clone());
+        let mut w = Worker::new(act.mem, act.irq, rxq, txq, self.host, self.registry.clone(), self.events.clone());
         w.next = self.next;
         self.start(w)
     }
@@ -293,7 +292,7 @@ struct Worker {
     irq: Arc<Interrupt>,
     rxq: Queue,
     txq: Queue,
-    guest_cid: u64,
+    host: Host,
     registry: Arc<PipeRegistry>,
     events: Sender<WorkerEvent>,
     conns: HashMap<Key, Conn>,
@@ -324,7 +323,7 @@ impl Worker {
         irq: Arc<Interrupt>,
         rxq: Queue,
         txq: Queue,
-        guest_cid: u64,
+        host: Host,
         registry: Arc<PipeRegistry>,
         events: Sender<WorkerEvent>,
     ) -> Worker {
@@ -333,7 +332,7 @@ impl Worker {
             irq,
             rxq,
             txq,
-            guest_cid,
+            host,
             registry,
             events,
             conns: HashMap::new(),
@@ -400,7 +399,7 @@ impl Worker {
         let mut conn = Conn::new(id, false);
         conn.refused = Some(refused);
         conn.pending = Some(make);
-        self.control.push_back(reply(self.guest_cid, key, OP_REQUEST, 0, 0));
+        self.control.push_back(self.host.reply(key, OP_REQUEST, 0, 0));
         self.conns.insert(key, conn);
         self.ids.insert(id, key);
     }
@@ -448,14 +447,14 @@ impl Worker {
     fn guest_packet(&mut self, h: Hdr, payload: &[u8]) {
         if h.dst_cid != HOST_CID || h.typ != TYPE_STREAM {
             if h.op != OP_RST {
-                self.control.push_back(reply(self.guest_cid, (h.src_port, h.dst_port), OP_RST, 0, 0));
+                self.control.push_back(self.host.reply((h.src_port, h.dst_port), OP_RST, 0, 0));
             }
             return;
         }
         let key = (h.src_port, h.dst_port);
         if h.op == OP_REQUEST {
             if h.dst_port != PIPE_PORT || self.conns.contains_key(&key) {
-                self.control.push_back(reply(self.guest_cid, key, OP_RST, 0, 0));
+                self.control.push_back(self.host.reply(key, OP_RST, 0, 0));
                 return;
             }
             let id = self.next.id;
@@ -463,14 +462,14 @@ impl Worker {
             let mut conn = Conn::new(id, true);
             conn.name_buf = Some(Vec::new());
             (conn.peer_buf_alloc, conn.peer_fwd_cnt) = (h.buf_alloc, h.fwd_cnt);
-            self.control.push_back(reply(self.guest_cid, key, OP_RESPONSE, 0, conn.fwd_cnt));
+            self.control.push_back(self.host.reply(key, OP_RESPONSE, 0, conn.fwd_cnt));
             self.conns.insert(key, conn);
             self.ids.insert(id, key);
             return;
         }
         let Some(conn) = self.conns.get_mut(&key) else {
             if h.op != OP_RST {
-                self.control.push_back(reply(self.guest_cid, key, OP_RST, 0, 0));
+                self.control.push_back(self.host.reply(key, OP_RST, 0, 0));
             }
             return;
         };
@@ -483,7 +482,7 @@ impl Worker {
                 let len = payload.len() as u32;
                 // A guest may only send what it was told it may; one that doesn't is reset
                 // (as Linux and Firecracker do) rather than buffered without bound.
-                if !emu_vsockcredit::rx_fits(conn.rx_cnt, conn.advertised_fwd, len, BUF_ALLOC) {
+                if !emu_vsockcredit::rx_fits(conn.rx_cnt, conn.advertised_fwd, len, self.host.buf_alloc) {
                     eprintln!("emu: vsock: guest port {} sent past its credit; resetting", key.0);
                     self.close(key, true);
                     return;
@@ -498,7 +497,7 @@ impl Worker {
             OP_CREDIT_REQUEST => {
                 if !conn.update_queued {
                     conn.update_queued = true;
-                    self.control.push_back(reply(self.guest_cid, key, OP_CREDIT_UPDATE, 0, conn.fwd_cnt));
+                    self.control.push_back(self.host.reply(key, OP_CREDIT_UPDATE, 0, conn.fwd_cnt));
                 }
             }
             OP_CREDIT_UPDATE => {}
@@ -576,9 +575,9 @@ impl Worker {
         // Linux guests never ask for credit (a blocked sender waits for any packet with a newer
         // fwd_cnt), so say so unasked: once half the buffer is free, and as soon as a backlog
         // that held the guest back is gone.
-        if freed > 0 && (freed >= BUF_ALLOC / 2 || drained) && !c.update_queued {
+        if freed > 0 && (freed >= self.host.buf_alloc / 2 || drained) && !c.update_queued {
             c.update_queued = true;
-            self.control.push_back(reply(self.guest_cid, key, OP_CREDIT_UPDATE, 0, c.fwd_cnt));
+            self.control.push_back(self.host.reply(key, OP_CREDIT_UPDATE, 0, c.fwd_cnt));
         }
     }
 
@@ -610,7 +609,7 @@ impl Worker {
                 h.closed();
             }
             if send_rst {
-                self.control.push_back(reply(self.guest_cid, key, OP_RST, 0, 0));
+                self.control.push_back(self.host.reply(key, OP_RST, 0, 0));
             }
         }
     }
@@ -686,7 +685,7 @@ impl Worker {
                     let n = emu_vsockcredit::send_len(c.out.len(), c.credit(), cap, MAX_PKT as u32) as usize;
                     c.tx_cnt = c.tx_cnt.wrapping_add(n as u32);
                     c.advertised_fwd = c.fwd_cnt;
-                    let hdr = reply(self.guest_cid, key, OP_RW, n as u32, c.fwd_cnt).encode();
+                    let hdr = self.host.reply(key, OP_RW, n as u32, c.fwd_cnt).encode();
                     // Straight from the connection's buffer into the guest's, header first.
                     let (front, back) = c.out.as_slices();
                     let (a, b) = if n <= front.len() { (&front[..n], &[][..]) } else { (front, &back[..n - front.len()]) };
@@ -755,19 +754,29 @@ impl Worker {
     }
 }
 
-/// A host→guest header for connection `key` (guest port, host port).
-fn reply(guest_cid: u64, key: Key, op: u16, len: u32, fwd_cnt: u32) -> Hdr {
-    Hdr {
-        src_cid: HOST_CID,
-        dst_cid: guest_cid,
-        src_port: key.1,
-        dst_port: key.0,
-        len,
-        typ: TYPE_STREAM,
-        op,
-        flags: 0,
-        buf_alloc: BUF_ALLOC,
-        fwd_cnt,
+/// The host's end of every connection.
+#[derive(Clone, Copy)]
+struct Host {
+    guest_cid: u64,
+    /// The receive buffer it advertises per connection.
+    buf_alloc: u32,
+}
+
+impl Host {
+    /// A host→guest header for connection `key` (guest port, host port).
+    fn reply(self, key: Key, op: u16, len: u32, fwd_cnt: u32) -> Hdr {
+        Hdr {
+            src_cid: HOST_CID,
+            dst_cid: self.guest_cid,
+            src_port: key.1,
+            dst_port: key.0,
+            len,
+            typ: TYPE_STREAM,
+            op,
+            flags: 0,
+            buf_alloc: self.buf_alloc,
+            fwd_cnt,
+        }
     }
 }
 
@@ -904,6 +913,8 @@ mod tests {
     const SLOT: u64 = 0x11000;
     /// The receive buffer the guest advertises (Linux's default).
     const GUEST_BUF_ALLOC: u32 = 256 * 1024;
+    /// The host's window in these tests, unless one says otherwise.
+    const BUF_ALLOC: u32 = 256 * 1024;
 
     /// What the guest knows about one connection, keyed (guest port, host port).
     #[derive(Clone, Copy, Debug, Default)]
@@ -948,13 +959,18 @@ mod tests {
     /// A guest whose registry also gets what `register` adds (given the worker's event sender),
     /// with `posted` rx buffers to start.
     fn guest_with(register: impl FnOnce(&mut PipeRegistry, &Sender<WorkerEvent>), posted: u16) -> Guest {
+        guest_in(BUF_ALLOC, register, posted)
+    }
+
+    /// The same, for a guest that may have `window` bytes on their way on a connection.
+    fn guest_in(window: u32, register: impl FnOnce(&mut PipeRegistry, &Sender<WorkerEvent>), posted: u16) -> Guest {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x100_0000).expect("ram"));
         let echo = Arc::new(Echo::default());
         let mut registry = PipeRegistry::default();
         registry.register("echo", Box::new(echo.clone()));
         let (events, rx_events) = event_channel();
         register(&mut registry, &events);
-        let mut dev = Vsock::new(GUEST_CID, Arc::new(registry), events, rx_events);
+        let mut dev = Vsock::new(GUEST_CID, window, Arc::new(registry), events, rx_events);
         let (rx, tx) = (Driver::at(RAM_BASE + 0x1000, RING), Driver::at(RAM_BASE + 0x8000, RING));
         let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
         let features = dev.features();
@@ -1135,7 +1151,7 @@ mod tests {
         let mut registry = PipeRegistry::default();
         registry.register("echo", Box::new(echo.clone()));
         let (events, rx_events) = event_channel();
-        let mut dev = Vsock::new(GUEST_CID, Arc::new(registry), events, rx_events);
+        let mut dev = Vsock::new(GUEST_CID, BUF_ALLOC, Arc::new(registry), events, rx_events);
         let size = 256u16;
         let (mut rx, mut tx) = (Driver::at(RAM_BASE + 0x1000, size), Driver::at(RAM_BASE + 0x10_000, size));
         let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
@@ -1272,7 +1288,7 @@ mod tests {
         let mut registry = PipeRegistry::default();
         registry.register("sink", Box::new(Sink(got.clone())));
         let (events, rx_events) = event_channel();
-        let mut dev = Vsock::new(GUEST_CID, Arc::new(registry), events, rx_events);
+        let mut dev = Vsock::new(GUEST_CID, BUF_ALLOC, Arc::new(registry), events, rx_events);
         let size = 64u16;
         let (mut rx, mut tx) = (Driver::at(RAM_BASE + 0x1000, size), Driver::at(RAM_BASE + 0x8000, size));
         for i in 0..size {
@@ -1794,6 +1810,31 @@ mod tests {
         assert!(g.quiet());
     }
 
+    /// #5894: a guest that must not make packets over 32 KB never has the credit for one, and still sends everything.
+    #[test]
+    fn a_small_window_keeps_every_packet_small_and_the_guest_going() {
+        const WINDOW: u32 = 32_000;
+        let slow = Arc::new(Slow::default());
+        let s = slow.clone();
+        let mut g = guest_in(WINDOW, move |registry, _| registry.register("slow", Box::new(s)), RING);
+        let key = (7, PIPE_PORT);
+        g.send(OP_REQUEST, key.0, key.1, &[]);
+        let (h, _) = g.recv_on(key);
+        assert_eq!((h.op, h.buf_alloc), (OP_RESPONSE, WINDOW), "said before the first byte");
+        g.send(OP_RW, key.0, key.1, b"pipe:slow\0");
+        let (mut sent, data) = (0usize, vec![0x22u8; 64 * 1024]);
+        while sent < 300_000 {
+            let n = send_until_stalled(&mut g, key);
+            assert!(n > 0 && n <= WINDOW as usize, "{n} bytes in one go");
+            sent += n;
+            slow.release(n);
+            let (h, _) = g.recv_on(key);
+            assert_eq!((h.op, h.fwd_cnt, h.buf_alloc), (OP_CREDIT_UPDATE, 10 + sent as u32, WINDOW), "asked for by nobody");
+        }
+        g.send(OP_RW, key.0, key.1, &data[..WINDOW as usize + 1]);
+        assert_eq!(g.recv_on(key).0.op, OP_RST, "one more than the window");
+    }
+
     #[test]
     fn a_guest_that_sends_past_its_credit_is_reset() {
         let (mut g, slow, key) = slow_guest();
@@ -1954,7 +1995,7 @@ mod tests {
                 irq,
                 Queue::new(rx.cfg, event_idx),
                 Queue::new(txcfg, event_idx),
-                GUEST_CID,
+                Host { guest_cid: GUEST_CID, buf_alloc: BUF_ALLOC },
                 Arc::new(PipeRegistry::default()),
                 events,
             );
@@ -2007,7 +2048,7 @@ mod tests {
                 irq,
                 Queue::new(rx.cfg, event_idx),
                 Queue::new(tx.cfg, event_idx),
-                GUEST_CID,
+                Host { guest_cid: GUEST_CID, buf_alloc: BUF_ALLOC },
                 Arc::new(PipeRegistry::default()),
                 events,
             );
@@ -2021,7 +2062,7 @@ mod tests {
             };
             assert!(post(&mut rx, 2), "the first buffers kick");
             for port in 0..3 {
-                w.control.push_back(reply(GUEST_CID, (port, PIPE_PORT), OP_RST, 0, 0));
+                w.control.push_back(w.host.reply((port, PIPE_PORT), OP_RST, 0, 0));
             }
             w.flush();
             assert_eq!((rx.used_idx(&mem), w.control.len()), (2, 1), "event_idx={event_idx}: starved with a reply left");

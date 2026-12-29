@@ -31,23 +31,33 @@ install. MSI versions are numeric, so a prerelease `0.3.0-rc.1` installs as `0.3
 draws ICE61, a validation warning only `wix msi validate` reports: `wix build`, in
 `scripts/release/windows-msi.sh`, runs no ICEs and refuses `-sice`).
 
-The desktop is its own job so it can't hold up the crates.io publish: `publish` doesn't need it,
-and `github-release` runs after `publish` whatever it did. It starts beside `build`; only
-`desktop-windows`, which packs the Windows zips and the MSI, waits for `build`'s signed CLI. `github-release`
-attaches every desktop asset those jobs uploaded, prints a warning for each one missing, and ships
-build's CLI-only Windows zip if `desktop-windows` didn't replace it. Rerunning the failed desktop
-jobs, then `github-release`, attaches the rest (`gh release upload --clobber`).
+The desktop starts beside `build`; only `desktop-windows`, which packs the Windows zips and the MSI, waits for `build`'s signed
+CLI. `github-release` attaches every desktop asset those jobs uploaded and prints a warning for each one missing.
 
 A `workflow_dispatch` run of release.yml (a dry run on any branch) builds all of it and uploads it
 as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also attaches it to the
 GitHub release. That dry run is the real test of these jobs. A release pull request (`release/v*`) runs it
 too; another pull request that changes `release.yml` or `scripts/release/` runs it without the Macs (#5627).
 
+## When a job fails
+
+`publish` puts the crates on crates.io, and everything else a user can download follows it. It waits until every job that builds
+or tries a part of the release has passed: `build`, `launch`, `install`, `package`, `desktop`, `desktop-windows`,
+`desktop-launch`, `image` and `clients` (a pre-release doesn't wait for `clients`, which can't build one). `profile` is the
+exception: without it the Linux `emu` is built the plain way, and the run warns. So a failed job leaves nothing published.
+
+Press "Re-run failed jobs" on the run (or `gh run rerun <run> --failed`). GitHub repeats the failed jobs and the ones after them, `publish`
+too; the jobs that passed keep their files. If the job fails for a reason in the code, fix it on main and release that:
+until `publish` has run, the version isn't used up.
+
+The same button is right when `publish` or a later job fails. `scripts/publish.sh` skips the crates that are already on
+crates.io, `github-release` replaces the files of a release that exists, and jobs that passed don't run again.
+
 ## Container image
 
 `image` (`oci-image.yml`) builds [packaging/oci](../packaging/oci/Dockerfile) from the Linux x86_64 archive on every
 run that isn't skipped, dry runs included, boots an API 36 device in it on the runner's KVM, and keeps it for 7 days
-as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). A failure doesn't stop the release.
+as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). The release waits for it.
 
 `image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>` while the repository variable
 `PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. The first release after that pushes the first image.
@@ -77,8 +87,8 @@ The environment `pypi` accepts only `main`, where a release's version change is 
 `client-python` therefore fails before it uploads anything, and `clients` warns about it. To publish from such a run, allow the tag in
 the environment, rerun `client-python`, then remove the tag from the environment again.
 
-No job of the main release needs a client job: when one fails, the crates, the GitHub release and the image stay as they are, and
-"Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
+`publish` waits for `clients`, but no job of the main release needs `client-python` or `client-go`: when one of those fails, the
+crates, the GitHub release and the image stay as they are, and "Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
 Neither registry lets a version be replaced: a mistake needs a new release.
 A pre-release goes out without the clients: Python writes 0.7.0-rc.1 as 0.7.0rc1, which `clients.sh` refuses.
 
