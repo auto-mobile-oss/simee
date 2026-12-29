@@ -346,6 +346,44 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertTrue(clip.playing)
     }
 
+    func testAPlayerFollowsThePickedVideoItsDataNamesAndNothingElseInData() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("simee-picks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let items = PrototypeDeviceMedia(directory: directory)
+        func item(_ mimeType: String) throws -> String {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try Data([1]).write(to: file)
+            return try items.add(file, mimeType: mimeType, byteCount: 1, name: nil, facts: .init(thumbnail: Data([9]))).id
+        }
+        library.items = items
+        let main = #""main":{"kind":"video","source":{"data":"/data/pick"}}"#
+        let module = try module(main)
+        XCTAssertEqual(player(module)?["error"], .string("source_not_found"))
+        func pick(_ id: String, _ more: String = "") throws {
+            try module.configure(spec(main, data: #"{"pick":{"asset":"\#(id)"}\#(more)}"#), fresh: false)
+        }
+        let one = try item("video/mp4"), two = try item("audio/mp4")
+        try pick(one)
+        let first = try XCTUnwrap(engine.players.first)
+        XCTAssertEqual(first.file?.url, items.file(one))
+        XCTAssertNil(player(module)?["error"]?.stringValue)
+        first.ready()
+        await call(module, "play")
+        try pick(one, #","other":1"#)
+        XCTAssertTrue(first.playing)
+        try pick(two)
+        XCTAssertEqual(engine.players.count, 2)
+        XCTAssertEqual(engine.players.last?.file, PrototypeMediaFile(
+            url: try XCTUnwrap(items.file(two)), mimeType: "audio/mp4"
+        ))
+        XCTAssertEqual(player(module)?["playing"], .bool(false))
+        XCTAssertEqual(player(module)?["positionMs"], .number(0))
+        for id in try [item("image/png"), two + "/thumb"] {
+            try pick(id)
+            XCTAssertEqual(player(module)?["error"], .string("source_not_found"), id)
+        }
+    }
+
     func testWhatCannotPlayIsRefusedBeforeAPlayerExistsWithTheReason() async throws {
         upload("web", "video/webm")
         upload("ogg", "audio/ogg")
