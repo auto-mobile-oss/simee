@@ -203,7 +203,7 @@ fn simulator<'a>() -> Ios<'a> {
         runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
         installed: Ok(true),
         entitlements: Ok(json!({"aps-environment": "development"})),
-        token_lines: Ok(vec!["a line".into()]),
+        registration: Ok(PushRegistration::Token),
         settings: Ok(Authorization { state: PrivacyState::Granted, settings: Some(BANNERS) }),
     }
 }
@@ -220,8 +220,11 @@ fn a_simulators_checks_fail_or_are_unknown_one_by_one() {
     for (env, ok) in [(json!({}), Some(false)), (json!({"aps-environment": "production"}), Some(false))] {
         assert_eq!(one(Ios { entitlements: Ok(env.clone()), ..simulator() }, "aps_environment").ok, ok, "{env}");
     }
-    let none_yet = one(Ios { token_lines: Ok(Vec::new()), ..simulator() }, "apns_registration");
-    assert!(none_yet.ok.is_none() && none_yet.hint.is_some(), "a log without it proves nothing: {none_yet:?}");
+    let registered = |r| one(Ios { registration: r, ..simulator() }, "apns_registration");
+    let (never, asked) = (registered(Ok(PushRegistration::Never)), registered(Ok(PushRegistration::Asked)));
+    assert_eq!((never.ok, &never.value, asked.ok, &asked.value), (Some(false), &json!("never"), Some(false), &json!("asked")));
+    assert!(asked.hint.is_some_and(|h| h.contains("hasn't answered")) && never.hint.is_some_and(|h| h.contains("launch it")));
+    assert_eq!(registered(Err("no such form".into())).ok, None);
     let host = |apple_silicon, macos, xcode| one(Ios { host: Host { apple_silicon, macos, xcode }, ..simulator() }, "host").ok;
     assert_eq!(host(true, v(12, 6), v(14, 0)), Some(false));
     assert_eq!(host(true, v(13, 0), v(13, 4)), Some(false));
@@ -273,14 +276,4 @@ fn a_push_shows_only_with_alerts_on_somewhere() {
     assert_eq!((ok(Settings { alert: Some(false), ..BANNERS }), ok(Settings { alert: None, ..BANNERS })), (Some(false), Some(false)));
     let list_only = Settings { style: AlertStyle::None, lock_screen: Some(false), ..BANNERS };
     assert_eq!((ok(list_only), ok(Settings { notification_center: Some(false), ..list_only })), (Some(true), Some(false)));
-}
-
-#[test]
-fn the_logs_filter_line_is_not_a_token() {
-    let predicate = token_predicate(APP);
-    let line = "2026-12-29 09:00:00.000 Df usernotificationsd[812:1f3] [com.apple.usernotificationsserver:Remote] [com.example.app] Sending received device token to 1 connections";
-    let lines =
-        vec![format!("Filtering the log data using \"{predicate}\""), "Timestamp               Ty Process[PID:TID]".into(), line.into()];
-    assert_eq!(token_lines(lines, APP), [line]);
-    assert!(token_lines(vec![line.into()], "com.example").is_empty());
 }

@@ -1,20 +1,17 @@
 //! `push_readiness` on a simulator (#5631): what `sim_core::push_readiness` judges, read from the
-//! host (its chip, macOS and Xcode, the installed bundle's entitlements, the app's notification settings) and from the device's log.
-//! Nothing is changed and nothing is sent.
+//! host: its chip, macOS and Xcode, the installed bundle's entitlements, and what the device keeps of
+//! the app's notification settings and its registration for pushes. Nothing is changed and nothing is sent.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::device::DeviceState;
 use sim_core::ios_notification_settings::Authorization;
+use sim_core::ios_notifications::PushRegistration;
 use sim_core::push_readiness::{self as push, Host};
 use sim_coresim::Device;
 
-use super::{LOG_SHOW_STOCK_LIMIT, Session, app_container_stock, booted_with_simctl, log_lines, simctl_for};
-use crate::params::{err, need_str};
-
-/// How far back the device's log is read for the app's device token.
-const LOG_WINDOW: &str = "1h";
+use super::{Session, app_container_stock, booted_with_simctl};
+use crate::params::need_str;
 
 /// An app's notification authorization and settings, as `privacy`'s `notifications` reads them from
 /// the device's store (#2470), which iPhones and iPads alone are known to keep.
@@ -23,6 +20,14 @@ fn notification_settings(d: &Device, bundle_id: &str) -> Result<Authorization, S
         return Err("simee reads notification settings on iPhone and iPad simulators only".to_owned());
     }
     super::privacy::notification_authorization(Path::new(&d.data_path()), bundle_id)
+}
+
+/// The app's registration for pushes, from the store simee has seen on iPhone and iPad simulators.
+fn registration(d: &Device, bundle_id: &str) -> Result<PushRegistration, String> {
+    if !d.info().runtime_id.contains(".SimRuntime.iOS-") {
+        return Err("simee reads an app's registration for pushes on iPhone and iPad simulators only".to_owned());
+    }
+    super::notifications::push_registration(Path::new(&d.data_path()), bundle_id)
 }
 
 pub(super) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
@@ -40,7 +45,7 @@ pub(super) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             |_: &mut Session, d: Device| {
                 let root = d.runtime_root().ok().map(PathBuf::from);
                 let app = crate::app_info::ios_app_find(Path::new(&d.data_path()), root.as_deref(), p);
-                probe(&d, need_str(p, "bundle_id")?, app, |args| log_lines(d.exec("log", args, &[]).map_err(err)?))
+                probe(&d, need_str(p, "bundle_id")?, app)
             },
         ),
         (
@@ -50,27 +55,14 @@ pub(super) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             },
             |_: &mut Session, d: Device| {
                 let id = need_str(p, "bundle_id")?;
-                probe(&d, id, app_container_stock(&d, id), |args| {
-                    let mut cmd = simctl_for(&d);
-                    cmd.args(["spawn", &d.info().udid, "log"]).args(args);
-                    let out = crate::memtools::run_command(cmd, "simctl spawn log show", LOG_SHOW_STOCK_LIMIT)?;
-                    if out.code != Some(0) {
-                        return Err(format!("simctl spawn log show: {}", out.stderr.trim()));
-                    }
-                    Ok(out.stdout.lines().map(str::to_owned).collect())
-                })
+                probe(&d, id, app_container_stock(&d, id))
             },
         ),
     )
 }
 
-/// The checks on either path: `app` is the installed bundle, `log` runs the device's `log`.
-fn probe(
-    d: &Device,
-    id: &str,
-    app: Result<PathBuf, String>,
-    log: impl FnOnce(&[String]) -> Result<Vec<String>, String>,
-) -> Result<Value, String> {
+/// The checks on either path: `app` is the installed bundle.
+fn probe(d: &Device, id: &str, app: Result<PathBuf, String>) -> Result<Value, String> {
     let info = d.info();
     // Neither path tells a missing app from a container it couldn't read; the device's own list does.
     let installed = match &app {
@@ -82,19 +74,13 @@ fn probe(
             Err(_) => Err(e.clone()),
         },
     };
-    let token_lines = if info.state == DeviceState::Booted {
-        let args = crate::ios_logs::show_args(LOG_WINDOW, None, Some(&push::token_predicate(id)));
-        log(&args).map(|lines| push::token_lines(lines, id))
-    } else {
-        Err("the device isn't booted".to_owned())
-    };
     let checks = push::ios(&push::Ios {
         bundle_id: id,
         host: host(),
         runtime: &info.runtime_id,
         installed,
         entitlements: app.and_then(|app| entitlements(&app)),
-        token_lines,
+        registration: registration(d, id),
         settings: notification_settings(d, id),
     });
     Ok(push::answer("ios", id, &checks))

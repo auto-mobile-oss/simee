@@ -87,15 +87,19 @@ Xcode 14 added remote notifications to the simulator
 | `runtime` | The simulator runs iOS 16 or later. Unknown for tvOS, watchOS and visionOS, which the notes don't mention | Use a newer runtime |
 | `app_installed` | The app is installed | Install it |
 | `aps_environment` | The installed executable's entitlement is `development` (read from a simulator build's `__entitlements` section, else its signature) | Add the Push Notifications capability and rebuild |
-| `apns_registration` | The last hour of the device's log shows a device token handed to the app. Finding none is unknown, not failing: the log doesn't go back forever. A line from before a reinstall within that hour passes too, so after one launch the app and check that your backend got a new token | Launch the app so that it registers, then ask again |
+| `apns_registration` | The simulator keeps a device token for the app (`token`). It fails with `asked` while Apple's push service hasn't answered and with `never` when iOS has no request from the app since it was installed, or the app asked without the entitlement; uninstalling the app removes the registration. The token itself is never read out | `asked`: see below. `never`: launch the app so that it calls `registerForRemoteNotifications` |
 | `notification_authorization` | The app may show notifications: `granted`, `ephemeral` (an App Clip's) or `provisional`, which iOS delivers quietly, to Notification Center alone. It fails for `denied` and `not_determined` (the app never asked) | `simee privacy <device> grant notifications <app>`, or accept the app's request |
 | `notification_settings` | Alerts are on, and shown in at least one place: as a banner, on the lock screen or in Notification Center. The value has these, the badge and the sound | Turn them on in Settings > Notifications on the device; an app that never asked for alerts has to ask |
 
-`apns_registration` is the check that can stay unknown on a simulator where everything works, and `ready` is then false: it goes by the log of the
-last hour. Launch the app just before you ask, so that it registers again. Any other check is unknown only where its read fails, and `host` on an Intel Mac.
-simee reads notification settings on iPhone and iPad simulators only (`privacy` with `read` shows the same ones).
+The first token of a new simulator can take a while. On iPhone 17 simulators with iOS 26.5 it came within 16 seconds (three simulators). With iOS 27.2 one
+new simulator had it within 30 seconds and two had none after 3 minutes; one of those two was rebooted, and had it within 5 seconds of the next launch
+(2026-12-29; why is not known). So when `apns_registration` stays at `asked`, reboot the simulator and launch the app again. `token` says that Apple gave
+the app an address, not that a push arrived: send one to be sure.
 
-`push_readiness` refuses a physical iPhone: the entitlements, the log and the settings it reads are files of the simulator on the host.
+A check is unknown only where its read fails, and `host` on an Intel Mac.
+simee reads the registration and the notification settings on iPhone and iPad simulators only (`privacy` with `read` shows the same settings).
+
+`push_readiness` refuses a physical iPhone: the entitlements, the registration and the settings it reads are files of the simulator on the host.
 
 ## Ask for a device that can
 

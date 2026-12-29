@@ -20,6 +20,10 @@ pub const INDEX: &str = "Library.plist";
 /// An app's delivered notifications, in its folder.
 pub const DELIVERED: &str = "DeliveredNotifications.plist";
 
+/// An app's registration for pushes, in its folder: there from the moment it asks for a device token
+/// until it is uninstalled.
+pub const REGISTRATION: &str = "PushRegistration.plist";
+
 /// 2001-01-01, where the store's times count from, in seconds since 1970.
 const EPOCH: f64 = 978_307_200.0;
 
@@ -94,6 +98,27 @@ pub fn delivered(bundle_id: &str, archive: &[u8]) -> Result<Vec<Delivered>, Erro
         .filter(held)
         .map(|n| read(n).ok_or(Error::NotAnArchive("a delivered notification lacks its identifier, its date or any text")))
         .collect()
+}
+
+/// Where an app is with its device token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushRegistration {
+    /// There is no [`REGISTRATION`]: it hasn't called `registerForRemoteNotifications` since it was
+    /// installed, or did without the `aps-environment` entitlement.
+    Never,
+    /// It asked, and Apple's push service hasn't answered.
+    Asked,
+    Token,
+}
+
+/// An app's [`REGISTRATION`]. Only whether there is a token is read out, never the token.
+pub fn registration(archive: &[u8]) -> Result<PushRegistration, Error> {
+    let kept = decode_bytes(archive)?;
+    match kept.get("Token") {
+        Some(Obj::Data(token)) if !token.is_empty() => Ok(PushRegistration::Token),
+        None | Some(Obj::Null) if kept.get("TokenIdentifier").is_some() => Ok(PushRegistration::Asked),
+        _ => Err(Error::NotAnArchive("the push registration has another form")),
+    }
 }
 
 /// Newest first, as `notifications` lists them.

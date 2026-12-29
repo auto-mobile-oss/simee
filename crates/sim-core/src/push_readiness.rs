@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub use crate::broker::requirement::Host;
 use crate::device::PrivacyState;
 use crate::ios_notification_settings::{AlertStyle, Authorization, Settings};
+use crate::ios_notifications::PushRegistration;
 use crate::notification_policy::{Channel, POST_PERMISSION};
 use crate::support::Version;
 
@@ -300,24 +301,10 @@ pub struct Ios<'a> {
     pub installed: Result<bool, String>,
     /// The executable's entitlements: the `__entitlements` section's, else the signature's.
     pub entitlements: Result<Value, String>,
-    /// The lines of the device's log that say the system handed the app a device token.
-    pub token_lines: Result<Vec<String>, String>,
+    /// What the device keeps of the app's registration for pushes.
+    pub registration: Result<PushRegistration, String>,
     /// `Err` where they couldn't be read; an app that never asked reads as such.
     pub settings: Result<Authorization, String>,
-}
-
-/// The unified log's filter for [`Ios::token_lines`]: what usernotificationsd logs as it passes a
-/// device token on to the app (the format string is in iOS 27.2's UserNotificationsServer). The
-/// token isn't in it.
-pub fn token_predicate(bundle_id: &str) -> String {
-    let id = bundle_id.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("process == \"usernotificationsd\" AND eventMessage BEGINSWITH \"[{id}] Sending received device token\"")
-}
-
-/// The lines of `log show`'s output that are [`token_predicate`]'s; it prints the filter itself first.
-pub fn token_lines(lines: Vec<String>, bundle_id: &str) -> Vec<String> {
-    let mark = format!("[{bundle_id}] Sending received device token");
-    lines.into_iter().filter(|l| l.contains(&mark) && !l.starts_with("Filtering the log data")).collect()
 }
 
 fn host(h: &Host) -> Check {
@@ -398,15 +385,7 @@ pub fn ios(r: &Ios) -> Vec<Check> {
         return checks;
     }
     checks.push(aps_environment(&r.entitlements));
-    checks.push(match &r.token_lines {
-        Err(e) => Check::unknown("apns_registration", format!("the device's log couldn't be read: {e}")),
-        Ok(lines) if lines.is_empty() => Check::unknown(
-            "apns_registration",
-            "the device's recent log has no device token handed to the app, which doesn't show that it never registered: \
-             launch the app so that it calls registerForRemoteNotifications, then ask again",
-        ),
-        Ok(lines) => Check::pass("apns_registration", json!({"token_deliveries": lines.len()})),
-    });
+    checks.push(registration(&r.registration));
     match &r.settings {
         Err(e) => {
             checks.push(Check::unknown("notification_authorization", e));
@@ -418,6 +397,26 @@ pub fn ios(r: &Ios) -> Vec<Check> {
         }
     }
     checks
+}
+
+fn registration(read: &Result<PushRegistration, String>) -> Check {
+    const NAME: &str = "apns_registration";
+    match read {
+        Err(e) => Check::unknown(NAME, e),
+        Ok(PushRegistration::Token) => Check::pass(NAME, json!("token")),
+        Ok(PushRegistration::Asked) => Check::fail(
+            NAME,
+            json!("asked"),
+            "the app asked for a device token and Apple's push service hasn't answered: give it a minute, and if none comes \
+             reboot the simulator and launch the app again (some new iOS 27.2 simulators gave none in 3 minutes)",
+        ),
+        Ok(PushRegistration::Never) => Check::fail(
+            NAME,
+            json!("never"),
+            "iOS has no request for a device token from the app since it was installed: launch it so that it calls \
+             registerForRemoteNotifications (iOS keeps none from an app without the aps-environment entitlement)",
+        ),
+    }
 }
 
 fn authorization(state: PrivacyState) -> Check {
