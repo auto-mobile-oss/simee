@@ -7836,6 +7836,7 @@ class SystemResultAnimationScales(TypedDict):
 
 
 class TapResult(TypedDict, total=False):
+    after_launch: Dict[str, Any]
     backend_used: str
     checked: bool
     fallback_reason: str

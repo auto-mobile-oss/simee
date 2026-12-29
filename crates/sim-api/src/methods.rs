@@ -1747,20 +1747,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, \
-         testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh \
-         observe; no match sends nothing. iOS: the first one after a launch by this server waits until the element has kept its place for 0.5 s, 4 s at \
-         most, and answers after_launch; x and y never wait, so there sleep about a second once observe shows the app. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
+        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). \
+         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; \
+         no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. \
+         ensure_checked taps a toggle not in that state and checks that it flipped",
     ),
     (
         "swipe",
         "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
         "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the \
          screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher \
-         and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms \
+         and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms \
          at the turn (0-3000, default 100) and at return_speed times the speed (default 1). \
          direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that \
-         scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
+         scrolls that way; with look_for (a selector) until that shows, else an error",
     ),
     (
         "scroll",
