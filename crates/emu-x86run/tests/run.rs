@@ -1019,7 +1019,7 @@ impl Numbers {
         put_word(&mut code, n);
         let block = self.rig.block(key(pc, USER), &code, vec![point(0, 0, FlagsAt::Host)]);
         let (entry, _) = Kind { user: true, ..KERNEL_PAGE }.entry(pc, (pc >> 12) & 0xfff, 0);
-        self.rig.area.set_page(&key(pc, USER), entry, PageId((pc >> 12) as u32));
+        self.rig.area.set_page(&key(pc, USER), entry, PageId((pc >> 12) as u32 + 1));
         self.rig.area.set_jump(&key(pc, USER), block);
     }
 
@@ -1064,6 +1064,35 @@ fn a_line_of_the_jump_cache_has_any_four_addresses() {
             }
         }
         assert!(missed < 200, "still missing at {missed}");
+    }
+}
+
+#[test]
+fn more_addresses_than_a_line_has_room_for_have_their_other_lines() {
+    // What a bytecode interpreter's operations look like, in user and kernel addresses.
+    for page in [0x40_2000u64, 0, 0xffff_8000_0040_2000] {
+        let run: [u64; 8] = std::array::from_fn(|i| page + 7 * i as u64);
+        // All of them at once, in empty lines.
+        let mut guest = Numbers::new();
+        run.iter().enumerate().for_each(|(i, &pc)| guest.set(pc, i as u32));
+        for (i, &pc) in run.iter().enumerate() {
+            assert_eq!(guest.go(pc), Some(i as u64), "{pc:#x}");
+        }
+        // And soon, where every line of the page is full of others that nobody asks for.
+        let mut guest = Numbers::new();
+        (0..1024).for_each(|i| guest.set(page + 4 * i + 3, 9));
+        let mut missed = 0;
+        for i in 0..4000 {
+            let pc = run[i % 8];
+            if guest.go(pc).is_none() {
+                guest.set(pc, 1);
+                missed = i;
+            }
+        }
+        assert!(missed < 2000, "still missing at {missed}");
+        // None is left of a page that goes.
+        guest.rig.area.flush(Flush::Page { va: page, pcid: 0 });
+        assert_eq!(run.map(|pc| guest.go(pc)), [None; 8]);
     }
 }
 

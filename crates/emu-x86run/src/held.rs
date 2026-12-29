@@ -212,12 +212,14 @@ impl CodePages {
         self.page[slot].lines = it.lines;
     }
 
-    /// Notes that the jump cache has an entry for `va` now. False, and then it may not, when its page has no number.
+    /// Notes that the jump cache has an entry for `va` now, in one of its two lines. False, and then it may not, when its page has no number.
     pub fn note_jump(&mut self, va: u64) -> bool {
         let it = &mut self.page[area::page_offset(va) / 4];
         let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
         if here {
-            it.lines |= 1 << (va >> 6 & 63);
+            // Its entry may be moved from one to the other later.
+            let line = va >> 6 & 63;
+            it.lines |= 1 << line | 1 << (line ^ (area::jump_other(va) >> 6) as u64);
         }
         here
     }

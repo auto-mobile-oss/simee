@@ -1,0 +1,14 @@
+Found by: x86run/run more_addresses_than_a_line_has_room_for_have_their_other_lines
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/held.rs
++++ b/crates/emu-x86run/src/held.rs
+@@ -219,7 +219,7 @@ impl CodePages {
+         if here {
+             // Its entry may be moved from one to the other later.
+             let line = va >> 6 & 63;
+-            it.lines |= 1 << line | 1 << (line ^ (area::jump_other(va) >> 6) as u64);
++            it.lines |= 1 << line;
+         }
+         here
+     }
