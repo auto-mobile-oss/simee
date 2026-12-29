@@ -22,6 +22,7 @@ typedef struct __IOHIDEvent *HID;
 - (unsigned)_contextId;
 - (id)firstResponder;
 - (void)_enqueueHIDEvent:(HID)e;
+- (void)_updateApplicationAccessibility;
 @end
 
 static const CGFloat kScale = 3;
@@ -133,11 +134,15 @@ static uint64_t looks(CALayer *l, uint64_t h) {
 static void after(double s, void (^b)(void)) {
   dispatch_after(dispatch_time(0, (int64_t)(s * NSEC_PER_SEC)), dispatch_get_main_queue(), b);
 }
+static uint64_t looksNow(void) {
+  uint64_t now = 0xcbf29ce484222325;
+  for (UIWindow *w in windows()) now = looks(w.layer, now);
+  return now;
+}
 // Calls `then` once the screen stood still for three looks, or after 3 s with NO: something keeps moving, such as a spinner.
 static void settle(double since, uint64_t last, int same, void (^then)(BOOL)) {
   after(kSettleEvery, ^{
-    uint64_t now = 0xcbf29ce484222325;
-    for (UIWindow *w in windows()) now = looks(w.layer, now);
+    uint64_t now = looksNow();
     int still = now == last ? same + 1 : 0;
     if (still >= 3) then(YES);
     else if (CACurrentMediaTime() - since > kSettleMost) then(NO);
@@ -433,7 +438,8 @@ static void act(NSDictionary *step, NSMutableDictionary *did, void (^then)(NSStr
   // `observe` and `screenshot` look at the settled screen, in run().
   then([@[ @"observe", @"screenshot" ] containsObject:what] ? nil : @"there is no such step here");
 }
-static void run(NSArray<NSDictionary *> *steps, NSUInteger i) {
+static BOOL accessible;
+static void run(NSArray<NSDictionary *> *steps, NSUInteger i, BOOL still) {
   if (i >= steps.count) {
     writeEvent(@{@"event" : @"done"});
     _exit(0);
@@ -441,27 +447,32 @@ static void run(NSArray<NSDictionary *> *steps, NSUInteger i) {
   NSDictionary *step = steps[i];
   double began = CACurrentMediaTime();
   NSMutableDictionary *did = [@{@"event" : @"step", @"ok" : @YES} mutableCopy];
-  act(step, did, ^(NSString *wrong) {
+  void (^wait)(void (^)(BOOL)) = ^(void (^then)(BOOL)) {
+    // Nothing was touched yet, and the screen was still a moment ago.
+    if (still && !i && [@[ @"observe", @"screenshot" ] containsObject:step[@"do"]]) return then(YES);
     // A moment for the touch to arrive, then until what it set off is over.
     after(0.05, ^{
-      settle(CACurrentMediaTime(), 0, 0, ^(BOOL still) {
-        NSString *bad = wrong;
-        if (!bad && [step[@"do"] isEqual:@"screenshot"]) bad = picture(step[@"path"]);
-        NSMutableArray *leaves = [NSMutableArray new];
-        NSDictionary *all = tree(leaves);
-        if ([step[@"do"] isEqual:@"observe"]) did[@"tree"] = all;
-        if (bad) {
-          did[@"ok"] = @NO;
-          did[@"error"] = bad;
-        }
-        did[@"texts"] = texts(leaves);
-        did[@"settled"] = @(still);
-        did[@"stood_in"] = newlyAsked();
-        did[@"ms"] = @(lround((CACurrentMediaTime() - began) * 1000));
-        writeEvent(did);
-        // Nothing after a step that failed: the rest was written for the screen it should have led to.
-        run(steps, bad ? steps.count : i + 1);
-      });
+      settle(CACurrentMediaTime(), 0, 0, then);
+    });
+  };
+  act(step, did, ^(NSString *wrong) {
+    wait(^(BOOL still) {
+      NSString *bad = wrong;
+      if (!bad && [step[@"do"] isEqual:@"screenshot"]) bad = picture(step[@"path"]);
+      NSMutableArray *leaves = [NSMutableArray new];
+      NSDictionary *all = tree(leaves);
+      if ([step[@"do"] isEqual:@"observe"]) did[@"tree"] = all;
+      if (bad) {
+        did[@"ok"] = @NO;
+        did[@"error"] = bad;
+      }
+      did[@"texts"] = texts(leaves);
+      did[@"settled"] = @(still);
+      did[@"stood_in"] = newlyAsked();
+      did[@"ms"] = @(lround((CACurrentMediaTime() - began) * 1000));
+      writeEvent(did);
+      // Nothing after a step that failed: the rest was written for the screen it should have led to.
+      run(steps, bad ? steps.count : i + 1, still);
     });
   });
 }
@@ -498,25 +509,32 @@ void startSteps(void) {
     if (step) [steps addObject:step];
   }
   after(0.05, ^{
-    settle(CACurrentMediaTime(), 0, 0, ^(BOOL still) {
-      writeEvent(@{
-        @"event" : @"started",
-        @"pid" : @(getpid()),
-        @"bundle_id" : NSBundle.mainBundle.bundleIdentifier ?: @"",
-        @"ms" : @(sinceStart()),
-        @"settled" : @(still),
-        @"stood_in" : newlyAsked()
+    settle(CACurrentMediaTime(), 0, 0, ^(BOOL shown) {
+      // The app has shown its first screen. iOS loads some 480 libraries for this, which takes longer than all before it.
+      uint64_t before = looksNow();
+      accessible = YES;
+      [(id)UIApplication.sharedApplication _updateApplicationAccessibility];
+      // What the app wanted to do meanwhile happens now: two more looks.
+      settle(CACurrentMediaTime(), before, 1, ^(BOOL still) {
+        writeEvent(@{
+          @"event" : @"started",
+          @"pid" : @(getpid()),
+          @"bundle_id" : NSBundle.mainBundle.bundleIdentifier ?: @"",
+          @"ms" : @(sinceStart()),
+          @"settled" : @(still),
+          @"stood_in" : newlyAsked()
+        });
+        run(steps, 0, still);
       });
-      run(steps, 0);
     });
   });
 }
 
 // Accessibility is off until something asks for it. An automation client asks through a daemon; here the switches that
-// libAccessibility reads are answered directly.
+// libAccessibility reads are answered directly: no until the first screen shows, then yes.
 #define SWITCH(name)                                                                                                                       \
   extern int name(void) __attribute__((weak_import));                                                                                      \
-  static int on##name(void) { return 1; }                                                                                                  \
+  static int on##name(void) { return accessible; }                                                                                                  \
   INTERPOSE(on##name, name)
 SWITCH(_AXSAutomationEnabled)
 SWITCH(_AXSApplicationAccessibilityEnabled)

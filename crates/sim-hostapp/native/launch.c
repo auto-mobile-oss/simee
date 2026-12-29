@@ -10,6 +10,7 @@
 //
 // is this program again, started by itself: it confines itself, checks that this holds, and becomes PROGRAM.
 #include <arpa/inet.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -207,20 +208,27 @@ static void said(int report) {
 }
 
 // The runtime's shader compiler. It has no launchd to listen with either: the library put into it sends its port here.
-static mach_port_t serve_compiler(const char *self, const char *control, char *program, const char *library, char **env) {
-  mach_port_t inbox;
+// It takes as long to load as an app, so nothing waits for it here: await_compiler does, on a thread of its own.
+static mach_port_t inbox;
+static int compiler_report;
+static void start_compiler(const char *self, const char *control, char *program, const char *library, char **env) {
   mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &inbox);
   mach_port_insert_right(mach_task_self(), inbox, inbox, MACH_MSG_TYPE_MAKE_SEND);
   char *own[256], *run[] = {program, NULL}, *profile;
-  int n = 0, report;
+  int n = 0;
   for (char **e = env; *e && n < 250; e++)
     if (strncmp(*e, "DYLD_INSERT_LIBRARIES=", 22)) own[n++] = *e;
   asprintf(&own[n++], "DYLD_INSERT_LIBRARIES=%s", library);
   own[n] = NULL;
   asprintf(&profile, "%s/compiler.sb", control);
   compiler =
-      start(self, (struct child){.profile = profile, .network = "0", .env = own, .run = run, .ports = &inbox, .port_count = 1}, &report);
-  said(report);
+      start(self, (struct child){.profile = profile, .network = "0", .env = own, .run = run, .ports = &inbox, .port_count = 1},
+            &compiler_report);
+}
+// Waits for the compiler's port, then names it to whoever asks at `asked`, for as long as the app runs. The app is the one that
+// asks: whatever it sends is thrown away, and it gets that one port.
+static void await_compiler(mach_port_t asked) {
+  said(compiler_report);
   struct {
     mach_msg_header_t head;
     mach_msg_body_t body;
@@ -229,7 +237,22 @@ static mach_port_t serve_compiler(const char *self, const char *control, char *p
   } m = {0};
   if (mach_msg(&m.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, inbox, 20000, 0))
     stop("failed", "the runtime's shader compiler didn't answer");
-  return m.port.name;
+  mach_port_t it = m.port.name;
+  for (;;) {
+    memset(&m, 0, sizeof m);
+    if (mach_msg(&m.head, MACH_RCV_MSG, 0, sizeof m, asked, MACH_MSG_TIMEOUT_NONE, 0)) continue; // too large: it is gone
+    mach_port_t to = m.head.msgh_remote_port;
+    int once = MACH_MSGH_BITS_REMOTE(m.head.msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE;
+    if (once) m.head.msgh_remote_port = MACH_PORT_NULL;
+    mach_msg_destroy(&m.head);
+    if (!once) continue;
+    m.head = (mach_msg_header_t){.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, 0, MACH_MSGH_BITS_COMPLEX),
+                                 .msgh_size = offsetof(typeof(m), room),
+                                 .msgh_remote_port = to};
+    m.body.msgh_descriptor_count = 1;
+    m.port = (mach_msg_port_descriptor_t){.name = it, .disposition = MACH_MSG_TYPE_COPY_SEND, .type = MACH_MSG_PORT_DESCRIPTOR};
+    if (mach_msg(&m.head, MACH_SEND_MSG | MACH_SEND_TIMEOUT, m.head.msgh_size, 0, 0, 0, 0)) mach_msg_destroy(&m.head);
+  }
 }
 
 int main(int argc, char **argv) {
@@ -254,7 +277,11 @@ int main(int argc, char **argv) {
   class_named = need(objc, "objc_getClass"), selector = need(objc, "sel_registerName"), message = need(objc, "objc_msgSend");
   sim2host = need(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim"),
   listener_port = need(RTLD_DEFAULT, "xpc_endpoint_copy_listener_port_4sim");
-  mach_port_t ports[3] = {serve_metal(), serve_compiler(self, control, argv[2], argv[3], env), serve_surfaces()};
+  start_compiler(self, control, argv[2], argv[3], env);
+  mach_port_t asked;
+  mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &asked);
+  mach_port_insert_right(mach_task_self(), asked, asked, MACH_MSG_TYPE_MAKE_SEND);
+  mach_port_t ports[3] = {serve_metal(), asked, serve_surfaces()};
   int report;
   asprintf(&profile, "%s/app.sb", control);
   app = start(self,
@@ -265,6 +292,9 @@ int main(int argc, char **argv) {
   if (!confined(path, why, sizeof why)) stop("unconfined", why);
   const char *hole = leaks(path, 0);
   if (hole) stop("unconfined", hole);
+  dispatch_async(dispatch_queue_create("compiler", NULL), ^{
+    await_compiler(asked);
+  });
   if (kill(app, SIGCONT)) stop("failed", "the app couldn't be let go");
   said(report);
   int status;
