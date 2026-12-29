@@ -56,6 +56,7 @@ mod keychain;
 mod notifications;
 mod park;
 mod paste;
+mod photo_library;
 mod privacy;
 mod prototype;
 mod ready;
@@ -4031,17 +4032,15 @@ fn applied_answer(p: &Value, keys: &[&str]) -> Value {
 
 /// `add_media` (#163): photos and videos from host files into the device's Photos library, every
 /// file checked on the host first. Native: CoreSimulator's `addMedia:` (#2535). Stock: `simctl
-/// addmedia` (in the device's own set).
+/// addmedia` (in the device's own set). Either way the library is read back ([`photo_library`], #5590).
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
     crate::android_media::refuse_ios_album(p)?;
     let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: media is added to a booted device's Photos library".into());
     }
-    let done = || {
-        let added: Vec<Value> = files.iter().map(crate::android_media::describe).collect();
-        json!({"added": added, "note": "each file is in the device's Photos library; the photo picker lists it"})
-    };
+    let library = photo_library::Library::at(std::path::Path::new(&d.data_path()));
+    let done = |sent: Result<(), String>| photo_library::confirm(&mut sim_core::app_state::HostClock, &files, sent, || library.gained());
     crate::backend::run(
         "add_media",
         sim_core::platform::Platform::Ios,
@@ -4052,8 +4051,7 @@ fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
             |_: &mut ()| d.can_add_media().map_err(err),
             |_: &mut (), ()| {
                 let paths: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
-                d.add_media(&paths).map_err(err)?;
-                Ok(done())
+                done(d.add_media(&paths).map_err(err))
             },
         ),
         (
@@ -4062,10 +4060,7 @@ fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
                 let mut cmd = simctl_for(d);
                 cmd.args(["addmedia", &d.info().udid]).args(files.iter().map(|f| &f.path));
                 let out = cmd.output().map_err(|e| format!("xcrun simctl: {e}"))?;
-                if !out.status.success() {
-                    return Err(format!("simctl addmedia: {}", String::from_utf8_lossy(&out.stderr).trim()));
-                }
-                Ok(done())
+                done(photo_library::simctl_said(out.status.success(), &String::from_utf8_lossy(&out.stderr)))
             },
         ),
     )

@@ -37,6 +37,11 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 thiserror.workspace = true
 
+# Catching an Objective-C exception (`rt::catching`) builds a small `@try` in Objective-C, which the
+# macOS cross-lint from a host with no Apple SDK (`--cfg simee_no_apple_sdk`) leaves out.
+[target.'cfg(all(target_os = "macos", not(simee_no_apple_sdk)))'.dependencies]
+objc2 = { workspace = true, features = ["exception"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The accessibility helper's stand-in speaks its JSON (`axserver`'s tests).
 serde_json.workspace = true
@@ -49,6 +54,8 @@ sim-netshape.workspace = true
 unsafe_code = "allow"
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+# The macOS cross-lint from a host with no Apple SDK (the root manifest says more).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)"] }
 
 [lints.clippy]
 dbg_macro = "deny"

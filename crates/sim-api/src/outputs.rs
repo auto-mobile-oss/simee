@@ -1067,7 +1067,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "add_media",
         "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
-         uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
+         uri?: string|null, indexed?: boolean|null, asset_id?: string|null, reason?: string, warning?: string}], album?: string, \
+         commands?: [string], note?: string}",
     ),
     (
         "add_files",

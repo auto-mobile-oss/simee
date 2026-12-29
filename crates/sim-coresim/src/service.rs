@@ -1280,7 +1280,9 @@ impl Device {
     pub fn add_media(&self, paths: &[String]) -> Result<()> {
         let urls: Vec<Obj> = paths.iter().map(|p| rt::file_url(p)).collect();
         let urls = rt::object_array(&urls);
-        device_call!(self, "add media", addMedia: &*urls)
+        // It throws, making an error with no domain, for a video the device can't read: a damaged
+        // one, or a valid one in a codec it lacks (VP9). The other files are added all the same.
+        rt::catching("add media", || device_call!(self, "add media", addMedia: &*urls))
     }
 
     /// Adds the certificate file at `path` to a booted device's trusted roots (what `simctl

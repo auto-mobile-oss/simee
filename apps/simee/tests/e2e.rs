@@ -800,6 +800,33 @@ fn system_alert_answers_the_location_prompt_both_ways() {
     }
 }
 
+/// `add_media` by either backend answers what the Photos library took (#5590): the same file is a
+/// new asset in each call, and a valid video in a codec the simulator can't read is said not to be there. That
+/// video used to end the simee process: CoreSimulator throws for it.
+#[test]
+fn add_media_says_which_files_the_library_took() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let fixture = |name: &str| format!("{}/../../crates/sim-camera/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let (h264, vp9) = (fixture("clip-64x48.mp4"), fixture("clip-vp9-64x48.mp4"));
+    let mut seen = std::collections::HashSet::new();
+    for backend in ["native", "stock"] {
+        let mut add = |paths: &[&String]| {
+            let p = serde_json::json!({"device": udid, "paths": paths, "backend": backend});
+            sim_api::call_method(&mut session, "add_media", &p)
+        };
+        let got = add(&[&vp9, &h264, &h264]).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let indexed: Vec<_> = got["added"].as_array().expect("added").iter().map(|a| a["indexed"].clone()).collect();
+        assert_eq!(indexed, [false, true, true], "{backend}: {got}");
+        let id = got["added"][1]["asset_id"].as_str().expect("asset_id").to_owned();
+        assert_eq!(got["added"][2]["asset_id"], id.as_str(), "{backend}: one path, one asset: {got}");
+        assert!(id.ends_with("/L0/001") && seen.insert(id), "{backend}: a new asset: {got}");
+        assert!(got["added"][0]["reason"].as_str().is_some_and(|r| r.contains("codec")), "{backend}: {got}");
+        let e = add(&[&vp9]).expect_err("a call that adds nothing is an error");
+        assert!(e.contains("No file was added"), "{backend}: {e}");
+    }
+}
+
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
 /// longer fails when the front app can't be told yet. Five launches and crashes by stock, then
 /// one native; each one crashed the pid it named, and the report it names, if any, still exists.

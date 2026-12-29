@@ -202,11 +202,14 @@ class _AddMediaResultAddedItem(TypedDict):
 
 
 class AddMediaResultAddedItem(_AddMediaResultAddedItem, total=False):
+    asset_id: Optional[str]
     device_path: str
-    indexed: bool
+    indexed: Optional[bool]
     name: str
+    reason: str
     scan: Optional[str]
     uri: Optional[str]
+    warning: str
 
 
 class _Admission(TypedDict):
