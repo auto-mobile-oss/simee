@@ -87,6 +87,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [iOS input defaults](#ios-input-defaults) | tap 12.6 ms (10 ms hold; the default is 40 ms since 2026-12-24, not timed again), type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
 | [iOS app preferences](#ios-app-preferences) | read 0.11 ms | | M3 Max, 2026-11-27 | `ios-api.py --suite prefs` (reads) |
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
+| [An iOS app without a simulator](#ios-an-app-without-a-simulator-experimental) (`host-app`, experimental) | first frame 0.53 s, picture 2.71 s, 58 MB in all | simulator already booted (`simctl`): 0.45 s, 0.85 s, 2,745 MB | M3 Max, 2026-12-29 | `scripts/bench/ios-first-frame.sh --rounds 5` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
 | [CLI cold start](#cli-cold-start) | forwarded `screenshot` 4.66 ms, `--version` 3.48 ms | simee before: 6.62, 3.56 ms | Linux VM (cloud), 4-vCPU Xeon, 2026-12-10 | `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline …` |
 | [MCP server](#mcp-server) | 1 crate | `rmcp`: 75 crates, 41 s build | Linux VM, 2026-11-26 | `scripts/bench/mcp-build.sh` |
@@ -1734,6 +1735,36 @@ call`, CPU the server's user and system time including the tool it reaped:
 The time grows with the app's heap. Reproduce on Settings (a bigger heap than the test app, so
 slower): `python3 -I scripts/bench/ios-api.py --suite mem`; `mem_history` needs a leaked address
 from the test app and has no script.
+
+## iOS: an app without a simulator (experimental)
+
+`simee host-app` ([host-app.md](host-app.md)) starts an app built for the simulator on the installed iOS runtime's libraries, in a
+sandbox, with no simulator booted. It is experimental. Beside it, the same app started with `simctl launch` on a simulator that is
+already booted and calm. Apple M3 Max, 16 CPUs, 128 GB, macOS 27.3.1 with System Integrity Protection off, iOS 27.2, iPhone 17 Pro,
+2026-12-29, simee ad2c03a66; quiet gate passed; medians of 5 rounds, with the lowest and highest:
+
+| Measure | `simee host-app` | Simulator, already booted |
+| --- | --- | --- |
+| Command to the app's first frame | 0.526 s (0.496–0.557) | 0.448 s (0.429–0.467) |
+| App process to its first frame | 0.358 s (0.340–0.370) | 0.335 s (0.322–0.353) |
+| Command to a picture of the app on the disk | 2.709 s (2.667–2.830) | 0.853 s (0.838–0.924) |
+| Memory of the app's process | 21 MB | 13 MB |
+| Memory of all it runs on | 58 MB | 2,745 MB (2,744–2,745) |
+| Processes | 4 | 313 |
+
+**The simulator's boot is in none of its times.** Its first boot took 15.6 s, and it was calm (under 25% of a core) another 90 s later,
+both seen once. host-app has no boot. On a simulator that is already running, the app shows its first frame sooner and a picture of it
+is there three times as fast.
+
+host-app's picture comes late because it waits until the screen stands still and until iOS has loaded the libraries that list the
+screen's elements, which every step answers with. `simctl io screenshot` does neither. Those libraries are also in the memory of
+host-app's app: the simulator's app hasn't loaded them, as nothing asked for its elements.
+
+The app is `scripts/bench/ios-first-frame-app`: one screen with a Metal layer and labels. The simulator stays booted during host-app's
+rounds. Memory is each process's `footprint` 4 s after the command; the Mac's services that simulators share aren't in it. The first
+`host-app` after an install or an Xcode change also builds a small library, which isn't in these times.
+
+Reproduce: `scripts/bench/ios-first-frame.sh --rounds 5`.
 
 ## Methods: app-start timing
 
