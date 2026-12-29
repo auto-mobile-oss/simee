@@ -741,8 +741,8 @@ simee wait-for booted --for stable
 A stock emulator's console answers `OK` to `event send EV_KEY` and passes no key on to Android (seen on emulator 37.2.13 with
 API 30 and 36 images, whose keyboard is a virtio device; #5656). So there `key` and `button` refuse `backend: native`, `auto`
 presses with `adb shell input` and says so in `fallback_reason`, and `type`, `clear`, `select` and `key {usage}` use
-`input text`, `keyevent` and `keycombination` over adb. `clear` and `select` need `keycombination`, which API 30's `input`
-doesn't have: they fail there with its error.
+`input text`, `keyevent` and `keycombination` over adb. `clear` and `select` need API 33: before it `input keycombination`
+is missing (API 30) or types the letter of Ctrl+A (API 31), so they are refused there.
 
 ## Typing text (`type`)
 

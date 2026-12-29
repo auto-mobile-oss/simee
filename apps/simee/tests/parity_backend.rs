@@ -109,7 +109,7 @@ fn screenshot_native_and_stock_agree_on_android() {
 /// and `key` by usage change the text of Settings' search field. A stock emulator refuses the native
 /// path (its console passes no key on), and `auto` falls back there.
 #[test]
-#[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
+#[ignore = "needs a booted AVD (API 33+) in SIMEE_E2E_AVD"]
 fn keys_reach_android_by_every_backend() {
     let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
@@ -875,7 +875,7 @@ fn notification_post_native_and_stock_agree_on_android() {
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.
 #[test]
-#[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
+#[ignore = "needs a booted AVD (API 33+) in SIMEE_E2E_AVD"]
 fn app_links_native_and_stock_agree_on_android() {
     let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {

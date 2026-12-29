@@ -1,12 +1,16 @@
 //! Keys under the stock emulator (#5656). Its console answers `OK` to `event send EV_KEY` and passes
 //! no key on to an image with `VirtioInput` (37.2.13, API 30 and 36), so what simee's `emu` gets as
 //! key events goes there as the guest's own `input` commands: a key press as `input keyevent`, one
-//! with modifiers held as `input keycombination` (which API 30's `input` lacks), and text as
+//! with modifiers held as `input keycombination` (from [`CHORD_API`]), and text as
 //! `input text`. Injected keys have a Ctrl on every API level, unlike emu's keyboard
 //! ([`crate::goldfish::keyboard_has_ctrl`]). Pure: the caller runs the commands.
 
 use crate::hid::{Direction, KeyEvent, keystroke, linux_keycode, no_key_message};
 use crate::keys;
+
+/// The first API level whose `input keycombination` presses a chord: API 31's types Ctrl+A's `a`
+/// (docs/android.md), API 30's `input` has no such command. 32 wasn't tried and counts as 31.
+pub const CHORD_API: u32 = 33;
 
 /// Android's ALT, SHIFT, CTRL and META keys, left and right.
 const MODIFIERS: [u16; 8] = [57, 58, 59, 60, 113, 114, 117, 118];

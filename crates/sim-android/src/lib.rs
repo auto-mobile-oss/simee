@@ -2881,6 +2881,13 @@ impl Device {
     /// emulator they are adb's `input` commands ([`sim_core::stock_keys::events`]).
     fn key_events(&self, android: &Android, events: &[KeyEvent]) -> Result<(), String> {
         if self.keys_by_adb() {
+            // Every caller's events are chords (`clear`, `select`).
+            if let Some(level) = self.api_level(android).filter(|l| *l < sim_core::stock_keys::CHORD_API) {
+                return Err(format!(
+                    "selecting text under the stock emulator needs API {} or later (this is {level}): the older `input` presses no key combination, and Ctrl+A would type `a`. Boot it with simee's emu, or clear the field with key presses",
+                    sim_core::stock_keys::CHORD_API
+                ));
+            }
             return self.input_by_adb(android, &sim_core::stock_keys::events(events)?);
         }
         let commands = events
@@ -6568,7 +6575,7 @@ esac
         };
         assert_eq!(d.type_text(&f.android, "it's\n", false, Duration::ZERO), Ok(false));
         assert_eq!(lines(), r"input text 'it'\''s' && input keyevent 66");
-        assert_eq!(d.clear_text(&f.android), Ok(None), "injected keys have a Ctrl below API 34 too");
+        assert_eq!(d.clear_text(&f.android), Ok(None), "injected keys have a Ctrl on API 33 too");
         assert_eq!(lines(), "input keycombination 113 29 && input keyevent 112");
         d.select_text(&f.android, Extent::Left, 1).expect("select");
         assert_eq!(lines(), "input keycombination 59 21");
@@ -6585,6 +6592,15 @@ esac
             assert!(refused.expect_err("no key").contains("stock emulator"));
         }
         assert!(fake.console.lock().expect("console").is_empty(), "no key was sent to the console");
+        let image = f.root.join("sdk/system-images/android-31/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=31\nSystemImage.TagId=google_apis\n").expect("props");
+        f.android.create("older", "system-images;android-31;google_apis;arm64-v8a", None).expect("older");
+        let _older = fake_stock_emulator(&f.android, "older");
+        let older = f.android.device("older").expect("running");
+        assert!(older.clear_text(&f.android).expect_err("no chord").contains("needs API 33"), "it would type `a`");
+        assert_eq!(lines(), "", "nothing was typed");
         std::fs::write(tools.join("fail"), "").expect("fail");
         let e = d.type_text(&f.android, "pw", false, Duration::ZERO).expect_err("input failed and exited 0");
         assert!(e.contains("Unknown command") && !e.contains("input text"), "{e}");
