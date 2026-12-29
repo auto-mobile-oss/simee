@@ -178,9 +178,8 @@ pub struct Profiles {
 /// What all three get: the system's own files, and nothing of the user's. Each stays in the run's process group, which is how a run
 /// is ended.
 ///
-/// About the Mac's other processes, the profile takes away their list and what `proc_info` says of each. It can't take away
-/// `KERN_PROCARGS2`, a process's arguments and environment by its PID: macOS 27.3.1 asks no profile about it, neither by name nor
-/// by system call (docs/host-app.md, "The sandbox on iOS").
+/// The list of the Mac's other processes is refused. What they were started with isn't: macOS has no rule for it (docs/host-app.md,
+/// "The sandbox on iOS").
 const BASE: &str = r#"(version 1)
 (deny default)
 (import "system.sb")

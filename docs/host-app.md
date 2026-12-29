@@ -38,6 +38,10 @@ read that, the runtime, its APK and the system files its runtime needs. It has n
 another program, can't signal, trace or read the memory of another process (yours included), and gets none of your
 shell's environment and none of your open files. The answer has `sandboxed: true`.
 
+**On a Mac the sandbox doesn't hide what your other programs were started with.** The app can read the start commands and the environment of
+the programs you run, access tokens in them included. macOS has no sandbox rule that stops it. Confined, an app has no network and so no way to
+send them out. With `--no-sandbox` it has your network: run only apps you trust that way. On Linux the app can't read them.
+
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
 - **Each run tests the sandbox first.** It starts a process confined the same way and has it try to read, create and
@@ -270,9 +274,9 @@ with the next run.
 
 What the sandbox **doesn't** keep from the app:
 
-- **The arguments and environment of your other running programs.** An app that asks macOS for them by process number gets them, with any
-  password or token that was passed that way. macOS 27.3.1 doesn't ask the sandbox about it, and no rule we tried changes that. The list of processes
-  and their paths are refused, but the numbers are easy to try one by one.
+- **What your other programs were started with.** The app can read the start commands and the environment of the programs you run, access tokens
+  in them included. macOS has no sandbox rule that stops it. Without a network, the default, the app has no way to send them out. With `--network`,
+  run only apps you trust.
 - **Which files exist.** It can't read or list your folders, but for any path it names it learns whether something is there, how large it is and its dates.
 - **Your Mac's own servers, with `--network`.** That switch lets the app connect anywhere, this Mac's `localhost` and local network included, and
   also listen for connections itself.

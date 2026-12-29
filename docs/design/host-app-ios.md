@@ -62,11 +62,9 @@ simee left.
 The launcher's source has no switch for a test: the tests that need one without a sandbox change a copy of its text. Xcode's compiler gets none of
 simee's environment, and is always the one of macOS's own `xcrun`.
 
-**What no profile stops [verified]**, macOS 27.3.1 with SIP off, with a process of our own that had a marker in its environment: `sysctl`'s `KERN_PROCARGS2` gives
-the arguments and environment of any process of the same user. Denying `sysctl-read`, `sysctl*` or `process-info*` didn't change it, nor did a filter of
-system calls (`syscall-unix`) that names `sysctl`: that filter stops `access`, `getegid` and `setpgid` here, but not `sysctl`, `sysctlbyname`, `umask` or
-`getpid`. Answering the call in the app instead would hold back only code that goes through the library. So it is a limit, and
-[host-app.md](../host-app.md) says so.
+**What no profile stops [verified]**, on macOS 27.3.1 with SIP off: the app can read the start commands and the environment of the user's other
+programs. Every rule we tried left it so. Without a network, the default, the app can't send them out. The owner decided to say so plainly and to
+ship it as experimental: [host-app.md](../host-app.md) says it for iOS and for Android's `host_app` on a Mac, where it is the same.
 
 The profiles hold back a mistake or a curious library, not a determined attacker: the app has the GPU driver and the
 launcher's Metal service to attack. So only your own apps.
