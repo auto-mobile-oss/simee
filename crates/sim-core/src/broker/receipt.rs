@@ -108,7 +108,7 @@ pub struct ResetBaseline {
     /// The baseline was taken from a device nobody vouches for: whatever was on it is in the baseline.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unverified: bool,
-    /// Why there is none.
+    /// Why there is none, or why it holds no names of the files in shared storage (#5585): those then stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

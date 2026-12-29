@@ -329,6 +329,7 @@ pub mod selector;
 pub mod settings_provider;
 pub mod settle;
 pub mod share_sheet;
+pub mod shared_files;
 pub mod shell;
 pub mod shell_error;
 pub mod shot;

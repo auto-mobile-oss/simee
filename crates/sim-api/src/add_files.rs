@@ -150,6 +150,7 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     // Checked on the host first, so a bad file is named on a stopped device too.
     let files = host_documents(p)?;
     let location = location(p)?;
+    let replace = crate::android_media::replace(p)?;
     let known = d.avd.as_ref().and_then(|a| a.api_level());
     crate::backend::run(
         "add_files",
@@ -164,7 +165,7 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
                 let agent = crate::android_content::DeviceAgent { adb: adb.clone(), android };
                 Ok(AgentTarget { adb, agent })
             },
-            |_: &mut (), t| add(&t, known, &files, location, &HostClock),
+            |_: &mut (), t| add(&t, known, &files, location, replace, &HostClock),
         ),
         (
             |_: &mut ()| {
@@ -172,18 +173,25 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
                 adb.binary()?;
                 Ok(adb)
             },
-            |_: &mut (), adb| add(&adb, known, &files, location, &HostClock),
+            |_: &mut (), adb| add(&adb, known, &files, location, replace, &HostClock),
         ),
     )
 }
 
 /// Pushes `files` into `location`'s shared-storage directory, scans each and waits for the media
 /// store to list them.
-pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostDoc], location: Location, clock: &dyn Clock) -> Result<Value, String> {
+pub(crate) fn add(
+    t: &impl Target,
+    known: Option<u32>,
+    files: &[HostDoc],
+    location: Location,
+    replace: bool,
+    clock: &dyn Clock,
+) -> Result<Value, String> {
     let api = crate::android_media::api_level(t, known)?;
     let dir = location.android_dir();
     let described: Vec<(&Path, Value)> = files.iter().map(|f| (f.path.as_path(), describe(f))).collect();
-    let (added, commands) = crate::android_media::place(t, api, dir, &described, clock)?;
+    let (added, commands) = crate::android_media::place(t, api, dir, &described, replace, clock)?;
     let note = crate::android_media::index_note(
         &added,
         format!("each file is in the media store under {dir}; the system file picker (ACTION_OPEN_DOCUMENT) lists it"),
@@ -216,6 +224,7 @@ fn read_back(r: &Value) -> Vec<(String, String, bool)> {
 /// confirm each.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // iOS only; tested on every host
 pub(crate) fn ios(data: &Path, p: &Value) -> Result<Value, String> {
+    crate::android_media::refuse_ios_replace(p)?;
     let files = host_documents(p)?;
     let location = location(p)?;
     let groups = data.join("Containers/Shared/AppGroup");

@@ -199,6 +199,7 @@ sha1 = { version = "0.11", default-features = false }
 # build). lz4_flex is pure Rust with its unsafe fast paths off (`safe-encode`, `safe-decode`): no
 # C toolchain, so `scripts/check.sh` lints the Linux target from macOS too.
 blake3 = { version = "1", default-features = false, features = ["std"] }
+memchr = { version = "2", default-features = false, features = ["std"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["safe-encode", "safe-decode"] }
 # Bundle tree paths compared as a case- and normalization-insensitive volume (APFS's default)
 # compares names (sim-bundle). Pure Rust tables.
