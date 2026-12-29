@@ -617,6 +617,9 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 
 As built (#5467, #5516, #5517): ends and names.
 
+- **A close waits for an undo.** While a canceled call is undone on the device (#6042), nobody may reset it:
+  `session_close` is refused with "try again in a few seconds", the session stays open, and one whose time is up ends
+  at the next look after that.
 - **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
   answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
   `reset_reason`, ...) are in the session's record, so `sessions {session: <id>}` has them too, until the
