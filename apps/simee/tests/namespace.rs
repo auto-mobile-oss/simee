@@ -24,7 +24,9 @@ impl Root {
     }
 
     fn simee(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_simee"));
+        // Whole, as a test starts it in another directory: Bazel's path goes through /proc/self/cwd.
+        let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_simee")).expect("simee");
+        let mut c = Command::new(exe);
         c.args(args)
             .env("HOME", self.0.join("home"))
             .env("TMPDIR", &self.0)

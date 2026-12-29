@@ -3,12 +3,19 @@
 scripts/bazel-gen.py writes each crate's call from Cargo's metadata; docs/bazel.md.
 """
 
-load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", crate_aliases = "aliases")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 # rustc leaves debug assertions and overflow checks out of optimized code unless it is told not to, and tests need both.
 _OPTIMIZED = ["-Copt-level=2", "-Cdebug-assertions=on", "-Coverflow-checks=on"]
+
+# Absolute, as tests require; `/proc/self/cwd` is a test's runfiles root. The tests look ffmpeg up themselves, before a
+# child has another working directory.
+_FFMPEG_ENV = {
+    "PATH": "/proc/self/cwd/../%s/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" % Label("@ffmpeg//:ffmpeg").repo_name,
+    "SIMEE_REQUIRE_FFMPEG": "1",
+}
 
 def _flags(cfgs, optimized):
     """rustc's flags for a crate: the cfgs its build script sets on x86_64 Linux, and optimizations."""
@@ -53,7 +60,40 @@ def _common(test_skip):
         args += ["--skip", t]
     return files, src_files, env, test_env, args
 
-def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = [], integration = {}, integration_data = []):
+def _integration(tests, programs, no_harness, aliases, compile_data, data, deps, rustc_env, env, **kwargs):
+    """A crate's integration tests: `tests` is each one's name to its root file, `programs` each program's name, as Cargo
+    has it, to its target, and `no_harness` the tests with a `main` of their own."""
+
+    # `env!("CARGO_BIN_EXE_<name>")` is the program among the test's runfiles. /proc/self/cwd as in `_common`: a test
+    # that starts the program in another directory canonicalizes the path first.
+    pkg = native.package_name()
+    paths = select({
+        "@platforms//os:linux": {"CARGO_BIN_EXE_" + p: "/proc/self/cwd/%s/%s" % (pkg, t[1:]) for p, t in programs.items()},
+        "//conditions:default": {"CARGO_BIN_EXE_" + p: "%s/%s" % (pkg, t[1:]) for p, t in programs.items()},
+    })
+    sources = native.glob(["src/**/*.rs"])
+    for test, root in tests.items():
+        rust_test(
+            name = "test_" + test,
+            size = "medium",
+            aliases = crate_aliases(normal = True, normal_dev = True, proc_macro_dev = True) | aliases,
+            crate_name = test.replace("-", "_"),
+            crate_root = root,
+            srcs = native.glob(["tests/**/*.rs"]),
+            compile_data = compile_data + sources,
+            data = data + sources + programs.values(),
+            # Cargo's folder for a crate's integration tests, where theirs can make files.
+            rustc_env = rustc_env | paths | {"CARGO_TARGET_TMPDIR": "/tmp"},
+            lint_config = ":lints",
+            proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+            deps = all_crate_deps(normal = True, normal_dev = True) + deps,
+            use_libtest_harness = test not in no_harness,
+            # A `main` of its own can't list its tests, which bazel/one_process.sh asks for.
+            env = env | ({"SIMEE_ONE_PROCESS": "0"} if test in no_harness else {}),
+            **kwargs
+        )
+
+def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = [], integration = {}, integration_data = [], no_harness = [], programs = {}, codecs = [], ffmpeg = False):
     """A library crate and its `:unit` tests.
 
     `crate_name` is the name the workspace's other crates use (`sim_core` for `simee-core`).
@@ -64,10 +104,18 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
     names unit tests Bazel doesn't run. `optimized` compiles the library and its tests with optimizations, checks kept.
     `cfgs` are what the crate's build script sets on x86_64 Linux. `integration` is the crate's
     integration tests, name to root file, each a target of its own (`:test_<name>`), and
-    `integration_data` the files outside the crate that only they read.
+    `integration_data` the files outside the crate that only they read. `codecs` are the crates its
+    codec features need, and `ffmpeg` puts ffmpeg and ffprobe on its tests' PATH. `programs` are the
+    crate's own programs that its integration tests start, name to root file, and `no_harness` its
+    integration tests with a `main` of their own.
     """
     rustc_flags = _flags(cfgs, optimized)
     files, src_files, env, test_env, args = _common(test_skip)
+    deps = deps + codecs
+    tools = []
+    if ffmpeg:
+        tools = ["@ffmpeg//:ffmpeg"]
+        test_env = test_env | _FFMPEG_ENV
     rust_library(
         name = name,
         srcs = native.glob(["src/**/*.rs"]),
@@ -93,7 +141,7 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         # The test compiles the library's sources again, with features of its own: the library's.
         crate_features = crate_features + test_features,
         compile_data = files + src_files + test_data,
-        data = files + test_data,
+        data = files + test_data + tools,
         env = test_env,
         rustc_env = env,
         rustc_flags = rustc_flags,
@@ -101,30 +149,42 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
         deps = all_crate_deps(normal_dev = True) + dev_deps,
     )
-    for test, root in integration.items():
-        rust_test(
-            name = "test_" + test,
-            size = "medium",
-            tags = tags + test_tags,
-            # A crate's own tests name it as Cargo does, by its package.
-            aliases = aliases(normal = True, normal_dev = True, proc_macro_dev = True) | {":" + name: name.replace("-", "_")},
-            crate_features = crate_features + test_features,
-            crate_name = test.replace("-", "_"),
+    for program, root in programs.items():
+        rust_binary(
+            name = program,
+            srcs = [root],
+            aliases = aliases() | {":" + name: crate_name},
+            compile_data = files,
+            crate_features = crate_features,
+            crate_name = program.replace("-", "_"),
             crate_root = root,
-            srcs = native.glob(["tests/**/*.rs"]),
-            compile_data = files + src_files + test_data + integration_data,
-            data = files + test_data + integration_data + native.glob(["src/**/*.rs"]),
-            env = test_env,
-            # Cargo's folder for a crate's integration tests, where theirs can make files.
-            rustc_env = env | {"CARGO_TARGET_TMPDIR": "/tmp"},
-            rustc_flags = rustc_flags,
+            tags = tags,
             lint_config = ":lints",
-            proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-            deps = all_crate_deps(normal = True, normal_dev = True) + deps + dev_deps + [":" + name],
+            proc_macro_deps = all_crate_deps(proc_macro = True),
+            rustc_env = env,
+            rustc_flags = rustc_flags,
+            visibility = ["//visibility:public"],
+            deps = all_crate_deps(normal = True) + deps + [":" + name],
         )
+    _integration(
+        integration,
+        {program: ":" + program for program in programs},
+        no_harness,
+        # A crate's own tests name it as Cargo does, by its package.
+        aliases = {":" + name: name.replace("-", "_")},
+        crate_features = crate_features + test_features,
+        compile_data = files + src_files + test_data + integration_data,
+        data = files + test_data + integration_data + tools,
+        deps = deps + dev_deps + [":" + name],
+        env = test_env,
+        rustc_env = env,
+        rustc_flags = rustc_flags,
+        tags = tags + test_tags,
+    )
 
-def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], cfgs = []):
-    """A binary crate (`src/main.rs`) and its `:unit` tests; the arguments are `simee_library`'s."""
+def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], cfgs = [], integration = {}, integration_data = [], no_harness = [], program = None):
+    """A binary crate (`src/main.rs`) and its tests; the arguments are `simee_library`'s, and `program` is the
+    program's name where that isn't the crate's."""
     rustc_flags = _flags(cfgs, False)
     files, src_files, env, test_env, args = _common(test_skip)
     rust_binary(
@@ -161,4 +221,18 @@ def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tag
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
         deps = all_crate_deps(normal = True, normal_dev = True) + deps + dev_deps,
+    )
+    _integration(
+        integration,
+        {program or name: ":" + name},
+        no_harness,
+        aliases = {},
+        crate_features = crate_features,
+        compile_data = files + src_files + test_data + integration_data,
+        data = files + test_data + integration_data,
+        deps = deps + dev_deps,
+        env = test_env,
+        rustc_env = env,
+        rustc_flags = rustc_flags,
+        tags = tags + test_tags,
     )

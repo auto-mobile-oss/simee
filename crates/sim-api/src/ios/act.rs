@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_a11y::ios_act::{self, Global, IosAct, Plan};
+use sim_a11y::ios_ax::Observation;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
@@ -142,39 +143,50 @@ pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, St
         && form == Some(FormFactor::Phone)
         && super::safe_area(s, &device)?.pointer("/insets/bottom").and_then(Value::as_f64) == Some(0.0);
     let mut showing = None;
+    // Asked for again, a panel that is up already stays up.
+    let up = |s: &Session| match action {
+        "notifications" => reads(s, udid, sim_a11y::ios_ax::notification_center_open),
+        "quick_settings" => reads(s, udid, sim_a11y::ios_ax::control_center_open),
+        _ => reads(s, udid, |o| sim_core::foreground::app_switcher(o, form)),
+    };
     match ios_act::global(action, home_button) {
         Some(Global::Home) => {
             input(s, "button", &json!({"device": udid, "button": "home"}))?;
             super::settle_one_shot_home(udid);
         }
         // Home twice closes an App Switcher that is already up.
-        Some(Global::HomeTwice) if switcher_up(s, udid, form) => showing = Some(true),
+        Some(Global::HomeTwice) if up(s) => showing = Some(true),
         Some(Global::HomeTwice) => {
             for _ in 0..2 {
                 input(s, "button", &json!({"device": udid, "button": "home"}))?;
             }
-            let until = Instant::now() + SWITCHER_LIMIT;
-            let mut up = switcher_up(s, udid, form);
-            while !up && Instant::now() < until {
-                std::thread::sleep(SWITCHER_POLL);
-                up = switcher_up(s, udid, form);
-            }
-            showing = Some(up);
+            showing = Some(comes_up(SWITCHER_LIMIT, || up(s)));
         }
+        Some(Global::Swipe { .. }) if up(s) => showing = Some(true),
         Some(Global::Swipe { edge, from, to }) => {
             let (w, h) = super::screen_size(s, &device)?;
             let at = |(x, y): (f64, f64)| (x * f64::from(w.saturating_sub(1)), y * f64::from(h.saturating_sub(1)));
             let ((x1, y1), (x2, y2)) = (at(from), at(to));
-            input(s, "swipe", &json!({"device": udid, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "edge": edge, "duration_ms": 300}))?;
+            let swipe = json!({"device": udid, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "edge": edge, "duration_ms": 300});
+            let mut shown = false;
+            // The first swipe after a turn, a fold or a launch can go unheard (#6063).
+            for _ in 0..PANEL_TRIES {
+                input(s, "swipe", &swipe)?;
+                shown = comes_up(PANEL_LIMIT, || up(s));
+                if shown {
+                    break;
+                }
+            }
+            showing = Some(shown);
         }
         None => return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}"))),
     }
     let mut out = json!({"accepted": true, "action": action, "via": "hid"});
-    // `recents` alone is checked on the screen (#4752).
+    // All but `home` are checked on the screen (#4752, #6063).
     if let Some(showing) = showing {
         out["showing"] = json!(showing);
         if !showing {
-            out["warning"] = json!(NO_SWITCHER);
+            out["warning"] = json!(if action == "recents" { NO_SWITCHER } else { NO_PANEL });
         }
     }
     Ok(out)
@@ -186,10 +198,30 @@ const SWITCHER_POLL: Duration = Duration::from_millis(150);
 const NO_SWITCHER: &str =
     "the App Switcher didn't show a card within 4 s: no app is open to list, or the press wasn't taken; read the screen before going on";
 
-/// Whether the App Switcher is on the screen; a failed read counts as not.
-fn switcher_up(s: &Session, udid: &str, form: Option<FormFactor>) -> bool {
+/// How often Notification Center or Control Center is swiped for, and how long each swipe gets.
+const PANEL_TRIES: usize = 2;
+const PANEL_LIMIT: Duration = Duration::from_secs(2);
+const NO_PANEL: &str =
+    "it didn't come up after two swipes: the device is locked, or something on the screen took them; read the screen before going on";
+
+/// Whether `up` is true within `limit`; it is asked at least once.
+fn comes_up(limit: Duration, mut up: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if up() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(SWITCHER_POLL);
+    }
+}
+
+/// Whether `shows` holds for what is on the screen; a failed read counts as not.
+fn reads(s: &Session, udid: &str, shows: impl Fn(&Observation) -> bool) -> bool {
     let read = s.set().and_then(|set| crate::observe_ios::on_screen(set, udid));
-    read.is_ok_and(|o| sim_core::foreground::app_switcher(&o, form))
+    read.is_ok_and(|o| shows(&o))
 }
 
 /// Why `action` doesn't run on a device of `form`: iOS has no such action, or the device is a
@@ -198,7 +230,7 @@ fn global_refusal(action: &str, form: Option<FormFactor>) -> Result<(), String> 
     if ios_act::global(action, false).is_none() {
         return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}")));
     }
-    if action != "home" && !matches!(form, Some(FormFactor::Phone | FormFactor::Tablet)) {
+    if action != "home" && !matches!(form, Some(FormFactor::Phone | FormFactor::Tablet | FormFactor::Foldable)) {
         return Err(coded(code::UNSUPPORTED, format!("`{action}` runs on an iPhone or iPad; other Apple devices run home only")));
     }
     Ok(())
@@ -222,9 +254,26 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_gets_its_time_to_come_up() {
+        let mut reads = 0;
+        let up = comes_up(Duration::from_secs(5), || {
+            reads += 1;
+            reads == 3
+        });
+        assert_eq!((up, reads), (true, 3), "read until it is there, and no longer");
+        let mut reads = 0;
+        let never = comes_up(Duration::ZERO, || {
+            reads += 1;
+            false
+        });
+        assert_eq!((never, reads), (false, 1), "read once, however short the time");
+    }
+
+    #[test]
     fn a_global_action_runs_where_the_device_has_it() {
         for action in ios_act::GLOBALS {
             assert_eq!(global_refusal(action, Some(FormFactor::Phone)), Ok(()));
+            assert_eq!(global_refusal(action, Some(FormFactor::Foldable)), Ok(()), "an iPhone Duo is an iPhone");
             assert_eq!(global_refusal(action, Some(FormFactor::Watch)).is_ok(), action == "home", "{action}");
         }
         assert!(global_refusal("back", Some(FormFactor::Phone)).expect_err("back").starts_with("unsupported: "));

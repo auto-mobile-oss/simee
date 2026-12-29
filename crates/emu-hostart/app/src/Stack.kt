@@ -12,22 +12,37 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.CompatibilityInfo
 import android.content.res.Configuration
-import android.graphics.Rect
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.MergedConfiguration
+import android.view.Surface
+import android.view.WindowManagerGlobal
 import android.window.ActivityWindowInfo
+import android.window.SizeConfigurationBuckets
 import java.lang.reflect.Constructor
 
 /** The app's activities, as an ActivityTaskManager with one task keeps them. */
 class Stack(private val app: App, private val config: Configuration, private val permissions: Permissions) {
-  private class Entry(val token: IBinder, val record: Any, val info: ActivityInfo, val resultTo: IBinder?, val who: String?, val request: Int, val caller: ComponentName?) {
+  private class Entry(val token: IBinder, val info: ActivityInfo, val resultTo: IBinder?, val who: String?, val request: Int, val caller: ComponentName?) {
     var result = Activity.RESULT_CANCELED
     var data: Intent? = null
     var finishing = false
     var stopped = false
+
+    /** Its ActivityClientRecord. */
+    lateinit var record: Any
+
+    /** What it was last told of the phone. */
+    lateinit var config: Configuration
+
+    /** Which way it wants the screen, as its manifest says or it asked since. */
+    var orientation = info.screenOrientation
+
+    /** The sizes at which its resources change. */
+    var sizes: SizeConfigurationBuckets? = null
   }
 
   private val entries = ArrayList<Entry>()
@@ -43,6 +58,9 @@ class Stack(private val app: App, private val config: Configuration, private val
 
   private val top get() = entries.lastOrNull { !it.finishing }
 
+  /** What the activity of [token] was last told, if there is one. */
+  fun configurationOf(token: IBinder?): Configuration? = of(token)?.config
+
   val names: List<String> get() = entries.map { it.info.name }
 
   private fun act(name: String, args: Int, vararg a: Any?) = method(ActivityThread::class.java, name, args).on(thread, *a)
@@ -54,7 +72,10 @@ class Stack(private val app: App, private val config: Configuration, private val
       "getDisplayId" to { _ -> android.view.Display.DEFAULT_DISPLAY },
       "isTopOfTask" to { a -> top?.token === a[0] },
       "getTaskForActivity" to { a -> if (a[1] as Boolean && entries.firstOrNull()?.token !== a[0]) -1 else 1 },
-      "getTaskConfiguration" to { _ -> config },
+      "getTaskConfiguration" to { _ -> Configuration(config) },
+      "setRequestedOrientation" to { a -> of(a[0])?.let { it.orientation = a[1] as Int; main.post { turned() } } },
+      "getRequestedOrientation" to { a -> of(a[0])?.orientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED },
+      "reportSizeConfigurations" to { a -> of(a[0])?.sizes = a[1] as SizeConfigurationBuckets?; null },
       "getCallingActivity" to { a -> of(a[0])?.caller },
       "getCallingPackage" to { a -> of(a[0])?.caller?.packageName },
       "getLaunchedFromPackage" to { _ -> app.name },
@@ -155,16 +176,18 @@ class Stack(private val app: App, private val config: Configuration, private val
     // Each window is drawn on its own by OffScreen: there is no surface for the app's own renderer.
     val info = ActivityInfo(asked).apply { flags = flags and ActivityInfo.FLAG_HARDWARE_ACCELERATED.inv() }
     val token = Binder()
-    val window = ActivityWindowInfo().apply { set(false, Rect(0, 0, WIDTH, HEIGHT), Rect(0, 0, WIDTH, HEIGHT)) }
+    val e = Entry(token, info, resultTo.takeIf { request >= 0 }, who, request, of(resultTo)?.takeIf { request >= 0 }?.let { ComponentName(app.name, it.info.name) })
+    entries += e
+    home = false
+    turn()
+    e.config = Configuration(config)
     val make = Class.forName("android.app.ActivityThread\$ActivityClientRecord").declaredConstructors.first { it.parameterCount == 21 }.apply { isAccessible = true }
     val r =
       make.newInstance(
         token, intent, 0, info, Configuration(config), null, null, null, null, null, null, null, true, null,
-        thread, Binder(), Binder(), false, Binder(), null, window,
+        thread, Binder(), Binder(), false, Binder(), null, window(),
       )
-    val e = Entry(token, r, info, resultTo.takeIf { request >= 0 }, who, request, of(resultTo)?.takeIf { request >= 0 }?.let { ComponentName(app.name, it.info.name) })
-    entries += e
-    home = false
+    e.record = r
     val actions = PendingTransactionActions()
     val activity = act("handleLaunchActivity", 4, r, actions, 0, null) as Activity
     if (e.finishing) return activity // It finished itself in onCreate: gone() is posted.
@@ -173,6 +196,80 @@ class Stack(private val app: App, private val config: Configuration, private val
     val covers = !ActivityInfo.isTranslucentOrFloating(activity.window.windowStyle)
     if (under != null && covers) stop(under)
     return activity
+  }
+
+  private fun window() = ActivityWindowInfo().apply { set(false, screen(), screen()) }
+
+  /** How the activities want the screen turned: as the top one says, or, where it leaves that to them, those it shows under it. */
+  private fun wanted(): Int {
+    for (e in entries.reversed()) {
+      if (e.finishing || e.orientation == ActivityInfo.SCREEN_ORIENTATION_BEHIND) continue
+      if (e.orientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED && !fills(e.info)) continue
+      return when {
+        e.orientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED -> rotation
+        e.orientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE -> Surface.ROTATION_270
+        ActivityInfo.isFixedOrientationLandscape(e.orientation) -> Surface.ROTATION_90
+        // Nobody holds this phone any other way than upright.
+        else -> Surface.ROTATION_0
+      }
+    }
+    return Surface.ROTATION_0
+  }
+
+  /** Whether nothing shows through or beside the activity, by its theme. */
+  private fun fills(info: ActivityInfo): Boolean {
+    val theme = thread.application.resources.newTheme().apply { applyStyle(info.themeResource, true) }
+    val style = theme.obtainStyledAttributes(com.android.internal.R.styleable.Window)
+    return try { !ActivityInfo.isTranslucentOrFloating(style) } finally { style.recycle() }
+  }
+
+  /** Turns the screen as the activities want it, and tells the app's process. */
+  private fun turn() {
+    val to = wanted()
+    if (to == rotation) return
+    rotation = to
+    config.setTo(configuration())
+    act("handleConfigurationChanged", 2, Configuration(config), android.content.Context.DEVICE_ID_DEFAULT)
+    android.hardware.display.DisplayManagerGlobal.getInstance().handleDisplayChangeFromWindowManager(android.view.Display.DEFAULT_DISPLAY)
+  }
+
+  /** What follows an activity's asking for the screen another way. */
+  private fun turned() {
+    turn()
+    top?.takeIf { !it.stopped }?.let { fit(it) }
+  }
+
+  /**
+   * Has an activity on the screen as the phone is now: told of what changed, or, where its manifest doesn't say it handles
+   * that, started again with the state it saved and [results]. Whether it was started again.
+   */
+  private fun fit(e: Entry, results: List<ResultInfo>? = null): Boolean {
+    val now = Configuration(config)
+    if (e.config == now) return false
+    // As the phone's: a size its resources don't tell from the one before is no change.
+    val changed = SizeConfigurationBuckets.filterDiff(e.config.diffPublicOnly(now), e.config, now, e.sizes)
+    e.config = now
+    if (changed and e.info.realConfigChanged.inv() == 0) {
+      act("handleActivityConfigurationChanged", 4, e.record, Configuration(now), android.view.Display.DEFAULT_DISPLAY, window())
+      layAgain()
+      return false
+    }
+    val actions = PendingTransactionActions()
+    val again = act("prepareRelaunchActivity", 7, e.token, results, null, changed, MergedConfiguration(now, now), false, window()) ?: return false
+    act("handleRelaunchActivity", 2, again, actions)
+    e.stopped = false
+    if (e.finishing) return true
+    act("handleStartActivity", 3, e.record, actions, null)
+    act("handleResumeActivity", 5, e.record, true, false, false, "host")
+    return true
+  }
+
+  /** The window manager's word that the windows have another size: each asks for its own. */
+  private fun layAgain() {
+    for (root in WindowManagerGlobal.getInstance().get("mRoots") as List<*>) {
+      root!!.set("mForceNextWindowRelayout", true)
+      method(root.javaClass, "requestLayout", 0).on(root)
+    }
   }
 
   private fun stop(e: Entry) {
@@ -195,9 +292,13 @@ class Stack(private val app: App, private val config: Configuration, private val
     val shown = entries.last() === e
     if (shown && !e.stopped) act("handlePauseActivity", 6, e.record, true, false, false, null, "host")
     entries -= e
-    of(e.resultTo)?.let { deliver(it, e.who, e.request, e.result, e.data, resume = false) }
+    turn()
     val next = top
-    if (shown && next != null) {
+    val to = of(e.resultTo)
+    val results = if (to != null && to === next) listOf(ResultInfo(e.who, e.request, e.result, e.data)) else null
+    val again = shown && next != null && fit(next, results)
+    if (to != null && !(again && results != null)) deliver(to, e.who, e.request, e.result, e.data, resume = false)
+    if (shown && next != null && !again) {
       if (next.stopped) act("performRestartActivity", 2, next.record, true)
       next.stopped = false
       act("handleResumeActivity", 5, next.record, true, false, false, "host")
@@ -235,7 +336,7 @@ fun bind(app: App, config: Configuration, disabled: LongArray, made: (ActivityTh
   data.set("appInfo", app.info)
   // Those of this process: a disabled one, or one of another process, never starts here.
   data.set("providers", app.providers.filter { it.enabled && it.applicationInfo.enabled && (it.multiprocess || it.processName == app.info.processName) })
-  data.set("config", config)
+  data.set("config", Configuration(config))
   data.set("compatInfo", CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO)
   data.set("disabledCompatChanges", disabled)
   data.set("mLoggableCompatChanges", LongArray(0))

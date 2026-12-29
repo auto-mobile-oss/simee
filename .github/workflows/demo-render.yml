@@ -63,7 +63,9 @@ jobs:
         with:
           persist-credentials: false
       # Mesa's lavapipe is the Vulkan adapter; nasm is OpenH264's (without it the encoder skips its assembly).
-      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers nasm mold
+      - run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers mold
+        timeout-minutes: 10
+      - run: scripts/ci/nasm.sh
         timeout-minutes: 10
       # The pinned static ffmpeg and ffprobe (scripts/ci/ffmpeg-fetch.sh), else Ubuntu's package.
       - name: ffmpeg
@@ -111,10 +113,9 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       # OpenH264's x86 assembly (post-merge-desktop-windows.yml): windows-latest doesn't ship nasm.
       - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # gyan.dev's versioned 9.1 release (a GitHub release, not a daily autobuild, so it isn't deleted
       # after 14 days), checked against its SHA-256. Decoding H.264 and ffprobe are all it's used for.
       - name: ffmpeg

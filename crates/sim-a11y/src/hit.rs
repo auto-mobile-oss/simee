@@ -109,6 +109,25 @@ pub(crate) fn path<'a, N: Hit>(root: &'a N, x: i32, y: i32, shown: &dyn Fn(&N) -
     top(root, x, y, shown)
 }
 
+/// A split view's column (a sidebar, the page beside it).
+const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
+
+/// `node`'s children, topmost first: the later over the earlier, but a split view's narrower column
+/// over a wider one it lies on. iOS 27.2 lists Settings' page, as wide as the screen, after the
+/// sidebar drawn over its left part (an unfolded iPhone Duo, #3055).
+fn topmost_first<N: Hit>(node: &N) -> Vec<&N> {
+    let mut children: Vec<&N> = node.children().iter().rev().collect();
+    let column = |c: &N| c.native("class").and_then(Value::as_str) == Some(SPLIT_COLUMN);
+    let slots: Vec<usize> = (0..children.len()).filter(|&i| column(children[i])).collect();
+    let mut columns: Vec<&N> = slots.iter().map(|&i| children[i]).collect();
+    // Stable: columns as wide as each other stay as listed.
+    columns.sort_by_key(|c| c.bounds().map_or(i32::MAX, |b| b.width));
+    for (slot, c) in slots.into_iter().zip(columns) {
+        children[slot] = c;
+    }
+    children
+}
+
 /// [`path`] with no container passed over: strictly the topmost deepest element.
 pub(crate) fn top<'a, N: Hit>(root: &'a N, x: i32, y: i32, shown: &dyn Fn(&N) -> bool) -> Option<Vec<&'a N>> {
     let mut path = Vec::new();
@@ -133,7 +152,7 @@ fn descend<'a, N: Hit>(
         return false;
     }
     path.push(node);
-    if node.children().iter().rev().any(|c| descend(c, x, y, shown, past, path)) {
+    if topmost_first(node).into_iter().any(|c| descend(c, x, y, shown, past, path)) {
         return true;
     }
     if boxless || node.out_of_sight() || past.is_some_and(|window| lays_out(node, window)) {

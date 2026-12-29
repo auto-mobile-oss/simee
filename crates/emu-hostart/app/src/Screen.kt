@@ -46,7 +46,7 @@ class OffScreen(private val w: Int, private val h: Int) {
     isOpaque = false
     // The light ThreadedRenderer sets from the theme's defaults: without it nothing casts a shadow.
     val dp = DPI / 160f
-    setLightSourceGeometry(WIDTH / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
+    setLightSourceGeometry(screen().width() / 2f, 0f, 500 * dp * (WIDTH / (450 * dp) + 2) / 3, 800 * dp)
     setLightSourceAlpha(0.039f, 0.19f)
     setContentRoot(node)
   }
@@ -80,7 +80,7 @@ class OffScreen(private val w: Int, private val h: Int) {
 class Screen {
   private class Window(val root: Any, val view: View, val attrs: WindowManager.LayoutParams)
 
-  private val renderers = HashMap<Point, OffScreen>()
+  private val renderers = HashMap<Pair<Point, Boolean>, OffScreen>()
   private var focused: Any? = null
 
   /** The app's windows on the screen, lowest first. */
@@ -203,7 +203,7 @@ class Screen {
 
   /** Every window where it is, with the dimming a dialog asks for under it. */
   fun picture(): Bitmap {
-    val screen = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) }
+    val screen = Bitmap.createBitmap(screen().width(), screen().height(), Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) }
     val c = Canvas(screen)
     for (w in windows()) {
       if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
@@ -222,7 +222,7 @@ class Screen {
   private fun rendered(v: View): Bitmap {
     val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
     try {
-      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.let { r -> Surfaces.withTextures(v) { r.draw(v, b) } }
+      renderers.getOrPut(Point(v.width, v.height) to isWide) { OffScreen(v.width, v.height) }.let { r -> Surfaces.withTextures(v) { r.draw(v, b) } }
       return b
     } catch (t: Throwable) {
       println(t.stackTraceToString())

@@ -705,6 +705,29 @@ pub fn upright_on(o: &mut Observation, panel: Panel) {
     }
 }
 
+/// Takes a Notification Center or Control Center open on the screen not in use out of `o`: an
+/// unfolded iPhone Duo keeps the one left open on its outer screen, which would cover the app on the
+/// inner one and have the focus (iOS 27.2, #3055). SpringBoard keeps a window of most classes on each
+/// screen: the twins of those that fill the screen in use, `shown`, say how large the dark one is.
+fn drop_dark_covers(o: &mut Observation, shown: (i32, i32)) {
+    // The size of SpringBoard's windows that start at the screen's corner.
+    let size = |w: &Window| {
+        let b = w.bounds.filter(|b| w.kind == WindowKind::System && (b.x, b.y) == (0, 0))?;
+        Some((b.width, b.height))
+    };
+    let lit: Vec<Option<String>> = o.windows.iter().filter(|w| size(w) == Some(shown)).map(|w| w.class.clone()).collect();
+    let twins = o.windows.iter().filter(|w| w.class.is_some() && lit.contains(&w.class));
+    let dark: Vec<(i32, i32)> = twins.filter_map(size).filter(|&s| s != shown).collect();
+    let read = o.windows.len();
+    o.windows.retain(|w| !(covers_apps(w) && size(w).is_some_and(|s| dark.contains(&s))));
+    if o.windows.len() != read {
+        for w in &mut o.windows {
+            w.focused = false;
+        }
+        o.focus = focus(&mut o.windows);
+    }
+}
+
 /// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
 pub(crate) fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
     let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
@@ -888,6 +911,22 @@ pub fn covers_apps(w: &Window) -> bool {
     control_center(w) || cover_sheet(w)
 }
 
+/// Whether Control Center is open.
+pub fn control_center_open(o: &Observation) -> bool {
+    o.windows.iter().any(control_center)
+}
+
+/// Whether Notification Center is open: a cover sheet that isn't the lock screen, which has the lock.
+pub fn notification_center_open(o: &Observation) -> bool {
+    fn lock(n: &A11yNode) -> bool {
+        n.identifier.as_deref() == Some(LOCK_INDICATOR) || n.children.iter().any(lock)
+    }
+    o.windows.iter().any(cover_sheet) && !o.windows.iter().any(|w| lock(&w.root))
+}
+
+/// The lock screen's lock, which may sit in a window beside the cover sheet's.
+pub const LOCK_INDICATOR: &str = "proud-lock";
+
 /// Control Center, which is over the keyboard too.
 pub(crate) fn control_center(w: &Window) -> bool {
     w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
@@ -982,6 +1021,9 @@ impl AppOrder {
                 upright_on(o, panel);
                 let (w, h) = if panel.turn % 2 == 1 { (panel.raw.1, panel.raw.0) } else { panel.raw };
                 let shown = i32::try_from(w).ok().zip(i32::try_from(h).ok());
+                if let Some(shown) = shown {
+                    drop_dark_covers(o, shown);
+                }
                 self.apply_in(o, 0, shown);
             }
             None => self.apply(o, rotation),

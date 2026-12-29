@@ -55,3 +55,31 @@ fn a_view_of_no_size_does_not_hide_what_is_under_it() {
     // It has no pixel of its own.
     assert!(hit(0, 0).iter().all(|l| l.as_deref() != Some("Wrapper")));
 }
+
+/// An unfolded iPhone Duo's Settings (iOS 27.2, #3055): the page, as wide as the screen, is listed
+/// after the sidebar drawn over its left part, so its empty list was what a sidebar row's pixel hit.
+#[test]
+fn a_split_views_sidebar_is_over_the_page_it_lies_on() {
+    let node = |key: &str, role: &str, label: Option<&str>, class: &str, x: i32, width: i32, children: Vec<serde_json::Value>| {
+        serde_json::json!({"key": key, "id": key, "role": role, "label": label, "order": 1, "enabled": true,
+            "bounds": {"x": x, "y": 0, "width": width, "height": 2007}, "actions": [], "native": {"class": class}, "children": children})
+    };
+    let column = "_UISplitViewControllerAdaptiveColumnView";
+    let split = |class: &str| {
+        let row = node("row", "button", Some("Accessibility"), "Cell", 60, 840, vec![]);
+        let about = node("about", "button", Some("About"), "Cell", 1020, 1581, vec![]);
+        let sidebar = node("side", "group", None, class, 0, 960, vec![node("rows", "list", Some("Sidebar"), "List", 0, 960, vec![row])]);
+        let page = node("page", "group", None, class, 0, 2853, vec![node("items", "list", None, "List", 0, 2853, vec![about])]);
+        let mut v: serde_json::Value = serde_json::from_str(SWIFTUI).expect("json");
+        v["displays"][0]["width"] = 2853.into();
+        let app = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["kind"] == "app").expect("app");
+        app["root"] = node("root", "group", None, "UIWindow", 0, 2853, vec![sidebar, page]);
+        app["bounds"] = app["root"]["bounds"].clone();
+        move |x| both(&v.to_string(), x, 800).map(|n| n.1)
+    };
+    let hit = split(column);
+    assert_eq!(hit(480), [Some("Accessibility".to_owned()), Some("Accessibility".to_owned())]);
+    assert_eq!(hit(1500), [Some("About".to_owned()), Some("About".to_owned())]);
+    // Other views: the later is on top, as drawn.
+    assert_eq!(split("UIView")(480), [None, None]);
+}
