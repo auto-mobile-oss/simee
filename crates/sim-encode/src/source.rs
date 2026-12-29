@@ -111,6 +111,9 @@ impl Probe for IosProbe {
     }
 }
 
+/// The count of turns seen, the screen shown and its frames' size: while they stay, so does the turn.
+type TurnKey = (u32, Screen, (u32, u32));
+
 /// Which way an iOS device's interface faces, as `screenshot` turns by it.
 struct Upright {
     device: Device,
@@ -119,8 +122,8 @@ struct Upright {
     /// Told of each turn, one watch a screen. Empty where the runtime can't tell: the turn is then
     /// read at every picture.
     watches: Vec<ScreenWatch>,
-    /// The last turn, and the count of turns it was read at, on which screen, for frames of which size.
-    read: Option<((u32, Screen, (u32, u32)), Rotation)>,
+    /// The last turn read, and what it was read for.
+    read: Option<(TurnKey, Rotation)>,
     /// The interface orientation last read, for a screen that stops saying.
     interface: Option<Orientation>,
 }
