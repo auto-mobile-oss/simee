@@ -133,7 +133,8 @@ mod tests {
     /// Nothing listening: every attempt is made, then stock's time-out text.
     #[test]
     fn no_listener_fails_after_the_tries_with_stocks_text() {
-        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        // Port 1: a port the system picked and got back can be another test's listener a moment later.
+        let free = 1;
         let e = report_with(&parse(&format!("tcp:{free},max=2")), 5554, Duration::ZERO).expect_err("refused");
         assert_eq!(e, format!("could not connect to server on TCP:{free}: Operation timed out"));
         let e = report_with(&parse(&format!("tcp:{free},max=0")), 5554, Duration::ZERO).expect_err("no tries");
