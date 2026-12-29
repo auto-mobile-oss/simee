@@ -105,11 +105,18 @@ fn characters_are_read_a_byte_at_a_time() {
 fn error_numbers_are_androids() {
     // EAGAIN, EDEADLK, ENAMETOOLONG, ETIMEDOUT, and one that Linux doesn't have.
     assert_eq!(
-        [35, 11, 63, 60, 2, 0, 67, -1, 107].map(errno::androids),
+        [35, 11, 63, 60, 2, 0, 67, -1, 107].map(crate::os::macos::errno::androids),
         [Some(11), Some(35), Some(36), Some(110), Some(2), Some(0), None, None, None]
     );
     assert_eq!(
         (errno::name(2), errno::name(41), errno::name(-5)),
         ("No such file or directory".into(), "Unknown error 41".into(), "Unknown error -5".into())
     );
+}
+
+#[test]
+fn linux_error_numbers_are_androids_already() {
+    use crate::os::linux::errno::androids;
+    // EAGAIN, EDEADLK, ENAMETOOLONG, ETIMEDOUT; Android's last, one past it, and a negative one.
+    assert_eq!([11, 35, 36, 110, 133, 134, -1].map(androids), [Some(11), Some(35), Some(36), Some(110), Some(133), None, None]);
 }

@@ -16,6 +16,8 @@ mod many;
 mod pure;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod registers;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod x86_64;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use mac::guard;
 

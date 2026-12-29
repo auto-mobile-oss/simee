@@ -50,10 +50,15 @@ mod os;
 use arch::arm64::calls;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 use arch::arm64::thunk;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+use os::host::sys;
 #[cfg(any(in_process, test))]
-use os::macos::errno;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-use os::macos::sys;
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[forbid(unsafe_code)]
+mod errno;
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]
