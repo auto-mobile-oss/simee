@@ -1793,7 +1793,7 @@ impl BootPlan {
         if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
             return Ok(false);
         }
-        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source, &self.over_system()).unwrap_or_else(|why| {
             eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
             Default::default()
         });
@@ -1815,11 +1815,17 @@ impl BootPlan {
             return Ok(false);
         }
         let production = avd.build_props().get("ro.build.type").is_some_and(|t| t == "user");
-        let patch = emu_avd::log_port::patch(&self.patch_source, production).unwrap_or_else(|why| {
+        let patch = emu_avd::log_port::patch(&self.patch_source, &self.over_system(), production).unwrap_or_else(|why| {
             eprintln!("emu: Android's log goes through its terminal on this boot: {why}");
             Default::default()
         });
         Ok(self.lay_over_system(patch))
+    }
+
+    /// What the system disk's in-memory copy gets so far.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn over_system(&self) -> std::sync::Arc<DiskPatch> {
+        self.disks.iter().find(|d| d.serial == "system").and_then(|d| d.patch.clone()).unwrap_or_default()
     }
 
     /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
