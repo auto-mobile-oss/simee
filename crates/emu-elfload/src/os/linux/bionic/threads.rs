@@ -190,7 +190,21 @@ unsafe fn condition(c: *mut c_void) -> *mut c_void {
             }
         }
     }
-    HOSTS[n as usize].load(Ordering::Acquire).cast()
+    host(n)
+}
+
+/// The glibc object of number `n`, or the end of the run: memory that isn't a condition variable of ours, or one that was
+/// destroyed, has no object.
+fn host(n: u32) -> *mut c_void {
+    let at = HOSTS.get(n as usize).map_or(std::ptr::null_mut(), |h| h.load(Ordering::Acquire));
+    if at.is_null() {
+        super::unsupported(
+            "pthread_cond",
+            "a condition variable that was not made by pthread_cond_init, or was destroyed, with the number",
+            i64::from(n),
+        );
+    }
+    at.cast()
 }
 
 pub unsafe extern "C" fn cond_broadcast(c: *mut c_void) -> c_int {
@@ -201,14 +215,16 @@ pub unsafe extern "C" fn cond_destroy(c: *mut c_void) -> c_int {
     let word = unsafe { &*c.cast::<AtomicU32>() };
     let n = word.swap(0, Ordering::AcqRel);
     if n != 0 {
+        host(n);
         give_back(n);
     }
     0
 }
+/// `pthread_cond_init` is called on memory that was never set: a `malloc`ed structure, a slot of the stack. So it doesn't
+/// read the object, and one that is initialized twice without a destroy leaves its first glibc object behind.
 pub unsafe extern "C" fn cond_init(c: *mut c_void, attr: *const c_void) -> c_int {
-    // SAFETY: as above. An object that is initialized again has its glibc one given back first.
+    // SAFETY: as above.
     unsafe {
-        cond_destroy(c);
         let Some(n) = make_condition(attr) else { return 12 };
         (*c.cast::<AtomicU32>()).store(n, Ordering::Release);
     }
@@ -327,6 +343,42 @@ mod tests {
             assert_eq!(cond_destroy(c), 0);
             assert!(std::slice::from_raw_parts(c.cast::<u8>(), 48).iter().all(|&b| b == 0), "given back, it is as new");
         }
+    }
+
+    #[test]
+    fn initializing_a_condition_variable_does_not_read_the_memory_it_is_given() {
+        let mut room = [0u64; 8];
+        // SAFETY: 48 bytes inside 64, 4 and not 8 aligned.
+        let live = unsafe { room.as_mut_ptr().cast::<u8>().add(4) }.cast::<c_void>();
+        let mut other = [0u64; 8];
+        // SAFETY: as above.
+        let buffer = unsafe { other.as_mut_ptr().cast::<u8>().add(4) }.cast::<c_void>();
+        // SAFETY: the library's objects.
+        unsafe {
+            assert_eq!(cond_init(live, std::ptr::null()), 0);
+            let number = (*live.cast::<AtomicU32>()).load(Ordering::Acquire);
+            let host_before = condition(live);
+            // The new object's first word is another one's number: it is not given back.
+            std::ptr::write_bytes(buffer.cast::<u8>(), 0, 48);
+            (*buffer.cast::<AtomicU32>()).store(number, Ordering::Release);
+            assert_eq!(cond_init(buffer, std::ptr::null()), 0);
+            assert_ne!((*buffer.cast::<AtomicU32>()).load(Ordering::Acquire), number);
+            assert_eq!(condition(live), host_before, "the other one is where it was");
+            assert_eq!(cond_signal(live), 0);
+            // Memory that is all ones: no number to index with.
+            std::ptr::write_bytes(buffer.cast::<u8>(), 0xff, 48);
+            assert_eq!(cond_init(buffer, std::ptr::null()), 0);
+            assert_eq!(cond_broadcast(buffer), 0);
+            assert_eq!(cond_destroy(buffer), 0);
+            assert_eq!(cond_destroy(live), 0);
+        }
+    }
+
+    #[test]
+    fn a_number_with_no_condition_variable_is_none_for_the_run_to_end_on() {
+        // What `host` reads: out of range, and not made.
+        assert!(HOSTS.get(u32::MAX as usize).is_none());
+        assert!(HOSTS.get(CONDITIONS - 1).is_some_and(|h| h.load(Ordering::Acquire).is_null()));
     }
 
     #[test]

@@ -544,3 +544,60 @@ fn dl_iterate_phdr_gives_the_same_names_and_headers_each_time() {
     let mine = |v: &Vec<[u64; 3]>| *v.iter().find(|e| e[0] == 0x7000).unwrap();
     assert_eq!(mine(&first), mine(&second), "the unwinder asks for each frame: nothing is copied");
 }
+
+fn numbered_star(test: &str, format: &CStr) {
+    if !ends(test, "numbered argument in a format with a long double") {
+        return;
+    }
+    // SAFETY: `snprintf` with a format whose arguments the run ends before it reads.
+    unsafe {
+        let snprintf: Snprintf = std::mem::transmute(address(c"snprintf"));
+        let mut out = [0u8; 64];
+        snprintf(out.as_mut_ptr().cast(), 64, format.as_ptr(), one_and_a_half(), 8 as c_int);
+    }
+    unreachable!("the run ends");
+}
+
+#[test]
+fn numbered_stars_in_a_width_end_the_run() {
+    numbered_star("numbered_stars_in_a_width_end_the_run", c"%1$*2$Lf");
+}
+
+#[test]
+fn numbered_stars_in_a_precision_end_the_run() {
+    numbered_star("numbered_stars_in_a_precision_end_the_run", c"%1$.*2$Lf");
+}
+
+fn bad_condition(test: &str, word: u32, destroyed_first: bool) {
+    if !ends(test, "a condition variable that was not made by pthread_cond_init, or was destroyed") {
+        return;
+    }
+    let mut room = [0u64; 8];
+    // SAFETY: the library's functions on 48 bytes of ours.
+    unsafe {
+        let signal: unsafe extern "C" fn(*mut c_void) -> c_int = std::mem::transmute(address(c"pthread_cond_signal"));
+        let init: unsafe extern "C" fn(*mut c_void, *const c_void) -> c_int = std::mem::transmute(address(c"pthread_cond_init"));
+        let destroy: unsafe extern "C" fn(*mut c_void) -> c_int = std::mem::transmute(address(c"pthread_cond_destroy"));
+        let c = room.as_mut_ptr().cast::<c_void>();
+        if destroyed_first {
+            init(c, std::ptr::null());
+            let number = *c.cast::<u32>();
+            destroy(c);
+            *c.cast::<u32>() = number;
+        } else {
+            *c.cast::<u32>() = word;
+        }
+        signal(c);
+    }
+    unreachable!("the run ends");
+}
+
+#[test]
+fn a_condition_variable_number_out_of_range_ends_the_run_and_does_not_panic() {
+    bad_condition("a_condition_variable_number_out_of_range_ends_the_run_and_does_not_panic", 0xffff_fff0, false);
+}
+
+#[test]
+fn a_condition_variable_used_after_it_was_destroyed_ends_the_run() {
+    bad_condition("a_condition_variable_used_after_it_was_destroyed_ends_the_run", 0, true);
+}

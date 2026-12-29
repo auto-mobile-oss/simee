@@ -82,11 +82,16 @@ fn flags(f: &[u8], i: &mut usize, s: &mut Spec) {
     }
 }
 
-/// A conversion's width or precision: a number, or `*`.
-fn number(f: &[u8], i: &mut usize, star: &mut bool) -> usize {
+/// A conversion's width or precision: a number, or `*`, which may say its argument's place (`*2$`).
+fn number(f: &[u8], i: &mut usize, star: &mut bool, numbered: &mut bool) -> usize {
     if f.get(*i) == Some(&b'*') {
         *i += 1;
         *star = true;
+        let digits = f[*i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && f.get(*i + digits) == Some(&b'$') {
+            *i += digits + 1;
+            *numbered = true;
+        }
         return 0;
     }
     let mut n = 0usize;
@@ -122,21 +127,24 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
         let mut s = Spec::default();
         flags(f, &mut i, &mut s);
         let (mut width_star, mut precision_star) = (false, false);
-        s.width = number(f, &mut i, &mut width_star);
+        s.width = number(f, &mut i, &mut width_star, &mut numbered);
         // `%n$`: the number is the argument's, and what follows is the conversion.
         if f.get(i) == Some(&b'$') {
             numbered = true;
             i += 1;
             s = Spec::default();
             flags(f, &mut i, &mut s);
-            s.width = number(f, &mut i, &mut width_star);
+            s.width = number(f, &mut i, &mut width_star, &mut numbered);
         }
         if numbered && quads {
             super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
         }
         if f.get(i) == Some(&b'.') {
             i += 1;
-            s.precision = Some(number(f, &mut i, &mut precision_star));
+            s.precision = Some(number(f, &mut i, &mut precision_star, &mut numbered));
+            if numbered && quads {
+                super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
+            }
         }
         let mut long_double = false;
         while let Some(&c) = f.get(i) {
