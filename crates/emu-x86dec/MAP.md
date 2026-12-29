@@ -12,6 +12,5 @@ docs/research/x86-coverage.md has why this decoder, which instructions a guest e
 - `tests.rs` (unit tests, random bytes included)
 
 Outside `src/`: `tests/agree.rs` compares it with a second decoder (`tests/second/`, yaxpeax-x86) over
-every opcode, prefix and addressing form; `examples/x86_coverage/` counts what a guest executes from
-QEMU's log (`qemu_log.rs`), puts runs side by side (`table.rs`) and counts files statically (`elf.rs`);
-`scripts/bench/x86-coverage.sh` runs it.
+every opcode, prefix and addressing form. What counted the instructions a guest executes, from a QEMU's log, is at tag v0.6.0
+(`examples/x86_coverage/`).

@@ -115,9 +115,10 @@ processes (`emu`, an auto-started server) get the same directories, and `identit
   `ANDROID_EMULATOR_HOME`, `ANDROID_USER_HOME`; `ANDROID_HOME`, `ANDROID_SDK_ROOT`), `host.toml`, the saved SDK location
   (`tooling_sdk`), the platform's default.
 - **Changing one moves nothing.** `doctor` says when the usual AVD directory still has devices.
-  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`; Android only so far). Moving the files is tested on
-  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2. On Linux with KVM a device moved to XFS and then to exFAT
-  booted on each with its data; no boot after a move to another volume has been tested on macOS.
+  `simee relocate DEVICE DIR` moves a shut-down one (method `relocate`). Moving an Android device's files is tested on
+  APFS, exFAT, ext4, XFS, Btrfs, tmpfs, overlay and NFS 4.2; on Linux with KVM one moved to XFS and then to exFAT booted on
+  each with its data, and no boot after such a move has been tested on macOS. An iOS 27.2 simulator moved to another APFS
+  volume and one moved to exFAT each booted there with an app, its data and a setting (docs/storage.md, "Moving a device").
 - For other tools in your own shell, `doctor` prints the `export` line. `emu` reads simee's variables itself.
 - An SDK directory that doesn't exist yet is where installs go.
 - `identity` and `doctor` list these too: `avd`, `android_sdk` and, on a Mac, `ios_device_set` (`path` is null for the
@@ -191,13 +192,19 @@ server's HID client outlives the command). The output is byte for byte the same.
   `HOME`, `TMPDIR`, and the `adb` that `PATH` finds, which the Android backend falls back to). `PATH`
   itself is not part of it (a pyenv shim or an extra directory changed it without changing any
   result), nor are the client's own switches (`SIMEE_SOCKET`, `SIMEE_IN_PROCESS`,
-  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE` and `SIMEE_LOG_*`.
+  `SIMEE_REQUIRE_SERVER`, `SIMEE_AUTOSTART`, `SIMEE_VERBOSE`, `SIMEE_E2E_*`), nor `SIMEE_CALL_TRACE`, `SIMEE_CALL_SPANS*` and `SIMEE_LOG_*`.
 - **Call trace** (#2738, opt-in). With `SIMEE_CALL_TRACE=<file>` set where calls run (`simee serve`,
   or the CLI in process), each call appends one JSON line: `method`, `device`, `ms` (the call's time),
   `ok`, for `wait_idle` its `waited_ms` and `frames`, and for a two-backend method the path that ran
   (`backend_used`: `native` or `stock`). No parameter, result or error text is written. It measures a
   harness that drives simee, such as how much of each step is the idle wait, and shows which method
   a tool called for a step (`scripts/automobile-harness-android.sh`'s method steps, #3466).
+- **Call spans** (opt-in). With `SIMEE_CALL_SPANS=<file>` set where `simee serve` runs, each request on its socket
+  appends one JSON line, `method` and `spans`: the steps its time went to, each with `name`, `start_ns` and `end_ns` (the
+  host's monotonic clock), `cpu_ns` (its own thread's), `thread` and `process`. `prototype_stamp` and `host_app` name
+  their steps, and a `host_app` run's process adds its own (`"process": "app"`), with the sections Android and Compose
+  mark for a trace. `SIMEE_CALL_SPANS_TEXT` holds texts, one per line: the first frame that shows one is noted (`look`)
+  and rendered (`pixels`). No parameter or result is written, but a section's name is whatever the app gave it.
 - **Fallback.** No server, a stale socket file, another build or environment, a server from before
   the handshake (it answers "unknown method"), or one that doesn't answer in time (suspended,
   wedged): the command runs in the CLI's own process. A forwarded command has no timeout after the
@@ -338,10 +345,10 @@ screenshot says to use native. Other methods refuse the key.
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
-| `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
+| `key` (`android_keycode`) | emu's console keyboard (API 34+); refused under a stock emulator | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
 | `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` and `return` | n/a | n/a |
-| `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
+| `button` | emu's console keyboard; refused under a stock emulator | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | simee's guest agent (API 30+): the activity service's own dump of `activities`, with no shell | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
 | `wear` | missing (the guest agent) | `adb shell input keyevent KEYCODE_SLEEP`/`KEYCODE_WAKEUP` read back from `dumpsys power`; `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE` for tiles, complications and watch faces | n/a | n/a |
@@ -365,8 +372,8 @@ screenshot says to use native. Other methods refuse the key.
 | `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
 | `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
 | `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
-| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
-| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
+| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | the simulator's store of delivered notifications, read on the host; without it, the rows Notification Center draws | missing (simctl lists no notifications) |
+| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | the list as `notifications`; Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; with a `channel` or `actions` the agent posts through `INotificationManager` itself; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure); no `channel` or `actions` | a push with the title and text, as `push` | `simctl push`, as `push` |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
@@ -620,10 +627,19 @@ simee notification booted clear_all
 ```
 
 - `key`, `bundle_id`, `title`, `text` and `contains` narrow the match together. `title` and `text` ignore case and match whole first, then in part.
-- Android's list is the notification service's, so `find` opens nothing. Every other action goes through the shade, since the shell can't act on another
+- `find`, `wait`, `notifications` and `notifications_watch` open nothing on the screen. Android's list is the notification service's. Every action goes through the shade, since the shell can't act on another
   app's notification. A closed group is opened for its child. A dismissal is read back from the service.
-- iOS has no list but Notification Center: `bundle_id` is matched by the name the device shows for the app, a stack is opened for what is under
-  its top, and a dismissal is read back from the rows. A locked device is an error.
+- iOS's list is what the simulator keeps of its delivered notifications (`Library/UserNotifications` in its data directory), read on the host, so a
+  locked device is listed too. An action opens Notification Center, scrolls to the notification's row and opens its stack. Rows carry no
+  identifier: simee lines them up with the list, so of two that read the same the one whose `key` you gave is acted on. It is an error when nothing
+  tells them apart. A dismissal is read back from the list.
+- On a locked iOS device an action needs `unlock: true` (`--unlock`), which unlocks it first; the answer then has `locked: true`.
+- A `key` names one notification until it is dismissed or opened, its app takes it back, or the app is removed. It survives a reboot of a simulator. One
+  posted again under its Android id or iOS identifier keeps its key and gets a new `updated_ms`, which `wait` counts as an arrival.
+- `source` in an iOS answer says where it came from: `store`, or `screen` for the rows Notification Center draws, without keys. `notifications {source: "screen"}`
+  asks for those, with `time` and `stacked`. The store is a private format: if it is missing or reads another way than simee knows,
+  `fallback_reason` says why, `notifications` and the actions go by the drawn rows, and
+  `key`, `wait` and `notifications_watch` are errors.
 - `clear_all` leaves what an app keeps there (Android's ongoing notifications, counted in `kept`).
 - `notification_post` on Android takes a `channel` with its `importance` and up to three `actions`, each a label and the intent it sends (`intent`'s
   fields): `--channel alerts --importance high --action '{"label": "Open", "intent": {"data": "https://example.com"}}'`. simee's guest agent posts
@@ -720,6 +736,14 @@ simee wait-for booted '{"elementId": "total"}' --for text_equals --text '$12'
 simee wait-for booted --for stable
 ```
 
+## Keys under a stock emulator
+
+A stock emulator's console answers `OK` to `event send EV_KEY` and passes no key on to Android (seen on emulator 37.2.13 with
+API 30 and 36 images, whose keyboard is a virtio device; #5656). So there `key` and `button` refuse `backend: native`, `auto`
+presses with `adb shell input` and says so in `fallback_reason`, and `type`, `clear`, `select` and `key {usage}` use
+`input text`, `keyevent` and `keycombination` over adb. `clear` and `select` need API 33: before it `input keycombination`
+is missing (API 30) or types the letter of Ctrl+A (API 31), so they are refused there.
+
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
@@ -745,7 +769,9 @@ keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does not
 - Android types one key stroke every 5 ms: a burst with no gap lost stretches of text in Gboard on API 34 to 36.
 - Android's `clear: true` empties the focused field first (Ctrl+A, then Delete). `select` extends a selection with
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
-  replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
+  replaces it. The Shift of a typed capital or symbol can stay in the text view's state on API 36, and the next Shift then
+  selects nothing (#5853), so `select` first presses Shift+Left and Right, which leave the caret where it was: only where
+  adb says there is a caret with text before it (`sim_core::textedit::DROP_SHIFT`). The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with Alt and Shift each pressed once
   and held (a modifier released and pressed again can lock instead, and then nothing is selected, #2213), `clear` is that then
@@ -1156,6 +1182,20 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
+  instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
+  captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
+  `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
+  On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or
+  SIGSYS, or was terminated with `reportType:CrashLog`. On one iOS 27.2 simulator's kept log
+  (2026-12-25 to 27), all 16 of the host's reports of a crashed process had such a line, the slowest report 60 s after it. The other 10
+  reports were of processes killed for not stopping in time (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`): those have no such line and aren't waited
+  for. A crash can also stay without a report: `intelligencetasksd`, crashing every 20 minutes, got one for few of its crashes, and
+  such a process stays in `unreported`. On Android a crash is a Java exception or a native signal in logcat's `crash`
+  buffer. An ANR isn't one, DropBox limits how many entries it takes of one app, and with `bundle_id` a process whose name doesn't
+  start with the package isn't seen.
 - `stand_ins` (#5473), Android only, lists what the device's apps used that it only stands in for or lacks, once per app and feature
   since the device booted: `{app, feature, instead, evidence, at}`, where `instead` is what the device does instead and `evidence` the
   log line that shows it. It reads the device's `main` and `system` log by `logs`' two paths and knows three kinds of line. The Play

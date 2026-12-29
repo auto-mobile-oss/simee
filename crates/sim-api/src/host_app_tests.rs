@@ -87,7 +87,7 @@ fn what_is_missing_is_said_with_how_to_get_it() {
     let cc: Compiler<'_> = &|| panic!("nothing is built");
     let go = |h: &Host, p: Value| run_with(h, cc, &here(&root), &p).expect_err("refused");
     let mut h = host(&root, "");
-    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't a file"));
+    assert!(go(&h, json!({"apk": "/no/such.apk"})).contains("isn't there"));
     let e = go(&h, json!({"apk": app}));
     assert!(e.contains("layoutlib") && e.contains("install: true"), "{e}");
     assert!(go(&h, json!({"apk": app, "backend": "stock"})).contains("stock"));
@@ -138,20 +138,16 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
     };
     let runtime = h.open_runtime(&LINUX_X86_64, h.installed_runtime(&LINUX_X86_64, false).expect("there")).expect("opens");
     let native = app::Native { dir: root.into(), library: root.join("libhostapp.so") };
+    let app = apk(root, &["classes.dex"]);
+    // Read for who signed the system.
+    let resources = root.join("framework-res.apk");
+    std::fs::copy(&app, &resources).expect("copied");
     launch(
         &h,
         &req,
         &LINUX_X86_64,
         vec![StoodIn::library("libmine.so")],
-        &Ready {
-            runtime,
-            framework,
-            resources: "/fw/res.apk".into(),
-            native,
-            sandbox: None,
-            stubs: root.join("missing.so"),
-            apk: "/a.apk".into(),
-        },
+        &Ready { runtime, framework, resources, native, sandbox: None, stubs: root.join("missing.so"), apk: app.into() },
     )
     .expect("answers")
 }

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 /// `simee host-app`'s arguments.
 #[derive(clap::Args)]
 pub struct HostAppArgs {
-    /// The app's APK file.
+    /// The app's APK, or its bundle: an `.apkm`, `.xapk` or `.apks` file, or a directory of its base and splits.
     pub apk: String,
     /// The activity's class (default: the launcher's).
     #[arg(long)]
@@ -25,7 +25,7 @@ pub struct HostAppArgs {
     /// End the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
-    /// Run the app's code as you, with your files and network: only for an app of your own. Needed on Linux, which has no sandbox yet.
+    /// Run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
     /// How long the run may take (default 120).

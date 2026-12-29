@@ -46,9 +46,11 @@ mod vcpu_stop;
 mod vhal;
 mod virtio_pci;
 mod ws;
+mod x86_apic_timer;
 mod x86_clocks;
 mod x86_ioapic;
 mod x86_ioapic_refused;
+mod x86_shootdown;
 mod x86_timers;
 mod x86cache;
 mod x86serialize;
@@ -70,6 +72,7 @@ fn main() {
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
         Box::new(x86_timers::X86TimersTest),
+        Box::new(x86_apic_timer::X86ApicTimerTest),
         Box::new(x86_ioapic::X86IoapicTest),
         Box::new(x86_ioapic_refused::X86IoapicRefusedTest),
         Box::new(x86_clocks::X86ClocksTest),
@@ -85,6 +88,7 @@ fn main() {
         Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::HostOffset)),
         Box::new(x86cache::GraceTest),
         Box::new(x86smp::SmpTest),
+        Box::new(x86_shootdown::X86ShootdownTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),

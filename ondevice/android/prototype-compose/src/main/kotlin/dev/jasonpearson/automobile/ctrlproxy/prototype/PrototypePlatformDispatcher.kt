@@ -1,5 +1,6 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import dev.jasonpearson.automobile.protocol.PrototypeDataPointer
 import dev.jasonpearson.automobile.protocol.PrototypePlatformAction
 import dev.jasonpearson.automobile.protocol.PrototypePlatformCalls
 import dev.jasonpearson.automobile.prototype.*
@@ -27,6 +28,7 @@ internal class PrototypePlatformDispatcher(
   private val newId: () -> String,
   private val clock: () -> Long,
   private val complete: suspend (Pending, PlatformCallResult) -> Unit,
+  private val superseded: suspend (Pending, PlatformError) -> Unit,
   private val deliver: suspend (String, JsonObject, Boolean) -> Unit,
   private val publish: (String, JsonObject) -> Unit,
   private val warn: (String) -> Unit,
@@ -141,6 +143,8 @@ internal class PrototypePlatformDispatcher(
         ?.content
         ?.toByteArray(Charsets.UTF_8)
         ?.size ?: 0
+    // As for a request, the newest call wins even when it can't start (#5642).
+    val older = supersede(action.into)
     val refusal = refusal(action, args, invalid)
     if (refusal != null) {
       complete(call, refusal)
@@ -157,13 +161,43 @@ internal class PrototypePlatformDispatcher(
             scope.launch(start = CoroutineStart.LAZY) {
               if (scripted != null)
                 exclusively { settle(call, scriptedResult(call, args, scripted)) }
-              else runCall(call, action, checkNotNull(args))
+              else {
+                // A sheet or a sensor the older call holds is free only once that call has ended.
+                withTimeoutOrNull(SUPERSEDED_END_MS) { older.joinAll() }
+                runCall(call, action, checkNotNull(args))
+              }
             }
           pending[call.id] = call
           true
         }
       }
     if (registered) call.job.start() else limiter.release()
+  }
+
+  /**
+   * Ends the calls that write to a path overlapping [into], without their writes or follow-ups, and
+   * returns their jobs, which may still be ending.
+   */
+  private suspend fun supersede(into: String?): List<Job> {
+    if (into == null) return emptyList()
+    val older =
+      synchronized(pending) {
+        pending.values
+          .filter { old ->
+            old.action.into?.let { PrototypeDataPointer.overlaps(it, into) } == true
+          }
+          .onEach { pending.remove(it.id) }
+      }
+    for (call in older) {
+      call.ended = true
+      call.job.cancel()
+      limiter.release()
+      superseded(
+        call,
+        PlatformError(PlatformErrorCode.CANCELLED, "Superseded by a newer call to $into"),
+      )
+    }
+    return older.map { it.job }
   }
 
   /** Why a call cannot start, or null once it holds a limiter slot. */
@@ -293,6 +327,11 @@ internal class PrototypePlatformDispatcher(
   }
 
   companion object {
+    /**
+     * How long a call waits for the ones it superseded to end, when a module ignores the cancel.
+     */
+    private const val SUPERSEDED_END_MS = 2_000L
+
     val MAX_IN_FLIGHT = PrototypePlatformCalls.maxInFlight
     val DEFAULT_TIMEOUT_MS = PrototypePlatformCalls.defaultTimeoutMs
 

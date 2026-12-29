@@ -111,8 +111,14 @@ struct PrototypeContractValidator {
         return try (value, inspect(value))
     }
 
-    /// Accessory nodes are structurally checked but neither renderer draws them.
-    mutating func dropIgnoredAccessories() {
+    /// Accessory nodes are structurally checked, but only a bar's are drawn: those are named as in the
+    /// tree that has them placed.
+    mutating func dropIgnoredAccessories(root: JSONValue?) {
+        if let root {
+            let accessories = PrototypeBottomAccessory.placed(root).accessories
+            locatedNodes = locatedNodes.map(accessories.located)
+            actions = actions.map(accessories.located)
+        }
         let ignored = locatedNodes.filter {
             $0.value["ios"]?.objectFields?["bottomAccessory"]?.objectFields != nil
         }.map { "\($0.path).ios.bottomAccessory" }
@@ -130,7 +136,7 @@ struct PrototypeContractValidator {
         var validator = Self(definitions: contract.definitions, limits: contract.limits)
         // A spec the walk rejects fails validation anyway; the actions located before that still count.
         _ = try? validator.walk(spec, rule: rule, path: "", depth: 0)
-        validator.dropIgnoredAccessories()
+        validator.dropIgnoredAccessories(root: spec.objectFields?["root"])
         return Set(validator.actions.compactMap { $0.value["type"]?.stringValue })
     }
 
@@ -147,7 +153,7 @@ struct PrototypeContractValidator {
             nodes: validator.locatedNodes,
             state: value.objectFields?["state"]?.objectFields ?? [:]
         )
-        validator.dropIgnoredAccessories()
+        validator.dropIgnoredAccessories(root: value.objectFields?["root"])
         try PrototypeKeyframes.validate(nodes: validator.locatedNodes, spec: value.objectFields ?? [:])
         return validator
     }

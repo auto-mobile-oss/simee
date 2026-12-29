@@ -76,15 +76,20 @@ class Running(private val app: App, private val stack: Stack, private val permis
     return true
   }
 
+  val broadcasts = Broadcasts(app, permissions, state) { process }
+
+  /** Starts a service of the app's; null of another's, which is said. */
+  fun startOwn(intent: Intent): ComponentName? = start(intent) ?: run { outside(intent); null }
+
   private fun outside(intent: Intent) = StoodIn.add(StoodIn.OUTSIDE, "another app's service: ${intent.component?.flattenToShortString() ?: intent.action}")
 
   val answers: Map<String, Answer> =
     mapOf<String, Answer>(
-      "startService" to { a -> start(a[1] as Intent) ?: run { outside(a[1] as Intent); null } },
+      "startService" to { a -> startOwn(a[1] as Intent) },
       "stopService" to { a -> if (stop(app.service(a[1] as Intent)?.let { services[it.name] }, -1)) 1 else 0 },
       "stopServiceToken" to { a -> stop(services.values.find { it.token === a[1] }, a[2] as Int) },
       "bindServiceInstance" to { a -> bind(a[2] as Intent, a[4] as android.app.IServiceConnection).also { if (it == 0) outside(a[2] as Intent) } },
       "unbindService" to { a -> unbind(a[0]) },
       "publishService" to { a -> publish(a[0], a[2] as IBinder?) },
-    ) + Broadcasts(app, permissions, state) { process }.answers
+    ) + broadcasts.answers
 }

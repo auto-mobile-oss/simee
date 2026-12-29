@@ -26,9 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {how: kill, cache: unsafe, rounds: 30}
+          - {how: kill, cache: auto, rounds: 30}
           - {how: power, cache: unsafe, rounds: 15}
-          - {how: power, cache: fsync, rounds: 15}
+          - {how: power, cache: auto, rounds: 15}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0

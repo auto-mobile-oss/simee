@@ -546,7 +546,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "relocate",
         "{device: string, from: string, to: string, files: number, bytes: number, needs_bytes: number, free_bytes?: number, clones: boolean,
             keeps_holes: boolean, resumes: boolean, plan_token: string, dry_run: boolean, executed: boolean, blocked?: string, next?: string,
-            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
+            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string, udid?: string, previous_udid?: string,
+            relocated?: {files: number, links: number, checkpointed: number, verified: number, relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]},
+            repathed?: {files: number, links: number, dropped: number, left: [string]}, backend_used?: string, fallback_reason?: string}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown_all", "{devices: [{udid: string, name: string, platform: \"android\"|\"ios\", state: \"stopped\"|\"left\"|\"stopping\"|\"failed\", ms?: number, synced?: boolean, sync_error?: string, reason?: string, writing?: boolean, error?: string}], stopped: number, left: number, stopping: number, failed: number, within_s: number, ok: boolean}"),
@@ -1003,6 +1005,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             into?: string, removed?: [string], device?: object, device_revision?: number|null, dismissed?: [string],
             event?: {sequence: number, kind: string, name: string|null, payload: any}|null, timed_out?: boolean, waited_ms?: number,
             preview?: {running: boolean, url?: string, page_url?: string, port?: number}, connected?: boolean, supported_commands?: [string]|null,
+            via?: "host_art"|"ctrlproxy"|"prototype_agent", restarted?: boolean, ended?: [string], stood_in?: [object],
+            screen?: {drawn: boolean, first_frame_ms: number|null, last_frame_ms: number|null, settled: boolean, texts: [string]}|null,
             prototypes?: [{id: string, shown: boolean, revision: number|null, revisions: [{revision: number, operation: "show"|"patch",
             device_revision: number|null, time_ms: number, bytes: number}], events: {pending: number, last_sequence: number|null, dropped: number}|null}]|object,
             backend_used: "native"}"#,
@@ -1347,7 +1351,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{changes: number|null, columns: [string], rows: [[any]], truncated: boolean, app: "untouched"|"stopped", running: boolean|null,
             through: "sqlite_locking", note: string}"#,
     ),
-    ("crash_reports", "[string]"),
+    (
+        "crash_reports",
+        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+    ),
     (
         "stand_ins",
         r#"{stand_ins: [{app: string, feature: string, instead: string, evidence: string, at: string}],
@@ -1434,15 +1441,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notifications",
-        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], warning?: string, backend_used?: "native"}"#,
+        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{key: string, bundle_id: string, app: string|null, identifier: string, title: string|null, subtitle: string|null, text: string|null, thread: string|null, posted_ms: number, updated_ms: number}], source: "store", backend_used: "native"} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], source: "screen", warning?: string, fallback_reason?: string, backend_used?: "native"}"#,
+    ),
+    (
+        "notifications_watch",
+        r#"{cursor: string, added: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null, again: boolean}], removed: [{key: string, bundle_id: string|null}], backend_used: "native"|"stock", fallback_reason?: string} | {cursor: string, added: [{key: string, bundle_id: string, app: string|null, identifier: string, title: string|null, subtitle: string|null, text: string|null, thread: string|null, posted_ms: number, updated_ms: number, again: boolean}], removed: [{key: string, bundle_id: string|null}], source: "store", backend_used: "native"}"#,
     ),
     (
         "notification",
-        r#"{action: "find"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, button?: string, cleared?: [object], kept?: number, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
+        r#"{action: "find"|"wait"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, cursor?: string, absent?: boolean, button?: string, cleared?: [object], kept?: number, source?: "store"|"screen", locked?: boolean, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_post",
-        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string]}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{tag: string, notification: {key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}, backend_used: "native"|"stock", fallback_reason?: string} | {via: "push", bundle_id: string, note: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_policy",

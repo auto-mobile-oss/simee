@@ -44,6 +44,8 @@ counters() {
 # boots <emu> <log> [name=value, for its environment]: API 36 to "boot completed" on simee's own CPU, and ends it.
 boots() {
   local emu=$1 log=$2 began=$SECONDS
+  # Emptied here: the background process gets to its own `>` later, and until then the last boot's "completed" is in it.
+  : >"$log"
   # What a user without KVM gets: simee's own CPU, by `-accel off` also where the host has KVM.
   env -u EMU_X86_BOARD -u EMU_X86_CPU EMU_TIMEOUT_MULTIPLIER=10 "${@:3}" \
     "$emu" -avd train -accel off -cores 4 -no-audio -verbose -show-kernel >"$log" 2>&1 &

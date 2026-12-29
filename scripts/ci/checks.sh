@@ -33,7 +33,7 @@ steps=(
   # job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
   'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh'
   'lint|lint.sh|scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
-  # The macOS test list names every crate with macOS-specific code, and Software mode's push paths
+  # The macOS test list names every crate with macOS-specific code, and Linux x86 boot's push paths
   # every file its build reads (this reads `cargo metadata`).
   'repo|ci-scope check|python3 scripts/ci-scope.py check'
   'repo|check-map|python3 scripts/check-map.py'
@@ -55,6 +55,8 @@ steps=(
   'repo|x86 planted mistakes apply|scripts/x86-coherence-mistakes.sh --check'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'repo|python client tests|python3 -I -m unittest discover -s clients/python/tests'
+  # Its ruff, formatting and mypy, from its uv.lock.
+  'repo|python client lint|scripts/python-client.sh --require'
   # The Go client: gofmt, vet and its tests, with the runner image's own Go (#4126).
   'repo|go client|scripts/go-client.sh --require'
   'fmt|cargo fmt|cargo fmt --all --check'

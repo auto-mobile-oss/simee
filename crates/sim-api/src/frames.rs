@@ -184,6 +184,12 @@ pub(crate) fn record_devices(s: &mut crate::Session, unix_ms: u64, window_s: f64
     record_into(s, unix_ms, window_s, None, Some(only), sink)
 }
 
+/// One pass over `device` into `sink`, with the host's load as [`record_series`] records it: the
+/// on-demand sampler's (`device_sampler`), whose samples `perf_watch` answers.
+pub(crate) fn record_device(s: &mut crate::Session, unix_ms: u64, window_s: f64, device: &[String; 1], sink: &dyn SeriesSink) -> usize {
+    record_into(s, unix_ms, window_s, host_load(), Some(device), sink)
+}
+
 /// The host's 1-minute load over its CPUs, now: what each device's pass records as
 /// `host.load_per_cpu`, the series `perf_check` reads to tell a window recorded under load.
 fn host_load() -> Option<f64> {
@@ -547,6 +553,12 @@ mod tests {
         assert_eq!(samples[0].1, 59.8);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per 1 s pass");
         drop(got);
+        // The on-demand sampler's pass has the load too; a recording's window doesn't.
+        let load = |sink: &Recorded| lock(&sink.0)[0].2.iter().any(|(n, _)| *n == "host.load_per_cpu");
+        let (watched, recorded) = (Recorded::default(), Recorded::default());
+        assert_eq!(record_device(&mut s, 1, 1.0, &only, &watched), 1);
+        assert_eq!(record_devices(&mut s, 1, 1.0, &only, &recorded), 1);
+        assert_eq!((load(&watched), load(&recorded)), (host_load().is_some(), false));
         assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, None, &sink) >= 1);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);

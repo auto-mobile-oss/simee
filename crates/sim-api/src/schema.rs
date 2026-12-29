@@ -427,6 +427,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
+        "absent" | "unlock" if method == "notification" => Bool,
         "picture" | "importance" if method == "notification_post" => Str,
         // Its buttons: {label, intent}.
         "actions" if method == "notification_post" => Objects,
@@ -1561,7 +1562,7 @@ mod tests {
             (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
             (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
-            (Platform::Android, "relocate") => text(Ok(crate::relocate::executes(p))),
+            (_, "relocate") => text(Ok(crate::relocate::executes(p))),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),

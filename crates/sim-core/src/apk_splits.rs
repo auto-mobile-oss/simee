@@ -118,6 +118,39 @@ pub fn select(listing: &[String], abi: &str, locales: &[String], density: &str) 
     out
 }
 
+/// The ABIs a split is named for, spelled as [`normalize`] does.
+const ABIS: &[&str] = &["arm64_v8a", "armeabi", "armeabi_v7a", "mips", "mips64", "riscv64", "x86", "x86_64"];
+
+/// Which of an app's `splits` a device with `abi`, `language` (`en`) and `dpi` gets, by the names their manifests give
+/// them: every feature, and of the configurations of the base and of each feature (`config.xxhdpi`,
+/// `feature.config.en`) the ones that fit. What a configuration is for that isn't known stays in.
+pub fn fitting<'a>(splits: &[&'a str], abi: &str, language: &str, dpi: u32) -> Vec<&'a str> {
+    let of = |name: &'a str| match name.strip_prefix("config.") {
+        Some(config) => Some(("", normalize(config))),
+        None => name.split_once(".config.").map(|(feature, config)| (feature, normalize(config))),
+    };
+    let density = |config: &str| DENSITIES.iter().find(|(n, _)| *n == config).map(|(_, dpi)| *dpi);
+    let nearest = |feature: &str| {
+        let all = splits.iter().filter_map(|s| of(s)).filter(|(f, _)| *f == feature).filter_map(|(_, c)| density(&c));
+        all.min_by_key(|d| (d.abs_diff(dpi), u32::MAX - d))
+    };
+    let is_language = |c: &str| {
+        let first = c.split('_').next().unwrap_or(c);
+        (2..=3).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_lowercase())
+    };
+    let fits = |name: &'a str| {
+        let Some((feature, config)) = of(name) else { return true };
+        if ABIS.contains(&config.as_str()) {
+            config == normalize(abi)
+        } else if let Some(d) = density(&config) {
+            nearest(feature) == Some(d)
+        } else {
+            !is_language(&config) || config.split('_').next() == Some(language)
+        }
+    };
+    splits.iter().copied().filter(|s| fits(s)).collect()
+}
+
 /// A density as dpi: a name (`xxhdpi`) or a number (`440`). `None` for neither.
 fn density_dpi(density: &str) -> Option<u32> {
     let name = density.to_ascii_lowercase();
@@ -135,6 +168,15 @@ pub(crate) fn range<R: Read + Seek>(file: &mut R, start: u64, len: u64) -> Resul
     let mut out = vec![0; usize::try_from(len).map_err(|e| e.to_string())?];
     file.read_exact(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The signing block of the APK in `file` (`size` bytes long); `None` of one that has none, or isn't a ZIP this can read.
+pub fn signing_block<R: Read + Seek>(file: &mut R, size: u64) -> Option<Vec<u8>> {
+    let tail_at = size.saturating_sub(apk_sign::TAIL_LEN);
+    let (cd, _) = apk_sign::end_record(&range(file, tail_at, size - tail_at).ok()?)?;
+    let footer = range(file, cd.checked_sub(apk_sign::FOOTER_LEN)?, apk_sign::FOOTER_LEN).ok()?;
+    let len = apk_sign::block_len(&footer)?;
+    range(file, cd.checked_sub(len)?, len).ok()
 }
 
 /// The signers of the APK in `file` (`size` bytes long), read in a few ranges: the end of central
@@ -280,6 +322,31 @@ mod tests {
         let files = strings(&["base-master.apk", "config.arm64_v8a.apk", "base-en.apk"]);
         let got = select(&files, "arm64-v8a", &strings(&["en"]), "mdpi");
         assert_eq!(got.files, ["base-master.apk", "config.arm64_v8a.apk", "base-en.apk"]);
+    }
+
+    #[test]
+    fn an_app_gets_every_feature_and_the_configurations_that_fit() {
+        let all = [
+            "config.arm64_v8a",
+            "config.armeabi_v7a",
+            "config.x86_64",
+            "config.xhdpi",
+            "config.xxhdpi",
+            "config.en",
+            "config.pt_br",
+            "config.fil",
+            "camera",
+            "camera.config.arm64_v8a",
+            "camera.config.x86",
+            "camera.config.mdpi",
+            "camera.config.de",
+            "config.astc",
+        ];
+        let got = fitting(&all, "arm64-v8a", "en", 420);
+        let want =
+            ["config.arm64_v8a", "config.xxhdpi", "config.en", "camera", "camera.config.arm64_v8a", "camera.config.mdpi", "config.astc"];
+        assert_eq!(got, want);
+        assert_eq!(fitting(&["config.x86"], "arm64-v8a", "en", 420), Vec::<&str>::new());
     }
 
     #[test]

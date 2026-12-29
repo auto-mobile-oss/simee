@@ -1,14 +1,14 @@
 name: Lint tools
 description: >-
   The tools scripts/lint.sh --require and the script tests need on a Linux runner: shfmt and typos
-  (install-action), shellcheck and actionlint (release tarballs checked against their SHA-256) and
+  (install-action), shellcheck, actionlint and uv (release tarballs checked against their SHA-256) and
   yamllint. The `checks` and `script-tests` jobs of ci.yml both use it (docs/build.md "The checks job").
 runs:
   using: composite
   steps:
-    - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+    - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
       with:
-        tool: shfmt@3.14.1,typos@1.52.2
+        tool: shfmt@3.14.1,typos@1.53.0
     # shellcheck 0.12.0 is the version Homebrew ships; its release tarball, checked against the
     # release's SHA-256, so CI and contributors lint with the same one (#2929).
     - name: Install shellcheck
@@ -36,6 +36,20 @@ runs:
         echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
         mkdir -p "$RUNNER_TEMP/bin"
         tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" actionlint
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    # uv installs the Python client's ruff and mypy by the hashes in clients/python/uv.lock (#4126): its release
+    # tarball, checked against the release's SHA-256.
+    - name: Install uv
+      env:
+        UV_VERSION: 0.5.0
+        UV_SHA256: e8f8c7e55ef2dfb0b57faba265faeb5049e30b9065a38e2a4fef89d6f6a492d0
+      shell: bash
+      run: |
+        tgz="$RUNNER_TEMP/uv.tar.gz"
+        curl -sSfL --retry 3 -o "$tgz" "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz"
+        echo "$UV_SHA256  $tgz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/bin"
+        tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
     - shell: bash
       run: pipx install yamllint==1.38.0

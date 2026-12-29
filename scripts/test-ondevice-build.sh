@@ -24,6 +24,7 @@ cp "$here/ondevice-build.sh" "$here/ondevice-test-failures.py" "$work/scripts/"
 cat >"$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_BAZEL_LOG"
+[[ " $* " != *" build "*" --config=rbe-android "* || -z ${FAKE_GROTZ_EXIT:-} ]] || exit "$FAKE_GROTZ_EXIT"
 case " $* " in
   " test "*) [ -z "${FAKE_BAZEL_FAILS:-}" ] || { bash "$FAKE_BAZEL_FAILS"; exit 3; } ;;
   *" cquery "*//ondevice/ios:fixtures*)
@@ -72,7 +73,7 @@ run() {
   done
   shift
   rm -f "$work/log"
-  env -u RELEASE_KEYSTORE_PATH -u RELEASE_KEYSTORE_PASSWORD -u RELEASE_KEY_ALIAS -u RELEASE_KEY_PASSWORD -u GRADLE_USER_HOME \
+  env -u WAAAGH_BUILD_CORES -u ONDEVICE_JOBS -u RELEASE_KEYSTORE_PATH -u RELEASE_KEYSTORE_PASSWORD -u RELEASE_KEY_ALIAS -u RELEASE_KEY_PASSWORD -u GRADLE_USER_HOME \
     HOME="$work/home" PATH="$work/bin:$PATH" FAKE_BAZEL_LOG="$work/log" ${vars[@]+"${vars[@]}"} \
     bash "$work/scripts/ondevice-build.sh" --out "$work/out" "$@" >"$work/stdout" 2>"$work/stderr"
 }
@@ -86,6 +87,34 @@ check "no release key: nothing is signed" "$(grep -q ' sign ' "$work/log" || ech
 run BAZEL_FLAGS=--config=cache -- --bazel --test android
 check "--test runs the modules' tests, with BAZEL_FLAGS" \
   "$(grep -q '^test --config=android --config=cache //ondevice/android:apks .*//ondevice/android/protocol:tests .*//ondevice/android/control-proxy:tests$' "$work/log" && echo ok)"
+
+# grotz (#4433): used when its address is known and the caller names no config, with a build here when it fails.
+rc="$work/home/.config/simee/grotz.bazelrc"
+mkdir -p "${rc%/*}"
+echo 'build:rbe --remote_executor=grpcs://example.invalid' >"$rc"
+run -- android
+check "builds on grotz when its address is in the home directory" \
+  "$(grep -qx -- "--bazelrc=$rc build --config=android --config=rbe-android //ondevice/android:apks" "$work/log" &&
+    grep -q -- "^--bazelrc=$rc cquery --config=android --config=rbe-android " "$work/log" && echo ok)"
+run BAZEL_FLAGS=--config=ci -- android
+check "--config=ci doesn't keep a build off grotz" "$(grep -q -- ' build --config=android --config=rbe-android --config=ci ' "$work/log" && echo ok)"
+run BAZEL_FLAGS=--profile=/x/build.gz -- android
+check "the build keeps its profile: the listing after it writes none" "$(grep -q -- ' build .* --profile=/x/build.gz ' "$work/log" && grep -q -- ' cquery .* --profile=/x/build.gz --profile=/dev/null ' "$work/log" && echo ok)"
+run SIMEE_GROTZ=off -- android
+check "SIMEE_GROTZ=off builds here" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
+run BAZEL_FLAGS=--config=cache -- android
+check "a caller's own config is left alone" "$(grep -qx 'build --config=android --config=cache //ondevice/android:apks' "$work/log" && echo ok)"
+echo 'build:rbe --remote_executor=grpcs://example.invalid' >"$work/user.bazelrc"
+run -- android
+check "a checkout's own user.bazelrc comes first" "$(grep -qx 'build --config=android --config=rbe-android //ondevice/android:apks' "$work/log" && echo ok)"
+rm "$work/user.bazelrc"
+run FAKE_GROTZ_EXIT=34 -- android
+check "builds here when grotz fails, and lists that build's APKs" \
+  "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && grep -q '^cquery --config=android --profile=/dev/null --output' "$work/log" &&
+    grep -q 'grotz failed' "$work/stderr" && [ "$(wc -l <"$work/stdout")" -eq 5 ] && echo ok)"
+run FAKE_GROTZ_EXIT=1 -- android
+check "a build that fails on grotz isn't tried again here" "$([ "$(wc -l <"$work/log")" -eq 1 ] && echo ok)"
+rm "$rc"
 
 # A failed run names its failed tests from their reports, whatever Bazel showed (#5027).
 logs="$work/bazel-testlogs/ondevice/android"
@@ -125,10 +154,38 @@ check "no output or command line has a password" "$(grep -q secret "$work/log" "
 run "${key[@]:0:3}" -- android
 check "half a release key signs nothing" "$(grep -q ' sign ' "$work/log" || echo ok)"
 
+# Without Bazel: xcodebuild and swift test take the cap as flags.
+cat >"$work/bin/xcodebuild" <<'STUB'
+#!/bin/sh
+case "$*" in
+  -version) echo "Xcode 27.2" ;;
+  -showsdks) echo "-sdk iphonesimulator27.2" ;;
+  *) echo "xcodebuild $*" >>"$FAKE_BAZEL_LOG" ;;
+esac
+STUB
+cat >"$work/bin/swift" <<'STUB'
+#!/bin/sh
+echo "swift $*" >>"$FAKE_BAZEL_LOG"
+STUB
+mkdir -p "$work/ondevice/ios/control-proxy"
+printf '#!/bin/sh\n' >"$work/bin/xcodegen"
+chmod +x "$work/bin/swift" "$work/bin/xcodegen"
+run DEVELOPER_DIR=/none ONDEVICE_JOBS=5 -- --test ios:iphone
+check "ONDEVICE_JOBS caps xcodebuild, swift test and the prototype agent's compile" \
+  "$(grep -q '^xcodebuild .* -jobs 5 ' "$work/log" && grep -q '^swift test --jobs 5 ' "$work/log" &&
+    grep -q '^xcrun .* swiftc .* -j 5 ' "$work/log" && echo ok)"
+
 mkdir -p "$work/home/.gradle"
 printf '%s\n' "# comment" "${key[@]/=/ = }" >"$work/home/.gradle/gradle.properties"
 run -- android
 check "a release key in ~/.gradle/gradle.properties signs them too" "$([ "$(grep -c '^passwords in the environment$' "$work/log")" = 2 ] && echo ok)"
+
+# A grant's cores reach Bazel: it reads no variable for them.
+run DEVELOPER_DIR=/none WAAAGH_BUILD_CORES=6 -- --bazel --test ios
+check "a waaagh grant caps the iOS build with Bazel" \
+  "$([ "$(grep -v cquery "$work/log" | grep -c -- '--jobs=6 --local_cpu_resources=6 --xcode_version=27.2')" = 2 ] && echo ok)"
+run WAAAGH_BUILD_CORES=6 -- android
+check "a grant leaves the Android build's flags alone" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 
 mkdir -p "$work/out/ios/fixtures/Playground.app"
 : >"$work/out/ios/fixtures/Playground.app/stale"

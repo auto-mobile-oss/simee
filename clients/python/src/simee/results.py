@@ -1316,6 +1316,22 @@ class CrashAppResult(_CrashAppResult, total=False):
     note: str
 
 
+class _CrashReportsResult(TypedDict):
+    pending: Optional[bool]
+    reports: List[str]
+    unreported: List[CrashReportsResultUnreportedItem]
+
+
+class CrashReportsResult(_CrashReportsResult, total=False):
+    pending_unknown: str
+
+
+class CrashReportsResultUnreportedItem(TypedDict):
+    pid: float
+    process: str
+    reason: str
+
+
 class _CreateResult(TypedDict):
     available: bool
     device_type_id: str
@@ -4305,10 +4321,12 @@ class NotificationPostResultNotification(TypedDict):
     lines: List[str]
     ongoing: bool
     picture: bool
+    posted_ms: Optional[float]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+    updated_ms: Optional[float]
 
 
 class NotificationPostResultNotificationEntriesItem(TypedDict):
@@ -4317,17 +4335,21 @@ class NotificationPostResultNotificationEntriesItem(TypedDict):
 
 
 class _NotificationResult(TypedDict):
-    action: Literal["find", "tap", "dismiss", "reply", "clear_all"]
+    action: Literal["find", "wait", "tap", "dismiss", "reply", "clear_all"]
     waited_ms: float
 
 
 class NotificationResult(_NotificationResult, total=False):
+    absent: bool
     backend_used: Literal["native", "stock"]
     button: str
     cleared: List[Dict[str, Any]]
+    cursor: str
     fallback_reason: str
     kept: float
+    locked: bool
     notification: Dict[str, Any]
+    source: Literal["store", "screen"]
     warning: str
 
 
@@ -4341,17 +4363,39 @@ class NotificationsResult(_NotificationsResult, total=False):
     fallback_reason: str
 
 
-class _NotificationsResult2(TypedDict):
+class NotificationsResult2(TypedDict):
+    backend_used: Literal["native"]
     count: float
     notifications: List[NotificationsResult2NotificationsItem]
-
-
-class NotificationsResult2(_NotificationsResult2, total=False):
-    backend_used: Literal["native"]
-    warning: str
+    source: Literal["store"]
 
 
 class NotificationsResult2NotificationsItem(TypedDict):
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class _NotificationsResult3(TypedDict):
+    count: float
+    notifications: List[NotificationsResult3NotificationsItem]
+    source: Literal["screen"]
+
+
+class NotificationsResult3(_NotificationsResult3, total=False):
+    backend_used: Literal["native"]
+    fallback_reason: str
+    warning: str
+
+
+class NotificationsResult3NotificationsItem(TypedDict):
     app: Optional[str]
     stacked: bool
     text: Optional[str]
@@ -4374,15 +4418,89 @@ class NotificationsResultNotificationsItem(TypedDict):
     lines: List[str]
     ongoing: bool
     picture: bool
+    posted_ms: Optional[float]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
+    updated_ms: Optional[float]
 
 
 class NotificationsResultNotificationsItemEntriesItem(TypedDict):
     sender: Optional[str]
     text: Optional[str]
+
+
+class _NotificationsWatchResult(TypedDict):
+    added: List[NotificationsWatchResultAddedItem]
+    backend_used: Literal["native", "stock"]
+    cursor: str
+    removed: List[NotificationsWatchResultRemovedItem]
+
+
+class NotificationsWatchResult(_NotificationsWatchResult, total=False):
+    fallback_reason: str
+
+
+class NotificationsWatchResult2(TypedDict):
+    added: List[NotificationsWatchResult2AddedItem]
+    backend_used: Literal["native"]
+    cursor: str
+    removed: List[NotificationsWatchResult2RemovedItem]
+    source: Literal["store"]
+
+
+class NotificationsWatchResult2AddedItem(TypedDict):
+    again: bool
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class NotificationsWatchResult2RemovedItem(TypedDict):
+    bundle_id: Optional[str]
+    key: str
+
+
+class NotificationsWatchResultAddedItem(TypedDict):
+    actions: List[str]
+    again: bool
+    big_text: Optional[str]
+    bundle_id: str
+    channel: Optional[str]
+    clearable: bool
+    conversation_title: Optional[str]
+    entries: List[NotificationsWatchResultAddedItemEntriesItem]
+    group_summary: bool
+    id: float
+    importance: Optional[float]
+    key: str
+    lines: List[str]
+    ongoing: bool
+    picture: bool
+    posted_ms: Optional[float]
+    sub_text: Optional[str]
+    tag: Optional[str]
+    text: Optional[str]
+    title: Optional[str]
+    updated_ms: Optional[float]
+
+
+class NotificationsWatchResultAddedItemEntriesItem(TypedDict):
+    sender: Optional[str]
+    text: Optional[str]
+
+
+class NotificationsWatchResultRemovedItem(TypedDict):
+    bundle_id: Optional[str]
+    key: str
 
 
 class NotifyResult(TypedDict):
@@ -5567,6 +5685,7 @@ class PrototypeResult(_PrototypeResult, total=False):
     device: Dict[str, Any]
     device_revision: Optional[float]
     dismissed: List[str]
+    ended: List[str]
     event: Optional[PrototypeResultEvent]
     fired: Optional[float]
     id: str
@@ -5581,13 +5700,17 @@ class PrototypeResult(_PrototypeResult, total=False):
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
+    restarted: bool
     revision: float
     saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]
+    screen: Optional[PrototypeResultScreen]
     sha256: str
     simulated: bool
+    stood_in: List[Dict[str, Any]]
     supported_commands: Optional[List[str]]
     timed_out: bool
     uploaded: List[str]
+    via: Literal["host_art", "ctrlproxy", "prototype_agent"]
     waited_ms: float
 
 
@@ -5628,6 +5751,14 @@ class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
     operation: Literal["show", "patch"]
     revision: float
     time_ms: float
+
+
+class PrototypeResultScreen(TypedDict):
+    drawn: bool
+    first_frame_ms: Optional[float]
+    last_frame_ms: Optional[float]
+    settled: bool
+    texts: List[str]
 
 
 class PrototypeStampResult(TypedDict):
@@ -6063,11 +6194,37 @@ _RelocateResult = TypedDict("_RelocateResult", {
 
 
 class RelocateResult(_RelocateResult, total=False):
+    backend_used: str
     blocked: str
     copied: Literal["reflink", "sparse copy", "copy"]
+    fallback_reason: str
     free_bytes: float
     next: str
     note: str
+    previous_udid: str
+    relocated: RelocateResultRelocated
+    repathed: RelocateResultRepathed
+    udid: str
+
+
+class _RelocateResultRelocated(TypedDict):
+    checkpointed: float
+    files: float
+    links: float
+    relocate_s: float
+    verified: float
+
+
+class RelocateResultRelocated(_RelocateResultRelocated, total=False):
+    checkpoint_failed: List[str]
+    reindexed: List[str]
+
+
+class RelocateResultRepathed(TypedDict):
+    dropped: float
+    files: float
+    left: List[str]
+    links: float
 
 
 class _RenameResult(TypedDict):

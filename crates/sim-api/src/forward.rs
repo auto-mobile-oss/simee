@@ -90,8 +90,8 @@ const ENVIRONMENT: &[&str] = &["DEVELOPER_DIR", "HOME", "TMPDIR"];
 const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 
 /// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets), or
-/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738; `SIMEE_LOG_*`, its logs, #4242): no result depends on them, so
-/// they don't keep a client from using a server.
+/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738, `SIMEE_CALL_SPANS`, where a call's time goes, and
+/// `SIMEE_LOG_*`, its logs, #4242): no result depends on them, so they don't keep a client from using a server.
 const CLIENT_ONLY: &[&str] = &[
     "SIMEE_SOCKET",
     "SIMEE_IN_PROCESS",
@@ -100,6 +100,8 @@ const CLIENT_ONLY: &[&str] = &[
     "SIMEE_VERBOSE",
     "SIMEE_LEASE_OWNER",
     "SIMEE_CALL_TRACE",
+    "SIMEE_CALL_SPANS",
+    "SIMEE_CALL_SPANS_TEXT",
     "SIMEE_LOG_",
     "SIMEE_E2E_",
 ];
@@ -494,6 +496,8 @@ mod tests {
             ("SIMEE_E2E_UDID", "U"),
             // A trace of the server's calls only observes them (#2738).
             ("SIMEE_CALL_TRACE", "/tmp/calls.jsonl"),
+            ("SIMEE_CALL_SPANS", "/tmp/spans.jsonl"),
+            ("SIMEE_CALL_SPANS_TEXT", "Home"),
             // So do its logs (#4242).
             ("SIMEE_LOG_DIR", "/var/log/simee"),
             ("PYENV", "1"),

@@ -1,0 +1,31 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
+load("//bazel/android:defs.bzl", "android_lib_module")
+
+# The `audioRecorder` module and the media items its recordings become, for the apps that may use the
+# microphone: CtrlProxy and the stamped app shell. ProtoViewer never links it (docs/prototype.md).
+android_lib_module(
+    package = "dev.jasonpearson.automobile.prototype.recorder",
+    opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
+    exports = ["//ondevice/android/prototype-compose"],
+    robolectric_sdks = [24],
+    test_deps = [
+        "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+        "@maven//:org_robolectric_robolectric",
+    ],
+)
+
+# Android's own recorder and nothing else: no host transport and no player.
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":prototype-recorder",
+    forbidden_groups = [
+        "androidx.media3",
+        "com.squareup.okhttp3",
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+    ],
+)

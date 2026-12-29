@@ -16,7 +16,8 @@
 #        bash scripts/ci/job-scope.sh --decide JOB < scopes     (`run=` for the scope lines on stdin: the tests)
 # Env:   GITHUB_EVENT_NAME (pull_request and merge_group skip linux-coverage), MEK_JOBS (the jobs mek owns on a
 #        pull request, comma-separated: they don't run), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
-#        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list).
+#        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list),
+#        RUST_DIFF_FILE (a path to write the diff of crates/ and apps/ Rust files to, for the same script).
 #        A job mek owns that has a report (below) also reads GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head),
 #        MEK_REPORT_WAIT (seconds to wait for mek's check, default 900) and MEK_CHECK (default scripts/ci/mek-check.sh).
 #        bash scripts/ci/job-scope.sh --mek-verdict    prints `true` when `ci-ok` must take mek's whole verdict: MEK_JOBS names
@@ -77,7 +78,8 @@ decide() {
         is linux && echo true || echo false
       fi
       ;;
-    ondevice-android) is ondevice && echo true || echo false ;;
+    # host_app's end-to-end tests are a step of it, and start the Playground it builds.
+    ondevice-android) { is ondevice || is host_app; } && echo true || echo false ;;
     kvm-arm64-smoke) is arm64 && echo true || echo false ;;
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;
     windows-cross-lint) is lint && echo true || echo false ;;
@@ -101,7 +103,7 @@ fi
 
 job="${1:-}"
 scope_py="${SCOPE_PY:-scripts/ci-scope.py}"
-all='lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all'
+all='lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true host_app=true linux=true macos=true tests=all'
 
 scopes=
 range=$(python3 "$scope_py" range) || range=
@@ -110,6 +112,7 @@ if [[ -n $range ]]; then
   if { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } >&2 &&
     diff_out=$(git diff --no-renames --name-only "$base" "$head") &&
     { [[ -z ${CHANGED_FILE:-} ]] || printf '%s\n' "$diff_out" >"$CHANGED_FILE"; } &&
+    { [[ -z ${RUST_DIFF_FILE:-} ]] || git diff -M -U0 "$base" "$head" -- 'crates/*.rs' 'apps/*.rs' >"$RUST_DIFF_FILE"; } &&
     scopes=$(python3 "$scope_py" changes --base "$base" <<<"$diff_out"); then
     :
   else

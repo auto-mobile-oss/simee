@@ -157,11 +157,20 @@ says which it was in `template.name`. `scripts/ondevice-build.sh android` builds
 
 | Template | APK | For |
 | --- | --- | --- |
-| `base` | `prototype-app-shell-base-debug.apk`, 25,533,103 B | every spec without a map. It links no HTTP client |
-| `map` | `prototype-app-shell-map-debug.apk`, 44,843,451 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
+| `base` | `prototype-app-shell-base-debug.apk`, 5,503,433 B | every spec without a map. It links no HTTP client |
+| `map` | `prototype-app-shell-map-debug.apk`, 23,834,837 B | a spec with a `map` (#4684): the same shell with MapLibre, whose HTTP client refuses every request ("The `map` node on Android" below) |
 
-Both are the Bazel builds of 2026-12-28, with no R8 and all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
+Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
 `map` one. The app stamped from a template is about its size.
+
+R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
+`base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
+`prototype-app-shell/icon_keep_rules.py` writes the rules that keep them from the contract's `iconName`, and the
+`shrunk_icons` tests fail when a template lacks one.
+
+The licenses of the libraries in an app, full texts included, are in the APK as `assets/licenses.txt`
+(`unzip -p app.apk assets/licenses.txt`), which stamping keeps (#5713). A template's build fails when it links a
+library whose license nobody read (docs/bazel.md "License notices").
 
 A spec whose template isn't built is refused with that template's name. An APK says in its `capabilities.json`
 which template it is. simee takes `--template`, then `SIMEE_PROTOTYPE_TEMPLATE` in the environment of the process
@@ -172,7 +181,6 @@ It is refused, with nothing written, when:
 
 - the spec needs a capability the template doesn't list in its `capabilities.json` (its network and shaders; a map, when
   `--template` names `base`);
-- the spec records: an app doesn't have `audioRecorder` yet, and the error names `prototype_platform_audioRecorder_v1`;
 - `requires.background` names work that needs a foreground service;
 - an asset is a shader;
 - the template's manifest still names the template's package after stamping, so another app would clash with it.
@@ -183,6 +191,22 @@ What this doesn't do yet:
 - No `https` links, and nothing lists or expires stamped apps.
 - The window behind the first frame, after the splash screen, stays light.
 - Android only.
+
+### Where a start's time goes
+
+`scripts/bench/prototype-frame.py` times the way from a spec to its first rendered frame on [host ART](host-app.md), in
+four phases: *validate* (the JSON, the contract, limits and capability gates), *send* (the app stamped and signed, its
+mappable copy, the sandbox check, the process started), *load* (the runtime, the framework, the APK, the activity, the
+spec read again in the app) and *render* (composition, layout, drawing, pixels). What no step covers is a row of its own.
+
+```bash
+python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> --template r8=<other.apk>
+```
+
+It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
+simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. With `--patch` it also
+times a patch to each app [while it runs](#with-no-device-host-art): the whole call, and from the request's arrival in the app to
+the first and last frame with the change.
 
 ## Showing one on a device
 
@@ -201,6 +225,37 @@ Prototypes on iOS have been checked on iOS 27.2 simulators only.
 
 Both dismiss what they show when the server's connection closes, so run a `simee serve` (or
 `simee mcp`) for as long as the prototype should stay.
+
+### With no device: host ART
+
+On an Apple silicon Mac, `device: host-art` shows a spec with no emulator (#5769, experimental). `show` stamps the spec into
+[an app of its own](#as-an-android-app-of-its-own) and runs it with [host_app](host-app.md)'s runtime and sandbox. The app stays, so a
+patch changes the running app:
+
+```json
+{"device": "host-art", "action": "show", "spec": "/specs/home.json"}
+{"device": "host-art", "action": "patch", "id": "home", "patch": [{"op": "replace", "path": "/data/title", "value": "Hello"}]}
+```
+
+The patches, revisions and conflicts are the ones every device has, checked by the same code, and the answers are the same. `via`
+says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
+
+| Change | What happens |
+| --- | --- |
+| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
+| anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`); its revisions go on from the last |
+
+- A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
+  the app, `texts` is what the screen says then, and `settled` is false for an animation that goes on. It is null when the app
+  didn't say in time. The frames are drawn by Android's own code and recorded, not turned into pixels.
+- It takes `show`, `patch`, `dismiss`, `status`, `inspect` and `await_event`. Mock backends, requests through the host, saved
+  prototypes, device media and `simulate` need a device.
+- At most two apps run at once, each one process for one stamped app. A third `show` ends the one unused the longest and names it in
+  `ended`. One that no call was about for 5 minutes ends too, and the next call says why it is gone.
+- The apps belong to the server that started them (`simee serve` or `simee mcp`) and end with it, also when it is killed: each ends
+  itself when its socket closes. One that doesn't is ended by the next `show` of any simee, which knows it by its PID and start time.
+- The app has no network, and can't open a socket. The one it is started with goes to simee alone, and what comes back over it is
+  untrusted: a line over 16 MiB, or 32 MiB between two calls, ends the connection.
 
 ### Video, audio and captions
 
@@ -330,8 +385,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
-item has no size, duration or thumbnail there. No node plays a video item yet: a
-`videoPlayer` whose source names one stops with `source_not_found`.
+item has no size, duration or thumbnail there. CtrlProxy and the iOS agent don't play an item yet: a player
+whose source names one stops with `source_not_found`.
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -365,6 +420,18 @@ writes the recording there as a device media item (mono AAC, `audio/mp4`, `sourc
   android.permission.RECORD_AUDIO`. On iOS the app the agent runs in is asked, so its Info.plist needs
   `NSMicrophoneUsageDescription`; without it, or without an audio input, the module isn't there.
 
+In an app made with `prototype_stamp` (#5704) the same calls work, with these differences:
+
+- The first `start` asks for the microphone with Android's own dialog, and records once the user allows it.
+  "Don't allow" is `permission_denied`; after two refusals Android shows no dialog any more. Where the
+  app can't ask, for one because the device has no microphone, `start` is `unavailable`.
+- The app declares `RECORD_AUDIO` only when the spec has `microphone` in `requires.permissions`, which the
+  validator demands of a spec with an `audioRecorder` call.
+- The app can play the recording: a player whose source is `{"data": "/data/note"}` loads it as soon as `stop` has
+  written it there, and loads again for the next one.
+- Recordings are in the app's cache and no host can pull them. They are deleted when the activity is closed or
+  made again, as after a rotation, and what a killed process left goes at the next start.
+
 To do without a microphone, answer the calls:
 
 ```json
@@ -376,8 +443,9 @@ The first shows `recording` and opens no microphone. The second takes exactly on
 recording if one runs. The level can't be simulated. On simee's own Android emulator `mic_source {source:
 "tone"}` gives the guest a sound to record.
 
-CtrlProxy and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. ProtoViewer, the
-iOS Viewer, saved prototypes and stamped apps don't record.
+CtrlProxy, the stamped app shell and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. On
+Android those two are the only ones that link `ondevice/android/prototype-recorder`, where the recorder is.
+ProtoViewer, the iOS Viewer and saved prototypes don't record.
 
 ## Bluetooth Low Energy
 
@@ -521,7 +589,7 @@ Real identity providers are not planned here.
 ## Selling with the built-in fake store
 
 A spec with a `commerce` block and `commerce` in `requires.platform` can sell its catalog's products
-without any store on Android (#4094); iOS doesn't have it yet. `commerce.purchase {productId}` opens a sheet that the runtime draws in the
+without any store (#4094). `commerce.purchase {productId}` opens a sheet that the runtime draws in the
 prototype's own window: titled "Simulated purchase", marked "No real charge", with the product's title, its
 price as the block writes it ("7 days free, then 4.99 USD per month"), Cancel and Confirm. It copies no
 store's look and asks for no payment details. The buttons carry the ids `__purchaseSheet/cancel` and
@@ -535,7 +603,7 @@ store's look and asks for no payment details. The buttons carry the ids `__purch
   purchase, the call fails with `platform_error` and nothing is bought.
 - **What can't be bought** fails with `platform_error` before any sheet opens: a product the catalog
   doesn't list, or one already held ("pro is already owned"). A second purchase while the sheet is open is
-  `too_many_in_flight`.
+  `too_many_in_flight`, unless its `into` is the first one's ("A second call into the same place" below).
 - **Subscriptions end** after the trial and one `period`, with `change: "expire"`; they don't renew by
   themselves. A day is 24 hours, a month 30 days and a year 365. One without a `period` doesn't end by itself. The
   time counts while the prototype is away, and what ended then is reported at the next show.
@@ -560,9 +628,19 @@ It names no way to settle a deferred or pending purchase, so the host does, with
 A transaction id names a simulated purchase and proves nothing: there is no receipt and no token. Logs don't
 carry it, and a failed write is reported by the error's type alone.
 
-`status` reports the module's mode as `fake`. CtrlProxy and the Android app shell have it, not ProtoViewer,
-an embedded prototype view or, so far, the iOS prototype agent. Google Play Billing and StoreKit are not
-planned here.
+`status` reports the module's mode as `fake`. It is where the fake sign-in is: CtrlProxy, the Android app
+shell and the iOS prototype agent (Keychain service `dev.automobile.prototype.commerce#<id>`, with the same
+limits), not ProtoViewer or an embedded prototype view. Google Play Billing and StoreKit are not planned
+here.
+
+## A second call into the same place
+
+A platform call whose `into` equals, contains or sits inside that of a call still open ends the older one, as a
+newer `request` does, on both platforms (#5642). The older call's `prototype_platform` event says `cancelled`;
+it writes nothing to `into`, `<into>__meta` or `statusKey`, and neither `onSuccess` nor `onError` runs. An
+open sheet closes and the newer call shows its own. This holds even when the newer call then can't start, for
+example with `invalid_args`. Calls without an `into`, or into separate places, leave each other alone, so a
+second sign-in without one is still `too_many_in_flight`.
 
 ## Input and errors
 
@@ -639,12 +717,21 @@ mismatch and on a fixture that now matches but is still listed
 | `segmentedButton` | `UISegmentedControl` |
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
+| `listItem` | the Material row, with the `switch` or `checkbox` above at its end; the whole row toggles it |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
+| `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
+| `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
+| `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
+| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control. On an iPad it is a card, as `ios.sheet.sizing` says: `form` (the default), `page`, or `fitted`, which takes its content's size and ignores `detents` |
+| `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
 Test ids (`<tag>` and `<tag>.<value>`), labels, states and actions are the same as without it, and choosing the
-option already chosen still runs `onTap`. A list item's trailing switch, the bars, dialogs, menus and
-sheets are still drawn as Material. Android's look is Material 3 either way.
+option already chosen still runs `onTap`. The tag of a tab bar names the bar, and
+its items go by their labels; `onScroll: minimize` leaves their icons, still named. A dialog and a sheet have the system's
+surface unless `theme.colors` is set. A bar's
+`ios.bottomAccessory` is any node, drawn above the tabs; it is checked like the rest of the spec, except on Android, which never
+draws it. It stays above the tabs under `onScroll: minimize`, and on a node that isn't a bar it is ignored. Android's look is Material 3 either way.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
@@ -750,8 +837,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
-- **What it plays.** Uploads, and the media saved with a prototype that CtrlProxy opens from its shortcut: a source
-  is `{asset}`, or `{data}` that names one. A URL is refused with
+- **What it plays.** Uploads, the media saved with a prototype that CtrlProxy opens from its shortcut and, in a
+  stamped app, its voice notes: a source is `{asset}`, or `{data}` that names one, on Android loaded again when
+  a write to `/data` names another. A URL is refused with
   `blocked_egress` before any player exists, because playing one through the network switch and the egress
   policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
   iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.

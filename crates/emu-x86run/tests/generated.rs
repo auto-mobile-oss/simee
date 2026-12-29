@@ -17,7 +17,7 @@ use emu_x86cache::{Block, BlockId, NewCode, PageId, Patch};
 use emu_x86cpu::{CodeMode, CpuState, Exception, Segment, cr0, cr4, efer, rflags, seg};
 use emu_x86dec::{Feature, Insn, Mode, Model, Op, decode};
 use emu_x86gen::{Counts, ExitKind, HostCpu, Key, Point, Unit, generate, generate_counting};
-use emu_x86interp::{By, Env, Flush, undefined_flags_in, undefined_result};
+use emu_x86interp::{By, Env, Flush, Step, undefined_flags_in, undefined_result};
 use emu_x86walk::tlb::{Entry, entry};
 use emu_x86walk::{Operation, Page, Size};
 use simee_emu_x86run::{Area, Blocks, CodeMemory, Left, Memory, Vector, sha_aes};
@@ -194,8 +194,8 @@ impl Env for World {
     }
 }
 
-fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<(), Exception> {
-    emu_x86interp::step(s, world, insn).map(|_| ())
+fn step(s: &mut CpuState, world: &mut World, insn: &Insn) -> Result<Step, Exception> {
+    emu_x86interp::step(s, world, insn)
 }
 
 /// A program: its instructions with their addresses, and where it ends.
@@ -345,7 +345,7 @@ struct Seen {
     moved: u64,
     moved_long: u64,
     refused: u64,
-    /// Times the interpreter ran a repeated string instruction or went on with one, without a fault.
+    /// Repeated string instructions that the interpreter ran to their end, or the rest of one. Not how often it came back before that.
     strings_interpreted: u64,
     /// Accesses that an earlier one of their block checks for, as often as they were translated.
     covered: u64,
@@ -599,10 +599,10 @@ impl Cpu {
                 }
                 Some(End { state: failed(insn, s, before), fault: Some(e) })
             }
-            Ok(_) => {
+            Ok(ran) => {
                 let fine = matches!(left, None | Some(Left::Interpret)) || held_back(&s, insn);
                 assert!(fine, "{left:?} for {insn:?}, which doesn't fault");
-                self.seen.strings_interpreted += u64::from(insn.rep() || insn.repne());
+                self.seen.strings_interpreted += u64::from((insn.rep() || insn.repne()) && ran != Step::Repeat);
                 self.seen.calls_interpreted += u64::from(matches!(insn.op(), Op::Syscall | Op::Sysretq));
                 *self.area.state() = s;
                 None
@@ -1543,7 +1543,7 @@ fn repeated_comparisons_do_what_the_interpreter_does() {
     }
     println!("{:?}", cpu.seen);
     assert!(cpu.seen.faults > 2000 && cpu.seen.misses > 20_000 && cpu.seen.parts > 100, "{:?}", cpu.seen);
-    assert!(cpu.seen.strings_interpreted < 15_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
+    assert!(cpu.seen.strings_interpreted < 10_000 && cpu.seen.requests > 1000, "{:?}", cpu.seen);
 }
 
 /// `jrcxz` and `jecxz`, which changes no flags and looks at half of the register.

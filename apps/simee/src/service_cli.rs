@@ -170,6 +170,39 @@ fn write_unit(file: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Makes `file` if it isn't there and gives it to `uid`, with what it holds: the log of a daemon that is not root.
+#[cfg(unix)]
+fn give_log(file: &Path, uid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o640).open(file)?;
+    std::os::unix::fs::fchown(&log, Some(uid), None)
+}
+
+/// `user`'s number, as `id` has it: an account that doesn't exist is an error before anything is written.
+#[cfg(unix)]
+fn uid(user: &str) -> Result<u32> {
+    let run = std::process::Command::new("/usr/bin/id").args(["-u", user]).output().context("running id")?;
+    if !run.status.success() {
+        bail!("no account {user} on this machine: {}", String::from_utf8_lossy(&run.stderr).trim());
+    }
+    String::from_utf8_lossy(&run.stdout).trim().parse().with_context(|| format!("the number of account {user}"))
+}
+
+/// The daemon's log, which its user can't create. Under `--root` the account need not exist, so none is made.
+#[cfg(unix)]
+fn prepare_log(which: &Which, user: &str) -> Result<()> {
+    if which.manager() == Manager::Launchd && which.root.is_none() {
+        let log = sim_core::host_service::launchd_log(which.command());
+        give_log(&log, uid(user)?).map_err(|e| rights(e, &log))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prepare_log(_: &Which, _: &str) -> Result<()> {
+    Ok(())
+}
+
 pub fn run(action: &ServiceAction, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match action {
         ServiceAction::Install { unit: which, user, config, args } => {
@@ -200,6 +233,7 @@ pub fn run(action: &ServiceAction, out: &mut dyn Write, err: &mut dyn Write) -> 
             {
                 std::fs::create_dir_all(dir).map_err(|e| rights(e, dir))?;
             }
+            prepare_log(which, &unit.user)?;
             write_unit(&file, &text).map_err(|e| rights(e, &file))?;
             writeln!(out, "wrote {}", file.display())?;
             which.manage(&which.start())?;
@@ -299,6 +333,23 @@ mod tests {
             assert!(!file.exists());
             assert!(go(&uninstall).unwrap_err().to_string().contains("not installed"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_daemons_log_is_made_for_its_user_and_an_old_one_kept() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = sim_core::scratch::Scratch::new("service-log");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, me) = (dir.join("simee-serve.log"), std::fs::metadata(&*dir).unwrap().uid());
+        give_log(&log, me).unwrap();
+        let made = std::fs::metadata(&log).unwrap();
+        assert_eq!((made.uid(), made.mode() & 0o007, made.len()), (me, 0, 0));
+        std::fs::write(&log, "before\n").unwrap();
+        give_log(&log, me).unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "before\n");
+        assert_eq!(uid("root").unwrap(), 0);
+        assert!(uid("no-such-account").unwrap_err().to_string().contains("no account no-such-account"));
     }
 
     #[test]

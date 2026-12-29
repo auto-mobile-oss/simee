@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # needs: grep, python3
-# Whether a pull request waits for `ci.yml`'s macOS `lint-test` (#4220). A push to main runs it in
+# Whether a pull request waits for `ci.yml`'s macOS `lint-test` (#4220). An hourly run of main has it in
 # `post-merge-mac.yml`, scoped by push-mac-scope.sh; a pull request starts it only when it needs a Mac
 # to tell: the `ci:mac` label (MAC_LABEL=true), or a change to code only a Mac can check: the
 # crates of ci-scope.py's MAC_ONLY_CRATES (CoreSimulator, Hypervisor.framework, audio, gfxstream), the
@@ -38,7 +38,7 @@ fi
 # Crate directories (with the slash, so `crates/sim-audio-x` doesn't match), then the fixed paths.
 pattern="^($(paste -sd'|' - <<<"$dirs"))/"
 pattern+='|^ondevice/ios/'
-pattern+='|^\.github/workflows/post-merge-mac\.yml$|^\.github/actions/(macos-lint|self-hosted-mac)/'
+pattern+='|^\.github/workflows/post-merge-mac\.yml$|^\.github/actions/self-hosted-mac/'
 pattern+='|^scripts/ci/([a-z-]*mac[a-z-]*)\.sh$|^scripts/(xcode-env|ondevice-build)\.sh$|^\.config/macos-tests\.txt$'
 if grep -qE "$pattern" "$1"; then
   echo "pr_mac=true"

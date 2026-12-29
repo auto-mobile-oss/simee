@@ -511,6 +511,21 @@ fn the_local_apic_hides_ram() {
     assert_eq!(ran.said, [0x1234, 0x5678, emu_lapic::VERSION, 0x22, 0x1234, 0x5678]);
 }
 
+/// Where the registers were, there is nothing while the APIC is off, and reads of nothing are all ones.
+#[test]
+fn a_local_apic_that_is_off_reads_as_ones() {
+    let ran = run(|a| {
+        a.mov(esi, APIC as u32)?;
+        for enable in [0x900, 0x100, 0x900] {
+            wrmsr(a, 0x1b, APIC | enable)?;
+            a.mov(ebx, dword_ptr(rsi + 0x30))?;
+            say(a, ebx)?;
+        }
+        exit(a)
+    });
+    assert_eq!(ran.said, [emu_lapic::VERSION, u32::MAX, emu_lapic::VERSION]);
+}
+
 /// No block has an SSE instruction while CR0.TS is set, and one has it again after.
 #[test]
 fn what_was_interpreted_in_one_mode_is_translated_in_another() {

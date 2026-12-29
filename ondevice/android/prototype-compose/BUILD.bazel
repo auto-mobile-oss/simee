@@ -19,6 +19,9 @@ android_lib_module(
         "//ondevice/android/control-proxy:main_files",
     ],
     robolectric_sdks = [24, 26, 28, 30, 33, 35],
+    # One JVM took 299 to 302 s on GitHub's runners, and the limit is 300. Three, not two: classes go
+    # round by name, and AutoMobilePrototypeFixturesTest alone is a third of the time.
+    shards = 3,
     # Robolectric closes a content provider's file descriptor by reflection.
     test_jvm_flags = ["--add-opens=java.base/java.io=ALL-UNNAMED"],
     test_deps = [

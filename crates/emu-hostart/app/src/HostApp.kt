@@ -2,16 +2,18 @@
 // ActivityThread, LoadedApk, PhoneWindow and ViewRootImpl run, and in-process stand-ins answer the system services they
 // ask, an activity stack and window layout included. Then does the steps it was given, in this one process, and ends.
 //
-//   SimeeRunner --results FILE ... --main simee.host.HostApp LIB RESOURCES APK ACTIVITY WORK STEPS [REVIEWED]
+//   SimeeRunner --results FILE ... --main simee.host.HostApp LIB RESOURCES APK ACTIVITY WORK STEPS NATIVES [REVIEWED [TOKEN]]
 //
 // LIB is native/hostapp.c built for this host, RESOURCES the image's framework-res.apk, ACTIVITY a class name or empty
 // for the launcher's, STEPS a file of JSON lines (`sim_core::host_app::Step::to_json`), and REVIEWED, for a strict run,
-// a file of the stand-ins that may be used. RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
+// a file of the stand-ins that may be used, else empty. With TOKEN the run stays after its steps and takes changes from
+// the host until that is gone (Live.kt). RESULTS gets a JSON line for each thing done (`sim_core::host_app::parse`).
 package simee.host
 
 import android.app.ActivityThread
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.os.Looper
 import android.os.ServiceManager
@@ -19,6 +21,7 @@ import android.os.SystemClock
 import android.os.SystemProperties
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.FutureTask
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,7 +38,13 @@ object HostApp {
   /** An exception on a thread other than the main one, which on a device ends the app. */
   @Volatile private var crash: String? = null
 
-  @Synchronized private fun write(event: String, o: JSONObject) = results.write("${o.put("event", event)}\n".toByteArray())
+  /** In a run that stays, the host's end of it. */
+  private var live: Live? = null
+
+  @Synchronized private fun write(event: String, o: JSONObject) {
+    results.write("${o.put("event", event)}\n".toByteArray())
+    live?.tell(event, o)
+  }
 
   private fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
 
@@ -49,7 +58,29 @@ object HostApp {
     } catch (t: Throwable) {
       write("failed", JSONObject().put("error", t.toString()).put("stack", trace(t)).put("stood_in", StoodIn.take()))
     }
+    Spans.write()
     write("done", JSONObject())
+    over = true
+  }
+
+  /** Whether the run ended by itself. */
+  @Volatile private var over = false
+
+  /** What a thread threw and nobody caught, before the app's own handler is told, which may end the process. */
+  @Volatile private var uncaught: String? = null
+
+  /** An app may end its own process, as one does that can't go on: said, with where it did. */
+  private fun tellAnExit() {
+    method(Thread::class.java, "setUncaughtExceptionPreHandler", 1)
+      .on(null, Thread.UncaughtExceptionHandler { t, e -> uncaught = "on ${t.name}: ${trace(e)}" })
+    Runtime.getRuntime().addShutdownHook(Thread {
+      if (over) return@Thread
+      val by = Thread.getAllStackTraces().entries.find { (_, s) -> s.any { it.className == "java.lang.Runtime" && it.methodName == "exit" } } ?: return@Thread
+      val where = by.value.dropWhile { it.className != "java.lang.Runtime" }.joinToString("") { "\n\tat $it" }
+      val first = uncaught?.let { "$it\n" } ?: ""
+      write("failed", JSONObject().put("error", "the app ended its own process").put("stack", "${first}ended on ${by.key.name}:$where".take(6000)).put("stood_in", StoodIn.take()))
+      write("done", JSONObject())
+    })
   }
 
   /** A run with no app: which of the framework's natives this host lacks, once all that answer them are there. */
@@ -63,8 +94,11 @@ object HostApp {
     val (lib, resources, apk, activity, work) = args
     val steps = File(args[5]).readLines().filter { it.isNotBlank() }.map(::JSONObject)
     System.load(lib)
-    prepareFramework(File(resources), File(work), File(args[6]))
-    args.getOrNull(7)?.let { reviewed ->
+    Spans.begin(File(work))
+    Spans.of("framework") { prepareFramework(File(resources), File(work), File(args[6])) }
+    val token = args.getOrNull(8)
+    if (token != null) live = Live()
+    args.getOrNull(7)?.ifEmpty { null }?.let { reviewed ->
       StoodIn.strict(File(reviewed).readLines().toSet()) {
         // From whichever thread asked, before it gets its answer.
         write("refused", JSONObject().put("stood_in", it))
@@ -72,7 +106,8 @@ object HostApp {
         Runtime.getRuntime().halt(0)
       }
     }
-    val config = configuration()
+    tellAnExit()
+    val config = Spans.of("configuration") { configuration() }
     val fakes = FakeServices()
     field(ServiceManager::class.java, "sCache").set(null, fakes)
     // Asked only for a service the cache has none of.
@@ -80,28 +115,41 @@ object HostApp {
       { _ -> if (name.endsWith('2')) Fake.noService(Class.forName("android.os.Service")) else null }
     }
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
-    val permissions = Permissions(File(resources))
+    // What an app's process does as it starts: the framework's modules (media, telephony, NFC) find their services by it.
+    method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
+    // What the zygote does for them all: an app then finds "AndroidKeyStore" among its security providers. Every start
+    // asks for those, and making them takes 30 ms: beside what comes before the app's own code.
+    val providers = FutureTask { Spans.of("security_providers") { method(Class.forName("android.security.keystore2.AndroidKeyStoreProvider"), "install", 0).on(null) } }
+    Thread(providers, "providers").start()
+    val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
-    val app = App(File(apk), File(work, "app").apply { mkdirs() }, permissions)
+    fun signers(of: String) = File(work, "$of.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
+    val platform = Platform(File(resources), signers("platform-signers"), permissions)
+    val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
+    Fonts.dir = File(File(work, "fonts.txt").readText())
+    // What /proc says of the process, which some apps read their own name from.
+    File(work, "cmdline").writeText("${app.info.processName}\u0000")
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Natives.loadLibraries(loader, File(apk), File(app.info.nativeLibraryDir))
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir), Fonts.dir) }
     val stack = Stack(app, config, permissions)
-    fakes.answers = services(app, config, stack, permissions)
+    fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
-    val thread = bind(app, config)
-    stack.thread = thread
+    providers.get()
+    val thread = Spans.of("bind_application") { bind(app, config, disabledChanges(File(resources).parentFile!!, app.info.targetSdkVersion)) { stack.thread = it } }
+    if (token != null) live?.attach(token)
     frames()
     val component = ComponentName(app.name, activity.ifEmpty { app.launcher() })
     val info = checkNotNull(app.activity(component)) { "${component.className} is not an activity in the APK's manifest" }
-    stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    Spans.of("launch_activity") { stack.launch(info, Intent(Intent.ACTION_MAIN).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     val screen = Screen()
-    screen.settle()
+    Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
     val session = Session(screen)
-    for (step in steps) if (!perform(step, session, stack, screen)) return
+    for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
+    live?.serve(screen) { crash?.let { error("the app crashed $it") } }
   }
 
   /** Does one step and tells it; false when no other can follow. */
@@ -122,9 +170,8 @@ object HostApp {
       crashed("on main: ${trace(t)}")
     }
     crash?.let(::crashed)
-    val seen = try { screen.observe() } catch (t: Throwable) { null }
     answer.put("ok", ok).put("ms", ms(at)).put("activities", JSONArray(stack.names)).put("home", stack.home)
-      .put("texts", JSONArray(seen?.nodes.orEmpty().map { it.first }.filter { it.isNotEmpty() }))
+      .put("texts", JSONArray(screen.texts()))
       .put("stood_in", StoodIn.take())
     write("step", answer)
     return ok
@@ -138,19 +185,28 @@ object HostApp {
     Natives.answerMissing(natives, natives.resolveSibling("${natives.nameWithoutExtension}.txt"))
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
+    Natives.pixels()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {
       check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }
       check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
-    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os)
+    libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
+    // What java.lang.System read of the kernel before: libraries tell Android from others by it.
+    val kernel = libcore.io.Libcore.os.uname()
+    (field(System::class.java, "unchangeableProps").get(null) as java.util.Properties).apply {
+      put("os.name", kernel.sysname)
+      put("os.version", kernel.release)
+      put("os.arch", kernel.machine)
+    }
     // Asked of the file system /data is on, which a host has none of: no database would open.
     field(Class.forName("android.database.sqlite.SQLiteGlobal"), "sDefaultPageSize").set(null, 4096)
     if (kotlin.math.abs(System.nanoTime() / 1_000_000 - SystemClock.uptimeMillis()) > 1000) {
       check(Natives.oneClock(SystemClock::class.java)) { "SystemClock was not put on System.nanoTime()'s clock" }
       Natives.clockAnswered = true
     }
+    check(Natives.processFacts(android.os.Process::class.java, SystemClock::class.java, android.os.Debug::class.java)) { "Process's natives were not replaced" }
     noMemoryReports()
     System.setProperty("java.io.tmpdir", work.path)
     if (Looper.myLooper() == null) @Suppress("DEPRECATION") Looper.prepareMainLooper()
@@ -193,7 +249,7 @@ class Session(private val screen: Screen) {
   fun run(step: JSONObject, answer: JSONObject) {
     fun number(k: String) = step.getDouble(k).toFloat()
     when (val name = step.getString("do")) {
-      "observe" -> { answer.put("xml", screen.observe().orStep { "the app has no window" }.toString()); return }
+      "observe" -> { answer.put("xml", screen.observe().orStep { screen.none() }.toString()); return }
       "screenshot" -> { File(step.getString("path")).outputStream().use { screen.picture().compress(Bitmap.CompressFormat.PNG, 100, it) }; return }
       "tap", "hold" -> {
         val (x, y) = if (step.has("text")) find(step.getString("text")) else number("x") to number("y")
@@ -210,7 +266,7 @@ class Session(private val screen: Screen) {
 
   /** The middle of the first element with this text or description. */
   private fun find(text: String): Pair<Float, Float> {
-    val seen = screen.observe().orStep { "the app has no window" }
+    val seen = screen.observe().orStep { screen.none() }
     val (_, at) = seen.nodes.find { it.first.equals(text, ignoreCase = true) }.orStep { "nothing on the screen says \"$text\"" }
     return at.exactCenterX() to at.exactCenterY()
   }

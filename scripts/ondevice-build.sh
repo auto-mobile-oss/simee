@@ -9,6 +9,9 @@
 #            downloads the Android SDK, JDK and Kotlin it pins. With --test, also runs the modules'
 #            unit tests; Bazel's cache skips the ones no change reached. BAZEL_FLAGS and
 #            BAZEL_STARTUP_FLAGS add flags to every bazel command (`--config=cache`: the remote cache).
+#            Compiles and tests run on grotz when its address and key are in ~/.config/simee/grotz.bazelrc or
+#            user.bazelrc (docs/bazel.md "Using grotz") and BAZEL_FLAGS has no --config=cache or rbe of its own, and here
+#            when they aren't, when grotz doesn't answer, or with SIMEE_GROTZ=off.
 #            APKs carry Bazel's debug key, the same on every machine. With a release keystore
 #            configured (RELEASE_KEYSTORE_PATH, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS and
 #            RELEASE_KEY_PASSWORD, in the environment or ~/.gradle/gradle.properties), CtrlProxy and the
@@ -36,6 +39,9 @@
 #            incrementally in persistent workers, and no xcodegen. It lists each .app and .xctest
 #            bundle; the .xctestrun that `ctrlproxy` reads comes only from xcodebuild. BAZEL_FLAGS
 #            and BAZEL_STARTUP_FLAGS add flags to every bazel command. (Android always builds with Bazel.)
+#
+# The iOS half keeps to ONDEVICE_JOBS cores (default: the cores of the waaagh grant it runs in,
+# WAAAGH_BUILD_CORES; unset, every tool takes its own default).
 #
 # DIR defaults to ondevice/out (not tracked). Prints one `<kind> <path>` line per artifact on
 # stdout; build output goes to stderr. Exit 2 for a usage error, 1 for a failed or unavailable build.
@@ -75,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -92,7 +98,7 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
 # The modules whose unit tests --test runs.
-ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-saved prototype-app-shell prototype-app-shell/map protoviewer auto-mobile-sdk control-proxy"
+ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-map-maplibre prototype-video-media3 prototype-recorder prototype-saved prototype-app-shell prototype-app-shell/map protoviewer auto-mobile-sdk control-proxy"
 
 # A release signing value: the environment's $1, else the one in the user's gradle.properties, where
 # Android projects keep it.
@@ -124,6 +130,19 @@ release_sign() {
   done
 }
 
+# Where grotz's address and key are, if they are: this checkout's user.bazelrc (which .bazelrc imports), else one
+# file for every checkout.
+grotz_rc() {
+  local f
+  [[ ${SIMEE_GROTZ:-} != off && ! " ${BAZEL_FLAGS:-}" =~ " --config="(cache|rbe) ]] || return 0
+  for f in "$root/user.bazelrc" "$HOME/.config/simee/grotz.bazelrc"; do
+    if [[ -f $f ]] && grep -q '^build:rbe --remote_executor=' "$f"; then
+      echo "$f"
+      return
+    fi
+  done
+}
+
 # The APKs and tests. Each APK is copied under the name the Android Gradle plugin would give it.
 build_android() {
   command -v bazel >/dev/null || {
@@ -139,8 +158,24 @@ build_android() {
   mkdir -p "$out/android"
   started="$out/android/.started"
   : >"$started"
+  # The rc file is a word of its own (a home directory may have a space in it); --config=android is there to
+  # keep the list from being empty, which bash 3.2 calls unset.
+  local rc startup=() flags=(--config=android)
+  rc=$(grotz_rc)
+  if [[ -n $rc ]]; then
+    [[ $rc == "$root/user.bazelrc" ]] || startup=("--bazelrc=$rc")
+    flags+=(--config=rbe-android)
+    echo "android: building on grotz (SIMEE_GROTZ=off builds here)" >&2
+  fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  (cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} "$cmd" "${flags[@]}" ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  # Bazel's exit codes for a remote service that failed or can't be reached, or lost a file: 32, 34, 39.
+  if [[ -n $rc && $status =~ ^(32|34|39)$ ]]; then
+    echo "android: grotz failed (Bazel's exit code $status); building here instead" >&2
+    startup=() flags=(--config=android) status=0
+    # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+    (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" "${flags[@]}" ${BAZEL_FLAGS:-} "${targets[@]}") >&2 || status=$?
+  fi
   # Bazel leaves out the log of a failed target past 1 MB: say which tests failed again, from their reports (#5027).
   if ((status)) && ((run_tests)) && [ -d "$root/bazel-testlogs/ondevice/android" ]; then
     python3 "$root/scripts/ondevice-test-failures.py" "$root/bazel-testlogs/ondevice/android" "$started" >&2 || true
@@ -148,6 +183,7 @@ build_android() {
   rm -f "$started"
   ((status == 0)) || return "$status"
   local apk module name
+  # A --profile in BAZEL_FLAGS is the build's: this listing would write over it.
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r apk; do
     module=${apk#bazel-out/*/bin/ondevice/android/}
@@ -159,7 +195,7 @@ build_android() {
     cp "$root/$apk" "$out/android/$name"
     chmod u+w "$out/android/$name"
     echo "android-apk $out/android/$name"
-  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery --config=android ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
+  done < <(cd "$root" && bazel ${startup[@]+"${startup[@]}"} ${BAZEL_STARTUP_FLAGS:-} cquery "${flags[@]}" ${BAZEL_FLAGS:-} --profile=/dev/null --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
   release_sign "$out/android/control-proxy-debug.apk" "$out/android/playground-app-debug.apk"
 }
 
@@ -210,7 +246,7 @@ prototype_agent_swift() {
 # effects: the Mac tests never see its UIKit half, and this needs no Metal Toolchain. Its contract
 # must be written.
 check_prototype_agent() {
-  local dir sdk swift=() f
+  local dir sdk swift=() f jobs=${xcode_jobs[1]:-$(getconf _NPROCESSORS_ONLN)}
   mkdir -p "$1"
   dir=$(cd "$1" && pwd)
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
@@ -220,7 +256,7 @@ check_prototype_agent() {
   (
     cd "$dir"
     xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
-      -warnings-as-errors -Onone -enable-batch-mode -j "$(getconf _NPROCESSORS_ONLN)" -module-name AutoMobilePrototypeAgent \
+      -warnings-as-errors -Onone -enable-batch-mode -j "$jobs" -module-name AutoMobilePrototypeAgent \
       -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
   ) >&2
 }
@@ -274,7 +310,7 @@ build_ios_fixtures() {
     return 1
   }
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} build ${BAZEL_FLAGS:-} --xcode_version="$xcode" //ondevice/ios:fixtures) >&2
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} build ${BAZEL_FLAGS:-} ${bazel_jobs[@]+"${bazel_jobs[@]}"} --xcode_version="$xcode" //ondevice/ios:fixtures) >&2
   mkdir -p "$out/ios/fixtures"
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r app; do
@@ -285,6 +321,15 @@ build_ios_fixtures() {
     echo "ios-fixture $out/ios/fixtures/$name"
   done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --xcode_version="$xcode" --output=files //ondevice/ios:fixtures 2>/dev/null | grep '\.app$' | sort)
 }
+
+# The iOS tools' core limits: no environment variable sets them for Bazel, xcodebuild or swift.
+ios_jobs=${ONDEVICE_JOBS:-${WAAAGH_BUILD_CORES:-}}
+bazel_jobs=() xcode_jobs=() swift_jobs=()
+if [[ $ios_jobs =~ ^[1-9][0-9]*$ ]]; then
+  bazel_jobs=("--jobs=$ios_jobs" "--local_cpu_resources=$ios_jobs")
+  xcode_jobs=(-jobs "$ios_jobs")
+  swift_jobs=(--jobs "$ios_jobs")
+fi
 
 build_ios() {
   local v
@@ -349,7 +394,7 @@ build_ios() {
       cd "$root/ondevice/ios"
       xcodegen generate --quiet
       xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$dd" build-for-testing
+        ${xcode_jobs[@]+"${xcode_jobs[@]}"} -derivedDataPath "$dd" build-for-testing
     ) >&2
     list_ios_products "$dd" Debug-iphonesimulator ios Placeholder
     wanted="iphone tvos visionos watchos"
@@ -374,7 +419,7 @@ build_ios() {
     (
       cd "$root/ondevice/ios/control-proxy"
       xcodebuild -project CtrlProxy.xcodeproj -scheme "$scheme" -destination "generic/platform=$platform Simulator" \
-        -derivedDataPath "$cdd" CODE_SIGNING_ALLOWED=NO build-for-testing
+        ${xcode_jobs[@]+"${xcode_jobs[@]}"} -derivedDataPath "$cdd" CODE_SIGNING_ALLOWED=NO build-for-testing
     ) >&2
     list_ios_products "$cdd" "Debug-$products" "ctrlproxy-$name" "${scheme}_"
   done
@@ -384,7 +429,7 @@ build_ios() {
     local pkg
     write_prototype_contract
     for pkg in sdk-wire control-proxy prototype-agent; do
-      swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
+      swift test ${swift_jobs[@]+"${swift_jobs[@]}"} --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
     check_prototype_agent "$out/ios/prototype-agent-check"
   fi
@@ -413,7 +458,7 @@ build_ios_bazel() {
     targets+=(//ondevice/ios/...)
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} --xcode_version="$xcode" \
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} ${bazel_jobs[@]+"${bazel_jobs[@]}"} --xcode_version="$xcode" \
     --test_tag_filters=-simulator "${targets[@]}") >&2
   if ((run_tests)); then
     write_prototype_contract

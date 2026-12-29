@@ -175,6 +175,8 @@ internal constructor(
     /** The node that draws it now: the owner, or the last one that names a declared player. */
     var slot: PrototypeVideoSlot? = owner
     var player: PrototypeVideoPlayer? = null
+    /** What its source named when it was last looked up. */
+    var found: PrototypePlayableMedia? = null
     var generation = 0
     var used = 0L
     var status = IDLE
@@ -208,6 +210,35 @@ internal constructor(
     assets = source
   }
 
+  /**
+   * `/data` changed. A player whose source is there loads again when it names another file, as when
+   * a voice note was just recorded (#5704); one whose value stays keeps playing.
+   */
+  internal fun useData(data: JsonElement?) = onMain {
+    if (closed || !configured) return@onMain
+    this.data = data
+    followData()
+    publish()
+  }
+
+  /** Loads what [loads] picks of the players that now name another file; the rest are left idle. */
+  private fun followData(loads: (Entry) -> Boolean = { true }) {
+    for (entry in entries.toList()) {
+      if (entry.source?.containsKey("data") != true || entry.found == null) continue
+      if (resolve(entry) == entry.found) continue
+      drop(entry, keepPosition = false)
+      entry.reset()
+      entry.positionMs = 0
+      entry.durationMs = -1
+      entry.aspect = null
+      entry.interrupted = false
+      entry.found = null
+      if (!loads(entry)) continue
+      if (entry.slot?.options?.autoplay == PrototypeVideoOptions.Autoplay.ON) play(entry)
+      else if (held() < DECODERS) hold(entry)
+    }
+  }
+
   /** Loads the spec's players that are new and releases the ones it no longer declares. */
   override fun configure(spec: PrototypeSpec) = onMain {
     if (closed) return@onMain
@@ -219,6 +250,8 @@ internal constructor(
         it.slot?.let(waiting::add)
         remove(it)
       }
+    // The spec's own players load below.
+    followData { it.owner != null }
     for ((id, value) in declared) {
       val declaration = value as? JsonObject ?: continue
       val known = entries.firstOrNull { it.owner == null && it.id == id }
@@ -365,10 +398,8 @@ internal constructor(
       return it
     }
     if (entry.status == ERROR) return null
-    val found =
-      PrototypePlayableMedia.resolve(entry.source, data) { id ->
-        files.find(id) ?: assets?.file(id)?.toURI()?.toString()
-      }
+    val found = resolve(entry)
+    entry.found = found
     if (found is PrototypePlayableMedia.Refused) {
       fail(entry, found.code, found.note)
       return null
@@ -390,6 +421,11 @@ internal constructor(
     entry.read()
     return entry.player
   }
+
+  private fun resolve(entry: Entry) =
+    PrototypePlayableMedia.resolve(entry.source, data) { id ->
+      files.find(id) ?: assets?.file(id)?.toURI()?.toString()
+    }
 
   private inner class Listener(private val entry: Entry, private val generation: Int) :
     PrototypeVideoPlayer.Listener {

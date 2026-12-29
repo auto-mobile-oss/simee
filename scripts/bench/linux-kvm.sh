@@ -2,12 +2,12 @@
 # Linux with KVM (GitHub's x86_64 Ubuntu runner): boot, memory, idle CPU, screenshot, frame pacing.
 #
 #   scripts/bench/linux-kvm.sh [--image DIR | --api N [--tag TAG]] [--cores N] [--ram MB] [--gpu MODE]
-#                              [--arms "native emu stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
+#                              [--arms "native stock"] [--lcd WxH@DPI] [--port N] [--settle S] [--window S]
 #                              [--shots N] [--jank N] [--budget MIN] [--dry-run] [--no-quiet-gate] [--rounds N] [--quick]
 #                              [--scroll-apk FILE] [--taps N] [--io] [--devices N] [--out DIR]
 #
 # Each arm gets a new AVD every round (emu -create-avd -no-golden, --cores vCPUs (4), --ram MB
-# (2048)), booted with `-accel on` (KVM or fail, so a run that fell back to TCG is an error, never
+# (2048)), booted with `-accel on` (KVM or fail, so a run without KVM is an error, never
 # a slow number), then:
 #   cold boot    the AVD's first boot: seconds until adb lists the device and until
 #                sys.boot_completed, peak RSS of the process tree
@@ -51,14 +51,12 @@
 # profile (lscpu, memory, /dev/kvm, load) is recorded before anything is measured and merged into
 # the result JSON under "runner". Also written beside it: linux-kvm-summary.md, the table.
 #
-# Arms: `emu` (the default; its column is `emu-kvm`), emu with QEMU running the CPU (EMU_X86_BOARD=qemu); `native`, emu on
-# its own x86 board, no QEMU (EMU_X86_BOARD=native; column `emu-native`, #4812); and `stock`, the SDK
+# Arms: `native` (the default; column `emu-native`), emu on its own x86 board (#4812), and `stock`, the SDK
 # emulator at $ANDROID_HOME/emulator/emulator (column `SDK emulator`); `stock-lavapipe` is the same with
 # `-gpu lavapipe`, the software renderer emu uses. What each arm drew with is in <out>/renderers.txt. With several, each round runs every
-# arm in turn, each round starting one arm later (emu, stock; stock, emu; ...), so drift on
+# arm in turn, each round starting one arm later (native, stock; stock, native; ...), so drift on
 # the runner falls on every arm alike. --api/--tag pick system-images/android-N/TAG/x86_64 (TAG
-# default); --gpu MODE passes -gpu MODE to every arm's boots (emu renders on SwiftShader in software
-# mode either way; the stock emulator picks its own renderer without it).
+# default); --gpu MODE passes -gpu MODE to every arm's boots (the stock emulator picks its own renderer without it).
 #
 # --budget MIN: a wall-clock budget for the rounds (0, the default: none). A round is started only
 # when the time used plus the longest round so far fits in MIN, so a slow cell stops at fewer
@@ -76,9 +74,7 @@
 #
 # Defaults: --image system-images/android-36/default/x86_64 (emu -provision 36 -tag default -abi
 # x86_64), --lcd 720x1280@320, --port 5700 (adb 5701; ports 5700 and up). Needs an x86_64 Linux host
-# with a usable /dev/kvm, the renderer and, for the `emu` arm, QEMU 11 or newer ($EMU_QEMU), as
-# .github/workflows/software-mode.yml sets them up. Run by .github/workflows/bench-linux.yml (all three
-# arms) and .github/workflows/bench-linux-matrix.yml (native and stock, one configuration per job).
+# with a usable /dev/kvm and the renderer. Run by .github/workflows/bench-linux.yml and .github/workflows/bench-linux-matrix.yml (one configuration per job).
 # Reproduces docs/research/linux-kvm-bench.md.
 set -uo pipefail
 # Provisioning downloads Android SDK packages under the Android SDK License (https://developer.android.com/studio/terms);
@@ -97,7 +93,7 @@ tag=default
 cores=4
 ram=2048
 gpu=""
-arms=emu
+arms=native
 dry=0
 budget=0
 scroll_apk=""
@@ -207,9 +203,9 @@ fi
 [ -z "$scroll_apk" ] || [ -f "$scroll_apk" ] || bench_die "--scroll-apk $scroll_apk: no such file"
 case $gpu in *[!a-z0-9_]*) bench_die "--gpu $gpu: expected a mode such as swiftshader_indirect" ;; *) ;; esac
 read -r -a arm_list <<<"$arms"
-[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of emu, native and stock"
+[ ${#arm_list[@]} -gt 0 ] || bench_die "--arms needs one or more of native, stock and stock-lavapipe"
 for a in "${arm_list[@]}"; do
-  case $a in emu | native | stock | stock-lavapipe) ;; *) bench_die "--arms: $a is not emu, native, stock or stock-lavapipe" ;; esac
+  case $a in native | stock | stock-lavapipe) ;; *) bench_die "--arms: $a is not native, stock or stock-lavapipe" ;; esac
 done
 [ "$devices" -ge 1 ] || bench_die "--devices needs 1 or more"
 [ "$devices" = 1 ] || [ "$io$taps$scroll_apk" = 00 ] || bench_die "--devices $devices measures boots, memory and idle CPU only: no --io, --taps or --scroll-apk"
@@ -297,9 +293,9 @@ print(json.dumps(p))
 EOF
 bench_log "runner profile recorded (load $(load1))"
 
-# The arms' columns: emu keeps `emu-kvm`, the name the nightly history records.
+# The arms' columns: the names the nightly history records.
 label_of() {
-  case $1 in stock) echo "SDK emulator" ;; stock-lavapipe) echo "SDK emulator on lavapipe" ;; native) echo emu-native ;; *) echo emu-kvm ;; esac
+  case $1 in stock) echo "SDK emulator" ;; stock-lavapipe) echo "SDK emulator on lavapipe" ;; *) echo emu-native ;; esac
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 # pss_mb PID...: proportional set size of each process and its descendants, MB.
@@ -370,9 +366,8 @@ arm_how() {
       [ "$phase" = warm ] && extra=(-no-snapshot-load)
       [ "$arm" = stock ] || extra+=(-gpu lavapipe)
       ;;
-    # A QEMU that can't run: this arm must not start one.
-    native) how="emu:EMU_X86_BOARD=native,EMU_QEMU=/nonexistent" ;;
-    *) how="emu:EMU_X86_BOARD=qemu${EMU_QEMU:+,EMU_QEMU=$EMU_QEMU}" ;;
+    # An EMU_QEMU set outside would end emu's start.
+    *) how="emu:EMU_X86_BOARD=native,EMU_QEMU=" ;;
   esac
   arm_boot=$how
   arm_args=(-accel on ${gpu_args[@]+"${gpu_args[@]}"} ${extra[@]+"${extra[@]}"})
@@ -411,7 +406,6 @@ boot() {
     android_stop "$BOOT_PID" "$port"
     return 1
   fi
-  [ "$arm" != emu ] || grep -q 'guest CPU on KVM' "$log" || bench_log "round $BENCH_ROUND $phase: no 'guest CPU on KVM' line in the log"
   bench_sample "$label" "$phase boot: launch until sys.boot_completed, s" "$BOOT_S"
   bench_sample "$label" "$phase boot: launch until adb lists the device, s" "$ADB_S"
   bench_sample "$label" "$phase boot: peak RSS of the process tree, MB" "$PEAK_RSS_MB"

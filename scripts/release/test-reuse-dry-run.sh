@@ -37,7 +37,7 @@ good() {
     head: {ref: "release/v1.2.3", sha: $h, repo: {full_name: "o/r"}}}]' >"$work/pulls.json"
   jq -n '{workflow_runs: [{id: 7, status: "completed", conclusion: "success", event: "pull_request", head_branch: "release/v1.2.3",
     head_repository: {full_name: "o/r"}, path: ".github/workflows/release.yml"}]}' >"$work/runs.json"
-  jq -n '{artifacts: [("dist", "desktop") as $k | ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
+  jq -n '{artifacts: [{name: "oci-image", expired: false}, ("dist", "desktop") as $k | ("aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc") | {name: "\($k)-\(.)", expired: false}]}' \
     >"$work/artifacts.json"
 }
@@ -86,7 +86,8 @@ a run by hand|runs|.workflow_runs[0].event = "workflow_dispatch"
 a fork's run|runs|.workflow_runs[0].head_repository.full_name = "x/r"
 another workflow|runs|.workflow_runs[0].path = ".github/workflows/x.yml"
 a run without one file|artifacts|.artifacts |= map(select(.name != "desktop-x86_64-pc-windows-msvc"))
-an expired file|artifacts|.artifacts[0].expired = true
+an expired image|artifacts|.artifacts[0].expired = true
+an expired file|artifacts|.artifacts[1].expired = true
 main moved past the pull request|compare|.behind_by = 1
 no answer on that|compare|{}
 another tree|commit|.tree.sha = "0123"

@@ -34,17 +34,30 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
-/// The answer of `simee host-app`, with whether it exited 0.
+/// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
+/// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
+/// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
+/// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-    simee.arg("host-app").args(args).arg("--json");
-    // Linux has no sandbox yet, and an app isn't run without one unasked.
-    if !cfg!(target_os = "macos") {
-        simee.arg("--no-sandbox");
+    let run = |unconfined: bool| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").args(args).arg("--json");
+        if unconfined {
+            simee.arg("--no-sandbox");
+        }
+        simee.output().expect("simee runs")
+    };
+    let mut out = run(false);
+    let refused = String::from_utf8_lossy(&out.stderr).contains("it can't be confined");
+    if refused && std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none() {
+        eprintln!("NOT CONFINED: this kernel can't confine the app, so it runs as you: {}", String::from_utf8_lossy(&out.stderr).trim());
+        out = run(true);
     }
-    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        assert_eq!(v["sandboxed"], true, "the app ran unconfined, where it must be confined: {v:#}");
+    }
     (out.status.success(), v)
 }
 
@@ -80,7 +93,10 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
-    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    // On Linux `host_app` above says what it did where the kernel can't confine, and CI's `SIMEE_REQUIRE_SANDBOX` makes that a failure.
+    if cfg!(target_os = "macos") {
+        assert_eq!(v["sandboxed"], true);
+    }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
@@ -88,32 +104,36 @@ fn the_playgrounds_screens_are_walked() {
     assert!(!v["steps"][19]["elements"].as_array().expect("elements").is_empty());
 }
 
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-hostart/app/fixture")
+}
+
 /// The fixture that broadcasts to itself, packed with the SDK's `aapt2`; none without one.
 fn broadcasts(to: &Path) -> Option<()> {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/emu-hostart/app/fixture");
+    let library = fixture().join("../../../emu-elfload/src/tests/libfixture.so");
+    pack(
+        &fixture().join("AndroidManifest.xml"),
+        &[("classes.dex", fixture().join("Broadcasts.dex")), ("lib/arm64-v8a/libfixture.so", library)],
+        to,
+    )
+}
+
+/// An APK of a manifest and files.
+fn pack(manifest: &Path, files: &[(&str, PathBuf)], to: &Path) -> Option<()> {
     let sdk = sdk_root()?;
     let aapt2 = std::fs::read_dir(sdk.join("build-tools")).ok()?.flatten().map(|d| d.path().join("aapt2")).filter(|p| p.is_file()).max()?;
     let platform =
         std::fs::read_dir(sdk.join("platforms")).ok()?.flatten().map(|d| d.path().join("android.jar")).filter(|p| p.is_file()).max()?;
-    let out = Command::new(aapt2)
-        .arg("link")
-        .arg("--manifest")
-        .arg(here.join("AndroidManifest.xml"))
-        .arg("-I")
-        .arg(platform)
-        .arg("-o")
-        .arg(to)
-        .output();
+    let out = Command::new(aapt2).arg("link").arg("--manifest").arg(manifest).arg("-I").arg(platform).arg("-o").arg(to).output();
     let out = out.expect("aapt2 runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let apk = std::fs::OpenOptions::new().read(true).write(true).open(to).expect("the APK");
     let mut apk = zip::ZipWriter::new_append(apk).expect("a zip");
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    apk.start_file("classes.dex", stored).expect("an entry");
-    std::io::copy(&mut std::fs::File::open(here.join("Broadcasts.dex")).expect("the dex"), &mut apk).expect("copied");
-    apk.start_file("lib/arm64-v8a/libfixture.so", stored).expect("an entry");
-    let library = here.join("../../../emu-elfload/src/tests/libfixture.so");
-    std::io::copy(&mut std::fs::File::open(library).expect("the library"), &mut apk).expect("copied");
+    for (name, file) in files {
+        apk.start_file(*name, stored).expect("an entry");
+        std::io::copy(&mut std::fs::File::open(file).expect("the file"), &mut apk).expect("copied");
+    }
     apk.finish().expect("written");
     Some(())
 }
@@ -165,6 +185,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -207,4 +228,234 @@ fn a_screen_is_looked_at_once_it_has_loaded() {
     assert!(texts.iter().any(|t| t == "LOADED"), "{v:#}");
     // Loading takes under 1 s and the spinner gets 1.5 s; work on another thread would get 10 s.
     assert!(v["start_ms"].as_u64().expect("a time") < 8_000, "{v:#}");
+}
+
+/// A media session finds its service through a module of the framework, which only a started process has set up.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_media_session_opens() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-playing");
+    let apk = dir.join("playing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Playing", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// What the fixture's screen says of its PendingIntents, of the system's own package and of the phone, as an Android 16
+/// emulator does.
+const ASKED: &[&str] = &[
+    "none yet: null",
+    "a broadcast: [true, true, false, true, false, false, true]",
+    "an activity: [true, true, true, false, false, false, false]",
+    "a service: [true, true, false, false, true, false, true]",
+    "a foreground service: [true, true, false, false, false, true, true]",
+    "the same: [true, true, false, false]",
+    "parceled: true",
+    "neither: IllegalArgumentException",
+    "open to all: IllegalArgumentException",
+    "canceled: false canceled null",
+    "as made: 1 null 5, true true 7",
+    "filled in: 1 x 5, true true 7",
+    "changed: 2 null 5, true true 7",
+    "not changed: 1 null 5, true true 7",
+    "once: 1 null 5, true true 7",
+    "and no more: CanceledException",
+    "a service started: service: 3 0 1",
+    "own result: 9 1 y",
+    "an activity's: -1 2",
+];
+
+/// The same screen's lines about the system and the phone, for any version of Android.
+const PHONE: &[&str] = &[
+    "its signers: (1, true)",
+    "its permissions: true",
+    "its uid: 1000",
+    "signed alike: [-3, 0, -4]",
+    "nobody: NameNotFoundException",
+    "nobody's uid: NameNotFoundException",
+    "number: true",
+    "storage: [true, true]",
+    "features: [true, true, true, true, true, true]",
+    "screen on: true",
+    "routes: [true, true]",
+    "installed by: [null, com.android.shell, null]",
+    "its services: [Working]",
+    "touch: 3",
+    "exact alarms: false",
+    "playback session: 16",
+    "switched off: [0, 0, false, 1, 1, false, 0, 0, false]",
+    "all files: [false, false]",
+    "operations: [1, 1, 3, 0, 0]",
+    "fonts: [Roboto-Regular.ttf, true, true, true, false]",
+    "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
+    "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
+    "drawn: true 0",
+    "services: [true, true, true, true, false, false]",
+];
+
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_asks_for_what_a_phone_has() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-asking");
+    let apk = dir.join("asking.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][0]["texts"][0].as_str().unwrap_or_default();
+    let lines: Vec<&str> = said.lines().collect();
+    let missing: Vec<&&str> = ASKED.iter().chain(PHONE).filter(|l| !lines.contains(l)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    if cfg!(target_os = "macos") {
+        assert!(lines.contains(&"kernel: [Linux, aarch64, Linux, Dalvik]"), "{said}");
+    }
+
+    // One built for Android 9 gets that version's rules: it needn't say whether another may change what it sends.
+    let old = dir.join("old.apk");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let manifest = manifest.replace("android:targetSdkVersion=\"36\"", "android:targetSdkVersion=\"28\"");
+    std::fs::write(dir.join("AndroidManifest.xml"), manifest).expect("written");
+    pack(&dir.join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &old).expect("packed as before");
+    let (passed, v) = host_app(&[old.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    // Its first text is the title such an app's bar has.
+    let said = v["steps"][0]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
+    for line in ["neither: PendingIntent{", "open to all: PendingIntent{"] {
+        assert!(said.lines().any(|l| l.starts_with(line)), "{line}: {said}");
+    }
+}
+
+/// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
+/// library makes no Ed25519 key, and that no certificate vouches for a key where there is no hardware to.
+const KEYS: &[&str] = &[
+    "providers: [AndroidNSSP, AndroidOpenSSL, CertPathProvider, AndroidKeyStoreBCWorkaround, BC, HarmonyJSSE, AndroidKeyStore]",
+    "AES/GCM/NoPadding: 12 34 true",
+    "AES/CBC/PKCS7Padding: 16 32 true",
+    "AES/CTR/NoPadding: 16 18 true",
+    "signed beside: 100000",
+    "changed: AEADBadTagException 10",
+    "too short: IllegalBlockSizeException 13",
+    "own IV: InvalidAlgorithmParameterException",
+    "no whole block: IllegalBlockSizeException 13",
+    "bad padding: BadPaddingException 10",
+    "another mode: InvalidKeyException 13",
+    "shown: null",
+    "told: 256 1 3 [CBC, CTR, GCM] [NoPadding, PKCS7Padding] [] [] false -1",
+    "kept by: 0 false",
+    "only reads: InvalidKeyException 13",
+    "HMAC: true 60a3043b472e16d3",
+    "given: f29000b62a499fd0a9f39a6add2e7780",
+    "later: KeyNotYetValidException",
+    "over: KeyExpiredException",
+    "once: false KeyPermanentlyInvalidatedException",
+    "StrongBox: StrongBoxUnavailableException 12",
+    "asks its owner: InvalidAlgorithmParameterException",
+    "SHA256withECDSA: true false",
+    "SHA512withECDSA: true false",
+    "another digest: InvalidKeyException 13",
+    "EC told: 256 1 12 [] [] [] [NONE, SHA-256, SHA-512] false -1",
+    "certificate: 3 1 CN=Fake CN=Fake 0 2461449600000 SHA256withECDSA 0 true 1",
+    "ECDH: 32 true",
+    "Ed25519: ProviderException 12",
+    "XDH: XDH",
+    "vouched for: ProviderException 10",
+    "SHA256withRSA: true false",
+    "SHA256withRSA/PSS: true false",
+    "SHA512withRSA/PSS: true false",
+    "RSA/ECB/PKCS1Padding: true",
+    "RSA/ECB/OAEPWithSHA-256AndMGF1Padding: true",
+    "not sealed: IllegalBlockSizeException 10",
+    "RSA told: 2048 1 3 [] [OAEPPadding, PKCS1Padding] [] [SHA-1, SHA-256] false -1",
+    "a pair given: true",
+    "names: [aes, agree, ec, ecb, given, later, mac, opens, over, reads, rsa, x]",
+    "kinds: [true, false, true, false, null]",
+    "a certificate: [true, false, null, rsa]",
+    "deleted: false KeyPermanentlyInvalidatedException",
+    "left: (12, 0)",
+    "digest aee7eb63",
+];
+
+/// Keys of every kind are made, given, used, refused and deleted as on a phone with Android's key storage.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn keys_are_kept_as_on_a_phone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-keeping");
+    let apk = dir.join("keeping.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Keeping", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).find(|t| t.starts_with("providers")).expect("the answers");
+    assert_eq!(said.lines().collect::<Vec<_>>(), KEYS, "{v:#}");
+    let unread = |l: &Value| l.as_array().is_some_and(|l| l.iter().any(|s| s["name"].as_str().is_some_and(|n| n.contains("keystore"))));
+    assert!(!unread(&v["stood_in"]) && !unread(&v["steps"][0]["stood_in"]), "every call was answered: {v:#}");
+}
+
+/// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
+/// the size of /data; the same when another activity of its starts the screen and ends.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_content_provider_is_found_by_name() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-sharing");
+    let apk = dir.join("sharing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    for from in ["Sharing", "Forwarding"] {
+        let args = [apk.to_str().expect("a path"), "--activity", &format!("simee.fixture.broadcasts.{from}"), "--step", "observe"];
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let texts = v["steps"][0]["texts"].as_array().expect("texts");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
+        assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
+    }
+}
+
+/// Code in a split of a bundle is found, and a library in another, as the parts of one installed app.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_bundle_is_one_app() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-bundle");
+    let split = |name: &str| {
+        let path = dir.join(format!("{name}.xml"));
+        let text = format!(
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"simee.fixture.broadcasts\" split=\"{name}\">\
+             <application android:hasCode=\"{}\" /></manifest>",
+            name == "code"
+        );
+        std::fs::write(&path, text).expect("written");
+        path
+    };
+    let library = fixture().join("../../../emu-elfload/src/tests/libfixture.so");
+    let parts = [
+        ("base.apk", fixture().join("AndroidManifest.xml"), vec![]),
+        ("split_code.apk", split("code"), vec![("classes.dex", fixture().join("Broadcasts.dex"))]),
+        ("split_config.arm64_v8a.apk", split("config.arm64_v8a"), vec![("lib/arm64-v8a/libfixture.so", library)]),
+    ];
+    let bundle = dir.join("app.apkm");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&bundle).expect("a bundle"));
+    for (name, manifest, files) in parts {
+        let apk = dir.join(name);
+        if pack(&manifest, &files, &apk).is_none() {
+            return eprintln!("skipped: no aapt2 or platform in the SDK");
+        }
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("an entry");
+        std::io::copy(&mut std::fs::File::open(&apk).expect("the APK"), &mut zip).expect("copied");
+    }
+    zip.finish().expect("written");
+    let (passed, v) = host_app(&[bundle.to_str().expect("a path"), "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let library = if cfg!(target_os = "macos") { "LIBRARY: 42" } else { "LIBRARY: not loaded" };
+    assert!(texts.iter().any(|t| t == library), "{v:#}");
 }

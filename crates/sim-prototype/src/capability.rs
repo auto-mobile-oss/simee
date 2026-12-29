@@ -6,9 +6,11 @@
 //! `platform_gates.rs`); `table` appends the platform module gates generated from the contract's
 //! `platformModules`, as AutoMobile's `PROTOTYPE_PLATFORM_MODULE_GATES` does.
 
+use crate::accessory::Placed;
 use crate::gates as g;
 use crate::platform_gates as p;
-use serde_json::{Map, Value};
+use crate::tree::Tree;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -32,7 +34,7 @@ impl Renderer {
 pub struct Gate {
     pub capability: &'static str,
     /// The authored paths of the feature, in tree order; empty when the spec does not use it.
-    pub fields: fn(&Value, Option<Renderer>) -> Vec<String>,
+    pub fields: fn(&Tree<'_>, Option<Renderer>) -> Vec<String>,
     /// What to tell the author when the renderer lacks the capability.
     pub message: fn(&[String], Option<Renderer>) -> String,
 }
@@ -49,16 +51,12 @@ fn plain_message(capability: &str, fields: &[String]) -> String {
     format!("The device does not advertise {capability}, required by {}. Nothing was shown.", fields.first().map_or("", String::as_str))
 }
 
-fn nodes(spec: &Value) -> Vec<(&Map<String, Value>, String)> {
-    crate::semantic::walk_nodes(spec)
-}
-
 pub(crate) const GLASS_NAMESPACE_FIELDS: [&str; 4] = ["glassGroup", "glassUnion", "glassTransition", "backgroundExtension"];
 
 /// Authored styles, including conditional styles: `surface` and `glass`, and iOS glass namespaces.
-fn glass_fields(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
+fn glass_fields(spec: &Tree<'_>, renderer: Option<Renderer>) -> Vec<String> {
     let mut paths = Vec::new();
-    for (node, path) in nodes(spec) {
+    for (node, path) in spec.nodes() {
         let mut styles = vec![(node.get("style"), format!("{path}.style"))];
         if let Some(Value::Array(entries)) = node.get("styleWhen") {
             styles.extend(entries.iter().enumerate().map(|(i, e)| (e.get("style"), format!("{path}.styleWhen[{i}].style"))));
@@ -81,19 +79,19 @@ fn glass_fields(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
     paths
 }
 
-fn scroll_edge_fields(spec: &Value, _: Option<Renderer>) -> Vec<String> {
-    nodes(spec)
-        .into_iter()
+fn scroll_edge_fields(spec: &Tree<'_>, _: Option<Renderer>) -> Vec<String> {
+    spec.nodes()
+        .iter()
         .filter(|(node, _)| node.get("type").and_then(Value::as_str) == Some("scroll") && node.contains_key("edgeEffect"))
         .map(|(_, path)| format!("{path}.edgeEffect"))
         .collect()
 }
 
-fn links_fields(spec: &Value, _: Option<Renderer>) -> Vec<String> {
+fn links_fields(spec: &Tree<'_>, _: Option<Renderer>) -> Vec<String> {
     if spec.get("links").is_some() { vec!["links".into()] } else { Vec::new() }
 }
 
-fn design_platform_fields(spec: &Value, _: Option<Renderer>) -> Vec<String> {
+fn design_platform_fields(spec: &Tree<'_>, _: Option<Renderer>) -> Vec<String> {
     let platform = spec.get("theme").and_then(|t| t.get("design")).and_then(Value::as_str) == Some("platform");
     if platform { vec!["theme.design".into()] } else { Vec::new() }
 }
@@ -200,7 +198,7 @@ pub const GATES: &[Gate] = &[
     p::NETWORK_UPLOAD,
 ];
 
-pub(crate) type Fields = Box<dyn Fn(&Value, Option<Renderer>) -> Vec<String> + Send + Sync>;
+pub(crate) type Fields = Box<dyn Fn(&Tree<'_>, Option<Renderer>) -> Vec<String> + Send + Sync>;
 pub(crate) type Message = Box<dyn Fn(&[String], Option<Renderer>) -> String + Send + Sync>;
 
 /// One gate of the whole table: a `GATES` entry or a generated platform module gate.
@@ -213,7 +211,17 @@ pub struct TableGate {
 impl TableGate {
     /// The authored paths that need this capability, in tree order.
     pub fn fields(&self, spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
-        (self.fields)(spec, renderer)
+        let placed = crate::accessory::placed(spec);
+        self.found(&Tree::new(placed.as_ref().map_or(spec, |p| &p.spec)), placed.as_ref(), renderer)
+    }
+
+    /// `fields` over a tree with its accessories placed, told as authored.
+    fn found(&self, tree: &Tree<'_>, placed: Option<&Placed>, renderer: Option<Renderer>) -> Vec<String> {
+        let fields = (self.fields)(tree, renderer);
+        match placed {
+            Some(placed) => fields.iter().map(|path| placed.authored(path)).collect(),
+            None => fields,
+        }
     }
 }
 
@@ -247,10 +255,12 @@ pub fn declared_capabilities(spec: &Value) -> Vec<String> {
 
 /// Every capability a spec needs: the gate table's, then the declared ones the table did not name.
 pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Required> {
+    let placed = crate::accessory::placed(spec);
+    let tree = Tree::new(placed.as_ref().map_or(spec, |p| &p.spec));
     let mut required: Vec<Required> = table()
         .iter()
         .filter_map(|gate| {
-            let fields = (gate.fields)(spec, renderer);
+            let fields = gate.found(&tree, placed.as_ref(), renderer);
             (!fields.is_empty()).then(|| Required {
                 capability: gate.capability.clone(),
                 message: (gate.message)(&fields, renderer),
@@ -272,8 +282,10 @@ pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Re
 
 /// Capability names the gate table alone requires, sorted: the set the shared corpus records.
 pub fn gate_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
+    let placed = crate::accessory::placed(spec);
+    let tree = Tree::new(placed.as_ref().map_or(spec, |p| &p.spec));
     let names: BTreeSet<String> =
-        table().iter().filter(|gate| !(gate.fields)(spec, renderer).is_empty()).map(|gate| gate.capability.clone()).collect();
+        table().iter().filter(|gate| !(gate.fields)(&tree, renderer).is_empty()).map(|gate| gate.capability.clone()).collect();
     names.into_iter().collect()
 }
 

@@ -105,6 +105,7 @@ pub mod coordinate_space;
 #[cfg(not(target_family = "wasm"))]
 pub mod core_data;
 pub mod coresim_leftovers;
+pub mod crash_drain;
 pub mod crop;
 pub mod ctrlproxy;
 #[cfg(not(target_family = "wasm"))]
@@ -161,6 +162,7 @@ pub mod host_service;
 pub mod host_test;
 pub mod ips_feed;
 pub mod living_world;
+pub mod stock_keys;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
@@ -223,6 +225,7 @@ pub mod ios_cover_sheet;
 pub mod ios_display;
 pub mod ios_error_text;
 pub mod ios_memory;
+pub mod ios_notifications;
 pub mod ios_screen;
 pub mod ios_status_bar;
 pub mod ivf;
@@ -268,6 +271,7 @@ pub mod net_fail;
 pub mod netsim;
 pub mod network;
 pub mod node_text;
+pub mod notification_feed;
 pub mod notification_policy;
 pub mod notification_tray;
 pub mod notifications;
@@ -331,8 +335,11 @@ pub mod signal;
 pub mod signpost;
 #[cfg(not(target_family = "wasm"))]
 pub mod signposts;
+#[cfg(not(target_family = "wasm"))]
+pub mod sim_move;
 pub mod simctl_failure;
 pub mod soft_keyboard;
+pub mod spans;
 pub mod stand_ins;
 pub mod startup;
 pub mod state_dir;

@@ -22,14 +22,19 @@ private val loopOnce = method(Looper::class.java, "loopOnce", 3)
 fun pump(ms: Long) {
   var over = false
   Handler(Looper.getMainLooper()).postDelayed({ over = true }, ms)
+  loopUntil { over }
+}
+
+/** Runs the main Looper's messages, waiting for each, until [over] says so after one. */
+private inline fun loopUntil(over: () -> Boolean) {
   val once = loopOnce
   // Twice, as Looper.loop has it: the first call marks the identity as set, and a message is checked to leave it so.
   Binder.clearCallingIdentity()
   val identity = Binder.clearCallingIdentity()
-  while (!over) {
+  do {
     check(once.on(null, Looper.myLooper(), identity, 0) as Boolean) { "the main Looper quit" }
     if (StoodIn.isStrict) StoodIn.natives()
-  }
+  } while (!over())
 }
 
 /** Android's renderer over a buffer. Kept for the process: destroying it with a ripple on screen crashed layoutlib 16.0.1. */
@@ -87,6 +92,12 @@ class Screen {
     return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
   }
 
+  /** Why there is nothing to look at: no window, or what is wrong with each. */
+  fun none(): String {
+    val views = (WindowManagerGlobal.getInstance().get("mViews") as List<*>).map { it as View }
+    return "the app has no window" + views.joinToString("") { "; one of ${it.context.javaClass.name} is ${if (it.visibility == View.VISIBLE) "shown" else "hidden"}, ${it.width}x${it.height}" }
+  }
+
   private fun List<Window>.active() = lastOrNull { it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0 }
 
   /** Gives the focus to the top window that takes it, as the window manager does. */
@@ -105,16 +116,46 @@ class Screen {
    * skips that, and Compose only finishes a scroll's layout when it draws. Recorded, not rendered.
    */
   private fun frame(ms: Long) {
-    pump(ms)
+    Spans.of("pump") { pump(ms) }
+    if (draw()) Spans.drawn(this)
+  }
+
+  /** Draws the windows that are dirty; whether any was. */
+  private fun draw(): Boolean {
     focus()
+    var drew = false
     for (w in windows()) {
       val dirty = w.root.get("mDirty") as Rect
       if (dirty.isEmpty) continue
+      // A phone draws in the frame that lays out, after it: a view that asked for a layout isn't ready to be drawn.
+      if (w.view.isLayoutRequested && w.root.get("mTraversalScheduled") as Boolean) method(w.root.javaClass, "doTraversal", 0).on(w.root)
       dirty.setEmpty()
-      recording.setPosition(0, 0, w.view.width, w.view.height)
-      w.view.draw(recording.beginRecording(w.view.width, w.view.height))
-      recording.endRecording()
+      drew = true
+      Spans.of("draw") {
+        recording.setPosition(0, 0, w.view.width, w.view.height)
+        w.view.draw(recording.beginRecording(w.view.width, w.view.height))
+        recording.endRecording()
+      }
     }
+    return drew
+  }
+
+  /** Waits for the app's next message, runs it, and draws what it changed; whether anything was drawn. */
+  fun turn(): Boolean {
+    loopUntil { true }
+    return draw()
+  }
+
+  private fun wantsFrame() =
+    android.view.Choreographer.getInstance().get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }
+
+  /** Whether the app has asked for no frame and has nothing to do soon. */
+  fun still() = !due(120) && !wantsFrame()
+
+  /** What the active window says. */
+  fun texts(): List<String> {
+    val seen = try { observe() } catch (_: Throwable) { null }
+    return seen?.nodes.orEmpty().map { it.first }.filter { it.isNotEmpty() }
   }
 
   /** Whether the main thread has work queued for the next [ms]: Compose updates its nodes 100 ms after a change. */
@@ -130,21 +171,24 @@ class Screen {
    * loads what the screen will show, has up to [loading] ms; while something is, the work may be the drawing.
    */
   fun settle(quiet: Long = 40, most: Long = 1500, loading: Long = 10_000) {
-    val choreographer = android.view.Choreographer.getInstance()
     val start = SystemClock.uptimeMillis()
+    var began = start
     var last = start
     var worked = start
     var ran = Natives.othersRan()
     while (true) {
+      val before = SystemClock.uptimeMillis()
       frame(8)
       val now = SystemClock.uptimeMillis()
+      // The main thread did something long, such as starting an activity: what that asked for is still to come.
+      if (now - before > 100 && now - start < 3 * loading) began = now
       val runs = Natives.othersRan()
-      if (due(120) || choreographer.get("mFrameScheduled") as Boolean || windows().any { it.root.get("mTraversalScheduled") as Boolean }) last = now
+      if (!still()) last = now
       // At least a fourth of the time: less is a timer that ticks.
       else if (runs - ran >= 2 || Natives.othersReady()) worked = now
       ran = runs
-      val still = now - worked >= quiet || now - start >= loading
-      if (still && (now - last >= quiet || now - start >= most)) return
+      val quieted = now - worked >= quiet || now - start >= loading
+      if (quieted && (now - last >= quiet || now - began >= most)) return
     }
   }
 
@@ -205,7 +249,7 @@ class Screen {
   }
 
   fun back() {
-    val root = windows().active().orStep { "the app has no window" }.root
+    val root = windows().active().orStep { none() }.root
     val down = SystemClock.uptimeMillis()
     for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
       send(root, KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD))

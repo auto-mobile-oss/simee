@@ -22,11 +22,5 @@ iced-x86.workspace = true
 yaxpeax-arch.workspace = true
 yaxpeax-x86.workspace = true
 
-# Its unit tests run with the crate's.
-[[example]]
-name = "x86_coverage"
-path = "examples/x86_coverage/main.rs"
-test = true
-
 [lints]
 workspace = true

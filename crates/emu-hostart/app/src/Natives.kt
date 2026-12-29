@@ -8,8 +8,6 @@ import java.io.File
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.nio.file.Files
-import java.nio.file.Paths
 import java.util.zip.ZipFile
 
 /** The natives nothing registered: found by the entry point ART gives one, and answered by a library made of them. */
@@ -33,6 +31,9 @@ object Natives {
   /** SystemClock's uptime on System.nanoTime()'s clock: a frame compares the two, and on a Mac they differ. */
   @JvmStatic external fun oneClock(systemClock: Class<*>): Boolean
 
+  /** Who a name is, and what this process and thread used: 0, a stub's answer, is none of Android's. */
+  @JvmStatic external fun processFacts(process: Class<*>, clock: Class<*>, debug: Class<*>): Boolean
+
   /** How many ms this process's threads but the calling one have run, together. */
   @JvmStatic external fun othersRan(): Long
 
@@ -51,6 +52,36 @@ object Natives {
   /** VirtualRefBasePtr's two natives, for real. */
   @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
+  /** Runs [what], which hands layoutlib its first buffer: it then finds the fields it asks for. */
+  @JvmStatic private external fun buffers(what: Runnable)
+
+  /** An app copies a Bitmap's pixels out and in with red first; out and in are what did it, [known] a Bitmap of 3 x 2. */
+  @JvmStatic private external fun redFirst(bitmap: Class<*>, out: Long, into: Long, known: Long): Boolean
+
+  /** Has Bitmap.copyPixelsToBuffer and copyPixelsFromBuffer work, with a phone's order of colors. */
+  fun pixels() {
+    val c = android.graphics.Bitmap::class.java
+    val red = android.graphics.Bitmap.createBitmap(3, 2, android.graphics.Bitmap.Config.ARGB_8888).apply { setPixel(0, 0, 0xffff0000.toInt()) }
+    val to = java.nio.ByteBuffer.allocateDirect(24)
+    buffers { red.copyPixelsToBuffer(to) }
+    if (to.get(0).toInt() != 0) return
+    fun of(name: String) = entryOf(c.declaredMethods.single { it.name == name })
+    check(redFirst(c, of("nativeCopyPixelsToBuffer"), of("nativeCopyPixelsFromBuffer"), field(c, "mNativePtr").getLong(red))) { "Bitmap's copies were not replaced" }
+  }
+
+  /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
+  @JvmStatic external fun spans(trace: Class<*>): Boolean
+
+  @JvmStatic external fun spanBegin(name: String)
+
+  @JvmStatic external fun spanEnd()
+
+  /** A span of this thread's from [began] to [now], both System.nanoTime()'s. */
+  @JvmStatic external fun spanSince(name: String, began: Long, now: Long)
+
+  /** The spans so far, a JSON object a line (`sim_core::spans::Span`). */
+  @JvmStatic external fun writeSpans(path: String): Boolean
+
   /** Never defined: what an unregistered native's entry looks like. */
   @JvmStatic external fun missing()
 
@@ -61,24 +92,48 @@ object Natives {
   private fun entryOf(m: Method) = entry(artMethod.getLong(m))
 
   /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
-  @JvmStatic external fun loader(runtime: Class<*>, original: Long): Boolean
+  @JvmStatic external fun loader(runtime: Class<*>, system: Class<*>, original: Long): Boolean
+
+  /** Whether the loader is there, which also answers what follows. */
+  var hasLoader = false
+    private set
+
+  /** A file of /proc that this host has none of (crates/emu-elfload/src/bionic/proc.rs), open; -1 when it isn't one. */
+  @JvmStatic external fun proc(path: String): Int
+
+  /** This thread's number as on Android, where the main one's is the process's. */
+  @JvmStatic external fun threadId(): Int
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apk: File, dir: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File) {
     dir.mkdirs()
-    ZipFile(apk).use { zip ->
+    for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
         val name = e.name.substringAfterLast('/')
         if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        // The base's, as the package manager keeps the first of two with one name.
+        if (File(dir, name).exists()) continue
         zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
-        // What a Mac's System.mapLibraryName has a library looked for as.
-        Files.createSymbolicLink(File(dir, name.removeSuffix(".so") + ".dylib").toPath(), Paths.get(name))
       }
     }
     System.load(file.path)
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
-    check(loader(Runtime::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+    check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+    hasLoader = true
+    systemFonts(fonts.path)
   }
+
+  /** This thread's Looper, for a library that has it watch files (crates/emu-elfload/src/looper.rs). */
+  @JvmStatic fun looper(): android.os.Looper? = android.os.Looper.myLooper()
+
+  /** Has the Looper call ready() with these, past any barrier: a watched file waits for no frame. */
+  @JvmStatic
+  fun post(looper: android.os.Looper, key: Long, events: Long): Any? {
+    android.os.Handler.createAsync(looper).post { ready(key, events) }
+    return null
+  }
+
+  @JvmStatic private external fun ready(key: Long, events: Long)
 
   /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/calls.rs). */
   @JvmStatic
@@ -92,17 +147,45 @@ object Natives {
   /** The native method that a library's Java_package_Class_method[__arguments] is: its class, name, signature and ArtMethod. */
   @JvmStatic
   fun exported(loader: ClassLoader?, symbol: String): Array<Any>? {
-    val split = symbol.removePrefix("Java_").split("__", limit = 2)
+    // A name that starts with an underscore has two in a row as well, the second of them part of "_1".
+    val split = symbol.removePrefix("Java_").split(Regex("__(?![0-3])"), limit = 2)
     fun plain(s: String) = Regex("_(0[0-9a-f]{4}|[123])|_").replace(s) {
       when (val code = it.groupValues[1]) { "" -> "/"; "1" -> "_"; "2" -> ";"; "3" -> "["; else -> code.drop(1).toInt(16).toChar().toString() }
     }
     val name = plain(split[0])
     val c = try { Class.forName(name.substringBeforeLast('/').replace('/', '.'), false, loader) } catch (e: ClassNotFoundException) { return null }
-    val m = c.declaredMethods.firstOrNull {
-      Modifier.isNative(it.modifiers) && it.name == name.substringAfterLast('/') && (split.size == 1 || signature(it).substringBefore(')') == "(" + plain(split[1]))
-    } ?: return null
-    return arrayOf(c, m.name, signature(m), artMethod.getLong(m).toString())
+    // Not getDeclaredMethods, which wants every class that any of them names: a library made for more than Android names some of a desktop's.
+    val all = unchecked.invoke(c, false) as Array<*>
+    for (m in all) {
+      if (m !is Method || !Modifier.isNative(m.modifiers) || m.name != name.substringAfterLast('/')) continue
+      val signature = try { signature(m) } catch (e: NoClassDefFoundError) { continue }
+      if (split.size == 1 || signature.substringBefore(')') == "(" + plain(split[1])) return arrayOf(c, m.name, signature, artMethod.getLong(m).toString())
+    }
+    return null
   }
+
+  /** The ArtMethods of the native methods of [c], or of what it extends, that a library registers by "name(arguments)answer", a line each; null when it lacks one. */
+  @JvmStatic
+  fun declared(c: Class<*>, wanted: String): String? {
+    val names = wanted.split('\n')
+    val left = names.toHashSet()
+    val found = HashMap<String, Long>()
+    var at: Class<*>? = c
+    while (at != null && left.isNotEmpty()) {
+      for (m in unchecked.invoke(at, false) as Array<*>) {
+        if (m !is Method || !Modifier.isNative(m.modifiers)) continue
+        val name = m.name + try { signature(m) } catch (e: NoClassDefFoundError) { continue }
+        if (left.remove(name)) found[name] = artMethod.getLong(m)
+      }
+      at = at.superclass
+    }
+    return if (left.isEmpty()) names.joinToString(" ") { found[it].toString() } else null
+  }
+
+  /** Where the phone's /system/fonts and /system/etc/fonts.xml are on this host, for a library that reads them itself. */
+  @JvmStatic external fun systemFonts(dir: String)
+
+  private val unchecked = Class::class.java.getDeclaredMethod("getDeclaredMethodsUnchecked", java.lang.Boolean.TYPE).apply { isAccessible = true }
 
   private fun signature(m: Method) =
     m.parameterTypes.joinToString("", "(", ")") { descriptor(it) } + descriptor(m.returnType)

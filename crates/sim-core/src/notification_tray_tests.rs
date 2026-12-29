@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::a11y::Bounds;
 
 fn n(id: &str, label: &str, at: [i32; 4], actions: &[&str], children: Vec<Value>) -> Value {
     json!({"key": format!("{id}/{label}"), "role": "group", "label": label, "identifier": id, "actions": actions,
@@ -49,6 +50,8 @@ fn a_banner_is_not_the_shade() {
     assert!(shade_open(&shade(true)));
     assert!(!shade_open(&shade(false)));
     assert!(!shade_open(&frame("android", "com.example.app", true, vec![])));
+    assert_eq!(shade_parts(&shade(false)), shade_parts(&shade(true)));
+    assert!(!shade_parts(&shade(false)).is_empty() && shade_parts(&frame("android", "com.example.app", true, vec![])).is_empty());
 }
 
 #[test]
@@ -95,14 +98,17 @@ fn cell(y: i32, head: &str, title: &str, body: &str, extra: Vec<Value>) -> Value
 
 #[test]
 fn notification_centers_cells_are_read_by_their_labels() {
-    let open = n("swipe-action-button-identifier", "Open", [10, 300, 80, 70], &["click"], vec![]);
+    let button = |label: &str, at| n("swipe-action-button-identifier", label, at, &["click"], vec![]);
+    let open = button("Open", [10, 300, 80, 70]);
+    // iOS asks under a row whether its app may go on.
+    let asked = vec![button("Keep…", [20, 440, 170, 25]), button("Turn Off…", [200, 440, 170, 25])];
     let f = frame(
         "ios",
         "com.apple.springboard",
         true,
         vec![
             n("ListCell", "", [10, 0, 380, 200], &["click"], vec![]),
-            cell(400, "MESSAGES, Grouped, 5m ago", "Ada", "Lunch, today?", vec![]),
+            cell(400, "MESSAGES, Grouped, 5m ago", "Ada", "Lunch, today?", asked),
             cell(300, "MAPS, now", "Traffic", "Leave now", vec![open]),
             cell(500, "1 minute ago", "Lone", "banner", vec![]),
             cell(900, "MAPS, now", "Below", "the screen", vec![]),
@@ -142,4 +148,134 @@ fn contains_takes_what_a_style_draws_and_title_and_text_do_not() {
     let pick = |w: Wanted| w.pick(&all, view).len();
     assert_eq!(pick(Wanted { contains: Some("order  5519".into()), ..Wanted::default() }), 1);
     assert_eq!(pick(Wanted { text: Some("5519".into()), ..Wanted::default() }), 0);
+}
+
+/// The shade of an API 30 emulator (#5745), cut to what its rows are told by: they have no id, and
+/// neither has a section's header or the shelf below them.
+fn shade_api_30() -> Vec<Value> {
+    let ui = |id: &str, label: &str, at: [i32; 4], children: Vec<Value>| {
+        let id = if id.is_empty() { String::new() } else { format!("com.android.systemui:id/{id}") };
+        n(&id, label, at, &[], children)
+    };
+    let child = |y: i32, title: &str, text: &str| {
+        let said =
+            vec![ui("notification_title", title, [40, y, 176, 38], vec![]), ui("notification_text", text, [216, y, 472, 38], vec![])];
+        let parts = vec![
+            ui("fake_shadow", "", [8, y, 704, 298], vec![]),
+            ui("expanded", "", [8, y, 704, 298], vec![ui("", "", [8, y, 704, 38], said)]),
+        ];
+        ui("", "", [8, y, 704, 38], parts)
+    };
+    let header = |y: i32, label: &str| {
+        let text = ui("header_label", label, [16, y, 207, 96], vec![]);
+        ui("", "", [8, y, 704, 96], vec![ui("content", "", [16, y, 688, 96], vec![text])])
+    };
+    let expand = n("android:id/expand_button", "Expand", [610, 450, 96, 96], &["click"], vec![]);
+    let inside = vec![
+        n("android:id/notification_header", "", [8, 444, 704, 108], &[], vec![expand]),
+        child(536, "Deliveries: Bo", "Second"),
+        child(628, "Orders", "2 new updates"),
+    ];
+    let group = ui("", "", [8, 444, 704, 308], vec![ui("notification_children_container", "", [8, 444, 704, 676], inside)]);
+    let shelf = ui(
+        "",
+        "",
+        [8, 1003, 704, 64],
+        vec![ui("fake_shadow", "", [8, 1003, 704, 64], vec![]), ui("content", "", [8, 1003, 704, 64], vec![])],
+    );
+    let rows = vec![header(347, "Notifications"), group, header(761, "Silent"), shelf];
+    vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 720, 1120], &["scroll_forward"], rows)]
+}
+
+#[test]
+fn rows_without_an_id_are_told_by_their_parts() {
+    let f = frame("android", SYSTEM_UI, true, shade_api_30());
+    assert_eq!(shade_rows(&f).iter().map(|r| r.node.bounds.map_or(0, |b| b.y)).collect::<Vec<_>>(), [444, 536, 628]);
+    let row = shade_row(&f, Some("Orders"), Some("2 new updates"), false).expect("its own row");
+    assert_eq!(row.node.bounds.map(|b| b.y), Some(628));
+    assert!(closed_group(row.group.expect("grouped")).is_some_and(|b| has_id(b, "expand_button")));
+}
+
+#[test]
+fn a_dump_with_the_shade_alone_is_the_open_shade() {
+    let dumped = |windows: &[(&str, bool)]| {
+        let mut f = frame("android", SYSTEM_UI, false, shade_api_30());
+        f.source = "uiautomator".into();
+        for (app, read) in windows {
+            let mut w = frame("android", app, false, vec![]).windows.remove(0);
+            w.root = w.root.filter(|_| *read);
+            f.windows.push(w);
+        }
+        f
+    };
+    let shade = dumped(&[]);
+    assert!(shade_open(&shade) && shade_scroller(&shade).is_some());
+    assert!(shade_open(&dumped(&[("keyboard", false)])), "the keyboard's window has no nodes");
+    assert!(!shade_open(&dumped(&[("com.example.app", true)])), "a banner over an app");
+    let app = ObserveFrame { source: "uiautomator".into(), ..frame("android", "com.example.app", false, vec![]) };
+    assert!(!shade_open(&app));
+}
+
+#[test]
+fn a_row_partly_under_the_shelf_is_reached_above_it() {
+    // An API 30 shade whose first conversation opened by itself: the third row's middle is the shelf's.
+    let row = |y: i32, height: i32, title: &str| {
+        let said = n("android:id/title", title, [40, y, 600, 38], &[], vec![]);
+        n("", "", [8, y, 704, height], &[], vec![n("com.android.systemui:id/expanded", "", [8, y, 704, height], &[], vec![said])])
+    };
+    let part = |id: &str| n(id, "", [8, 1056, 704, 64], &[], vec![]);
+    let shelf =
+        n("", "", [8, 1056, 704, 64], &[], vec![part("com.android.systemui:id/fake_shadow"), part("com.android.systemui:id/content")]);
+    let list = |last: Value| {
+        let rows = vec![row(743, 209, "Line one"), last, shelf.clone(), n("", "", [0, 0, 0, 0], &[], vec![])];
+        vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 720, 1120], &["scroll_forward"], rows)]
+    };
+    let seen = |rows: Vec<Value>, title: &str| {
+        let f = frame("android", SYSTEM_UI, true, rows);
+        in_view(&f, shade_row(&f, Some(title), None, true).expect("shown").node).map(|b| (b.y, b.height))
+    };
+    assert_eq!(seen(list(row(953, 209, "Orders")), "Orders"), Some((953, 103)));
+    assert_eq!(seen(list(row(953, 209, "Orders")), "Line one"), Some((743, 209)));
+    assert_eq!(seen(list(row(1060, 60, "Orders")), "Orders"), None);
+    assert_eq!(seen(vec![row(100, 80, "Orders")], "Orders"), Some((100, 80)), "no list, nothing over it");
+}
+
+#[test]
+fn a_row_in_the_pile_at_the_bottom_or_under_the_status_bar_is_out_of_reach() {
+    let row = |y: i32, height: i32| TrayRow {
+        window: 1,
+        key: String::new(),
+        bounds: Bounds { x: 42, y, width: 1122, height },
+        app: None,
+        title: Some("Order".into()),
+        text: None,
+        time: None,
+        stacked: false,
+    };
+    // As iOS 27.2 drew them: a swipe at the last one's third cleared the one before it.
+    let rows = [row(57, 198), row(1540, 198), row(1762, 198), row(1930, 196), row(2023, 185), row(2073, 162)];
+    let reach: Vec<bool> = (0..rows.len()).map(|i| in_reach(&rows, i, 2622)).collect();
+    assert_eq!(reach, [false, true, false, false, false, false]);
+}
+
+#[test]
+fn the_buttons_of_the_lists_headers_are_no_notifications_own() {
+    let button = |key: &str, id: &str, label: &str| json!({"key": key, "role": "button", "label": label, "identifier": id, "actions": ["click"], "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "children": []});
+    // iOS 27.2: over an opened stack, and over the older ones.
+    let headers = vec![
+        button("list/0/button[0]", "", "Confirm Show less"),
+        button("list/0/button#clear-button", "clear-button", "Clear"),
+        button("list/1/button#clear-button", "clear-button", "Clear"),
+    ];
+    assert!(own_buttons(&frame("ios", "com.apple.springboard", true, headers.clone())).is_empty());
+    let all = [headers, vec![button("opened/button", "", "Reply")]].concat();
+    let own: Vec<_> = own_buttons(&frame("ios", "com.apple.springboard", true, all)).iter().map(|(_, n)| n.label.clone()).collect();
+    assert_eq!(own, [Some("Reply".to_owned())]);
+    // An app under Notification Center has a Reply button, a field and a Send button too.
+    let field = json!({"key": "field", "role": "text_field", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "actions": ["set_text"], "children": []});
+    let answer = vec![field, button("app/reply", "", "Reply"), button("app/send", "", "Send")];
+    for (app, theirs) in [("com.apple.springboard", true), ("a.chat", false)] {
+        let f = frame("ios", app, true, answer.clone());
+        assert_eq!((!own_buttons(&f).is_empty(), reply_field(&f).is_some()), (theirs, theirs), "{app}");
+    }
 }

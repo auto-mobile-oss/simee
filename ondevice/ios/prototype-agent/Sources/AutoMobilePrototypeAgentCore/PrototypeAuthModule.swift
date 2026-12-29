@@ -1,74 +1,15 @@
 import Foundation
 
-/// Each prototype's stored sign-in, one text per prototype id. The text carries the session's token,
-/// so an implementation must never put it in an error.
-protocol PrototypeAuthSessionStore {
-    func load(id: String) throws -> String?
-    func save(id: String, session: String) throws
-    /// Whether there was a session to delete.
-    func delete(id: String) throws -> Bool
-}
-
-/// The session in the store that `storage.secure` uses, under a service of its own. In the Keychain
-/// that is `dev.automobile.prototype.auth#<id>`, in the app the agent runs in, and like any Keychain
-/// item it can outlive the app; `clear_prototype_storage` deletes it.
-struct SecurePrototypeAuthSessionStore: PrototypeAuthSessionStore {
-    let values: any PrototypeSecureValueStore
-    private static let key = "#auth"
-
-    private func entry(_ id: String) -> String { "auth#\(id)" }
-
-    func load(id: String) throws -> String? {
-        try values.readAll(id: entry(id)).entries[Self.key]?.value
-    }
-
-    func save(id: String, session: String) throws {
-        try values.write(id: entry(id), key: Self.key, entry: PrototypeSecureEntry(version: 1, value: session))
-    }
-
-    func delete(id: String) throws -> Bool { try values.deleteAll(id: entry(id)) > 0 }
-}
-
 /// The open account chooser: what it lists, and how the user answers it.
 @MainActor
 final class PrototypeSignInChooser {
     let accounts: [PrototypeAuthSession.Account]
-    private var answer: CheckedContinuation<String?, Never>?
-    private var early: String??
+    fileprivate let answer = PrototypeSheetAnswer<String?>(cancelled: nil)
 
     init(accounts: [PrototypeAuthSession.Account]) { self.accounts = accounts }
 
-    func choose(_ accountId: String) { settle(accountId) }
-    func cancel() { settle(nil) }
-
-    private func settle(_ value: String?) {
-        guard early == nil else { return }
-        early = .some(value)
-        answer?.resume(returning: value)
-        answer = nil
-    }
-
-    /// The account the user picks; nil when they or the call's task cancel.
-    func chosen() async -> String? {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if let early { continuation.resume(returning: early) }
-                else { answer = continuation }
-            }
-        } onCancel: {
-            Task { @MainActor in self.cancel() }
-        }
-    }
-}
-
-/// A module that takes effect only once the session can also write the call's result.
-@MainActor
-protocol PrototypeStagedCallModule: PrototypePlatformModule {
-    /// Turns what the host queued for `call` into this module's own answer.
-    func outcome(_ call: PlatformCall, _ outcome: PlatformCallResult) -> PlatformCallResult
-    /// Applies the change behind a success; a failure means nothing changed.
-    func commit(_ callId: String) -> PlatformCallResult?
-    func discard(_ callId: String)
+    func choose(_ accountId: String) { answer.give(accountId) }
+    func cancel() { answer.cancel() }
 }
 
 /// The built-in fake identity provider (#4094), one per presentation. `auth.signIn` opens a chooser of
@@ -87,7 +28,7 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
     let capability = PrototypeAuthModule.capabilityName
     let supportsSimulation = true
 
-    private let store: any PrototypeAuthSessionStore
+    private let store: any PrototypeModuleStore
     private let clock: any PrototypeClock
     private let ids: any PrototypeIdGenerator
     private let log: (String) -> Void
@@ -114,7 +55,7 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
     var onChooser: ((PrototypeSignInChooser?) -> Void)?
 
     init(
-        store: any PrototypeAuthSessionStore,
+        store: any PrototypeModuleStore,
         clock: any PrototypeClock = SystemPrototypeClock(),
         ids: any PrototypeIdGenerator = SystemPrototypeIdGenerator(),
         log: @escaping (String) -> Void = { NSLog("[AutoMobilePrototypeAgent] %@", $0) }
@@ -201,10 +142,12 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
     /// Asks the user for an account, one sheet at a time, and signs that one in.
     private func choose(_ callId: String) async -> PlatformCallResult {
         guard let provider else { return .failure(.unavailable, "The spec has no auth block") }
-        guard chooser == nil else { return .failure(.tooManyInFlight, "A sign-in is already open") }
+        // The session cancels a sign-in for a new one with the same `into`: its chooser has its answer by now
+        // but still stands here, and must not refuse the one that takes its place.
+        guard chooser?.answer.isGiven ?? true else { return .failure(.tooManyInFlight, "A sign-in is already open") }
         let asked = PrototypeSignInChooser(accounts: provider.accounts)
         chooser = asked
-        let chosen = await asked.chosen()
+        let chosen = await asked.answer.value()
         if chooser === asked { chooser = nil }
         guard let chosen else { return .failure(.cancelled, "Sign-in cancelled") }
         return stageSignIn(callId, .object(["userId": .string(chosen)]))
@@ -232,7 +175,7 @@ final class PrototypeAuthModule: PrototypeStagedCallModule, PrototypeSimulatedMo
         do {
             switch change {
             case let .signIn(session):
-                try store.save(id: specId, session: session.stored())
+                try store.save(id: specId, text: session.stored())
                 hold(session)
             case .signOut:
                 _ = try store.delete(id: specId)

@@ -137,6 +137,9 @@ fn killed(text: &str) -> bool {
 /// How long a stock action's `input` lines get (a long press holds for a second).
 const INPUT_LIMIT: Duration = Duration::from_secs(20);
 
+/// What each character of a run of `input` commands may add to that.
+const INPUT_UNIT: Duration = Duration::from_millis(50);
+
 impl Adb {
     /// Android's stock observe read (#2432): `uiautomator_wire::READ` in one `exec-out`, the
     /// uptime, the display's size and density and an uncompressed dump, with the round trip's
@@ -199,6 +202,14 @@ impl Adb {
         self.stock_input_within(script, INPUT_LIMIT)
     }
 
+    /// [`Self::stock_input`] for `lines` of keys and text (#5656), allowing each line and character
+    /// its time.
+    pub fn input_lines(&self, lines: &[String]) -> Result<(), String> {
+        let script = lines.join(" && ");
+        let units = u32::try_from(lines.len() * 5 + script.len()).unwrap_or(u32::MAX);
+        self.stock_input_within(&script, INPUT_LIMIT + INPUT_UNIT.saturating_mul(units))
+    }
+
     fn stock_input_within(&self, script: &str, limit: Duration) -> Result<(), String> {
         let hide = |text: &str| {
             let mut out = text.replace(script, "***");
@@ -214,10 +225,14 @@ impl Adb {
                 return Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&e))));
             }
         };
-        if ok {
-            return Ok(());
-        }
-        Err(format!("{}: `input` failed partway ({})", crate::ui::MAY_HAVE_RUN, first_line(&hide(&text))))
+        // `input` prints most of its failures and exits 0.
+        let text = hide(&text);
+        let why = match sim_core::input::check_output("input", &text) {
+            Ok(()) if ok => return Ok(()),
+            Ok(()) => first_line(&text).to_owned(),
+            Err(why) => why,
+        };
+        Err(format!("{}: `input` failed partway ({why})", crate::ui::MAY_HAVE_RUN))
     }
 }
 

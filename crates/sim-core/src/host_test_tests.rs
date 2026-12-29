@@ -199,10 +199,10 @@ fn globs_match_any_run_and_nothing_else() {
 fn a_filter_is_a_class_part_and_an_optional_method_part() {
     assert_eq!(split_filter("a.B#m"), ("a.B", Some("m")));
     assert_eq!(split_filter("a.*"), ("a.*", None));
-    for ok in ["a.B", "a.B#m", "a.*", "*Test#test*", "a.B#*"] {
+    for ok in ["a.B", "a.B#m", "a.*", "*Test#test*", "a.B#*", "a.B#adds two, 'numbers(x)"] {
         assert!(check_filter(ok).is_ok(), "{ok}");
     }
-    for bad in ["", "#m", "a.B#", "a. B", "a.B\n"] {
+    for bad in ["", "#m", "a.B#", "a.B\n", "a.B#m\t"] {
         let e = check_filter(bad).expect_err(bad);
         assert!(e.contains("Class#method"), "{e}");
     }

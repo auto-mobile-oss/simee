@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-container"
-description = "Android's userspace in a container on the host kernel: the host probe, backend selection (KVM, container, TCG) and a Redroid-style launcher. Safe Rust; no unsafe."
+description = "Android's userspace in a container on the host kernel: the host probe, backend selection (KVM, container, software mode) and a Redroid-style launcher. Safe Rust; no unsafe."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

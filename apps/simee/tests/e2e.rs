@@ -886,3 +886,174 @@ fn wake_and_unlock_right_after_a_lock_stays_unlocked() {
     let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
     assert_eq!((&f["locked"], &f["screen_on"]), (&serde_json::json!(false), &serde_json::json!(true)), "{f}");
 }
+
+/// `notifications` and `notification` (#2471) on what the Playground posts: a plain notification and a message (a
+/// communication notification: a donated `INSendMessageIntent`, its sender's name and avatar, a Reply action). Each is listed,
+/// found, opened by a tap and dismissed, the reply reaches the app, and `clear_all` for one app leaves another's. The first post
+/// asks for the notification permission, which stays granted: iOS takes it back only with the app. Not checked here: that the
+/// avatar is drawn, which a person looks at (ondevice/ios/FIXTURES.md).
+///
+/// `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e --run-ignored all playground_notifications_are`
+#[test]
+#[ignore = "needs a booted iPhone or iPad with the Playground installed, and grants it notifications"]
+fn playground_notifications_are_found_opened_answered_and_cleared() {
+    use serde_json::{Value, json};
+    const APP: &str = "dev.jasonpearson.automobile.Playground";
+    const OTHER: &str = "com.apple.MobileSMS";
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    if !ok(&["apps", &udid]).contains(APP) {
+        eprintln!("skipped: the Playground isn't installed (scripts/ondevice-build.sh ios:fixtures)");
+        return;
+    }
+    struct Restore(String);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let mut session = sim_api::Session::default();
+            let mut call = |method: &str, mut p: Value| {
+                p["device"] = json!(self.0);
+                sim_api::call_method(&mut session, method, &p).ok()
+            };
+            call("launch", json!({"bundle_id": APP, "restart": false}));
+            call("tap", json!({"selector": {"elementId": "notifications_clear"}, "search_ms": 3000}));
+            call("terminate", json!({"bundle_id": APP}));
+            call("notification", json!({"action": "dismiss", "bundle_id": OTHER, "title": "simee e2e", "timeout_ms": 0}));
+            call("button", json!({"button": "home"}));
+        }
+    }
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let shows = |call: &mut dyn FnMut(&str, Value) -> Value, text: &str| {
+        let seen = call("wait_for", json!({"for": "text_equals", "text": text, "timeout_ms": 10_000}));
+        assert_eq!(seen["matched"], true, "{text}: {seen}");
+    };
+    // Notification Center is closed with Home, so the app comes back to the front for each post.
+    let front = |call: &mut dyn FnMut(&str, Value) -> Value| call("launch", json!({"bundle_id": APP, "restart": false}));
+    let post = |call: &mut dyn FnMut(&str, Value) -> Value, kind: &str| {
+        front(call);
+        call("tap", json!({"selector": {"elementId": format!("notifications_post_{kind}")}, "search_ms": 10_000}));
+        shows(call, &format!("Posted: {kind}"));
+    };
+    let mine = |action: &str, title: &str| json!({"action": action, "bundle_id": APP, "title": title});
+    let listed = |call: &mut dyn FnMut(&str, Value) -> Value| {
+        call("notifications", json!({"bundle_id": APP}))["notifications"].as_array().expect("a list").clone()
+    };
+
+    let env = json!({"PLAYGROUND_INITIAL_TAB": "demos", "PLAYGROUND_DEEP_LINK": "notifications"});
+    call("launch", json!({"bundle_id": APP, "restart": true, "env": env}));
+    let _restore = Restore(udid.clone());
+    // The app's first launch on a new simulator takes a while on a busy host.
+    let up = call("wait_for", json!({"selector": {"elementId": "notifications_clear"}, "timeout_ms": 60_000}));
+    assert_eq!(up["matched"], true, "{up}");
+    call("tap", json!({"selector": {"elementId": "notifications_clear"}}));
+    call("tap", json!({"selector": {"elementId": "notifications_post_plain"}, "search_ms": 10_000}));
+    // So does the permission prompt.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while call("wait_for", json!({"for": "text_equals", "text": "Posted: plain", "timeout_ms": 500}))["matched"] != true {
+        if call("system_alert", json!({}))["alert"]["kind"] == "permission" {
+            call("system_alert", json!({"press": "accept"}));
+        }
+        assert!(std::time::Instant::now() < until, "nothing was posted: {}", screen(&udid));
+    }
+    let list = listed(&mut call);
+    assert_eq!((list.len(), &list[0]["title"], &list[0]["text"]), (1, &json!("Build finished"), &json!("All checks passed")), "{list:?}");
+    call("notification", mine("tap", "Build finished"));
+    shows(&mut call, "Opened: plain");
+
+    post(&mut call, "message");
+    let found = call("notification", mine("find", "Ada"));
+    let n = &found["notification"];
+    assert_eq!((&n["title"], &n["text"], &n["bundle_id"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(APP)), "{found}");
+    let mut reply = mine("reply", "Ada");
+    reply["reply"] = json!("At noon");
+    let sent = call("notification", reply);
+    // Its only action, so the field opens with no Reply button to press.
+    assert_eq!(sent["notification"]["title"], "Ada", "{sent}");
+    front(&mut call);
+    shows(&mut call, "Reply: At noon");
+    post(&mut call, "message");
+    call("notification", mine("tap", "Ada"));
+    shows(&mut call, "Opened: message");
+    post(&mut call, "message");
+    call("notification", mine("dismiss", "Ada"));
+    assert_eq!(listed(&mut call), Vec::<Value>::new());
+
+    call("notification_post", json!({"bundle_id": OTHER, "title": "simee e2e", "text": "another app's"}));
+    post(&mut call, "plain");
+    post(&mut call, "message");
+    let cleared = call("notification", json!({"action": "clear_all", "bundle_id": APP}));
+    assert_eq!(cleared["cleared"].as_array().map(Vec::len), Some(2), "{cleared}");
+    assert_eq!(listed(&mut call), Vec::<Value>::new());
+    call("notification", json!({"action": "find", "bundle_id": OTHER, "title": "simee e2e"}));
+}
+
+/// Keys (#5632), the feed and the wait (#5630) and a locked device (#5633), on pushes to an app every simulator has. Of
+/// four that read the same in two threads, each dismissal takes the one its key names. Leaves none of its own.
+///
+/// `SIMEE_E2E_UDID=<udid> cargo test -p simee --test e2e -- --ignored --nocapture ios_notifications_are_told_apart`
+#[test]
+#[ignore = "needs a booted iPhone or iPad, and locks and unlocks it"]
+fn ios_notifications_are_told_apart_by_key_and_listed_while_locked() {
+    use serde_json::{Value, json};
+    const APP: &str = "com.apple.MobileSMS";
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut try_call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let mut call = |method: &str, p: Value| try_call(method, p.clone()).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    const TITLE: &str = "simee e2e key";
+    let clear = json!({"action": "clear_all", "bundle_id": APP, "title": TITLE, "unlock": true});
+    call("notification", clear.clone());
+    let push = |call: &mut dyn FnMut(&str, Value) -> Value, thread: &str| {
+        let aps = json!({"alert": {"title": TITLE, "body": "Same"}, "thread-id": thread});
+        call("push", json!({"bundle_id": APP, "payload": {"aps": aps}}));
+    };
+    let mine = |call: &mut dyn FnMut(&str, Value) -> Value| -> Vec<(String, String)> {
+        let list = call("notifications", json!({"bundle_id": APP}));
+        let of = |n: &Value, k: &str| n[k].as_str().unwrap_or_default().to_owned();
+        let all = list["notifications"].as_array().expect("a list").iter();
+        all.filter(|n| n["title"] == TITLE).map(|n| (of(n, "key"), of(n, "thread"))).collect()
+    };
+    let start = call("notifications_watch", json!({}))["cursor"].clone();
+    for thread in ["a", "a", "b", "a"] {
+        push(&mut call, thread);
+    }
+    let arrived = call("notification", json!({"action": "wait", "cursor": start, "title": TITLE}));
+    assert_eq!(arrived["notification"]["text"], "Same", "{arrived}");
+    // The third push may still be on its way to the store.
+    let mut left = Vec::new();
+    for _ in 0..20 {
+        left = mine(&mut call);
+        if left.len() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!((left.len(), &mine(&mut call)), (4, &left), "listed twice with the same keys");
+    // The middle one of three in a stack, then the other thread's.
+    for wanted in [left.iter().filter(|(_, thread)| thread == "a").nth(1).cloned(), left.iter().find(|(_, t)| t == "b").cloned()] {
+        let wanted = wanted.expect("posted");
+        call("notification", json!({"action": "dismiss", "key": wanted.0}));
+        left.retain(|n| *n != wanted);
+        assert_eq!(mine(&mut call), left, "only {} went", wanted.0);
+    }
+
+    call("button", json!({"button": "lock"}));
+    let cursor = call("notifications_watch", json!({}))["cursor"].clone();
+    push(&mut call, "a");
+    let got = call("notifications_watch", json!({"cursor": cursor, "wait_ms": 5000}));
+    assert_eq!((&got["added"][0]["title"], &got["added"][0]["again"]), (&json!(TITLE), &json!(false)), "{got}");
+    let key = got["added"][0]["key"].clone();
+    call("notification", json!({"action": "find", "key": key}));
+    let out = call("notification", json!({"action": "dismiss", "key": key, "unlock": true}));
+    assert_eq!(out["locked"], true, "{out}");
+    assert_eq!(mine(&mut call), left);
+    let out = call("notification", clear);
+    assert_eq!((out["cleared"].as_array().map(Vec::len), mine(&mut call)), (Some(left.len()), Vec::new()), "{out}");
+}

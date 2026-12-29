@@ -57,7 +57,7 @@ jobs:
               printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
               printf 'build:rbe --remote_executor=grpcs://%s.fly.dev\n' "$GROTZ_APP"
             } > user.bazelrc
-            echo "config=--config=rbe" >> "$GITHUB_OUTPUT"
+            echo "config=--config=rbe-rust" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
             echo "config=" >> "$GITHUB_OUTPUT"

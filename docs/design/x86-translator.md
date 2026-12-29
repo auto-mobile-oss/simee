@@ -7,7 +7,7 @@ guest on an x86_64 Linux host without KVM, in place of QEMU's. It plugs into the
 **Status (2026-12-26).** `emu` runs x86_64 guests on it by default on x86_64 Linux without a usable KVM, and with `-accel off`
 ([section 10](#10-choosing-between-kvm-and-the-translator)). That is the owner's decision in
 [#4841](https://github.com/auto-mobile-oss/simee/issues/4841), taken before all of that issue's goals were met: some work is slower than in
-patched QEMU, and three crashes are unexplained ([where it stands](#where-it-stands)). QEMU stays behind an option for one release. Pieces 1 to
+patched QEMU, and three crashes are unexplained ([where it stands](#where-it-stands)). QEMU stayed behind an option until v0.6.0, the last release with it. Pieces 1 to
 14 of section 9 are built, but for the group checks of section 2; piece 15 is still open.
 
 Each claim is one of:
@@ -484,9 +484,28 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
 
 Every link that goes backward or leaves the page, and every indirect jump, polls one word. Between polls, guest
 addresses only go up inside one page, so **at most 4,096 guest instructions run before an interrupt, stop or
-stop-the-world request is seen**. A string instruction polls every page. Estimated: under 1 µs usually, and
-under 1 ms when each of 4,096 instructions takes the slow path. A signal would cost 2.5 to 4.8 µs and could land between any two
+stop-the-world request is seen**. A string instruction polls every page. An access whose page has to be walked for looks too, and
+leaves when somebody waits: a page of loads that all miss would take a millisecond. The interpreter comes back after every
+instruction, and after 128 elements of a string instruction that go one at a time. A signal would cost 2.5 to 4.8 µs and could land between any two
 host instructions; a poll reaches a running thread in 52 to 158 ns (measured).
+
+**How long an interrupt waits**, from another thread's call until that thread sees the handler's first store, for guests that never halt
+(`crates/emu-x86soft/tests/delay.rs`, 20,000 interrupts each, three runs on each of two hosted runners, a Xeon Platinum 8573C and an EPYC
+9V74, 2026-12-28, run 52379045121). The limits, fixed before the first run: 99.9 % within 1 ms, the longest within 1 ms and the host's own
+longest pause, a short loop's median within 1 µs.
+
+| Guest | Median | 99.9 % | Longest |
+|---|---|---|---|
+| A short loop | 0.83 to 0.93 µs | 7.7 to 12.2 µs | 46 µs |
+| A page of loads or `pop rsp` that all miss the TLB | 2.0 to 3.2 µs | 40 to 49 µs | 584 µs |
+| A page of locked accesses over two lines | 13 to 15 µs | 61 to 81 µs | 532 µs |
+| A page of `nop` that is written before each pass | 3.1 to 3.4 µs | 35 to 64 µs | 552 µs |
+| `rep movsb` to the next byte | 17 to 20 µs | 40 to 52 µs | 111 µs |
+
+Before misses looked, `pop rsp` waited up to 0.6 ms in the median and 3.8 ms at most, and `rep movsb` to the next byte 0.3 to 0.4 ms in the median.
+These longest waits are of 20,000 interrupts, not a bound. Of 2.4 million on two EPYC 9V74 (2026-12-28, run 52387222275), the page that is
+written each time had 11 waits over 0.3 ms, and 104 before a removed block's links were taken back with it (section 4). Five were over 1 ms, the
+longest 3.0 ms, as many as before, and none on the same page unwritten: those aren't explained.
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
@@ -525,6 +544,8 @@ entered by the jump cache when that has it.
 - **What is only read takes no lock**: a block by its key (a table), and by a host offset its number, its points, whether it is still there, and its
   page's number (`Index`). That one is only added to, for each region: records and points in segments of `OnceLock`, and a count that is stored
   last. A removed block's record stays, marked dead before `removals` changes and before a mark goes. A region is emptied only when nobody is inside.
+- **A removed block's own links are taken back with it**, not when its region is emptied. Code that is rewritten each time it runs left a link per
+  copy in the list of the block it goes on to: up to 98,280, which took about 0.75 ms to patch in one hold of the lock when that block went.
 - **Copies**: a library's code is at another address in each process, and 68 to 78% of the user blocks made on the way to zygote are the same
   code (page of RAM, offset, mode) as a block that lives at another address (counted). `Cache::copy` makes those from that block's bytes:
   the generator lists the fields that depend on the address (`generate_movable`), and the copy gets them for its own, or is refused and
@@ -670,6 +691,12 @@ the allocator keeps its sizes between them, so a new method is mostly stores bes
 neighbor's. The kernel changes running code behind an `int3`, through a mapping of its own. A page that is used again is the one case where one write
 of the guest's can take 64 removals, a line at a time; a `rep stos` takes one. It is rare: a boot removes 30,000 blocks in 6,800
 stores, about 4.5 µs each with the block's next translation, so 30 ms.
+
+**An app whose hot code is compiled at each start** (API 36 `default`, 2 vCPUs, `EMU_TIMEOUT_MULTIPLIER=10`, a hosted runner with an EPYC 7763, 2026-12-28,
+run 52406303661): 100 of 100 cold starts gave the right checksum of 200 methods that two threads run hot, and nothing crashed. ART compiled at
+least 3,324 methods in each new process, and at most 1,279 in one of the same app that does nothing. Over the 25 minutes with the boot, both vCPUs
+together, stores removed 233 blocks a second in 10 stores, and 1,789 stores a second went beside code, of which translated code made all but 7 itself.
+The same test passed 100 of 100 on KVM.
 
 ## 5. vCPUs, time and idle
 
@@ -1303,13 +1330,13 @@ comparison. Where the lab has an arm, the target is that arm plus about 20%, for
 | 10 | Machine on one vCPU (#4830, #4835) | `crates/emu-x86soft/src/{lib,vcpu,mmu,irq,time}.rs` | 2, 4, 6, 8, lapic | the interpreter alone reaches the boot probe's line on a bus stub; then with generated code | miss with a walk 60 ns; null system call 150 ns (QEMU: 571 to 674) |
 | 11 | Links, returns, groups, counters (#4837) | `crates/emu-x86gen/src/{link,group}.rs`, `crates/emu-x86run/src/link.rs`, `crates/emu-x86soft/src/link.rs` | 5, 6, 10 | finding blocks under 5% of vCPU time in a boot; longest poll gap measured | block exit 1.8 cycles; a return within 10% of the lab's `ret` arm |
 | 12 | Several vCPUs (#4840) | `crates/emu-x86soft/src/{smp,mailbox,idle}.rs`, `tear/src/x86smp.rs` | 10, 6 | litmus tests, `mmstress`, the Tear models | IPI to a running vCPU 1 µs; idle 0.05 cores |
-| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in `scripts/qemu/tcg-coherence.c`'s manner | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 150 ns (60 isn't worth another check in the miss stub: section 4) |
+| 13 | Code that changes (#4838) | `crates/emu-x86soft/src/smc.rs`, tests in the manner of [tcg-coherence.c](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/qemu/tcg-coherence.c) | 6, 12 | all seven coherence tests with 0 wrong answers; 100 app launches | a write beside code 150 ns (60 isn't worth another check in the miss stub: section 4) |
 | 14 | Behind the seam (#4830) | `crates/emu-vmm/src/hv/soft_x86.rs` and the choice in section 10, by that crate's owner | 10 | the stub test on every host; the boot probe in `linux-x86-boot.yml` without KVM | zygote before uemulator's 12.4 s |
 | 15 | Android (#4841) | bench and soak scripts | 9 to 14 | 200 boots, 8 hours, the image matrix, both kinds of link | below |
 
 **Reached with piece 11:** a miss with a walk takes 65 ns instead of 117 on an EPYC 9V74 (57 to 87 on the other CPUs), and a null system call
-13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The measurements of a block's exit, a return and the
-longest poll gap come with their code in a later change.
+13 ns instead of 347. Finding blocks takes 6% of a boot, not yet under 5%. The longest poll gap is in section 3,
+"Interrupts". The measurements of a block's exit and a return come in a later change.
 
 **Start at once: 1 to 5.** Piece 1 is types only and lands first. 2, 3, 4 and 5 then share no file, and each
 has a test that needs none of the others: 3 checks KVM against itself, 4 runs bytes written by hand, 5 compares and
@@ -1380,11 +1407,11 @@ The profile came from the image that was booted, so what another image gains isn
   the board and `Cpus` are the same on both.
 - **`-accel` chooses** (`apps/emu/src/software.rs`, #4841): `on` is KVM or an error, `off` is the translator, and `auto` is KVM when
   `/dev/kvm` is usable and the translator when it isn't. emu says which, and why it isn't KVM.
-- **QEMU stays behind `EMU_X86_BOARD=qemu` for one release**, on KVM or in TCG as `-accel` says. `EMU_X86_BOARD=native` is KVM or an error. `emu -provision`
-  fetches a QEMU only for who sets that variable, and for a host that can't run the translator (`emu_x86soft::usable`: its CPU lacks an
-  instruction that the guest is offered, or the system won't let a process make code). There emu falls back to QEMU and says why.
+- **QEMU is gone** (#5252); v0.6.0 was the last release with it. `EMU_X86_BOARD=qemu`, or anything in `EMU_QEMU`, ends the start.
+  `EMU_X86_BOARD=native` is KVM or an error. A host without KVM that can't run the translator (`emu_x86soft::usable`: its CPU lacks an
+  instruction that the guest is offered, or the system won't let a process make code) gets an error with both reasons.
 - **`EMU_X86_CPU`** names the CPU for `emu` and the `x86_boot` example, whether or not KVM is usable: `soft` is the
-  translator, `interpreter` its interpreter alone. Both contradict `-accel on` and `EMU_X86_BOARD=qemu`, which end the start. `kvm` is KVM or an error.
+  translator, `interpreter` its interpreter alone. Both contradict `-accel on`, which ends the start. `kvm` is KVM or an error.
 - A guest that has started never moves to another CPU. The caller names the CPU to the machine, `x86::android::run_on`
   or `x86::machine::start_with`; `Hypervisor::new` is KVM.
 

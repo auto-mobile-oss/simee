@@ -16,7 +16,8 @@ class Permissions(resources: File) {
   /** Set once the app's manifest has been read, which asks for [splits] already. */
   var app: App? = null
 
-  private val system by lazy { defined(resources) }
+  /** The system's own, by name. */
+  val system by lazy { defined(resources) }
   private val splits = splits(resources.resolveSibling("platform.xml"))
   private val allowed = HashSet<String>()
 
@@ -45,6 +46,13 @@ class Permissions(resources: File) {
   }
 
   private fun checkOf(pkg: Any?, name: Any?) = if (pkg == app?.name) check(name) else PackageManager.PERMISSION_DENIED
+
+  /** What the app-ops manager says of an operation of the app's: allowed (0) or ignored (1) as the permission the user gives for it, or what
+   * a phone starts with, often 3: to be decided by a permission no app gets, as for all files or drawing over others. */
+  fun operation(code: Int): Int {
+    val asked = android.app.AppOpsManager.opToPermission(code)
+    return if (asked != null && dangerous(asked)) (if (has(asked)) 0 else 1) else android.app.AppOpsManager.opToDefaultMode(code)
+  }
 
   /** The activity manager's, for this app's process and for the system's. */
   val process: Map<String, Answer> =

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+mod accessory;
 pub mod asset;
 mod ble;
 pub mod budget;
@@ -57,6 +58,7 @@ mod strings;
 pub mod swiftui_export;
 mod template;
 mod timers;
+mod tree;
 pub mod validate;
 pub mod web_export;
 pub mod web_page;

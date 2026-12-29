@@ -101,7 +101,8 @@ struct Owed {
     /// It was sent to a CPU that takes it, and hasn't been taken since.
     must: BTreeSet<u8>,
     nmis: u32,
-    must_nmi: bool,
+    /// Of those, the ones it has to take: a third that comes before the first is taken is lost.
+    must_nmis: u32,
     /// Vectors with a level-triggered interrupt whose end the I/O APIC waits for.
     must_end: BTreeSet<u8>,
     /// Those of them that the vCPU's APIC has, and vectors sent by an edge that the vCPU hasn't collected. An edge that is collected
@@ -160,7 +161,7 @@ impl Rig {
             What::Nmi => {
                 cpu.leave(Letter::Nmi);
                 owed.nmis += 1;
-                owed.must_nmi = true;
+                owed.must_nmis = (owed.must_nmis + 1).min(2);
             }
             What::Init => {
                 cpu.leave(Letter::Init);
@@ -172,7 +173,7 @@ impl Rig {
                     requested: BTreeSet::new(),
                     edges: BTreeSet::new(),
                     resets: true,
-                    must_nmi: false,
+                    must_nmis: 0,
                     open: false,
                     ..std::mem::take(owed)
                 };
@@ -329,8 +330,8 @@ impl Rig {
             if let Some(vector) = owed.must_end.first() {
                 return Err(fail("lost", format!("the I/O APIC never heard of the end of {vector:#x} on vCPU {v}")));
             }
-            if owed.must_nmi {
-                return Err(fail("lost", format!("vCPU {v} never took its NMI: {at:?}")));
+            if owed.must_nmis > 0 {
+                return Err(fail("lost", format!("vCPU {v} never took {} of its NMIs: {at:?}", owed.must_nmis)));
             }
         }
         Ok(())
@@ -357,7 +358,7 @@ impl Owed {
                     return Err(fail("once", format!("vCPU {v} took an NMI that wasn't sent")));
                 }
                 self.nmis -= 1;
-                self.must_nmi = false;
+                self.must_nmis = self.must_nmis.saturating_sub(1);
             }
         }
         Ok(())
@@ -418,7 +419,8 @@ impl Test for SmpTest {
                 let mut send = |what, weight| c.push(Choice::exact(Act::Send { s, v, what }).weight(weight));
                 (0..VECTORS.len()).for_each(|n| send(What::Interrupt(n), 2));
                 send(What::Level(0), 2);
-                send(What::Nmi, 1);
+                // Often enough for two to wait together.
+                send(What::Nmi, 4);
                 send(What::Init, 1);
                 send(What::Start(0x9a), 2);
                 send(What::Start(0x9b), 1);

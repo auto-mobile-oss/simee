@@ -2092,6 +2092,7 @@ version = "0.6.0"
 name = "simee-emu-hostart"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "rustix",
  "serde_json",
  "sha2",
@@ -2471,6 +2472,7 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-lapic",
  "simee-emu-libset",
  "simee-emu-proto",
  "simee-emu-sparse",
@@ -2478,7 +2480,9 @@ dependencies = [
  "simee-emu-x86cache",
  "simee-emu-x86cpu",
  "simee-emu-x86gen",
+ "simee-emu-x86run",
  "simee-emu-x86soft",
+ "simee-emu-x86walk",
  "simee-encode",
  "simee-host",
  "simee-mcp",

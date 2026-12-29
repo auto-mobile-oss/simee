@@ -226,6 +226,17 @@ struct DemosTab: View {
                         )
                     }
                     .accessibilityIdentifier("open_device_events")
+
+                    Button {
+                        links.showNotifications = true
+                    } label: {
+                        DemoRow(
+                            title: "Notifications",
+                            description: "A plain one, and a message with a sender",
+                            icon: "bell.badge"
+                        )
+                    }
+                    .accessibilityIdentifier("open_notifications")
                 }
 
                 Section("Lifecycle") {
@@ -273,6 +284,10 @@ struct DemosTab: View {
                 DeviceEventsDemo()
                     .font(nil)
             }
+            .navigationDestination(isPresented: $links.showNotifications) {
+                NotificationsDemo()
+                    .font(nil)
+            }
             .navigationDestination(isPresented: $showStateRestoration) {
                 StateRestorationDemo()
                     .font(nil)
@@ -280,8 +295,11 @@ struct DemosTab: View {
             .onAppear {
                 guard !didCheckDeepLink else { return }
                 didCheckDeepLink = true
-                shouldOpenTapAtTargets =
-                    ProcessInfo.processInfo.environment["PLAYGROUND_DEEP_LINK"] == "tapAtTargets"
+                let deepLink = ProcessInfo.processInfo.environment["PLAYGROUND_DEEP_LINK"]
+                shouldOpenTapAtTargets = deepLink == "tapAtTargets"
+                if deepLink == "notifications" {
+                    links.showNotifications = true
+                }
             }
             .trackNavigation(destination: "demos", metadata: ["type": "tab_switch"])
         }

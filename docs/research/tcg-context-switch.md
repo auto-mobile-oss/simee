@@ -4,6 +4,8 @@ Research for [#227](https://github.com/auto-mobile-oss/simee/issues/227) (refs [
 the rank 2 item of [software-mode-profile.md](software-mode-profile.md): in software mode every guest CR3 write
 drops QEMU's soft TLB and jump cache, because TCG has no PCID. All numbers are from one host on 2026-11-27.
 
+**History.** v0.6.0 was the last release whose emu could run a guest in QEMU (#5252). The patches and `scripts/qemu-build.sh` are in [that tag](https://github.com/auto-mobile-oss/simee/tree/v0.6.0/scripts/qemu).
+
 ## Summary
 
 - **The bound is real per switch.** A pipe ping-pong between two guest processes runs at 3.3k round trips a second;
@@ -22,7 +24,7 @@ drops QEMU's soft TLB and jump cache, because TCG has no PCID. All numbers are f
   (section 5).
 - **Recommendation: stop.** Do not ship a patched QEMU through `EMU_QEMU` for this. Keep the patch as a record;
   an upstream RFC is optional and low value for simee (section 7). **Superseded** by
-  [#1654](https://github.com/auto-mobile-oss/simee/issues/1654): the patch is built by `scripts/qemu-build.sh` and used
+  [#1654](https://github.com/auto-mobile-oss/simee/issues/1654): the patch was built by `scripts/qemu-build.sh` and used
   through `EMU_QEMU`, as an opt-in; [tcg-jump-cache.md](tcg-jump-cache.md) has what it measured and a flaw this
   note's prototype had.
 
@@ -138,7 +140,7 @@ measured idle gain is larger than this ceiling (below), so real processes' switc
 
 ## 6. The prototype
 
-[0001-tcg-pcid.patch](../../scripts/qemu/patches/0001-tcg-pcid.patch) (this section describes version 2; the patch has since gained table resizing, see [tcg-jump-cache.md](tcg-jump-cache.md)), against the 11.1.3 tarball (`patch -p1`, 9 files):
+[0001-tcg-pcid.patch](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/scripts/qemu/patches/0001-tcg-pcid.patch) (this section describes version 2; the patch has since gained table resizing, see [tcg-jump-cache.md](tcg-jump-cache.md)), against the 11.1.3 tarball (`patch -p1`, 9 files):
 
 - `target/i386`: `cpu_x86_update_cr3` reads CR4.PCIDE and CR3 bit 63 and calls the new `tlb_switch_pcid(cpu, pcid,
   flush)`; a CR4.PCIDE change flushes everything and makes the current PCID 0; `helper_write_crN` no longer treats bit 63 as a
@@ -235,6 +237,7 @@ that of the guest alone, 0.3 to 0.6 at the start of a cycle.
 
 ```bash
 # QEMU: the release tarball, the profile's configure flags; the patched one adds the patch
+# at tag v0.6.0
 scripts/qemu-build.sh                 # the pinned tarball plus scripts/qemu/patches/
 # emu in software mode, QEMU through EMU_QEMU (a wrapper may add -monitor unix:...,server,nowait)
 gcc -O2 -static -o pingpong docs/research/tcg-pingpong.c -lpthread

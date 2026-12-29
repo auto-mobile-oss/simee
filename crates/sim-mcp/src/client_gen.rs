@@ -195,9 +195,11 @@ fn python_methods(types: &Types) -> String {
         let note = deprecation(name).map(|d| format!(" Deprecated: {}.", py_doc(d))).unwrap_or_default();
         let labels: Vec<&str> = platforms(name).iter().map(|p| p.label()).collect();
         let _ = writeln!(out, "        \"\"\"{} Platforms: {}.{note}\"\"\"", py_doc(doc), labels.join(", "));
-        let _ = writeln!(out, "        params: Dict[str, Any] = {{{}}}", entries.join(", "));
-        let _ = writeln!(out, "        params.update(extra)");
-        let _ = writeln!(out, "        return self.call(\"{name}\", {{k: v for k, v in params.items() if v is not None}})");
+        // An argument can have the local's name (mypy: `no-redef`).
+        let local = if props.contains_key("params") { "_params" } else { "params" };
+        let _ = writeln!(out, "        {local}: Dict[str, Any] = {{{}}}", entries.join(", "));
+        let _ = writeln!(out, "        {local}.update(extra)");
+        let _ = writeln!(out, "        return self.call(\"{name}\", {{k: v for k, v in {local}.items() if v is not None}})");
     }
     let names: Vec<String> = METHODS.iter().map(|(n, ..)| format!("    \"{n}\",\n")).collect();
     let skipped: Vec<String> = unwrapped.iter().map(|n| format!("    \"{n}\",\n")).collect();

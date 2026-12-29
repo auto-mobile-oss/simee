@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use sim_core::host_app::Step;
 use sim_core::host_art::Framework;
 use sim_core::host_test::Ending;
+use sim_core::spans;
 
 use crate::launch::{self, Leftovers};
 use crate::runtime::Runtime;
@@ -105,7 +106,7 @@ fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() 
 pub struct Host<'a> {
     pub runtime: &'a Runtime,
     pub framework: &'a Framework,
-    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
+    /// The image's `framework-res.apk`, with what [`crate::framework::beside`] names next to it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
     /// What confines the app's code to the run's folder; without one it runs as this user.
@@ -129,7 +130,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -169,27 +170,28 @@ fn framework_key(host: &Host<'_>) -> Result<Vec<u8>> {
 }
 
 /// `apk`, or a copy of it that ART maps its code from: from one whose dex files are compressed, as release builds'
-/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few.
+/// are, ART unpacks all of them into its memory at each start. A copy is kept by the hash of its APK, the last few. Of a
+/// bundle, a directory with the APKs in it that this host wants.
 pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<PathBuf> {
     mapped::app(apk, &cache.join("apks"), canceled)
 }
 
-/// The native libraries an APK carries that won't load here, by file name: all of them where there is no [`LOADER`],
+/// The native libraries an app ([`mappable`]'s file or directory) carries that won't load here, by file name: all of them where there is no [`LOADER`],
 /// and those it has no arm64 build of where there is.
-pub fn not_loaded(apk: &Path) -> Result<Vec<String>> {
-    not_loaded_with(LOADER.is_some(), apk)
+pub fn not_loaded(app: &Path) -> Result<Vec<String>> {
+    not_loaded_with(LOADER.is_some(), app)
 }
 
-fn not_loaded_with(loader: bool, apk: &Path) -> Result<Vec<String>> {
-    let file = std::fs::File::open(apk).map_err(Error::io(apk))?;
-    let zip =
-        zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| Error::Setup(format!("{}: not an APK: {e}", apk.display())))?;
+fn not_loaded_with(loader: bool, app: &Path) -> Result<Vec<String>> {
     let named = |n: &str| {
         let mut parts = n.split('/');
         let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
         (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
     };
-    let all: Vec<(String, bool)> = zip.file_names().filter_map(|n| named(&n.ok()?)).collect();
+    let mut all: Vec<(String, bool)> = Vec::new();
+    for apk in mapped::apks(app)? {
+        all.extend(mapped::open(&apk)?.file_names().filter_map(|n| named(&n.ok()?)));
+    }
     let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
     let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
@@ -210,7 +212,18 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
+    /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
+    pub live: Option<Live<'a>>,
     pub limits: Limits<'a>,
+}
+
+/// The way to an app that stays.
+#[derive(Clone, Copy)]
+pub struct Live<'a> {
+    /// One end of a pair of connected sockets, which the process gets as its standard input.
+    pub socket: &'a std::fs::File,
+    /// What the other end greets the app's agent with.
+    pub token: &'a str,
 }
 
 /// How long a run may take and how much it may say.
@@ -246,8 +259,21 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
-    paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
+    paths.push(host.resources.to_owned());
+    paths.extend(crate::framework::beside(host.resources));
+    paths.extend(shared_libraries(host.resources));
     paths
+}
+
+/// The JARs beside `resources` an app's manifest can name with `uses-library`: a dot in the name tells them from the
+/// system's own, as in the program's `App.kt`.
+fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
+    let files = resources.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|f| f.path());
+    let mut jars: Vec<_> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "jar") && p.file_stem().is_some_and(|s| s.to_string_lossy().contains('.')))
+        .collect();
+    jars.sort();
+    jars
 }
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
@@ -260,17 +286,56 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
+    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
+    if LOADER.is_some() {
+        mapped::for_arm64(req.apk)?;
+    }
+    // Who signed the app, and the system: a line of hex for each certificate.
+    for (name, signers) in [("signers.txt", mapped::signers(req.apk)?), ("platform-signers.txt", mapped::signers_in(req.host.resources)?)] {
+        let lines: Vec<String> = signers.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+        put(name, lines.join("\n").as_bytes())?;
+    }
     let text = |p: &Path| p.display().to_string();
+    put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
     }
-    start(&req.host, req.work, &args, Some(req.apk), &req.limits)
+    if let Some(live) = &req.live {
+        if req.strict.is_none() {
+            args.push(String::new());
+        }
+        args.push(live.token.to_owned());
+    }
+    if spans::on() {
+        put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
+    }
+    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
+    if spans::on() {
+        spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
+    }
+    Ok(out)
 }
 
+/// In a run's folder, has the program write where its time goes (`app/src/Spans.kt`) to [`SPANS_TAKEN`]. It holds texts
+/// of the app's, a line each, and the program notes and renders the first frame that shows one; empty for none.
+const SPANS_ASKED: &str = "spans.txt";
+const SPANS_TAKEN: &str = "spans.jsonl";
+/// The most of it that is read: the app's process writes it.
+const MAX_SPANS: u64 = 64 << 20;
+/// The variable the texts are taken from.
+const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
+
 /// Starts the program in `work`, over the runner.
-fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limits: &Limits<'_>) -> Result<launch::Outcome> {
+fn start(
+    host: &Host<'_>,
+    work: &Path,
+    args: &[String],
+    apk: Option<&Path>,
+    stdin: Option<&std::fs::File>,
+    limits: &Limits<'_>,
+) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
     let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
@@ -287,6 +352,7 @@ fn start(host: &Host<'_>, work: &Path, args: &[String], apk: Option<&Path>, limi
         libraries: Some(&host.native.dir),
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
+        stdin,
         timeout: limits.timeout,
         output_limit: limits.output,
         on_start: limits.on_start,

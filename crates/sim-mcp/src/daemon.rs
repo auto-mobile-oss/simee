@@ -151,6 +151,10 @@ pub fn register(file: &PidFile) {
 /// before it exits.
 pub fn remove_registered() {
     crate::scope::remove_files();
+    remove_registered_pid_file();
+}
+
+fn remove_registered_pid_file() {
     if let Some((path, pid)) = REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         remove_if_ours(&path, pid);
     }

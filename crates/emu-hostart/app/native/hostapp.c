@@ -9,17 +9,19 @@
 // the JNI specification fixes.
 #include <dlfcn.h>
 #include <stdint.h>
-#include <time.h>
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#else
-#include <dirent.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include <time.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <malloc.h>
 #endif
+#include <unistd.h>
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -84,6 +86,64 @@ static int64_t now_ms(void) { return now_ns() / 1000000; }
 EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   method m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
   return answer(e, clock, m, 4);
+}
+
+static int64_t cpu_us(clockid_t which) {
+  struct timespec t;
+  clock_gettime(which, &t);
+  return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static int64_t thread_us(void) { return cpu_us(CLOCK_THREAD_CPUTIME_ID); }
+static int64_t thread_ms(void) { return thread_us() / 1000; }
+static int64_t wall_us(void) { return cpu_us(CLOCK_REALTIME); }
+static int64_t process_ms(env e, object c) { return cpu_us(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
+
+// Android's users and groups have the same names and numbers (android_filesystem_config.h): those an app may ask for, and
+// each app's own. No other name is anyone's.
+static int32_t id_for_name(env e, object c, object name) {
+  static const struct { const char *name; int32_t id; } ids[] = {
+    {"root", 0}, {"system", 1000}, {"radio", 1001}, {"bluetooth", 1002}, {"graphics", 1003}, {"input", 1004}, {"audio", 1005},
+    {"camera", 1006}, {"log", 1007}, {"wifi", 1010}, {"adb", 1011}, {"install", 1012}, {"media", 1013}, {"sdcard_rw", 1015},
+    {"media_rw", 1023}, {"sdcard_r", 1028}, {"shell", 2000}, {"cache", 2001}, {"net_bt_admin", 3001}, {"net_bt", 3002},
+    {"inet", 3003}, {"net_raw", 3004}, {"everybody", 9997}, {"misc", 9998}, {"nobody", 9999},
+  };
+  const char *n = name ? GET_CHARS(e)(e, name, 0) : 0;
+  if (!n) return -1;
+  int32_t id = -1;
+  for (size_t i = 0; id < 0 && i < sizeof ids / sizeof *ids; i++)
+    if (!strcmp(n, ids[i].name)) id = ids[i].id;
+  int user, app, end = 0;
+  if (*n && strspn(n, "0123456789") == strlen(n)) id = atoi(n);
+  else if (id < 0 && sscanf(n, "u%d_a%d%n", &user, &app, &end) == 2 && !n[end] && user >= 0 && user < 1000 && app >= 0 && app < 10000)
+    id = user * 100000 + 10000 + app;
+  RELEASE_CHARS(e)(e, name, n);
+  return id;
+}
+
+static int64_t heap(int which) {
+#if defined(__APPLE__)
+  malloc_statistics_t s;
+  malloc_zone_statistics(0, &s);
+  return which == 0 ? (int64_t)s.size_allocated : which == 1 ? (int64_t)s.size_in_use : (int64_t)(s.size_allocated - s.size_in_use);
+#else
+  // Not mallinfo2: glibc has it since 2.33.
+  struct mallinfo s = mallinfo();
+  return which == 0 ? (int64_t)(unsigned)s.arena + (unsigned)s.hblkhd : which == 1 ? (int64_t)(unsigned)s.uordblks + (unsigned)s.hblkhd : (int64_t)(unsigned)s.fordblks;
+#endif
+}
+static int64_t heap_size(env e, object c) { return heap(0); }
+static int64_t heap_used(env e, object c) { return heap(1); }
+static int64_t heap_free(env e, object c) { return heap(2); }
+
+static int64_t memory(env e, object c) { return (int64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
+
+EXPORT uint8_t Java_simee_host_Natives_processFacts(env e, object c, object process, object clock, object debug) {
+  method p[] = {{"getUidForName", "(Ljava/lang/String;)I", (void *)id_for_name}, {"getGidForName", "(Ljava/lang/String;)I", (void *)id_for_name},
+                {"getElapsedCpuTime", "()J", (void *)process_ms}, {"getTotalMemory", "()J", (void *)memory}};
+  // Critical ones, as oneClock's.
+  method t[] = {{"currentThreadTimeMillis", "()J", (void *)thread_ms}, {"currentThreadTimeMicro", "()J", (void *)thread_us}, {"currentTimeMicro", "()J", (void *)wall_us}};
+  method d[] = {{"getNativeHeapSize", "()J", (void *)heap_size}, {"getNativeHeapAllocatedSize", "()J", (void *)heap_used}, {"getNativeHeapFreeSize", "()J", (void *)heap_free}};
+  return answer(e, process, p, 4) && answer(e, clock, t, 3) && answer(e, debug, d, 3);
 }
 
 // How long this process's other threads have run, together, in ms. Called on the main thread.
@@ -176,4 +236,201 @@ static void dec(env e, object c, struct counted *o) {
 EXPORT uint8_t Java_simee_host_Natives_strongRefs(env e, object c, object pointer) {
   method m[] = {{"nIncStrong", "(J)V", (void *)inc}, {"nDecStrong", "(J)V", (void *)dec}};
   return answer(e, pointer, m, 2);
+}
+
+// layoutlib looks up what it needs of java.io.FileDescriptor and of Java's buffers together, the first time it is
+// handed a buffer, with the field names of a desktop's Java: one is missing in Android's, which ends the process.
+// While `buffers` runs what makes it look, this thread's function table answers Android's field for that one.
+static object (*field_id)(env, object, const char *, const char *);
+static object android_field(env e, object owner, const char *name, const char *signature) {
+  return field_id(e, owner, !strcmp(name, "fd") && !strcmp(signature, "I") ? "descriptor" : name, signature);
+}
+
+EXPORT void Java_simee_host_Natives_buffers(env e, object c, object what) {
+  enum { FUNCTIONS = 256, GET_FIELD_ID = 94 }; // JNI's table has 235 functions, and ART's no more.
+  void *const *own = *e;
+  void *patched[FUNCTIONS] = {0};
+  memcpy(patched, own, 235 * sizeof *own);
+  field_id = (object(*)(env, object, const char *, const char *))own[GET_FIELD_ID];
+  patched[GET_FIELD_ID] = (void *)android_field;
+  object runnable = JNI(e, 31, object, object)(e, what);
+  object run = JNI(e, 33, object, object, const char *, const char *)(e, runnable, "run", "()V");
+  if (!run) return;
+  *(void *const **)e = patched;
+  ((void (*)(env, object, object, ...))own[61])(e, what, run);
+  *(void *const **)e = own;
+}
+
+// A Bitmap's pixels as an app copies them out and in: a phone has red first, and this host's renderer blue.
+// The first members of layoutlib's bitmap (Skia's SkPixelRef); redFirst looks whether it still has them there.
+struct pixels {
+  void *functions;
+  int32_t references, width, height;
+  uint8_t *at;
+  size_t row;
+};
+static void (*copy_out)(env, object, int64_t, object), (*copy_in)(env, object, int64_t, object);
+static object bitmap_class, buffer_array, buffer_offset, buffer_position, buffer_shift, bitmap_config;
+enum { ARGB_8888 = 5 }; // Bitmap.Config's number for its natives
+
+static void swap(uint8_t *at, size_t bytes) {
+  for (size_t i = 0; i + 4 <= bytes; i += 4) {
+    uint32_t p;
+    memcpy(&p, at + i, 4);
+    p = (p & 0xff00ff00) | (p >> 16 & 0xff) | (p & 0xff) << 16;
+    memcpy(at + i, &p, 4);
+  }
+}
+
+static struct pixels *colored(env e, int64_t bitmap) {
+  int32_t config = ((int32_t(*)(env, object, object, ...))(*e)[129])(e, bitmap_class, bitmap_config, bitmap);
+  return config == ARGB_8888 ? *(struct pixels **)bitmap : 0;
+}
+
+static void pixels_out(env e, object c, int64_t bitmap, object to) {
+  copy_out(e, c, bitmap, to);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (!p) return;
+  size_t bytes = p->row * (size_t)p->height;
+#define INT(id) ((int32_t(*)(env, object, object, ...))(*e)[49])(e, to, id)
+  size_t start = (size_t)INT(buffer_position) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+  uint8_t *direct = JNI(e, 230, uint8_t *, object)(e, to);
+  if (direct) return swap(direct + start, bytes);
+  object array = ((object(*)(env, object, object, ...))(*e)[34])(e, to, buffer_array);
+  if (EXCEPTION_CHECK(e)(e)) return EXCEPTION_CLEAR(e)(e);
+  start += (size_t)INT(buffer_offset) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+#undef INT
+  uint8_t *held = JNI(e, 222, uint8_t *, object, uint8_t *)(e, array, 0);
+  if (!held) return;
+  swap(held + start, bytes);
+  JNI(e, 223, void, object, void *, int32_t)(e, array, held, 0);
+}
+
+static void pixels_in(env e, object c, int64_t bitmap, object from) {
+  copy_in(e, c, bitmap, from);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (p) swap(p->at, p->row * (size_t)p->height);
+}
+
+// known: a Bitmap of 3 x 2.
+EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps, int64_t out, int64_t in, int64_t known) {
+  struct pixels *p = *(struct pixels **)known;
+  if (p->width != 3 || p->height != 2 || p->row != 12) return 0;
+  object buffers = FIND_CLASS(e)(e, "java/nio/Buffer");
+  if (!buffers) return 0;
+#define METHOD(name, signature) JNI(e, 33, object, object, const char *, const char *)(e, buffers, name, signature)
+  if (!(buffer_array = METHOD("array", "()Ljava/lang/Object;")) || !(buffer_offset = METHOD("arrayOffset", "()I")) ||
+      !(buffer_position = METHOD("position", "()I")))
+    return 0;
+#undef METHOD
+  buffer_shift = JNI(e, 94, object, object, const char *, const char *)(e, buffers, "_elementSizeShift", "I");
+  if (!buffer_shift) return 0;
+  bitmap_config = JNI(e, 113, object, object, const char *, const char *)(e, bitmaps, "nativeConfig", "(J)I");
+  if (!bitmap_config) return 0;
+  bitmap_class = JNI(e, 21, object, object)(e, bitmaps);
+  copy_out = (void (*)(env, object, int64_t, object))out;
+  copy_in = (void (*)(env, object, int64_t, object))in;
+  method m[] = {{"nativeCopyPixelsToBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_out},
+                {"nativeCopyPixelsFromBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_in}};
+  return answer(e, bitmaps, m, 2);
+}
+
+// Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are
+// written. Taken from the first call of spans(), so a run nobody measures has none of this.
+struct event {
+  uint64_t wall, cpu, process; // process: this program's own spans only, the whole process's
+  char *name;                  // none: the end of its thread's last one
+  uint32_t thread;
+};
+enum { EVENTS = 1 << 19, THREADS = 1 << 10, SHORTEST_NS = 20000 };
+static struct event *events;
+static uint32_t taken, threads_seen;
+
+static uint64_t clock_ns(clockid_t c) {
+  struct timespec t;
+  clock_gettime(c, &t);
+  return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+// The clock of sim_hostclock::mono_ns, which the host's spans have.
+static uint64_t host_ns(void) {
+#if defined(__APPLE__)
+  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+  return clock_ns(CLOCK_MONOTONIC);
+#endif
+}
+
+static struct event *event(void) {
+  static __thread uint32_t thread; // From 1, the first to ask: the main one.
+  if (!thread) thread = __atomic_add_fetch(&threads_seen, 1, __ATOMIC_RELAXED);
+  uint32_t i = __atomic_fetch_add(&taken, 1, __ATOMIC_RELAXED);
+  if (i >= EVENTS) return 0;
+  events[i] = (struct event){host_ns(), clock_ns(CLOCK_THREAD_CPUTIME_ID), 0, 0, thread - 1};
+  return &events[i];
+}
+static struct event *begin(env e, object name, uint8_t own) {
+  const char *n = GET_CHARS(e)(e, name, 0);
+  char *kept = n ? strdup(n) : 0;
+  if (n) RELEASE_CHARS(e)(e, name, n);
+  struct event *at = event();
+  if (!at) return 0;
+  at->name = kept ? kept : "?";
+  if (own) at->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+  return at;
+}
+static void section_begin(env e, object c, int64_t tag, object name) { begin(e, name, 0); }
+static void section_end(env e, object c, int64_t tag) { event(); }
+
+EXPORT uint8_t Java_simee_host_Natives_spans(env e, object c, object trace) {
+  method m[] = {{"nativeIsTagEnabled", "(J)Z", (void *)yes},
+                {"nativeTraceBegin", "(JLjava/lang/String;)V", (void *)section_begin},
+                {"nativeTraceEnd", "(J)V", (void *)section_end}};
+  events = calloc(EVENTS, sizeof *events);
+  return events && answer(e, trace, m, 3);
+}
+EXPORT void Java_simee_host_Natives_spanBegin(env e, object c, object name) { begin(e, name, 1); }
+EXPORT void Java_simee_host_Natives_spanEnd(env e, object c) {
+  struct event *at = event();
+  if (at) at->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+}
+// Its processor time is all the process has used so far: nothing was counted when it began.
+EXPORT void Java_simee_host_Natives_spanSince(env e, object c, object name, int64_t began, int64_t now) {
+  struct event *from = begin(e, name, 1), *to = event();
+  if (!from || !to) return;
+  from->wall = to->wall - (uint64_t)(now - began);
+  from->cpu = from->process = 0;
+  to->process = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_writeSpans(env e, object c, object path) {
+  const char *p = GET_CHARS(e)(e, path, 0);
+  FILE *f = fopen(p, "w");
+  RELEASE_CHARS(e)(e, path, p);
+  uint32_t n = taken < EVENTS ? taken : EVENTS;
+  // The section each thread is in, and the one around each: an event's place plus 1.
+  uint32_t in[THREADS] = {0}, *around = calloc(n + 1, sizeof *around);
+  if (!f || !around) return 0;
+  for (uint32_t i = 0; i < n; i++) {
+    const struct event *to = &events[i];
+    if (to->thread >= THREADS) continue;
+    uint32_t *now = &in[to->thread];
+    if (to->name) {
+      around[i] = *now;
+      *now = i + 1;
+      continue;
+    }
+    if (!*now) continue;
+    const struct event *from = &events[*now - 1];
+    *now = around[*now - 1];
+    // A list's scroll marks thousands of nothings: the program's own are all kept.
+    if (!to->process && to->wall - from->wall < SHORTEST_NS) continue;
+    fputs("{\"name\":\"", f);
+    for (const char *s = from->name; *s; s++) fputc((unsigned char)*s < 32 || *s == '"' || *s == '\\' ? ' ' : *s, f);
+    fprintf(f, "\",\"start_ns\":%llu,\"end_ns\":%llu,\"cpu_ns\":%llu,\"thread\":%u", (unsigned long long)from->wall, (unsigned long long)to->wall,
+            (unsigned long long)(to->cpu - from->cpu), to->thread);
+    if (to->process) fprintf(f, ",\"process_cpu_ns\":%llu", (unsigned long long)(to->process - from->process));
+    fputs("}\n", f);
+  }
+  free(around);
+  return fclose(f) == 0;
 }

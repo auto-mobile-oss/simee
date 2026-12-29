@@ -693,12 +693,13 @@ enum Cmd {
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
     Export { device: String, to: String },
-    /// Move a shut-down Android virtual device to another AVD directory, on any volume. Shows the
+    /// Move a shut-down device to another directory, on any volume: an Android virtual device to an
+    /// AVD directory, a simulator to a device set (it gets a new UDID, which is printed). Shows the
     /// plan (sizes, free space, what the file system can do); with `--run`, moves it. A move that
     /// was interrupted is finished by the same command.
     Relocate {
         device: String,
-        /// The AVD directory to move it to, as `--avd-dir` takes it.
+        /// The directory to move it to, as `--avd-dir` or `--ios-device-set` takes it.
         to: String,
         /// Move it; without this, only the plan is shown.
         #[arg(long)]
@@ -2378,10 +2379,10 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// Find, tap, dismiss or answer a notification, or clear them all; the shade is closed after.
+    /// Find, wait for, tap, dismiss or answer a notification, or clear them all; the shade is closed after.
     Notification {
         device: String,
-        /// find, tap, dismiss, reply or clear_all.
+        /// find, wait (Android: for one that arrives), tap, dismiss, reply or clear_all.
         action: String,
         /// Android: its key, from `simee notifications`.
         #[arg(long)]
@@ -2402,6 +2403,15 @@ enum Cmd {
         /// The text to answer with (reply).
         #[arg(long)]
         reply: Option<String>,
+        /// wait: what arrived after this cursor of `simee notifications-watch`, not after the call's start.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// wait: succeed when none arrives in all of `--timeout-ms`.
+        #[arg(long)]
+        absent: bool,
+        /// iOS: unlock a locked device first.
+        #[arg(long)]
+        unlock: bool,
         /// How long to wait for it (default 5000).
         #[arg(long)]
         timeout_ms: Option<u64>,
@@ -2409,7 +2419,21 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// The active notifications, one app's with `--bundle-id`: Android's list, or what iOS's Notification Center shows.
+    /// Android's notifications as a feed: where the list stands, or what it gained and lost after `--cursor`.
+    NotificationsWatch {
+        device: String,
+        #[arg(long)]
+        bundle_id: Option<String>,
+        #[arg(long)]
+        cursor: Option<String>,
+        /// How long to wait for a change (at most 60000; default none).
+        #[arg(long)]
+        wait_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// The active notifications, one app's with `--bundle-id`: each with its key.
     Notifications {
         device: String,
         #[arg(long)]
@@ -2417,6 +2441,9 @@ enum Cmd {
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
+        /// iOS: `store` (default, what the simulator keeps, with keys) or `screen` (the rows Notification Center draws).
+        #[arg(long)]
+        source: Option<String>,
     },
     /// Post a notification: Android's is local and read back, iOS's is a push to `--bundle-id`.
     NotificationPost {
@@ -6121,13 +6148,33 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "listener": listener, "listener_access": listener_access, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
-        Cmd::Notification { device, action, key, bundle_id, title, text, contains, button, reply, timeout_ms, backend } => {
+        Cmd::Notification {
+            device,
+            action,
+            key,
+            bundle_id,
+            title,
+            text,
+            contains,
+            button,
+            reply,
+            cursor,
+            absent,
+            unlock,
+            timeout_ms,
+            backend,
+        } => {
             let p = json!({"device": device, "action": action, "key": key, "bundle_id": bundle_id, "title": title, "text": text,
-                "contains": contains, "button": button, "reply": reply, "timeout_ms": timeout_ms, "backend": backend});
+                "contains": contains, "button": button, "reply": reply, "cursor": cursor,
+                "absent": absent.then_some(true), "unlock": unlock.then_some(true), "timeout_ms": timeout_ms, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification", p)?)?)?;
         }
-        Cmd::Notifications { device, bundle_id, backend } => {
-            let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+        Cmd::NotificationsWatch { device, bundle_id, cursor, wait_ms, backend } => {
+            let p = json!({"device": device, "bundle_id": bundle_id, "cursor": cursor, "wait_ms": wait_ms, "backend": backend});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("notifications_watch", p)?)?)?;
+        }
+        Cmd::Notifications { device, bundle_id, backend, source } => {
+            let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend, "source": source}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::NotificationPost { device, text, title, bundle_id, tag, picture, channel, importance, actions, backend } => {
@@ -8010,7 +8057,8 @@ fn relocate_text(r: &Value) -> String {
     let size = |k: &str| r[k].as_u64().map_or_else(|| "unknown".to_owned(), sim_core::storage::human_bytes);
     let (from, to) = (text(&r["from"]), text(&r["to"]));
     if r["executed"] == json!(true) {
-        return format!("moved {} to {to}\n{}", text(&r["device"]), text(&r["note"]));
+        let udid = r["udid"].as_str().map(|u| format!("its UDID is now {u}\n")).unwrap_or_default();
+        return format!("moved {} to {to}\n{udid}{}", text(&r["device"]), text(&r["note"]));
     }
     let how = match (r["resumes"] == json!(true), r["clones"] == json!(true), r["keeps_holes"] == json!(true)) {
         (true, ..) => "finishes a move that was interrupted",

@@ -14,6 +14,7 @@ use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework, Input};
 use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
+use sim_core::spans::span;
 
 use crate::runtime::Runtime;
 use crate::{Error, Result, runner};
@@ -41,6 +42,8 @@ pub struct Request<'a> {
     pub cwd: Option<&'a Path>,
     /// Makes of the command the one that is started, or stops the run ([`crate::sandbox`]).
     pub confine: Option<&'a Confine<'a>>,
+    /// What the process reads as its standard input, a socket for both ways; nothing without one.
+    pub stdin: Option<&'a std::fs::File>,
     pub timeout: Duration,
     /// The most output bytes kept, from the end.
     pub output_limit: usize,
@@ -223,11 +226,24 @@ pub fn supervise(
     on_start: &(dyn Fn(u32) + Sync),
     canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Supervised> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null());
+    supervise_reading(command, leftovers, timeout, output_limit, on_start, canceled)
+}
+
+/// [`supervise`], with the standard input `command` was given.
+fn supervise_reading(
+    command: &mut Command,
+    leftovers: Leftovers,
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &(dyn Fn(u32) + Sync),
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Supervised> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
-    let mut child = command.spawn().map_err(Error::io(&program))?;
+    let mut child = span("spawn", || command.spawn()).map_err(Error::io(&program))?;
     let pid = child.id();
     on_start(pid);
     let tail = Arc::new(Mutex::new(Tail { buf: VecDeque::new(), cap: output_limit, dropped: false }));
@@ -317,12 +333,17 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
         command.current_dir(cwd);
     }
     if let Some(confine) = req.confine {
-        command = confine(&command)?;
+        command = span("start.sandbox", || confine(&command))?;
     }
-    let seen = supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled)?;
+    command.stdin(match req.stdin {
+        Some(socket) => Stdio::from(socket.try_clone().map_err(Error::io(req.work))?),
+        None => Stdio::null(),
+    });
+    let seen =
+        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
     Ok(Outcome {
         ending: seen.ending,
-        results: read_results(&results)?,
+        results: read_text(&results, MAX_RESULTS)?,
         output: seen.output,
         truncated: seen.truncated,
         pid: seen.pid,
@@ -351,16 +372,16 @@ pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-/// The results file as text. A process that never wrote one left none, and a line torn inside a
+/// The first `most` bytes of a file the process wrote, as text. A process that never wrote it left none, and a line torn inside a
 /// character by a kill costs that line, not the file.
-fn read_results(path: &Path) -> Result<String> {
+pub fn read_text(path: &Path, most: u64) -> Result<String> {
     let file = match open_plain(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(Error::io(path)(e)),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_RESULTS).read_to_end(&mut bytes).map_err(Error::io(path))?;
+    file.take(most).read_to_end(&mut bytes).map_err(Error::io(path))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -395,6 +416,7 @@ mod tests {
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout,
             output_limit: limit,
             on_start: &|_| {},
@@ -456,6 +478,7 @@ echo hello from a test
             libraries: None,
             cwd: Some(&dir),
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|p| pid.store(p, Ordering::SeqCst),
@@ -538,6 +561,7 @@ echo hello from a test
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(60),
             output_limit: 1024,
             on_start: &|_| {},
@@ -617,6 +641,7 @@ echo hello from a test
                 libraries: None,
                 cwd: None,
                 confine: None,
+                stdin: None,
                 timeout: Duration::from_secs(20),
                 output_limit: 1024,
                 on_start: &|_| {},
@@ -642,6 +667,7 @@ echo hello from a test
             libraries: None,
             cwd: None,
             confine: None,
+            stdin: None,
             timeout: Duration::from_secs(5),
             output_limit: 10,
             on_start: &|_| {},

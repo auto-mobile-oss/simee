@@ -311,7 +311,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
         // Android notifications (#2471): `notifications` only reads; a post adds one.
-        "notifications" => Read,
+        "notifications" | "notifications_watch" => Read,
         "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
@@ -597,8 +597,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "system_alert" && params.get("press").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
-    // `notification` only looks with find (#2471).
-    if method == "notification" && params.get("action").and_then(serde_json::Value::as_str) == Some("find") {
+    // `notification` only looks with find and wait (#2471, #5630).
+    if method == "notification" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("find" | "wait")) {
         return Some(Effect::Read);
     }
     // `settings` changes the device only with put and delete (#2444).
@@ -900,6 +900,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "app_ops"
         | "notification_policy"
         | "notifications"
+        | "notifications_watch"
         | "notification_post" => Settings,
         "display_density" => Settings,
         "settings" | "system" | "clock" | "ime" => Settings,

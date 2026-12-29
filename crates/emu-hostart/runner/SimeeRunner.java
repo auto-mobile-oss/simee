@@ -103,6 +103,8 @@ public final class SimeeRunner {
   private static int tests;
 
   public static void main(String[] args) throws Exception {
+    // For a program that says where its start's time went (app/src/Spans.kt).
+    System.setProperty("simee.began", Long.toString(System.nanoTime()));
     String results = null;
     String filter = null;
     List<String> nativeLibs = new ArrayList<>();

@@ -143,6 +143,9 @@ ist = "ist"
 ue = "ue"
 fpr = "fpr"
 cmo = "cmo"
+# C's `struct servent` and glob_t's `gl_pathc`, in crates/emu-elfload/abi's lists of the types bionic and glibc name.
+servent = "servent"
+pathc = "pathc"
 # mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
 mek = "mek"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.

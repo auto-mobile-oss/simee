@@ -38,6 +38,9 @@ pub struct Notification {
     pub picture: bool,
     /// The labels of its action buttons, in order.
     pub actions: Vec<String>,
+    /// When it was first and last posted, by the device's clock (ms since 1970).
+    pub posted_ms: Option<i64>,
+    pub updated_ms: Option<i64>,
 }
 
 /// The content of a notification's style (#5637); empty without one.
@@ -82,7 +85,7 @@ impl Notification {
             "importance": self.importance, "title": self.title, "text": self.text, "sub_text": self.sub_text,
             "big_text": self.style.big_text, "lines": self.style.lines, "conversation_title": self.style.conversation_title, "entries": entries,
             "ongoing": self.ongoing, "clearable": self.clearable, "group_summary": self.group_summary, "picture": self.picture,
-            "actions": self.actions})
+            "actions": self.actions, "posted_ms": self.posted_ms, "updated_ms": self.updated_ms})
     }
 
     /// Takes in a record's `flags`: `0x62`, or their names on newer Android (`ONGOING_EVENT|NO_CLEAR`).
@@ -351,6 +354,8 @@ pub fn parse(dump: &str) -> Vec<Notification> {
                 group_summary: false,
                 picture: false,
                 actions: Vec::new(),
+                posted_ms: None,
+                updated_ms: None,
             };
             // `flags=0x62 color=…))`: the notification's own, after the record's key.
             n.flag(rest.split_once(" flags=").map_or("", |(_, f)| f.split([' ', ')']).next().unwrap_or("")));
@@ -366,6 +371,10 @@ pub fn parse(dump: &str) -> Vec<Notification> {
             block = "";
         } else if let (true, Some(flags)) = (block.is_empty(), text.strip_prefix("flags=")) {
             n.flag(flags);
+        } else if let Some(at) = text.strip_prefix("mCreationTimeMs=") {
+            n.posted_ms = at.parse().ok();
+        } else if let Some(at) = text.strip_prefix("mUpdateTimeMs=") {
+            n.updated_ms = at.parse().ok();
         } else if block == "actions" && text.starts_with('[') {
             n.actions.extend(text.split_once('"').and_then(|(_, r)| r.rsplit_once('"')).map(|(l, _)| l.to_owned()));
         }
@@ -414,6 +423,9 @@ Current Notification Manager state:
         android.text=String (All 12 tests passed)
         android.showWhen=Boolean (true)
       }
+      mCreationTimeMs=1798464414041
+      mVisibleSinceMs=0
+      mUpdateTimeMs=1798464415802
     NotificationRecord(0x0bb2: pkg=com.example.app user=UserHandle{0} id=7 tag=null importance=2 key=0|com.example.app|7|null|10164: Notification(channel=alerts shortcut=null defaults=0x0 flags=0x62 color=0x00000000))
       extras={
         android.title=Sync
@@ -441,6 +453,7 @@ Current Notification Manager state:
         assert!(m.ongoing);
         assert_eq!(m.actions, ["Reply", "Mark as read"]);
         assert_eq!(m.to_json()["bundle_id"], "com.example.app");
+        assert_eq!((n.posted_ms, n.updated_ms, m.updated_ms), (Some(1_798_464_414_041), Some(1_798_464_415_802), None));
     }
 
     /// A group as an app posts one whose own title and text are a count: a summary, and children

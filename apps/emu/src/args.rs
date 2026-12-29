@@ -4,6 +4,8 @@ use emu_vmm::pipe::camera::{Facing, SourceSpec};
 use sim_core::emu_flags::{self as stock_flags, Class};
 use sim_core::guest_flags::{self, GuestFlags};
 
+use crate::first_boot::DiskCache;
+
 pub const USAGE: &str = "\
 usage: emu -avd NAME [options]
        emu @NAME [options]
@@ -88,8 +90,7 @@ options:
                     second, 10 times by default; any failure ends the launch)
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
-                    seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
-                    (EMU_X86_BOARD=qemu on x86_64 Linux)
+                    seconds, is checked; as in stock, it never ends a boot early)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
@@ -145,12 +146,11 @@ options:
                     the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
-                    (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
-                    in QEMU instead, on KVM or in its TCG, for one release, and has -provision
-                    fetch a QEMU
-  -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
-                    sync once when the machine stops) or fsync; SIMEE_DISK_CACHE sets it
-                    for a boot without the flag
+                    (simee's own CPU); -no-accel is -accel off
+  -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
+                    first boot is over; a power cut before that starts it over), fsync
+                    (from the start) or unsafe (never: the disks sync once when the machine
+                    stops); SIMEE_DISK_CACHE sets it for a boot without the flag
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
                       auto, host     host GPU through MoltenVK, software if that fails
                       lavapipe, swangle, angle_indirect
@@ -186,7 +186,7 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon,
-                    and x86_64 Linux (not in QEMU)
+                    and x86_64 Linux
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
@@ -328,8 +328,8 @@ pub struct Opts {
     pub thp: Option<bool>,
     /// `-ksm`: let the host kernel merge identical guest RAM pages across devices (Linux KVM).
     pub ksm: bool,
-    /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
-    pub disk_fsync: bool,
+    /// `-disk-cache auto|fsync|unsafe`: when guest disk flushes reach the drive.
+    pub disk_cache: DiskCache,
     pub create_avd: Option<String>,
     /// `-profile NAME`: with `-create-avd` one of `emu_avd::PROFILES`, what it makes; at boot that or
     /// `full`, the display a software-mode boot gives the guest (`profile.rs`).
@@ -517,7 +517,7 @@ impl std::error::Error for UnknownOption {}
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     let mut o = Opts::default();
     if let Some(v) = std::env::var(DISK_CACHE_VAR).ok().filter(|v| !v.is_empty()) {
-        o.disk_fsync = disk_fsync(DISK_CACHE_VAR, &v)?;
+        o.disk_cache = disk_cache(DISK_CACHE_VAR, &v)?;
     }
     let mut it = args.into_iter();
     // A stray argument goes to the last flag when that one was ignored.
@@ -701,7 +701,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
             }
             "disk-cache" => {
-                o.disk_fsync = disk_fsync("-disk-cache", &value(flag)?)?;
+                o.disk_cache = disk_cache("-disk-cache", &value(flag)?)?;
             }
             "create-avd" => o.create_avd = Some(value(flag)?),
             "profile" => {
@@ -797,12 +797,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
 /// The variable that sets `-disk-cache` for a boot without the flag, such as every one `simee boot` starts (#5618).
 const DISK_CACHE_VAR: &str = "SIMEE_DISK_CACHE";
 
-/// Whether the disk cache mode `v`, given by `from`, has the guest's flushes fsync on the host.
-fn disk_fsync(from: &str, v: &str) -> Result<bool> {
+/// The disk cache mode `v`, given by `from`.
+fn disk_cache(from: &str, v: &str) -> Result<DiskCache> {
     match v {
-        "fsync" | "writethrough" | "safe" => Ok(true),
-        "unsafe" | "writeback" | "none" => Ok(false),
-        other => bail!("{from} takes unsafe or fsync, not '{other}'"),
+        "auto" => Ok(DiskCache::AfterFirstBoot),
+        "fsync" | "writethrough" | "safe" => Ok(DiskCache::Always),
+        "unsafe" | "writeback" | "none" => Ok(DiskCache::Never),
+        other => bail!("{from} takes auto, fsync or unsafe, not '{other}'"),
     }
 }
 
@@ -957,9 +958,10 @@ mod tests {
 
     #[test]
     fn the_disk_cache_is_a_mode_by_name_and_an_error_says_where_it_came_from() {
-        assert!(disk_fsync("-disk-cache", "fsync").expect("fsync"));
-        assert!(!disk_fsync(DISK_CACHE_VAR, "unsafe").expect("unsafe"));
-        let err = disk_fsync(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
+        assert_eq!(disk_cache("-disk-cache", "fsync").expect("fsync"), DiskCache::Always);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "unsafe").expect("unsafe"), DiskCache::Never);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "auto").expect("auto"), DiskCache::default());
+        let err = disk_cache(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
         assert!(err.contains("SIMEE_DISK_CACHE") && err.contains("sometimes"), "{err}");
     }
 

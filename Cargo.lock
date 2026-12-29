@@ -3687,6 +3687,7 @@ version = "0.6.0"
 name = "simee-emu-hostart"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "rustix",
  "serde_json",
  "sha2",

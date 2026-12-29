@@ -21,7 +21,7 @@ type Seen = JoinHandle<Vec<Value>>;
 
 /// Serves one connection: greets with `supported`, then sends `reply`'s frames for each request,
 /// until the client closes. `reply` returns nothing to close the socket instead.
-fn fake(supported: Vec<&'static str>, mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (Client, Seen) {
+pub(super) fn fake(supported: Vec<&'static str>, mut reply: impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static) -> (Client, Seen) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = thread::spawn(move || {
@@ -75,16 +75,16 @@ fn answering() -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
     }
 }
 
-fn spec(text: &str) -> Value {
+pub(super) fn spec(text: &str) -> Value {
     json!({"id": "home", "window": {"placement": {"type": "fullscreen"}}, "root": {"type": "text", "text": text}, "data": {"title": "Home"}, "state": {"count": 0}})
 }
 
-fn call(state: &mut State, p: Value) -> Result<Value, String> {
+pub(super) fn call(state: &mut State, p: Value) -> Result<Value, String> {
     let plan = parse(&p)?;
     run(state, "emulator-5554", plan, || Err("no CtrlProxy to connect to".into()), 1_000)
 }
 
-fn state_with(client: Client) -> State {
+pub(super) fn state_with(client: Client) -> State {
     let mut state = State::default();
     state.adopt("emulator-5554", client);
     state
@@ -181,7 +181,7 @@ fn a_stale_or_invalid_patch_is_refused_before_it_is_sent() {
 /// A device that keeps state as CtrlProxy does: the show is revision 5; every patch and every value
 /// in `typed` (the request it comes before, the key, the value) is one more; a patch of a key changed
 /// after its `baseRevision` conflicts, naming only the keys it touches; a secure key is never said.
-fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
+pub(super) fn keeping(typed: Vec<(usize, &'static str, Value)>) -> impl FnMut(&Value) -> Option<Vec<Value>> + Send + 'static {
     let (mut at, mut asked, mut secure) = (5, 0, Vec::<String>::new());
     let mut kept: std::collections::BTreeMap<String, (Value, u64)> = std::collections::BTreeMap::new();
     move |request| {
@@ -238,7 +238,7 @@ fn said(kept: &std::collections::BTreeMap<String, (Value, u64)>, secure: &[Strin
         .into()
 }
 
-fn form() -> Value {
+pub(super) fn form() -> Value {
     let mut form = spec("one");
     form["state"] = json!({"count": 0, "name": "", "pin": ""});
     form["requires"] = json!({"platform": ["secureStorage"]});
@@ -246,7 +246,7 @@ fn form() -> Value {
     form
 }
 
-fn set(base: u64, key: &str, value: Value) -> Value {
+pub(super) fn set(base: u64, key: &str, value: Value) -> Value {
     json!({"action": "patch", "id": "home", "base_revision": base, "patch": [{"op": "replace", "path": format!("/state/{key}"), "value": value}]})
 }
 
@@ -818,7 +818,7 @@ fn fake_agent_with(
 
 fn on_agent(agent: link::Agent) -> State {
     let mut state = State::default();
-    state.adopt("emulator-5554", Link::Agent(agent));
+    state.adopt("emulator-5554", Link::Agent(Box::new(agent)));
     state
 }
 

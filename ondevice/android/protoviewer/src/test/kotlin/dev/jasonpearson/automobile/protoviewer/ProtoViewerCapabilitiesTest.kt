@@ -68,7 +68,7 @@ class ProtoViewerCapabilitiesTest {
     )
   }
 
-  /** Voice notes (#4055) are CtrlProxy's: the recorder isn't even in ProtoViewer's build. */
+  /** Voice notes (#4055) are for CtrlProxy and stamped apps: ProtoViewer doesn't link the recorder. */
   @Test
   fun aVoiceNoteIsRefusedAndTheRecorderIsNotLinked() {
     val spec =

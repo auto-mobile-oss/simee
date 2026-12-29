@@ -3,11 +3,11 @@
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
-use emu_elfmath::{Foreign, Layout, RelrWalk, Template, u64_at};
+use emu_elfmath::{Layout, RelrWalk, Template, u64_at};
 
 use crate::exports::{Block, Exports};
 use crate::memory::{Area, Entry, Image, Thunks};
-use crate::plan::{Headers, Place, Symbol, Tables, Target, relocations};
+use crate::plan::{Headers, Place, Symbol, Tables, Target, relocations, unpacked};
 use crate::thread::{self, Variables};
 use crate::{android, bionic, thunk};
 
@@ -128,7 +128,12 @@ impl File {
         let base = image.base();
         let block = variables.map(|t| Block { slot, size: t.size() });
         let exports = Arc::new(Exports::new(&tables, base, image.span(), block));
-        let segments = self.headers.segments.iter().map(|s| (base + s.vaddr, base + s.vaddr + s.memsz)).collect();
+        // The headers' places are the image's.
+        let start = base - self.headers.shift;
+        for (at, size) in self.headers.code() {
+            crate::bionic::signals::is_code(start + at, start + at + size);
+        }
+        let segments = self.headers.segments.iter().map(|s| (start + s.vaddr, start + s.vaddr + s.memsz)).collect();
         Ok(Part { file: self, tables, image, variables, exports, segments })
     }
 }
@@ -143,16 +148,13 @@ impl Part<'_> {
         let stubs = done.relocate(&mut image)?;
         let (missing, places, bound, relocations) = (done.missing, done.places, done.bound, done.relocations);
 
-        let reads = image.replace(thread::key(), thread::slow(), |what| {
-            let what = match what {
-                Foreign::Call => c"svc (a Linux system call)",
-                Foreign::Write | Foreign::Read(_) => c"msr TPIDR_EL0 (a write of the thread pointer)",
-            };
-            android::stop(&name, c"the instruction", what)
+        let reads = image.replace(thread::key(), thread::slow(), || {
+            android::stop(&name, c"the instruction", c"msr TPIDR_EL0 (a write of the thread pointer)")
         })?;
         let (at, size) = tables.init;
         let init = if size == 0 { Vec::new() } else { image.words(at, size).ok_or("a table is out of bounds")? };
-        let init: Option<Vec<Entry>> = init.into_iter().map(|f| image.function_at(f)).collect();
+        let first = (tables.first != 0).then(|| image.function(tables.first));
+        let init: Option<Vec<Entry>> = first.into_iter().chain(init.into_iter().map(|f| image.function_at(f))).collect();
         let init = init.ok_or("an initializer is not in its code")?;
         let mut on_load = None;
         let mut natives = Vec::new();
@@ -235,8 +237,10 @@ impl<'a> Relocating<'a> {
         // What each symbol was bound to, once it was looked for.
         let mut found = vec![None; symbols.count as usize];
         // What only the second table names is only ever called.
-        let read = relocations(self.tables.rela).map(|r| (r, false));
-        for (r, called) in read.chain(relocations(self.tables.plt).map(|r| (r, true))) {
+        let read = unpacked(self.tables.packed, image.span() / 8).map(|r| (r, false));
+        let read = read.chain(relocations(self.tables.rela).map(|r| (Ok(r), false)));
+        for (r, called) in read.chain(relocations(self.tables.plt).map(|r| (Ok(r), true))) {
+            let r = r?;
             let value = match r.target {
                 Target::Image => image.base(),
                 // The symbol that stands for none.

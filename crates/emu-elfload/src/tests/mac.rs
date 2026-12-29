@@ -43,7 +43,7 @@ fn load(m: &Made) -> Result<Library, String> {
 
 fn word(l: &Library, at: u64) -> u64 {
     // SAFETY: the callers ask for words of a segment that may be read.
-    unsafe { ((l.image.address() + at) as *const u64).read() }
+    unsafe { ((l.exports.base + at) as *const u64).read() }
 }
 
 /// Calls JNI_OnLoad with nothing.
@@ -53,15 +53,29 @@ fn on_load(l: &Library) -> i32 {
 }
 
 /// Runs this test again in a process of its own, which must end by naming `what`. True in that process.
-fn ends(test: &str, what: &str) -> bool {
+pub fn ends(test: &str, what: &str) -> bool {
     if std::env::var_os("SIMEE_CHILD").is_some() {
         return true;
     }
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-    let out = c.args(["--exact", &format!("tests::mac::{test}"), "--nocapture"]).env("SIMEE_CHILD", "1").output().unwrap();
+    let out = c.args(["--exact", &format!("tests::{test}"), "--nocapture"]).env("SIMEE_CHILD", "1").output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
     false
+}
+
+/// An app that sends its standard error somewhere else, as one does that logs it, doesn't lose what the loader says.
+#[test]
+fn what_the_loader_says_stays_on_the_first_standard_error() {
+    if !ends("mac::what_the_loader_says_stays_on_the_first_standard_error", "said: later") {
+        return;
+    }
+    crate::said::keep();
+    let elsewhere = std::fs::File::create("/dev/null").unwrap();
+    // SAFETY: an open file in place of another, in this process alone.
+    assert_eq!(unsafe { crate::sys::dup2(std::os::fd::AsRawFd::as_raw_fd(&elsewhere), 2) }, 2);
+    crate::said::line(format_args!("said: later"));
+    std::process::exit(97);
 }
 
 #[test]
@@ -105,6 +119,11 @@ fn initializers() {
     m.initializers(INITS, &[CODE]);
     m.packed(&[INITS]);
     assert_eq!(load(&m).unwrap().init.len(), 1);
+    m.tag(12, CODE + 12);
+    let l = load(&m).unwrap();
+    assert_eq!((l.init.len(), l.init[0].address() - l.init[1].address()), (2, 12), "the old kind first");
+    m.tag(12, DATA);
+    assert_eq!(load(&m).unwrap_err(), "an initializer is not in its code");
 }
 
 #[test]
@@ -131,20 +150,39 @@ fn read_into_zero_register() {
 
 #[test]
 fn write_of_thread_pointer() {
-    if ends("write_of_thread_pointer", "made.so called the instruction msr TPIDR_EL0") {
+    if ends("mac::write_of_thread_pointer", "made.so called the instruction msr TPIDR_EL0") {
         let mut m = Made::new();
         m.code(&[0xd51b_d040]);
         on_load(&load(&m).unwrap());
     }
 }
 
+/// A library's own `svc`, without the C library: the answer is the kernel's, and nothing but x0 changes.
 #[test]
 fn supervisor_call() {
-    if ends("supervisor_call", "made.so called the instruction svc (a Linux system call), which the host doesn't have") {
+    let run = |before: &[u32], number: u32, after: &[u32]| {
         let mut m = Made::new();
-        m.code(&[0xd400_0001]);
-        on_load(&load(&m).unwrap());
+        // movz x8, #number; svc #0; and ret at the end
+        m.code(&[before, &[0xd280_0008 | number << 5, 0xd400_0001], after, &[0xd65f_03c0]].concat());
+        on_load(&load(&m).unwrap())
+    };
+    assert_eq!(run(&[], 172, &[]), std::process::id() as i32, "getpid");
+    // movn x0, #0
+    assert_eq!(run(&[0x9280_0000], 57, &[]), -9, "close(-1) is EBADF, below 0");
+    // movz x1, #7 and x17, #5; then add x0, x1, x17; add x0, x0, x8
+    assert_eq!(run(&[0xd280_00e1, 0xd280_00b1], 178, &[0x8b11_0020, 0x8b08_0000]), 7 + 5 + 178, "the other registers stay");
+    if ends("mac::supervisor_call", "syscall: the number 219 is not supported on the host") {
+        run(&[], 219, &[]);
     }
+}
+
+/// A Mac ends a process that reads the size of its caches' lines, as every library that changes code does.
+#[test]
+fn the_size_of_a_cache_line() {
+    let mut m = Made::new();
+    // mrs x0, CTR_EL0; mrs x9, CTR_EL0; sub x9, x9, x0; add x0, x0, x9; ret
+    m.code(&[0xd53b_0020, 0xd53b_0029, 0xcb00_0129, 0x8b09_0000, 0xd65f_03c0]);
+    assert_eq!(on_load(&load(&m).unwrap()), 0x4_0004);
 }
 
 #[test]
@@ -215,6 +253,49 @@ fn relocations_only_into_data() {
     assert_eq!(load(&m).unwrap_err(), "its RELR relocations begin with a bitmap");
     m.packed(&[0x7ff8, 3]);
     assert_eq!(load(&m).unwrap_err(), refused, "a bitmap past the end");
+}
+
+/// A branch reaches 128 MB: the library may be larger, but not what lies between its first changed instruction and its end.
+#[test]
+fn a_library_may_be_larger_than_a_branch_reaches() {
+    let made = || {
+        let mut m = Made::new();
+        // mrs x3, TPIDR_EL0, and JNI_OnLoad as it was.
+        m.code(&[0xd53b_d043, 0x5280_0020, 0x72a0_0020, 0xd65f_03c0]);
+        m
+    };
+    let mut m = made();
+    m.behind(300 << 20);
+    let l = load(&m).unwrap();
+    assert_eq!((l.reads, on_load(&l)), (1, 0x1_0001));
+    let mut m = made();
+    // The writable segment's size in memory.
+    m.put(m.header(1) + 40, 130 << 20);
+    assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
+#[test]
+fn a_library_may_be_built_for_smaller_pages() {
+    for by in [0x1000, 0x2000, 0x3000, 0x4000] {
+        let mut m = Made::new();
+        m.behind(by);
+        m.put(m.header(0) + 48, 0x1000);
+        m.put(m.header(1) + 48, 0x1000);
+        // PT_GNU_RELRO, the first 4 KB of what is written.
+        let seal = [4 << 32 | 0x6474_e552, DYNAMIC, DYNAMIC + by, 0, 0x1000, 0x1000, 1];
+        (0..).zip(seal).for_each(|(i, v)| m.put(m.header(3) + 8 * i, v));
+        m.put(52, 56 << 16 | 4 << 32);
+        m.relocation(0, DATA + by, 1027, CODE + by);
+        m.tag(7, RELAS + by);
+        m.tag(8, 24);
+        let l = load(&m).unwrap();
+        assert_eq!((l.exports.base % 0x1000, on_load(&l)), (0, 0x1_0001), "{by:#x}");
+        assert_eq!(word(&l, DATA + by), l.exports.base + CODE + by, "{by:#x}");
+        // What is written later is on a page with the end of what isn't.
+        // SAFETY: the made library's own variable, which nothing else reads or writes.
+        unsafe { ((l.exports.base + DATA + by) as *mut u64).write_volatile(7) };
+        assert_eq!(word(&l, DATA + by), 7);
+    }
 }
 
 #[test]

@@ -59,7 +59,7 @@ pub struct ConsoleInfo {
     /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
     /// asks the balloon for more than this less its headroom, even before the guest says its own.
     pub guest_ram_bytes: u64,
-    /// An x86_64 guest, on simee's own board or QEMU's: no balloon device, whatever `-balloon` says.
+    /// An x86_64 guest: its board has no balloon device, whatever `-balloon` says.
     pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
@@ -3805,14 +3805,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 
+    /// The refresh period of the two tests below, and the longest a stop may take: the time is only there to tell a
+    /// stop from a period waited out, so no machine is too slow for it (100 ms was too short for a hosted one, #5831).
+    const HOUR: Duration = Duration::from_secs(3600);
+    const STOPPED_AT_ONCE: Duration = Duration::from_secs(36);
+
     /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
     /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
     /// removes the file at once.
     #[test]
     fn dropping_the_advertisement_mid_wait_returns_at_once() {
         let dir = running_dir("drop");
-        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", Duration::from_secs(3600))
-            .expect("ad");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", HOUR).expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         assert!(ad.keeper.is_some(), "the refresh thread runs");
         // Long enough for the thread to be parked in its wait.
@@ -3820,8 +3824,26 @@ mod tests {
         let started = std::time::Instant::now();
         drop(ad);
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(took < STOPPED_AT_ONCE, "drop took {took:?}");
         assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
+    }
+
+    /// The same for a refresh thread that polls, as on a host whose directory can't be watched: the test above only
+    /// reaches the watch where there is one.
+    #[test]
+    fn a_polling_refresh_thread_stops_mid_wait() {
+        let dir = running_dir("poll-stop");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("pid_1.ini");
+        let (stop, rx) = channel::<()>();
+        let keeper = std::thread::spawn(move || keep(&path, "", None, &rx, HOUR));
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(stop);
+        keeper.join().expect("the refresh thread");
+        let took = started.elapsed();
+        assert!(took < STOPPED_AT_ONCE, "the stop took {took:?}");
         let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }

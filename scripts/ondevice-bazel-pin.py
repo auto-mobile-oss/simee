@@ -14,7 +14,7 @@ can't reconcile AndroidX's exact ranges. So this resolves instead: from the arti
 name (`@maven//:...`), it follows what each one's module file or POM asks for, raises an artifact to
 the highest version anything asks for, adds the ones a new version needs and drops the ones nothing
 reaches. A bump takes the group's other artifacts at the same version along, and lowers nothing else. maven_install.json is the lock Bazel then writes, and
-protoviewer/notices.json the third-party notices of what that app packages, from the POMs.
+each notices.json (NOTICES below) the third-party notices of what that app packages, from the POMs.
 """
 
 import argparse
@@ -36,9 +36,13 @@ from notices import notice, read_overrides, shown_artifacts  # noqa: E402
 ANDROID = ROOT / "ondevice" / "android"
 OUT = ANDROID / "maven.MODULE.bazel"
 LOCK = ANDROID / "maven_install.json"
-# The apps with a licenses screen: the package whose :notices_artifacts lists what the app packages, and
-# its notices.json, which Bazel checks against that list as it builds the app (bazel/android/notices.bzl).
-NOTICES = ["ondevice/android/protoviewer"]
+# The apps that show or carry their libraries' licenses: the package whose :notices_artifacts lists what
+# the app packages, and its notices.json, which Bazel checks against that list as it builds the app (bazel/android/notices.bzl).
+NOTICES = [
+    "ondevice/android/protoviewer",
+    "ondevice/android/prototype-app-shell",
+    "ondevice/android/prototype-app-shell/map",
+]
 
 # Kotlin's own artifacts follow the compiler Bazel uses (kotlinc_version in
 # ondevice/android/android.MODULE.bazel), whatever asks for another version.

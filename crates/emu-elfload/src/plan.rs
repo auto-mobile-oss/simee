@@ -2,10 +2,14 @@
 //! knows where the ELF format puts each number. The tables are read in the file and never in the image, so no
 //! relocation can change one after it was checked.
 
-use emu_elfmath::{Layout, PAGE, Part, Segment, SegmentKind, gnu_symbols, hash_symbols, segment_kind, strings_end, u32_at, u64_at};
+use emu_elfmath::{
+    Layout, PAGE, PackedWalk, Part, Segment, SegmentKind, gnu_symbols, hash_symbols, segment_kind, strings_end, u32_at, u64_at,
+};
 
 /// The most program headers a library may have.
 const HEADERS: u64 = 64;
+/// The pages of most phones, and what older libraries are built for.
+const SMALL: u64 = 4096;
 /// The most sections of code that are looked at.
 const SECTIONS: usize = 256;
 
@@ -24,6 +28,9 @@ pub struct Headers {
     pub raw: Vec<[u64; 7]>,
     /// The places and sizes of the sections of code, as the file says.
     pub sections: Vec<(u64, u64)>,
+    /// How far the library is moved up in its image: 0, or a multiple of [`SMALL`] for one that was built for pages of
+    /// that size. All places above but `raw`'s are in the image, so they have it; the numbers in the file's tables don't.
+    pub shift: u64,
 }
 
 /// The tables the dynamic section leads to.
@@ -41,8 +48,11 @@ pub struct Tables<'a> {
     pub strings: &'a [u8],
     pub symbols: Symbols<'a>,
     pub relr: &'a [u8],
+    pub packed: &'a [u8],
     pub rela: &'a [u8],
     pub plt: &'a [u8],
+    /// The one that runs before the others (`DT_INIT`), or 0.
+    pub first: u64,
     /// Where its initializers' addresses are once they are relocated, and how many bytes they take.
     pub init: (u64, u64),
 }
@@ -125,6 +135,7 @@ impl Headers {
             return Err(short());
         }
         let mut found = Headers::default();
+        let mut small = false;
         for i in 0..count {
             let at = start.checked_add(56 * i).ok_or_else(short)?;
             let field = |n: u64| at.checked_add(8 * n).and_then(|at| u64_at(file, at)).ok_or_else(short);
@@ -134,7 +145,8 @@ impl Headers {
             found.raw.push([first, offset, vaddr, field(3)?, filesz, memsz, align]);
             match kind {
                 1 => {
-                    if align % PAGE != 0 {
+                    small |= align % PAGE != 0;
+                    if align % SMALL != 0 {
                         return no(format!("its segments are aligned to {align} bytes, and this Mac's pages are {PAGE}"));
                     }
                     let Some(kind) = segment_kind(flags) else { return no("a segment can be both written and run") };
@@ -149,7 +161,30 @@ impl Headers {
             }
         }
         found.sections = sections(file).unwrap_or_default();
+        if small {
+            found.settle().ok_or_else(short)?;
+        }
         Ok(found)
+    }
+
+    /// Moves a library that was built for smaller pages so that what it writes begins on a page of this host, or ends
+    /// there if that comes first. No page then has both variables and code, as long as there is one such border, which
+    /// is how linkers lay a library out; `emu-elfmath`'s `plan` refuses any other.
+    fn settle(&mut self) -> Option<()> {
+        let written = |s: &Segment| s.kind == SegmentKind::Variable;
+        let border = self.segments.windows(2).find(|w| written(&w[0]) != written(&w[1])).map_or(0, |w| w[1].vaddr);
+        self.shift = (PAGE - (border - border % SMALL) % PAGE) % PAGE;
+        let places = self.segments.iter_mut().map(|s| &mut s.vaddr);
+        let places = places.chain([&mut self.dynamic.0]).chain(self.variables.iter_mut().map(|v| &mut v[0]));
+        for at in places.chain(self.relro.iter_mut().chain(&mut self.sections).map(|(at, _)| at)) {
+            *at = at.checked_add(self.shift)?;
+        }
+        // Its last page may have variables that are written later, so what is there stays writable.
+        for (at, size) in &mut self.relro {
+            let end = at.checked_add(*size)?;
+            *size = (end - end % PAGE).saturating_sub(*at);
+        }
+        Some(())
     }
 
     /// The places and sizes of the segments of code, as far as the file has them.
@@ -197,17 +232,17 @@ impl<'a> Tables<'a> {
                 // DF_SYMBOLIC and DF_1_GLOBAL.
                 30 => symbolic |= value & 2 != 0,
                 0x6fff_fffb => global = value & 2 != 0,
-                2..40 => entries[tag as usize] = value,
+                2..38 => entries[tag as usize] = value,
                 // Android's own names for DT_RELR and DT_RELRSZ.
                 0x6fff_e000 => entries[RELR] = value,
                 0x6fff_e001 => entries[RELRSZ] = value,
                 0x6fff_fef5 => gnu = value,
-                0x6000_000f | 0x6000_0011 => return no("its relocations are in Android's packed form"),
+                // DT_ANDROID_RELA and its size: Android's own packed form.
+                0x6000_0011 => entries[PACKED] = value,
+                0x6000_0012 => entries[PACKEDSZ] = value,
+                0x6000_000f => entries[REL] = value,
                 _ => {}
             }
-        }
-        if entries[INIT_ONE] != 0 {
-            return no("it has a DT_INIT function");
         }
         if entries[REL] != 0 {
             return no("its relocations have no addends (DT_REL)");
@@ -216,7 +251,10 @@ impl<'a> Tables<'a> {
             if size == 0 {
                 return Ok(&[]);
             }
-            image.part(entries[at], size, align).map(|p| bytes(file, p)).ok_or_else(|| "a table is out of bounds".to_owned())
+            image
+                .part(entries[at].saturating_add(headers.shift), size, align)
+                .map(|p| bytes(file, p))
+                .ok_or_else(|| "a table is out of bounds".to_owned())
         };
         let strings = table(STRTAB, entries[STRSZ], 1)?;
         if !strings_end(strings) {
@@ -224,8 +262,9 @@ impl<'a> Tables<'a> {
         }
         let (rela, plt) = (table(RELA, entries[RELASZ], 8)?, table(JMPREL, entries[PLTRELSZ], 8)?);
         let relr = table(RELR, entries[RELRSZ], 8)?;
+        let packed = table(PACKED, entries[PACKEDSZ], 1)?;
         // Neither table says how long it is.
-        let from = |at: u64| if at == 0 { None } else { image.rest(at, 4).map(|p| bytes(file, p)) };
+        let from = |at: u64| if at == 0 { None } else { image.rest(at.saturating_add(headers.shift), 4).map(|p| bytes(file, p)) };
         let count = from(entries[HASH]).and_then(hash_symbols).or_else(|| from(gnu).and_then(gnu_symbols)).unwrap_or(0);
         let symbols = if count == 0 { None } else { table(SYMTAB, u64::from(count) * 24, 8).ok() };
         let Some(symbols) = symbols else { return no("its symbols can't be counted") };
@@ -237,8 +276,10 @@ impl<'a> Tables<'a> {
             strings,
             symbols: Symbols { table: symbols, count },
             relr,
+            packed,
             rela,
             plt,
+            first: entries[INIT_ONE],
             init: (entries[INIT], entries[INITSZ]),
         })
     }
@@ -264,6 +305,9 @@ const INIT: usize = 25;
 const INITSZ: usize = 27;
 const RELRSZ: usize = 35;
 const RELR: usize = 36;
+// Of no tag below 40.
+const PACKED: usize = 38;
+const PACKEDSZ: usize = 39;
 
 impl Symbols<'_> {
     pub fn get(&self, n: u32) -> Option<Symbol> {
@@ -291,12 +335,39 @@ impl Symbols<'_> {
 pub fn relocations(table: &[u8]) -> impl Iterator<Item = Relocation> + '_ {
     (0..table.len() as u64 / 24).map_while(|i| {
         let (at, info, addend) = (u64_at(table, 24 * i)?, u64_at(table, 24 * i + 8)?, u64_at(table, 24 * i + 16)?);
-        let target = match info as u32 {
-            1027 => Target::Image,
-            1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
-            1031 => Target::Variable((info >> 32) as u32),
-            other => Target::Unknown(other),
+        Some(relocation(at, info, addend))
+    })
+}
+
+fn relocation(at: u64, info: u64, addend: u64) -> Relocation {
+    let target = match info as u32 {
+        1027 => Target::Image,
+        1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
+        1031 => Target::Variable((info >> 32) as u32),
+        other => Target::Unknown(other),
+    };
+    Relocation { at, addend, target }
+}
+
+/// The relocations of Android's packed table, of which an image has room for `most`. The last is an error when the
+/// table isn't whole.
+pub fn unpacked(table: &[u8], most: u64) -> impl Iterator<Item = Read<Relocation>> + '_ {
+    let mut walk = if table.is_empty() { None } else { Some(PackedWalk::start(table, most)) };
+    std::iter::from_fn(move || {
+        let broken = || Some(no("its packed relocations are broken"));
+        let Some(w) = walk.as_mut()?.as_mut() else {
+            walk = None;
+            return broken();
         };
-        Some(Relocation { at, addend, target })
+        if w.left() == 0 {
+            return None;
+        }
+        match w.next(table) {
+            Some(r) => Some(Ok(relocation(r.at, r.info, r.addend))),
+            None => {
+                walk = None;
+                broken()
+            }
+        }
     })
 }

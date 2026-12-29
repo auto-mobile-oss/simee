@@ -181,11 +181,27 @@ class PrototypeCommerceModuleTest {
   }
 
   @Test
+  fun `a second purchase into the same place takes the sheet over`() = runTest {
+    val shown = Shown(this, Store())
+    shown.tap("pro_monthly")
+    val first = checkNotNull(shown.offer)
+    shown.tap("no_ads")
+    val second = checkNotNull(shown.offer)
+    assertNotSame(first, second)
+    first.confirm()
+    second.confirm()
+    runCurrent()
+    assertEquals(listOf("cancelled", "success"), shown.outcomes())
+    assertEquals(held("no_ads"), shown.entitlements)
+  }
+
+  @Test
   fun `Back and Cancel close the sheet and buy nothing`() = runTest {
     val store = Store()
     val shown = Shown(this, store)
     shown.tap("pro_monthly")
-    shown.tap("no_ads")
+    // Into another place: one into the same place would take the sheet over (#5642).
+    shown.tap("no_ads", into = null)
     assertEquals(listOf("too_many_in_flight"), shown.outcomes())
     assertTrue(shown.runtime.hasPoppableStack())
     assertNull(shown.runtime.backPreview())

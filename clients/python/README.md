@@ -1,16 +1,20 @@
 # simee (Python client)
 
-A typed client for simee's JSON-lines API. It needs only the standard library and Python 3.9 or
-newer. Not on PyPI yet: the registry name waits on #3893. Use it from a checkout:
+A typed client for the JSON-lines API of [simee](https://github.com/auto-mobile-oss/simee), which runs iOS simulators
+and Android emulators. It needs only the standard library and Python 3.9 or newer:
 
 ```sh
-PYTHONPATH=clients/python/src python3 your_script.py
+pip install simee
 ```
+
+The first version on PyPI is 0.7.0. Its version is the simee release it was made for. Before 1.0, a new minor version may rename or
+retype generated parameters and results. From a checkout:
+`PYTHONPATH=clients/python/src python3 your_script.py`.
 
 Start a server with `simee serve`, or pass `start=True` to have the client find simee and run `simee --autostart` when
 none answers (`start="/path/to/simee"` names one; not on Windows). With `install=True` too it installs a missing simee
-first, and `install_dir`, `state_dir`, `cache_dir` and others say where everything goes: [docs/clients.md](../../docs/clients.md#find-install-and-start-simee)
-has the options and errors. Installing works from the release after v0.5.1 on. The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
+first, and `install_dir`, `state_dir`, `cache_dir` and others say where everything goes: [docs/clients.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md#find-install-and-start-simee)
+has the options and errors. The client finds the server the way the CLI does: `$SIMEE_SOCKET`,
 else `$SIMEE_STATE_DIR/simee.sock` when that is set, else `$TMPDIR/simee.sock`. Pass `simee.Client("/path/to.sock")` for another one.
 
 ```python
@@ -41,7 +45,7 @@ with simee.Client() as client:
 - `client.call_binary("screenshot", {...})` asks for a result's bytes raw and returns
   `(result, data)`.
 - A failed call raises `simee.ApiError` with the server's `error_detail`: `.code`, `.error_class` (the wire's
-  `class`), `.retryable`, `.retry_after_ms` and `.same_device` ([api.md](../../docs/api.md) "Typed errors";
+  `class`), `.retryable`, `.retry_after_ms` and `.same_device` ([api.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/api.md) "Typed errors";
   `simee.ERROR_CODES` is the table). `RetryableError` may succeed later, `LeaseError` is another client's lease,
   `ConnectError` a missing server or a broken connection, `ProtocolError` a reply that is not a
   response. All are `simee.SimeeError`.
@@ -54,13 +58,11 @@ with simee.Client() as client:
 - Windows: the client opens a named pipe by name (`SIMEE_SOCKET` must be set; the default pipe is
   named for your SID) and does not check who owns it, which `simee call` does. Untested on Windows.
 - The API has no TCP transport, so there is none here.
-- uv, ruff and mypy (the owner's choice for this client) are not set up yet; the code is annotated
-  for mypy and the tests use `unittest`.
 
 ## Generated code
 
 `src/simee/_methods.py`, `src/simee/results.py` and `../methods.json` (the method table for a client in any
-language: [docs/clients.md](../../docs/clients.md)) are generated from the API's method table. Never edit them: run
+language: [docs/clients.md](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md)) are generated from the API's method table. Never edit them: run
 `cargo xtask docs` after changing an API method and commit the result. A test
 (`generated_clients_are_current` in `crates/sim-mcp`) fails when they are stale.
 
@@ -72,3 +74,6 @@ cd clients/python && python3 -I -m unittest discover -s tests
 
 They run against a fake server on a unix socket, and a local file server with a fake `simee` for installs, and need no device.
 `SIMEE_E2E_BIN=/path/to/simee` adds one that starts that simee's server with every directory redirected.
+
+`scripts/python-client.sh` runs ruff and mypy (strict) at the versions in `uv.lock`, in `.venv`; `--fix` formats. It needs
+[uv](https://docs.astral.sh/uv/) and a Python 3.11 or later. After changing a version in `pyproject.toml`, run `uv lock` here.

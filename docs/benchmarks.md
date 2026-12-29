@@ -43,6 +43,13 @@ emu's rows measured on a Mac (M3 Max) up to 2026-12-26 ran Google's prebuilt ren
 there. Since then emu on Apple silicon loads simee's own build of it (#2102). The two haven't been compared
 yet ([pending](benchmarks-pending.md)); `SIMEE_RENDERER_SOURCE=prebuilt` runs a script on Google's again.
 
+emu's Android rows up to 2026-12-28 ran with `-disk-cache unsafe`, the default then: a guest's flush never waited for the drive.
+Since then it does once a device's first boot is over (`auto`, #3273). The rows with a first boot, an `adb install` or a disk write in
+them are due a rerun on a quiet host ([pending](benchmarks-pending.md)): the cold boots of
+[API 36](#android-emu-against-the-sdk-emulator), [API 29 and 30's first boots](#api-29-and-30-first-boots-and-idle-host-cpu), the cold
+boot of [software mode on KVM](#android-software-mode-on-kvm-githubs-x86_64-runner), and the first boots, installs and disk writes under
+[shared hosted machines](#shared-hosted-machines). `SIMEE_DISK_CACHE=unsafe` runs a script the old way.
+
 The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which graphics it used, and most likely compare
 its software graphics with emu on the host GPU ([which rows, and why](#which-graphics-the-sdk-emulator-used)).
 
@@ -54,11 +61,11 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
 | [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
-| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
-| [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
-| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
-| [Software mode, `emu -avd`](#software-mode-through-emu--avd) (guest in QEMU, not today's default) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android`, with `EMU_X86_BOARD=qemu` |
-| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
+| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320`, at tag v0.6.0 |
+| [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"`, at tag v0.6.0 |
+| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"`, at tag v0.6.0 |
+| [Software mode, `emu -avd`](#software-mode-through-emu--avd) (guest in QEMU, not today's default) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android`, with `EMU_X86_BOARD=qemu`, at tag v0.6.0 |
+| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"`, at tag v0.6.0 (the software-lite numbers are the `shipped` arm) |
 | [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
@@ -341,7 +348,7 @@ refused as noisy (p99 spread from two early runs), and is not used.
 
 This is emu's QEMU board, not what emu runs on KVM today. Since #4826 that is simee's own x86 board,
 which has no publishable numbers yet ([benchmarks-pending.md](benchmarks-pending.md));
-`EMU_X86_BOARD=qemu` picks the board measured here.
+[v0.6.0](https://github.com/auto-mobile-oss/simee/tree/v0.6.0) was the last release with the board measured here.
 
 Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, the default there at the time)
 against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
@@ -349,7 +356,7 @@ against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
 (kernel 7.0, Azure), 2026-11-27, simee 4605415. API 36 `default` x86_64 image, 720x1280@320, 4
 vCPUs and 2 GB per AVD, a new AVD each round (`-no-golden`), the arms' order alternating, medians
 of 3 rounds ([run 46070750188](https://github.com/auto-mobile-oss/simee/actions/runs/46070750188), the
-`Software mode` workflow's kvm leg; a manual or main run repeats it):
+`Software mode` workflow's kvm leg, which is gone; the command repeats it at tag v0.6.0):
 
 ```bash
 EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
@@ -380,8 +387,8 @@ VM, so absolute times move between runs; the comparison is within one run.
 
 Everything in this section ran the guest's CPU in QEMU, not what emu runs without KVM today. Since #4841
 that is simee's own x86-64 CPU, whose numbers so far are [from shared hosted machines](#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
-a quiet host's are [owed](benchmarks-pending.md). With `EMU_X86_BOARD=qemu` in the environment, `emu` runs what was
-measured here.
+a quiet host's are [owed](benchmarks-pending.md). [v0.6.0](https://github.com/auto-mobile-oss/simee/tree/v0.6.0) was the last release with a guest in QEMU, and
+every command in this section is for that tag, with `EMU_X86_BOARD=qemu` in the environment for `emu`.
 
 The CPU decision for hosts with no hardware virtualization
 ([#55](https://github.com/auto-mobile-oss/simee/issues/55)), measured on its motivating host: a
@@ -566,7 +573,7 @@ launcher swipes up and down, then the launcher's `dumpsys gfxinfo`; host CPU cov
 QEMU), and `scripts/ios-step-bench.py <socket> x86_36 20 360 600` through `simee serve` (20 calls
 of each step on an empty spot of the workspace, after a warm-up). Boot times are emu's own `boot
 completed` line. Medians of the 3 boots, the 9 jank runs, and the 3 step runs' medians.
-Reproduce on the same kind of host, with `EMU_X86_BOARD=qemu` exported: `scripts/bench/android-frames.sh --image
+Reproduce on the same kind of host, at tag v0.6.0 with `EMU_X86_BOARD=qemu` exported: `scripts/bench/android-frames.sh --image
 system-images/android-36/default/x86_64 --arms "emu stock" --runs 3` and `scripts/bench/api-steps.sh
 --android --image system-images/android-36/default/x86_64`.
 
@@ -622,7 +629,7 @@ SurfaceFlinger handles: 3.2 s of guest CPU per 14.5 s.
 frames a second, so a 30 Hz display costs no frames. But apps see a 30 Hz display, so 60 stays the
 default, and an AVD opts in with `hw.lcd.vsync=30`.
 
-On GitHub's `ubuntu-latest` (4 vCPUs, `.github/workflows/software-mode.yml`), the first boot of
+On GitHub's `ubuntu-latest` (4 vCPUs, v0.6.0's `.github/workflows/software-mode.yml`), the first boot of
 a fresh userdata reached `sys.boot_completed` in 243.9 s (one run). This host's first boot took
 381.4 s. The CI number is that workflow's own run; it has no other script.
 
@@ -712,7 +719,7 @@ five arms booted back to back.
 
 The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no
 `/dev/kvm` and no GPU, so Android ran in software mode (QEMU's TCG with emu's devices,
-`-accel off`; without `--build-qemu` the command below boots on simee's own x86-64 CPU). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
+`-accel off`). The command is for tag v0.6.0, the last with QEMU; later ones have no `--build-qemu` and boot on simee's own x86-64 CPU. These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
 one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
 fingerprint and its numbers ([#454](https://github.com/auto-mobile-oss/simee/issues/454)):
 
@@ -2370,7 +2377,7 @@ every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs
 six. The first arm changes with the round and the runner.
 [Run 51964939820](https://github.com/auto-mobile-oss/simee/actions/runs/51964939820), by
 `gh workflow run bench-linux.yml -f suite=one-device -f runners=6 -f rounds=3`, which runs
-`scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
+at tag v0.6.0 (later ones have no `emu` arm) `scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
 `scripts/bench/paired.py`. No boot failed and no pair was dropped.
 
 **The frame rows compare two software renderers more than two boards.** These runners have no GPU, so every arm draws on the CPU. The SDK emulator's
@@ -2463,7 +2470,7 @@ devices. The SDK emulator's guests have 512 MB more RAM each. simee a00b66a22, 2
 (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with a Xeon 6975P-C, 1 Xeon Platinum 8573C and 2 EPYC 9V45.
 [Run 51989766911](https://github.com/auto-mobile-oss/simee/actions/runs/51989766911), by
 `gh workflow run bench-linux.yml -f suite=two-devices -f runners=6 -f rounds=3`, which runs
-`scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
+at tag v0.6.0 `scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
 
 | Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -2489,7 +2496,7 @@ four. The SDK emulator's guests have 512 MB more RAM each. simee 702193225, 2026
 (shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 9V74, 1 EPYC 9V45, 1 Xeon Platinum 8573C and 1 Xeon 6975P-C.
 [Run 52014372390](https://github.com/auto-mobile-oss/simee/actions/runs/52014372390), by
 `gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
-`scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`. No boot failed, of 72 cold and 72 warm ones of each
+at tag v0.6.0 `scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`. No boot failed, of 72 cold and 72 warm ones of each
 arm, and no pair was dropped. It needs a build with the fix for [#5423](https://github.com/auto-mobile-oss/simee/issues/5423), merged on the same day:
 before it, some warm boots of four devices never finished on emu.
 
@@ -2517,7 +2524,7 @@ benchmark measures those on one device only.
 ### Linux without KVM: simee's own x86-64 CPU and patched QEMU (#4841)
 
 One build of emu (a6bcd51aa) as a user without KVM gets it, on [simee's own x86-64 CPU](android.md#software-mode-linux-without-kvm), against the same
-build with the guest in QEMU 11.1.3 with simee's patches (`EMU_X86_BOARD=qemu`, release `simee-2026.12.24.1`), the default until then. The SDK emulator was not in the run.
+build with the guest in QEMU 11.1.3 with simee's patches (`EMU_X86_BOARD=qemu`, release `simee-2026.12.24.1`), the default until then; v0.6.0 was the last release that has both. The SDK emulator was not in the run.
 API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, 2026-12-26. `/dev/kvm` was closed to both. 18 pairs for each row: 3 on each of 6 `ubuntu-24.04`
 runners (4 vCPUs, 16 GB), the order alternating.
 

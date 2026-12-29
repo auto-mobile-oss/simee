@@ -614,7 +614,7 @@ android_port() {
 }
 
 # guest_cpu LOG: what emu's LOG says runs an x86_64 guest's CPU, for a result's note: `guest CPU on KVM, on simee's own
-# x86 board`, `guest CPU is simee's own x86-64 CPU, ...` or `guest CPU on TCG (...)` (in QEMU). Nothing on other hosts.
+# x86 board`, `guest CPU is simee's own x86-64 CPU, ...` or, from v0.6.0's emu, `guest CPU on TCG (...)` (in QEMU). Nothing on other hosts.
 guest_cpu() {
   sed -n -E 's/^emu: (.*, )?(guest CPU (on|is) .*)/\2/p' "$1" 2>/dev/null | head -1
 }
@@ -625,8 +625,8 @@ guest_cpu() {
 # BOOT_IDENT (its identity, recorded at launch: bench_pid_is). The identity is the start time and,
 # for emu (which never re-execs), its command; the stock launcher may exec the real emulator, so it
 # is identified by start time alone. The environment is stripped as scripts/android-bench.sh strips
-# it (no Java on PATH), but for SIMEE_RENDERER_SOURCE, EMU_X86_BOARD and EMU_QEMU (EMU_X86_BOARD=qemu runs an
-# x86_64 guest in QEMU; an arm's own settings win). BENCH_RENDERER=LIB64 has every emu arm load that lib64
+# it (no Java on PATH), but for SIMEE_RENDERER_SOURCE, EMU_X86_BOARD and EMU_QEMU (with
+# EMU_X86_BOARD=qemu an emu of v0.6.0 or older runs an x86_64 guest in QEMU, a newer one refuses; an arm's own settings win). BENCH_RENDERER=LIB64 has every emu arm load that lib64
 # (-renderer: a release that isn't installed).
 android_launch() {
   local arm=$1 avd=$2 port=$3 log=$4 bin track_cmd=""

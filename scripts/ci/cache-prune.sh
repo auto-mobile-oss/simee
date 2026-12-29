@@ -5,10 +5,8 @@
 # gone 7 days unused or GitHub evicts something at the 10 GB cap. The rust-toolchain action's
 # `rustup-<channel>-<host>-<hash>` and the chrome action's `chrome-<OS>-<arch>-<version>` do the
 # same when the pinned toolchain or Chrome changes. So do the Windows
-# system image (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`) and QEMU
-# (`qemu-<version>-<arch>-<OS>-v<N>`). Per family (cache-prefix.jq: rust-cache's key without its
-# two hashes, rustup's host, Chrome's OS and arch, the system image's tag and ABI, QEMU's arch and
-# OS), on main's ref, this keeps the most recently
+# system image (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`). Per family (cache-prefix.jq: rust-cache's key without its
+# two hashes, rustup's host, Chrome's OS and arch, the system image's tag and ABI), on main's ref, this keeps the most recently
 # created entry and deletes the rest. Created, not last accessed: a pull request still on the old
 # lockfile restores the old entry, and keeping that one would delete the entry main just saved.
 # Golden images prune themselves and are left alone. It runs after the

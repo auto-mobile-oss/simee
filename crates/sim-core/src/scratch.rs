@@ -84,7 +84,7 @@ impl AsRef<Path> for Scratch {
 }
 
 /// A file that takes what is free on a small file system of its own, for tests of a full disk
-/// (`scripts/check-volumes.sh` mounts one). Removed on drop.
+/// (`scripts/check-volumes.sh` mounts one). Removed on drop, which waits until its space is back.
 #[derive(Debug)]
 pub struct Ballast(PathBuf);
 
@@ -108,22 +108,30 @@ impl Ballast {
         }
         let _ = file.sync_all();
         std::fs::remove_file(&room).expect("some space again");
-        // A file system may take a moment to give it back.
-        for _ in 0..100 {
-            let back = std::fs::write(&room, vec![0u8; leave as usize / 2]);
-            let _ = std::fs::remove_file(&room);
-            if back.is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        wait_for_space(&room, leave / 2);
         ballast
+    }
+}
+
+/// Waits, for at most 5 s, until `probe` can take `bytes`; removes it again. A file system may take a moment
+/// to give back what a removed file had (APFS).
+fn wait_for_space(probe: &Path, bytes: u64) {
+    for _ in 0..100 {
+        let back = std::fs::write(probe, vec![0u8; bytes as usize]);
+        let _ = std::fs::remove_file(probe);
+        if back.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
 impl Drop for Ballast {
     fn drop(&mut self) {
+        let len = std::fs::metadata(&self.0).map_or(0, |m| m.len());
         let _ = std::fs::remove_file(&self.0);
+        // At most half, so that there is space whether or not the probe's own is back yet.
+        wait_for_space(&self.0.with_file_name("room"), (len / 2).min(32 << 20));
     }
 }
 

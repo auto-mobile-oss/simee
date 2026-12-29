@@ -17,6 +17,7 @@ pub mod clone;
 pub mod debug_boot;
 pub mod display_link;
 pub mod golden;
+pub mod golden_clone;
 pub mod gpu;
 mod ini;
 pub mod init_wait;
@@ -764,7 +765,7 @@ impl Avd {
     }
 
     /// Whether the guest is x86_64: `abi.type` or `hw.cpu.arch` in `config.ini`, else the system
-    /// image's directory (`.../x86_64`). x86_64 guests run only in software mode (#55), on stock's
+    /// image's directory (`.../x86_64`). x86_64 guests run only on x86_64 Linux (#55), on stock's
     /// x86 board; everything else is arm64.
     pub fn is_x86_64(&self) -> bool {
         match self.get("abi.type").or_else(|| self.get("hw.cpu.arch")) {
@@ -810,7 +811,7 @@ impl Avd {
     }
 
     /// The display's refresh rate in Hz (`hw.lcd.vsync`, as stock reads it), 60 when unset or
-    /// outside 1..=240. The guest's composer paces vsync by it. Under software mode's TCG, every
+    /// outside 1..=240. The guest's composer paces vsync by it. On an emulated CPU, every
     /// vsync callback is translated work: 30 Hz settled 0.12 cores lower than 60 (docs/benchmarks.md).
     pub fn vsync_hz(&self) -> u32 {
         self.get("hw.lcd.vsync").and_then(|v| v.parse().ok()).filter(|hz| VSYNC_HZ.contains(hz)).unwrap_or(60)
@@ -1264,8 +1265,6 @@ impl Env {
         let arch = if abi == "arm64-v8a" { "arm64" } else { abi };
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
-        std::fs::write(&pointer, pointer_body).map_err(|e| io(&pointer, e))?;
         let (w, h, dpi) = spec.lcd;
         let yes_no = |b: bool| if b { "yes" } else { "no" };
         let config = format!(
@@ -1286,11 +1285,15 @@ impl Env {
         let base: String =
             config.lines().filter(|l| !spec.extra.iter().any(|(k, _)| l.split('=').next() == Some(k))).map(|l| format!("{l}\n")).collect();
         let cfg = dir.join("config.ini");
-        std::fs::write(&cfg, base + &lines(&spec.extra)).map_err(|e| io(&cfg, e))?;
+        write_synced(&cfg, &(base + &lines(&spec.extra)))?;
         if !spec.boot_props.is_empty() {
-            let boot = dir.join("boot.prop");
-            std::fs::write(&boot, lines(&spec.boot_props)).map_err(|e| io(&boot, e))?;
+            write_synced(&dir.join("boot.prop"), &lines(&spec.boot_props))?;
         }
+        relocate::sync_dir(&dir);
+        // The pointer last: a device that is listed after a power cut has its config (#3273).
+        let pointer_body = format!("avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget={target}\n", dir.display(), spec.name);
+        write_synced(&pointer, &pointer_body)?;
+        relocate::sync_dir(&self.avd_home);
         Ok(dir)
     }
 
@@ -1312,8 +1315,7 @@ impl Env {
     pub fn clone_avd(&self, golden: &str, name: &str) -> Result<PathBuf> {
         let src = self.load(golden)?;
         let src_disks = state_dir(&src.dir);
-        let userdata = src_disks.join("userdata.img");
-        if !userdata.is_file() {
+        if !golden_clone::has_user_data(&src_disks) {
             return Err(Error::Config(format!("{golden} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
@@ -1323,6 +1325,7 @@ impl Env {
         if !try_lock_settled(&lock) {
             return Err(Error::Config(format!("{golden} is running; stop it before cloning it")));
         }
+        self.finish_clone(&src)?;
         let sysdir = src.get("image.sysdir.1").unwrap_or_default().to_owned();
         self.create_avd(&NewAvd::new(name, &sysdir))?;
         let dir = self.avd_home.join(format!("{name}.avd"));
@@ -1338,26 +1341,22 @@ impl Env {
                     _ => format!("{l}\n"),
                 })
                 .collect();
-            let cfg = dir.join("config.ini");
-            std::fs::write(&cfg, config).map_err(|e| io(&cfg, e))?;
+            write_synced(&dir.join("config.ini"), &config)?;
             let boot = src.dir.join("boot.prop");
             if boot.is_file() {
                 clone::clone_file(&boot, &dir.join("boot.prop"))?;
             }
             let disks = state_dir(&dir);
             private::private_dir(&disks).map_err(|e| io(&disks, e))?;
-            for f in CLONED_DISKS {
+            // Each lands whole or not at all (#431), the user data last: with it in place the others are (#3273).
+            for f in CLONED_DISKS.into_iter().rev() {
                 let from = src_disks.join(f);
                 if from.is_file() {
-                    let to = disks.join(f);
-                    // The key is what a guest boots with: it lands whole or not at all (#431).
-                    if f == "encryptionkey.img" {
-                        clone::clone_file_atomic(&from, &to)?;
-                    } else {
-                        clone::clone_file(&from, &to)?;
-                    }
+                    clone::clone_file_atomic(&from, &disks.join(f))?;
                 }
             }
+            relocate::sync_dir(&disks);
+            relocate::sync_dir(&dir);
             Ok(())
         })();
         drop(lock);
@@ -1415,7 +1414,7 @@ impl Env {
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!("ini.{}.{n}.tmp", std::process::id()));
-        let written = std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e)).and_then(|()| {
+        let written = write_synced(&tmp, &out).and_then(|()| {
             // The new file keeps the config's mode.
             if let Ok(meta) = std::fs::metadata(&path) {
                 let _ = std::fs::set_permissions(&tmp, meta.permissions());
@@ -1484,6 +1483,15 @@ pub fn sdk_socket(avd_dir: &Path) -> PathBuf {
 /// partition and the metadata partition that holds user data's encryption key, so the three stay
 /// consistent.
 pub const CLONED_DISKS: [&str; 3] = ["userdata.img", "cache.img", "encryptionkey.img"];
+
+/// Writes `text` to `path` and waits until the drive has it, so a power cut right after a device is made
+/// doesn't leave it with an empty config (#3273).
+fn write_synced(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    std::fs::File::create(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .map_err(|e| Error::Io(path.to_path_buf(), e))
+}
 
 /// Where running emulators advertise themselves (`pid_<pid>.ini`), as the SDK tools look for them:
 /// `~/Library/Caches/TemporaryItems/avd/running`. Stock emulator 37.2.13 writes there too, when its

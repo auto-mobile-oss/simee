@@ -1,9 +1,9 @@
 //! Files. Flags, the `*at` directory and structures differ.
 
-use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::mem::MaybeUninit;
 
-use super::{put, same_but_errno, set_errno, unsupported};
+use super::{fonts, put, same_but_errno, set_errno, unsupported};
 use crate::sys::{self, TimeSpec};
 
 type Path = *const c_char;
@@ -17,9 +17,17 @@ same_but_errno! {
     rmdir(path: Path) -> c_int;
     remove(path: Path) -> c_int;
     getcwd(to: *mut c_char, size: usize) -> *mut c_char;
-    read(file: c_int, to: *mut c_void, size: usize) -> isize;
-    write(file: c_int, from: *const c_void, size: usize) -> isize;
+    mkstemp(name: *mut c_char) -> c_int;
     readlink(path: Path, to: *mut c_char, size: usize) -> i64;
+    unlink(path: Path) -> c_int;
+    fchown(file: c_int, user: c_uint, group: c_uint) -> c_int;
+    chown(path: Path, user: c_uint, group: c_uint) -> c_int;
+    lchown(path: Path, user: c_uint, group: c_uint) -> c_int;
+}
+
+pub unsafe extern "C" fn access(path: Path, mode: c_int) -> c_int {
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::access(own.as_deref().map_or(path, CStr::as_ptr), mode) })
 }
 
 fn open_flags(flags: c_int) -> c_int {
@@ -65,11 +73,19 @@ fn at_flags(flags: c_int, removes: bool) -> c_int {
 
 /// Variadic on Android, where that makes no difference to a caller with one more integer.
 pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
-    put(unsafe { sys::open(path, open_flags(flags), mode) })
+    if let Some(file) = unsafe { super::proc::open(path, flags) } {
+        return file;
+    }
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::open(own.as_deref().map_or(path, CStr::as_ptr), open_flags(flags), mode) })
 }
 
 pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
-    put(unsafe { sys::openat(at(directory), path, open_flags(flags), mode) })
+    if let Some(file) = unsafe { super::proc::open(path, flags) } {
+        return file;
+    }
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::openat(at(directory), own.as_deref().map_or(path, CStr::as_ptr), open_flags(flags), mode) })
 }
 
 /// Android's `struct stat`.
@@ -78,7 +94,7 @@ pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode
 pub struct Stat {
     dev: u64,
     ino: u64,
-    mode: u32,
+    pub mode: u32,
     nlink: u32,
     uid: u32,
     gid: u32,
@@ -122,11 +138,21 @@ unsafe fn put_stat(to: *mut Stat, ask: impl FnOnce(*mut sys::Stat) -> c_int) -> 
 }
 
 pub unsafe extern "C" fn stat(path: Path, to: *mut Stat) -> c_int {
-    unsafe { put_stat(to, |s| sys::stat(path, s)) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::stat(own.as_deref().map_or(path, CStr::as_ptr), s)) }
 }
 
 pub unsafe extern "C" fn lstat(path: Path, to: *mut Stat) -> c_int {
-    unsafe { put_stat(to, |s| sys::lstat(path, s)) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::lstat(own.as_deref().map_or(path, CStr::as_ptr), s)) }
+}
+
+/// `read` and `write`, where the file may be one of Linux's that a Mac has none of.
+pub unsafe extern "C" fn read(file: c_int, to: *mut c_void, size: usize) -> isize {
+    unsafe { super::events::read(file, to, size).unwrap_or_else(|| put(sys::read(file, to, size))) }
+}
+pub unsafe extern "C" fn write(file: c_int, from: *const c_void, size: usize) -> isize {
+    unsafe { super::events::write(file, from, size).unwrap_or_else(|| put(sys::write(file, from, size))) }
 }
 
 pub unsafe extern "C" fn fstat(file: c_int, to: *mut Stat) -> c_int {
@@ -134,12 +160,16 @@ pub unsafe extern "C" fn fstat(file: c_int, to: *mut Stat) -> c_int {
 }
 
 pub unsafe extern "C" fn fstatat(directory: c_int, path: Path, to: *mut Stat, flags: c_int) -> c_int {
-    unsafe { put_stat(to, |s| sys::fstatat(at(directory), path, s, at_flags(flags, false))) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::fstatat(at(directory), own.as_deref().map_or(path, CStr::as_ptr), s, at_flags(flags, false))) }
 }
 
 pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
+    unsafe { volume(|s| sys::statvfs(path, s), to) }
+}
+unsafe fn volume(ask: impl FnOnce(*mut sys::StatVfs) -> c_int, to: *mut [u64; 14]) -> c_int {
     let mut s = MaybeUninit::uninit();
-    let r = put(unsafe { sys::statvfs(path, s.as_mut_ptr()) });
+    let r = put(ask(s.as_mut_ptr()));
     if r == 0 {
         let s = unsafe { s.assume_init() };
         let [blocks, free, available, files, files_free, files_available] = s.counts.map(u64::from);
@@ -147,6 +177,24 @@ pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {
         let all =
             [s.block, s.fragment, blocks, free, available, files, files_free, files_available, s.id, s.flags & 3, s.longest_name, 0, 0, 0];
         unsafe { to.write(all) };
+    }
+    r
+}
+
+/// Android's `struct statfs`: the kind of file system, which is said to be ext4, as a phone's may be; the Mac's have
+/// numbers of their own.
+pub unsafe extern "C" fn statfs(path: Path, to: *mut [u64; 15]) -> c_int {
+    unsafe { short(|s| statvfs(path, s), to) }
+}
+pub unsafe extern "C" fn fstatfs(file: c_int, to: *mut [u64; 15]) -> c_int {
+    unsafe { short(|s| volume(|v| sys::fstatvfs(file, v), s), to) }
+}
+unsafe fn short(ask: impl FnOnce(*mut [u64; 14]) -> c_int, to: *mut [u64; 15]) -> c_int {
+    let mut s = [0; 14];
+    let r = ask(&raw mut s);
+    if r == 0 {
+        let [block, fragment, blocks, free, available, files, files_free, _, id, flags, longest_name, ..] = s;
+        unsafe { to.write([0xef53, block, blocks, free, available, files, files_free, id, longest_name, fragment, flags, 0, 0, 0, 0]) };
     }
     r
 }
@@ -237,6 +285,30 @@ pub unsafe extern "C" fn mkdir(path: Path, mode: u32) -> c_int {
     put(unsafe { sys::mkdir(path, mode as u16) })
 }
 
+pub unsafe extern "C" fn mkdirat(directory: c_int, path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::mkdirat(at(directory), path, mode as u16) })
+}
+
+pub unsafe extern "C" fn mkfifo(path: Path, mode: u32) -> c_int {
+    put(unsafe { sys::mkfifo(path, mode as u16) })
+}
+
+pub unsafe extern "C" fn readlinkat(directory: c_int, path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::readlinkat(at(directory), path, to, size) })
+}
+
+pub unsafe extern "C" fn renameat(from_directory: c_int, from: Path, to_directory: c_int, to: Path) -> c_int {
+    put(unsafe { sys::renameat(at(from_directory), from, at(to_directory), to) })
+}
+
+/// Linux's: of a symbolic link itself, unless AT_SYMLINK_FOLLOW asks for what it leads to.
+pub unsafe extern "C" fn linkat(from_directory: c_int, from: Path, to_directory: c_int, to: Path, flags: c_int) -> c_int {
+    if flags & !0x400 != 0 {
+        unsupported("linkat", "the flags", i64::from(flags));
+    }
+    put(unsafe { sys::linkat(at(from_directory), from, at(to_directory), to, if flags == 0 { 0 } else { 0x40 }) })
+}
+
 pub unsafe extern "C" fn umask(mask: u32) -> u32 {
     u32::from(unsafe { sys::umask((mask & 0o777) as u16) })
 }
@@ -324,8 +396,63 @@ pub unsafe extern "C" fn ioctl(file: c_int, request: c_uint, argument: *mut c_in
             unsafe { argument.write(256) };
             0
         }
+        // F2FS's own, which SQLite asks any file it opens: "not of this file".
+        r if r >> 8 & 0xff == 0xf5 => {
+            set_errno(25);
+            -1
+        }
         _ => unsupported("ioctl", "the request", i64::from(request)),
     }
+}
+
+/// XATTR_NOFOLLOW: of a link itself. The Mac has the `l` functions as this option.
+const OF_LINK: c_int = 1;
+
+pub unsafe extern "C" fn getxattr(path: Path, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::getxattr(path, name, to, size, 0, 0) })
+}
+
+pub unsafe extern "C" fn lgetxattr(path: Path, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::getxattr(path, name, to, size, 0, OF_LINK) })
+}
+
+pub unsafe extern "C" fn listxattr(path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::listxattr(path, to, size, 0) })
+}
+
+pub unsafe extern "C" fn llistxattr(path: Path, to: *mut c_char, size: usize) -> isize {
+    put(unsafe { sys::listxattr(path, to, size, OF_LINK) })
+}
+
+pub unsafe extern "C" fn fgetxattr(file: c_int, name: *const c_char, to: *mut c_void, size: usize) -> isize {
+    put(unsafe { sys::fgetxattr(file, name, to, size, 0, 0) })
+}
+
+pub unsafe extern "C" fn fsetxattr(file: c_int, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    let Some(flags) = attribute_flags(flags) else { return -1 };
+    put(unsafe { sys::fsetxattr(file, name, from, size, 0, flags) })
+}
+
+/// XATTR_CREATE and XATTR_REPLACE are 1 and 2, the Mac's 2 and 4.
+fn attribute_flags(flags: c_int) -> Option<c_int> {
+    if flags & !3 != 0 {
+        set_errno(22);
+        return None;
+    }
+    Some(flags << 1)
+}
+
+pub unsafe extern "C" fn setxattr(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    unsafe { set_attribute(path, name, from, size, flags, 0) }
+}
+
+pub unsafe extern "C" fn lsetxattr(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int) -> c_int {
+    unsafe { set_attribute(path, name, from, size, flags, OF_LINK) }
+}
+
+unsafe fn set_attribute(path: Path, name: *const c_char, from: *const c_void, size: usize, flags: c_int, link: c_int) -> c_int {
+    let Some(flags) = attribute_flags(flags) else { return -1 };
+    put(unsafe { sys::setxattr(path, name, from, size, 0, flags | link) })
 }
 
 pub unsafe extern "C" fn lseek(file: c_int, offset: i64, whence: c_int) -> i64 {
@@ -371,4 +498,79 @@ pub unsafe extern "C" fn realpath(path: Path, to: *mut c_char) -> *mut c_char {
         return std::ptr::null_mut();
     }
     to
+}
+
+/// No flags is `pipe`.
+pub unsafe extern "C" fn pipe(files: *mut [c_int; 2]) -> c_int {
+    unsafe { pipe2(files, 0) }
+}
+
+/// Seconds and microseconds, a `struct timeval` whose second number is a `long` on Android and an `int` here.
+pub unsafe extern "C" fn gettimeofday(to: *mut [i64; 2], zone: *mut [c_int; 2]) -> c_int {
+    let mut now = TimeSpec { seconds: 0, nanoseconds: 0 };
+    let r = put(unsafe { sys::clock_gettime(0, &mut now) });
+    if r == 0 && !to.is_null() {
+        unsafe { *to = [now.seconds, now.nanoseconds / 1000] };
+    }
+    if r == 0 && !zone.is_null() {
+        // Linux's own, which nothing sets.
+        unsafe { *zone = [0, 0] };
+    }
+    r
+}
+
+pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_int {
+    unsafe { set_times(path, times, 0) }
+}
+/// Of a link itself.
+pub unsafe extern "C" fn lutimes(path: Path, times: *const [[i64; 2]; 2]) -> c_int {
+    unsafe { set_times(path, times, 0x20) }
+}
+unsafe fn set_times(path: Path, times: *const [[i64; 2]; 2], flags: c_int) -> c_int {
+    if times.is_null() {
+        return put(unsafe { sys::utimensat(-2, path, std::ptr::null(), flags) });
+    }
+    let times = unsafe { *times };
+    if times.iter().any(|t| !(0..1_000_000).contains(&t[1])) {
+        set_errno(22);
+        return -1;
+    }
+    let times = times.map(|t| TimeSpec { seconds: t[0], nanoseconds: t[1] * 1000 });
+    put(unsafe { sys::utimensat(-2, path, &times, flags) })
+}
+/// `struct utimbuf`: when it was read and written, in seconds.
+pub unsafe extern "C" fn utime(path: Path, times: *const [i64; 2]) -> c_int {
+    let times = unsafe { times.as_ref() }.map(|t| t.map(|t| [t, 0]));
+    unsafe { utimes(path, times.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)) }
+}
+pub unsafe extern "C" fn rewinddir(d: *mut Directory) {
+    unsafe { sys::rewinddir((*d).host) }
+}
+/// An open file's length; `None`, with the reason in `errno`, for none.
+pub unsafe fn length(file: c_int) -> Option<i64> {
+    let mut s = MaybeUninit::<Stat>::uninit();
+    (unsafe { fstat(file, s.as_mut_ptr()) } == 0).then(|| unsafe { s.assume_init() }.size)
+}
+
+/// What tells a file from every other: its disk and its number there.
+pub fn which(file: c_int) -> Option<(i32, u64)> {
+    let mut s = MaybeUninit::<sys::Stat>::uninit();
+    // SAFETY: a place for one, which is read when it was written.
+    unsafe { (sys::fstat(file, s.as_mut_ptr()) == 0).then(|| s.assume_init()).map(|s| (s.dev, s.ino)) }
+}
+
+/// An answer of its own for each caller. It answers an error's number.
+pub unsafe extern "C" fn readdir_r(d: *mut Directory, entry: *mut Entry, to: *mut *mut Entry) -> c_int {
+    let before = super::errno();
+    set_errno(0);
+    let found = unsafe { readdir(d) };
+    let failed = super::errno();
+    set_errno(before);
+    unsafe {
+        if !found.is_null() {
+            std::ptr::copy_nonoverlapping(found, entry, 1);
+        }
+        to.write(if found.is_null() { found } else { entry });
+    }
+    if found.is_null() { failed } else { 0 }
 }

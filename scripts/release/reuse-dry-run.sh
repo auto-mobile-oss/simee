@@ -48,7 +48,7 @@ run=$(gh api "repos/$repo/actions/workflows/release.yml/runs?event=pull_request&
 
 names=$(gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name') ||
   build "couldn't ask GitHub for run $run's files"
-want=()
+want=(oci-image) # kept 7 days, the others 90
 for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   want+=("dist-$target" "desktop-$target")
 done

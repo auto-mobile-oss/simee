@@ -6,12 +6,13 @@ here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-check() { # <expected> <name> <path>...   (the event is $EVENT_NAME, the label $WINDOWS_LABEL)
+: >"$tmp/no-rust"
+check() { # <expected> <name> <path>...   (the event is $EVENT_NAME, the label $WINDOWS_LABEL, the diff $diff)
   local want=$1 name=$2
   shift 2
   printf '%s\n' "$@" >"$tmp/list"
   local got
-  got="$(bash "$here/windows-scope.sh" "$tmp/list")"
+  got="$(bash "$here/windows-scope.sh" "$tmp/list" "${diff:-$tmp/no-rust}")"
   [[ "$got" == "windows=$want" ]] || {
     echo "test-windows-scope: $name ($EVENT_NAME, label ${WINDOWS_LABEL:-none}): want windows=$want, got $got" >&2
     exit 1
@@ -28,7 +29,14 @@ for EVENT_NAME in push schedule workflow_dispatch ""; do
   check true "a path that only starts like docs" docsx/a.rs
 done
 
-# Pull requests and merge groups: only a Windows-only file or the label.
+# line <text>: a diff that adds this line to shared code.
+line() {
+  diff=$tmp/rust.diff
+  printf '%s\n' 'diff --git a/crates/sim-core/src/lib.rs b/crates/sim-core/src/lib.rs' '--- a/crates/sim-core/src/lib.rs' \
+    '+++ b/crates/sim-core/src/lib.rs' '@@ -1,0 +2 @@' "$1" >"$diff"
+}
+
+# Pull requests and merge groups: only a Windows-only file, code about files or paths, or the label.
 for EVENT_NAME in pull_request merge_group; do
   export EVENT_NAME
   unset WINDOWS_LABEL
@@ -44,6 +52,20 @@ for EVENT_NAME in pull_request merge_group; do
   check true "a windows workflow" .github/workflows/windows.yml
   check true "a windows file beside shared code" crates/sim-core/src/lib.rs scripts/ci/windows-scope.sh
   check false "a path that only holds 'win'" crates/winit-shim/src/lib.rs
+  for text in '+    std::fs::write(&p, b"x")?;' '+    fs::rename(a, b)?;' '+use std::path::PathBuf;' '+    let f = File::open(p)?;' \
+    '+    assert_eq!(p, Path::new("/a/b"));' '+    let d = std::env::temp_dir();' '+    println!("{}", p.display());' \
+    '+    if p.is_absolute() {' '+    let r = p.strip_prefix(root)?;' '+    let o = OpenOptions::new();' '+PathBuf'; do
+    line "$text"
+    check true "adds $text" crates/sim-core/src/lib.rs
+  done
+  # A line taken away, one that only looks alike, and a file name in the diff's header aren't it.
+  for text in '-    std::fs::write(&p, b"x")?;' '+    offs::write(1);' '+    MyPathBuffer::new();' '+    let n = 1;' '+++ b/crates/temp_dir(.rs'; do
+    line "$text"
+    check false "adds nothing about files: $text" crates/sim-core/src/lib.rs
+  done
+  diff=$tmp/missing
+  check true "a diff that can't be read" crates/sim-core/src/lib.rs
+  unset diff
   export WINDOWS_LABEL=true
   check true "the label on shared code" crates/sim-core/src/lib.rs
   check true "the label on docs only" docs/development.md
@@ -52,11 +74,11 @@ done
 unset EVENT_NAME
 
 : >"$tmp/list"
-[[ "$(bash "$here/windows-scope.sh" "$tmp/list")" == windows=true ]] || {
+[[ "$(bash "$here/windows-scope.sh" "$tmp/list" "$tmp/no-rust")" == windows=true ]] || {
   echo "test-windows-scope: empty list must run" >&2
   exit 1
 }
-[[ "$(bash "$here/windows-scope.sh" "$tmp/missing")" == windows=true ]] || {
+[[ "$(bash "$here/windows-scope.sh" "$tmp/missing" "$tmp/no-rust")" == windows=true ]] || {
   echo "test-windows-scope: missing list must run" >&2
   exit 1
 }

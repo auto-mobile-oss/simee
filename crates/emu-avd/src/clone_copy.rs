@@ -44,6 +44,11 @@ pub fn clone_file(from: &Path, to: &Path) -> Result<CloneKind> {
     }
 }
 
+/// [`clone_file_atomic`]: this host can't tell a power cut later (`golden_clone`), so nothing is left unsynced here.
+pub(crate) fn clone_file_unsynced(from: &Path, to: &Path) -> Result<CloneKind> {
+    clone_file_atomic(from, to)
+}
+
 /// [`clone_file`] for a file that must never be seen half-written, even if the process is killed
 /// mid-copy (`encryptionkey.img`): the copy is made under `.<name>.partial` beside `to`, then
 /// renamed into place. `to` must not exist, and a symlink there counts as existing: it is refused,
@@ -65,7 +70,8 @@ pub fn clone_file_atomic(from: &Path, to: &Path) -> Result<CloneKind> {
     // The name is ours: whatever is there is a killed run's leftover.
     let _ = std::fs::remove_file(&tmp);
     let kind = clone_file(from, &tmp)?;
-    std::fs::rename(&tmp, to).map_err(|e| {
+    let synced = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.sync_all());
+    synced.and_then(|()| std::fs::rename(&tmp, to)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         Error::Io(to.to_path_buf(), e)
     })?;
