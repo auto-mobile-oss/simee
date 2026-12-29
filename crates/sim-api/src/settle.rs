@@ -184,7 +184,7 @@ pub(crate) enum Gate {
 /// during the boot or just after it is still in the window when the wait may answer.
 ///
 /// A call canceled on this thread ([`crate::progress::call_canceled`]) ends the wait before its
-/// next sample; a wait on a thread of its own hears of it from its call ([`Beside::finish`]).
+/// next sample; a wait on a thread of its own hears of it from its call (`Beside::finish`).
 pub(crate) fn wait(
     mut settler: Settler,
     timeout: Duration,
