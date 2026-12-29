@@ -52,6 +52,11 @@ const DWZ_F_UNMAP: u32 = 1;
 /// How long between two tries of the writes that wait for space.
 const RETRY: Duration = Duration::from_millis(500);
 
+/// How long a finished request's interrupt may wait for the next one to share it.
+const HOLD: Duration = Duration::from_micros(50);
+/// A request with this much data takes long enough that what finished before it is reported first.
+const LONG_DATA: u64 = 64 << 10;
+
 /// Why a request didn't go through.
 enum Fail {
     /// The status the guest gets.
@@ -158,6 +163,8 @@ impl Blk {
             next_try: Instant::now(),
             image: self.image.clone(),
             waits: self.waits.clone(),
+            owed: None,
+            hold: HOLD,
         }
     }
 
@@ -265,6 +272,9 @@ struct Worker {
     next_try: Instant,
     image: PathBuf,
     waits: Arc<Waits>,
+    /// Since when a finished request's interrupt is owed, and how long it may be.
+    owed: Option<Instant>,
+    hold: Duration,
 }
 
 impl Worker {
@@ -289,16 +299,17 @@ impl Worker {
 
     /// Tries what waits for space again.
     fn retry(&mut self) {
-        let mut completed = false;
         for chain in std::mem::take(&mut self.waiting) {
             match self.handle(&chain) {
-                Some(written) => completed |= self.used(chain.head, written),
+                Some(written) => {
+                    self.used(chain.head, written);
+                }
                 None => self.waiting.push(chain),
             }
         }
         self.waits.set(&self.serial, &self.image, self.waiting.len());
         self.next_try = Instant::now() + RETRY;
-        self.interrupt(completed);
+        self.interrupt();
     }
 
     /// The device stops: what still waits fails.
@@ -312,17 +323,30 @@ impl Worker {
             let written = chain.descs.last().map_or(0, |status| u32::from(self.mem.write(status.addr, &[S_IOERR]).is_ok()));
             self.used(chain.head, written);
         }
-        self.interrupt(true);
+        self.interrupt();
     }
 
     /// Hands a served request back; false when the ring can't be written.
     fn used(&mut self, head: u16, written: u32) -> bool {
-        self.queue.add_used(&self.mem, head, written).map_err(|e| eprintln!("emu: blk-{}: {e}", self.serial)).is_ok()
+        let ok = self.queue.add_used(&self.mem, head, written).map_err(|e| eprintln!("emu: blk-{}: {e}", self.serial)).is_ok();
+        if ok && self.owed.is_none() {
+            self.owed = Some(Instant::now());
+        }
+        ok
     }
 
-    fn interrupt(&mut self, completed: bool) {
-        if completed && self.queue.should_notify(&self.mem) {
+    /// The interrupt for what finished since the last one, if the driver wants it.
+    fn interrupt(&mut self) {
+        if self.owed.take().is_some() && self.queue.should_notify(&self.mem) {
             self.irq.raise_queues(queue_bit(0));
+        }
+    }
+
+    /// Before a request is served: what finished earlier doesn't wait for a long one, nor for longer
+    /// than `hold` behind short ones (#3934).
+    fn interrupt_before(&mut self, long: bool) {
+        if self.owed.is_some_and(|since| long || since.elapsed() >= self.hold) {
+            self.interrupt();
         }
     }
 
@@ -330,7 +354,6 @@ impl Worker {
     /// meanwhile costs it no MMIO exit); turning them back on rechecks the ring, so a request
     /// published just before that is served here rather than waiting for a kick that never comes.
     fn drain(&mut self) {
-        let mut completed = false;
         let mut chain = std::mem::take(&mut self.chain);
         'session: loop {
             self.queue.disable_notify(&self.mem);
@@ -357,14 +380,13 @@ impl Worker {
                     self.queue.enable_notify(&self.mem);
                     break 'session;
                 }
-                completed = true;
             }
             if !self.queue.enable_notify(&self.mem) {
                 break;
             }
         }
         self.chain = chain;
-        self.interrupt(completed);
+        self.interrupt();
     }
 
     /// Executes one request; returns the number of bytes written into guest buffers, or `None`
@@ -385,6 +407,11 @@ impl Worker {
         let typ = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
         let data = &descs[1..descs.len() - 1];
+        let long = match typ {
+            T_IN | T_OUT => data.iter().map(|d| u64::from(d.len)).sum::<u64>() >= LONG_DATA,
+            _ => typ != T_GET_ID,
+        };
+        self.interrupt_before(long);
         let mut written = 0u32;
         let result: Result<(), Fail> = (|| match typ {
             // The data buffers go to the disk as one vectored request (one preadv/pwritev).
@@ -480,9 +507,12 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
     use crate::irq::TestLine;
     use crate::ram_reports::Reports;
+    use crate::virtio::InterruptMessage;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     fn request(mem: &GuestRam, drv: &mut Driver, typ: u32, sector: u64, data: (u64, u32, bool)) -> u16 {
@@ -696,6 +726,55 @@ mod tests {
                 race(event_idx, 300, depth, 8);
             }
         }
+    }
+
+    /// Counts raises, each on its own: a line only moves once the driver has acknowledged the last.
+    #[derive(Default)]
+    struct Raises(AtomicU32);
+
+    impl InterruptMessage for Raises {
+        fn signal(&self, _bits: u32, _queues: u64) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// What finished is reported before a long request starts, and before the next short one once
+    /// it has waited `hold`; short requests otherwise share one interrupt, and each interrupt
+    /// asks the driver again (#3934).
+    #[test]
+    fn a_finished_request_does_not_wait_for_the_queue_to_drain() {
+        let path = std::env::temp_dir().join(format!("emu-blk-early-{}.img", std::process::id()));
+        std::fs::write(&path, vec![0u8; 1 << 20]).expect("image");
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let small = (RAM_BASE + 0x30000, 512, true);
+        let big = (RAM_BASE + 0x40000, LONG_DATA as u32, true);
+        let never = Duration::MAX;
+        for (what, hold, wanted, reqs, raised) in [
+            ("short ones share", never, true, [(T_IN, small); 3], 1),
+            ("after the hold", Duration::ZERO, true, [(T_IN, small); 3], 3),
+            ("before a flush", never, true, [(T_IN, small), (T_IN, small), (T_FLUSH, small)], 2),
+            ("before a big read", never, true, [(T_IN, small), (T_IN, big), (T_IN, small)], 2),
+            ("suppressed", Duration::ZERO, false, [(T_IN, small); 3], 0),
+        ] {
+            let raises = Arc::new(Raises::default());
+            let irq = Arc::new(Interrupt::message(raises.clone()));
+            let mut drv = Driver::new(64);
+            let blk = Blk::new(Disk::persistent(&path).expect("disk"), "early");
+            let mut w = worker(&blk, &mem, &irq, &drv);
+            w.hold = hold;
+            mem.write_u16(drv.cfg.avail, u16::from(!wanted)).expect("flags");
+            for (i, (typ, data)) in (0..).zip(reqs) {
+                let hdr = RAM_BASE + 0x20000 + i * 32;
+                mem.write(hdr, &[0; 16]).expect("hdr");
+                mem.write(hdr, &typ.to_le_bytes()).expect("type");
+                drv.push(&mem, &[(hdr, 16, false), data, (hdr + 16, 1, true)]);
+            }
+            w.drain();
+            assert_eq!(drv.used_idx(&mem), 3, "{what}: all served");
+            assert_eq!(raises.0.load(Ordering::SeqCst), raised, "{what}");
+            assert!(w.owed.is_none(), "{what}: nothing owed");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Kicks (MMIO exits on a real guest) per request while the worker drains.
