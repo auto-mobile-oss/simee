@@ -4347,7 +4347,9 @@ class NotificationResult(_NotificationResult, total=False):
     cursor: str
     fallback_reason: str
     kept: float
+    locked: bool
     notification: Dict[str, Any]
+    source: Literal["store", "screen"]
     warning: str
 
 
@@ -4361,17 +4363,39 @@ class NotificationsResult(_NotificationsResult, total=False):
     fallback_reason: str
 
 
-class _NotificationsResult2(TypedDict):
+class NotificationsResult2(TypedDict):
+    backend_used: Literal["native"]
     count: float
     notifications: List[NotificationsResult2NotificationsItem]
-
-
-class NotificationsResult2(_NotificationsResult2, total=False):
-    backend_used: Literal["native"]
-    warning: str
+    source: Literal["store"]
 
 
 class NotificationsResult2NotificationsItem(TypedDict):
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class _NotificationsResult3(TypedDict):
+    count: float
+    notifications: List[NotificationsResult3NotificationsItem]
+    source: Literal["screen"]
+
+
+class NotificationsResult3(_NotificationsResult3, total=False):
+    backend_used: Literal["native"]
+    fallback_reason: str
+    warning: str
+
+
+class NotificationsResult3NotificationsItem(TypedDict):
     app: Optional[str]
     stacked: bool
     text: Optional[str]
@@ -4416,6 +4440,33 @@ class _NotificationsWatchResult(TypedDict):
 
 class NotificationsWatchResult(_NotificationsWatchResult, total=False):
     fallback_reason: str
+
+
+class NotificationsWatchResult2(TypedDict):
+    added: List[NotificationsWatchResult2AddedItem]
+    backend_used: Literal["native"]
+    cursor: str
+    removed: List[NotificationsWatchResult2RemovedItem]
+    source: Literal["store"]
+
+
+class NotificationsWatchResult2AddedItem(TypedDict):
+    again: bool
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class NotificationsWatchResult2RemovedItem(TypedDict):
+    bundle_id: Optional[str]
+    key: str
 
 
 class NotificationsWatchResultAddedItem(TypedDict):

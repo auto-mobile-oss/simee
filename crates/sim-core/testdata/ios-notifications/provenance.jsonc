@@ -1,0 +1,13 @@
+{
+  "provenance": "captured",
+  "summary": "What a simulator keeps of its notifications (data/Library/UserNotifications): the apps and, for each that has any, its delivered ones; all were posted for this with simctl push",
+  "source": "copied from the simulator's data directory (#5632)",
+  "capturedOn": [
+    {
+      "device": "iPhone 17 Pro simulator",
+      "os": "iOS 27.2",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-28",
+}
