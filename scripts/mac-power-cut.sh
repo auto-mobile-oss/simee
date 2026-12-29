@@ -145,7 +145,7 @@ hdiutil detach "$blank" >/dev/null 2>&1
 attach
 mkdir "$ANDROID_AVD_HOME"
 create=(-sysdir "$image" -cores 4 -memory 2048 -lcd 720x1280@320)
-wants() { case " ${kinds[*]} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+wants() { [[ " ${kinds[*]} " == *" $1 "* ]]; }
 "$emu" -create-avd cut "${create[@]}" -no-golden >"$out/create.log" 2>&1
 detach
 cp -c "$work/disk.img" "$work/new.img"
