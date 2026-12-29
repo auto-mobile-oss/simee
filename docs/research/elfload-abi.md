@@ -33,9 +33,9 @@ is opaque in its headers (API 23 and later), so there is no size to compare.
 
 | class | meaning | rows |
 |---|---|---|
-| `same` | glibc has the function and each structure and constant that goes through it agrees (below); the table's claim is "pass it on" | 484 |
+| `same` | glibc has the function and each structure and constant that goes through it agrees (below); the table's claim is "pass it on" | 477 |
 | `struct` | the function is the same and a structure through it differs: an adapter converts it (signals, `getaddrinfo`, `termios`, `jmp_buf`, `sem_t`, bionic's mutex, condition and read-write lock objects) | 45 |
-| `shim` | glibc has no such function, or its meaning, its constants or its text differ: an adapter or this crate's own code; `open`, `stat` and `fopen` and kin answer the phone's font paths themselves, and the stream functions turn `__sF` into glibc's streams | 144 |
+| `shim` | glibc has no such function, or its meaning, its constants or its text differ: an adapter or this crate's own code; `open`, `stat` and `fopen` and kin (`open64`, `openat64`, `__open_2`, `__openat_2`, `stat64`, `lstat64`, `fopen64`, `freopen`, `access`, `faccessat`) answer the phone's font paths themselves (`os/linux/bionic/files.rs`, over `phone_fonts.rs`), and the stream functions turn `__sF` into glibc's streams | 151 |
 | `ours` | no libc counterpart is used: this crate answers (the loader, assets, the looper, properties, the log, Android's users) | 110 |
 | `missing` | no answer exists yet: a call ends the run with the name, never a stub that returns 0 | 1 |
 
