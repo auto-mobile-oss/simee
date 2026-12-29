@@ -4870,6 +4870,12 @@ mod tests {
         let reads = adb.calls().into_iter().filter(|c| c.starts_with("exec-out tail -c")).count();
         assert_eq!(reads, 6, "the end record, the footer and the block, by auto then stock: {:?}", adb.calls());
 
+        // A read that adb cut short says so, instead of an app with no signature (#5894).
+        std::fs::write(tools.join("apk-cut"), "").expect("cut");
+        let out = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("cut");
+        assert!(out["signing"]["unavailable"].as_str().is_some_and(|w| w.contains("gave 20 of 24 bytes")), "{out}");
+        std::fs::remove_file(tools.join("apk-cut")).expect("whole again");
+
         // An APK signed with v1 alone (#2675): its PKCS#7 file names the signer.
         use sim_core::apk_sign::testing::{fake_cert, v1_apk};
         let (ca, leaf) = (fake_cert(1, "ca"), fake_cert(9, "leaf"));
