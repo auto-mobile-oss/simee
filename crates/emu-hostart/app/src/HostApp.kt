@@ -186,6 +186,7 @@ object HostApp {
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
     Natives.pixels()
+    EmptyWebView.install()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {
       check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }

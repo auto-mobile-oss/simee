@@ -102,6 +102,48 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
     throw android.system.GaiException("android_getaddrinfo", android.system.OsConstants.EAI_NODATA)
   }
 
+  /** Each datagram socket asks to get what is sent to its own groups only. A Mac has no such option, and here nothing is sent. */
+  override fun setsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int, value: Int) {
+    val own = field(android.system.OsConstants::class.java, "IP_MULTICAST_ALL").getInt(null)
+    if (level == android.system.OsConstants.IPPROTO_IP && option == own && value == 0 && super.uname().sysname != "Linux") return
+    super.setsockoptInt(fd, level, option, value)
+  }
+
+  /** Datagram sockets an app gave a port. The sandbox lets nothing be bound, and a phone does without a network: nothing arrives. */
+  private val bound = HashMap<Int, java.net.InetSocketAddress>()
+
+  private val descriptor = field(java.io.FileDescriptor::class.java, "descriptor")
+
+  private fun number(fd: java.io.FileDescriptor?) = if (fd == null) -1 else descriptor.getInt(fd)
+
+  override fun bind(fd: java.io.FileDescriptor?, address: java.net.InetAddress?, port: Int) {
+    if (super.getsockoptInt(fd, android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_TYPE) != android.system.OsConstants.SOCK_DGRAM) return super.bind(fd, address, port)
+    StoodIn.add(StoodIn.OUTSIDE, "the network: a port to receive on")
+    synchronized(bound) {
+      val taken = bound.values.map { it.port }
+      if (port in taken) throw android.system.ErrnoException("bind", android.system.OsConstants.EADDRINUSE)
+      bound[number(fd)] = java.net.InetSocketAddress(address, if (port != 0) port else (40_000..60_000).first { it !in taken })
+    }
+  }
+
+  override fun getsockname(fd: java.io.FileDescriptor?): java.net.SocketAddress = synchronized(bound) { bound[number(fd)] } ?: super.getsockname(fd)
+
+  override fun close(fd: java.io.FileDescriptor?) {
+    synchronized(bound) { bound.remove(number(fd)) }
+    super.close(fd)
+  }
+
+  private fun unsent(): Nothing {
+    StoodIn.add(StoodIn.OUTSIDE, "the network: something to send")
+    throw android.system.ErrnoException("sendto", android.system.OsConstants.ENETUNREACH)
+  }
+
+  override fun sendto(fd: java.io.FileDescriptor?, bytes: ByteArray?, from: Int, count: Int, flags: Int, address: java.net.InetAddress?, port: Int): Int =
+    if (address == null) super.sendto(fd, bytes, from, count, flags, null, port) else unsent()
+
+  override fun sendto(fd: java.io.FileDescriptor?, bytes: java.nio.ByteBuffer?, flags: Int, address: java.net.InetAddress?, port: Int): Int =
+    if (address == null) super.sendto(fd, bytes, flags, null, port) else unsent()
+
   override fun connect(fd: java.io.FileDescriptor?, address: java.net.InetAddress?, port: Int) {
     StoodIn.add(StoodIn.OUTSIDE, "the network: a connection")
     throw android.system.ErrnoException("connect", android.system.OsConstants.ENETUNREACH)
@@ -261,6 +303,8 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
         "getHistoricalProcessExitReasons" to { _ -> ParceledListSlice.emptyList<android.os.Parcelable>() },
       ) + running.answers + pending.answers + permissions.process,
     "permissionmgr" to permissions.answers,
+    "role" to permissions.roles,
+    "webviewupdate" to EmptyWebView.answers,
     "activity_task" to stack.answers + pending.tasks,
     "content" to Observers().answers,
     "clipboard" to Clipboard().answers,

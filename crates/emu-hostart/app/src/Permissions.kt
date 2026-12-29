@@ -45,6 +45,21 @@ class Permissions(resources: File) {
     return IntArray(names.size) { check(names[it]) }
   }
 
+  /** The roles the user has given the app, by asking for them: that it is the phone's app for messages, say. */
+  private val held = HashSet<String>()
+
+  /** The user is asked for a role, and gives it, if a phone has it. */
+  @Synchronized
+  fun askRole(name: String?): Boolean = name in ROLES && held.add(name!!).let { true }
+
+  /** The role manager's. Nobody else has a role here. */
+  val roles: Map<String, Answer> =
+    mapOf(
+      "isRoleAvailableAsUser" to { a -> a[0] in ROLES },
+      "isRoleHeldAsUser" to { a -> synchronized(this) { a[0] in held } && a[1] == app?.name },
+      "getSmsRoleHolder" to { _ -> app?.name?.takeIf { synchronized(this) { "android.app.role.SMS" in held } } },
+    )
+
   private fun checkOf(pkg: Any?, name: Any?) = if (pkg == app?.name) check(name) else PackageManager.PERMISSION_DENIED
 
   /** What the app-ops manager says of an operation of the app's: allowed (0) or ignored (1) as the permission the user gives for it, or what
@@ -126,3 +141,7 @@ class Permissions(resources: File) {
     }
   }
 }
+
+/** The roles a phone has for an app the user picks, read from one with Android 16. */
+private val ROLES =
+  setOf("ASSISTANT", "BROWSER", "CALL_REDIRECTION", "CALL_SCREENING", "DIALER", "EMERGENCY", "HOME", "SMS", "WALLET").map { "android.app.role.$it" }.toSet()
