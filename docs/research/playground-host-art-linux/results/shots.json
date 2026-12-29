@@ -1,0 +1,862 @@
+[
+ {
+  "sig": "a45fc6ab9a",
+  "depth": 0,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1454,
+  "bytes": 187288,
+  "texts": [
+   "Skip",
+   "AutoMobile Logo",
+   "Welcome to AutoMobile",
+   "Experience the future of mobile device automation with intelligent source mapping and self-healing tests.",
+   "Next"
+  ]
+ },
+ {
+  "sig": "96ae19fdba",
+  "depth": 1,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 839,
+  "bytes": 196192,
+  "texts": [
+   "AutoMobile Logo",
+   "AutoMobile",
+   "Email",
+   "Password",
+   "Continue as Guest"
+  ]
+ },
+ {
+  "sig": "0c9853b46f",
+  "depth": 1,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 838,
+  "bytes": 96839,
+  "texts": [
+   "Skip",
+   "\ud83d\udd0d",
+   "Source Code Intelligence",
+   "Leverage your project source code mapped to what is displayed",
+   "Back",
+   "Next"
+  ]
+ },
+ {
+  "sig": "1b2f33f687",
+  "depth": 2,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 739,
+  "bytes": 1004151,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "TAP SCREEN",
+   "Tap and long press widgets for testing gestures"
+  ]
+ },
+ {
+  "sig": "1b5e1f9969",
+  "depth": 2,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 276,
+  "bytes": 113263,
+  "texts": [
+   "Skip",
+   "\u270b",
+   "Smart Gestures & Input",
+   "Precise gestures with window inset awareness and Unicode text input via virtual keyboards for comprehensive testing.",
+   "Back",
+   "Next"
+  ]
+ },
+ {
+  "sig": "f1940325d9",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 640,
+  "bytes": 802308,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Swipeable Cards",
+   "Swipe Left/Right"
+  ]
+ },
+ {
+  "sig": "870d1a97ed",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1226,
+  "bytes": 605827,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "AutoMobile Promo",
+   "00:32"
+  ]
+ },
+ {
+  "sig": "96bf257b20",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 636,
+  "bytes": 724713,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components"
+  ]
+ },
+ {
+  "sig": "1d4a60dcaa",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1163,
+  "bytes": 279268,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Type here with any keyboard",
+   "unspecified"
+  ]
+ },
+ {
+  "sig": "e6d8435f9b",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 428,
+  "bytes": 462702,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "AI",
+   "Chat Assistant"
+  ]
+ },
+ {
+  "sig": "b6b8299f3f",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1917,
+  "bytes": 941106,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "TAP SCREEN",
+   "Tap and long press widgets for testing gestures"
+  ]
+ },
+ {
+  "sig": "afe60ac252",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 988,
+  "bytes": 1472461,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph exploration.",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance"
+  ]
+ },
+ {
+  "sig": "23f08ccca7",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1613,
+  "bytes": 59646,
+  "texts": [
+   "AutoMobile",
+   "Jason Pearson",
+   "Previous",
+   "Next"
+  ]
+ },
+ {
+  "sig": "99cea0d81d",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 626,
+  "bytes": 1037735,
+  "texts": [
+   "Experiments",
+   "Experiments",
+   "Mood",
+   "Control",
+   "Analytics",
+   "Statistics",
+   "0",
+   "Taps"
+  ]
+ },
+ {
+  "sig": "39c9fef3c2",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2676,
+  "bytes": 980550,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Toggle Controls",
+   "Switch is off"
+  ]
+ },
+ {
+  "sig": "b9d8390d42",
+  "depth": 3,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 280,
+  "bytes": 122409,
+  "texts": [
+   "Skip",
+   "\ud83e\udd16",
+   "Automated Test Generation",
+   "Automatically write tests with configurable credentials and experiment settings. Get highly actionable errors and self-healing capabilities.",
+   "Back",
+   "Next"
+  ]
+ },
+ {
+  "sig": "fe75be54bd",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1499,
+  "bytes": 609602,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Gesture Recognition",
+   "Gesture Recognition"
+  ]
+ },
+ {
+  "sig": "ec3084d6d0",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1962,
+  "bytes": 362305,
+  "texts": [
+   "Error",
+   "Media file not found. The content may have been moved or deleted.",
+   "Retry",
+   "Back",
+   "AutoMobile Promo"
+  ]
+ },
+ {
+  "sig": "3c2a4027bf",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2438,
+  "bytes": 1037735,
+  "texts": [
+   "Experiments",
+   "Experiments",
+   "Mood",
+   "Control",
+   "Analytics",
+   "Statistics",
+   "0",
+   "Taps"
+  ]
+ },
+ {
+  "sig": "93d11f539b",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2682,
+  "bytes": 733861,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components"
+  ]
+ },
+ {
+  "sig": "781738f666",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2694,
+  "bytes": 733832,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components"
+  ]
+ },
+ {
+  "sig": "d89049dcbf",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 628,
+  "bytes": 734715,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components"
+  ]
+ },
+ {
+  "sig": "abe9a7e8ed",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 643,
+  "bytes": 725586,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components"
+  ]
+ },
+ {
+  "sig": "f66a465f89",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2427,
+  "bytes": 1023802,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Comments",
+   "Specialized Input Fields"
+  ]
+ },
+ {
+  "sig": "798f891dd6",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2385,
+  "bytes": 40382,
+  "texts": [
+   "Action: android.intent.action.SEND",
+   "MIME type: text/plain",
+   "Subject: ",
+   "Text: ",
+   "Stream count: 0"
+  ]
+ },
+ {
+  "sig": "5ed899dbdc",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2360,
+  "bytes": 522469,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "AI",
+   "Chat Assistant"
+  ]
+ },
+ {
+  "sig": "50f154a3fd",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2426,
+  "bytes": 941357,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "TAP SCREEN",
+   "Tap and long press widgets for testing gestures"
+  ]
+ },
+ {
+  "sig": "ca96c47ceb",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2162,
+  "bytes": 1037124,
+  "texts": [
+   "Experiments",
+   "Experiments",
+   "Mood",
+   "Control",
+   "Analytics",
+   "Statistics",
+   "1",
+   "Taps"
+  ]
+ },
+ {
+  "sig": "9bda9cb8bb",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2134,
+  "bytes": 1066299,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "e06c1bb59b",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1689,
+  "bytes": 117699,
+  "texts": [
+   "Step 1: Start the exploration flow.",
+   "Use the buttons below to navigate through the demo screens.",
+   "Continue to Details",
+   "Back",
+   "UX Flow: Start"
+  ]
+ },
+ {
+  "sig": "aaed5ac744",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2183,
+  "bytes": 199326,
+  "texts": [
+   "This screen is used as a stable startup target.",
+   "When measuring startup, wait for the Ready signal below.",
+   "Ready",
+   "UI is stable and interactive.",
+   "Back",
+   "Startup Demo"
+  ]
+ },
+ {
+  "sig": "96e5200417",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2683,
+  "bytes": 1475087,
+  "texts": [
+   "Product 1",
+   "Demo item 3A",
+   "$2",
+   "View",
+   "Product 2",
+   "Demo item 6A",
+   "$4",
+   "View"
+  ]
+ },
+ {
+  "sig": "d5552b5f52",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1549,
+  "bytes": 70235,
+  "texts": [
+   "Intentional contrast failures for auditing.",
+   "Low contrast body text",
+   "Secondary text with insufficient contrast",
+   "Low Contrast Action",
+   "Back",
+   "Contrast Demo"
+  ]
+ },
+ {
+  "sig": "e3cc7f3d3e",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2221,
+  "bytes": 191613,
+  "texts": [
+   "These targets are intentionally small or tightly spaced.",
+   "Edit",
+   "Edit",
+   "Close",
+   "Close",
+   "Favorite",
+   "Favorite",
+   "Tiny Link"
+  ]
+ },
+ {
+  "sig": "0ac8b0b819",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2421,
+  "bytes": 1525046,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "Open View/XML Links",
+   "Accessibility: Semantic Links (Compose)",
+   "LinkAnnotation links, including duplicate inline link text.",
+   "Open Compose Links",
+   "Nested Selection",
+   "Two carts with duplicate item ids, quantity fields and remove buttons.",
+   "Open Nested Selection"
+  ]
+ },
+ {
+  "sig": "b860dcfb82",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2392,
+  "bytes": 52990,
+  "texts": [
+   "\ud83d\udc68\u200d\ud83d\udcbb",
+   "Who am I?",
+   "Previous",
+   "Next"
+  ]
+ },
+ {
+  "sig": "5ba035ad26",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2585,
+  "bytes": 759908,
+  "texts": [
+   "Close sheet",
+   "Drag handle",
+   "Edit Email",
+   "you@somewhere.net",
+   "Email",
+   "Cancel",
+   "Save"
+  ]
+ },
+ {
+  "sig": "fd8dc5b7f3",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1877,
+  "bytes": 708428,
+  "texts": [
+   "Close sheet",
+   "Drag handle",
+   "Select Treatment for Mood",
+   "Control",
+   "Party"
+  ]
+ },
+ {
+  "sig": "6ce3e209f6",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2630,
+  "bytes": 1038401,
+  "texts": [
+   "Experiments",
+   "Experiments",
+   "Mood",
+   "Control",
+   "Analytics",
+   "Statistics",
+   "0",
+   "Taps"
+  ]
+ },
+ {
+  "sig": "21e98a40b9",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2463,
+  "bytes": 1062476,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "293cfa17fe",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2641,
+  "bytes": 1066372,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "4816b2a792",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 771,
+  "bytes": 1003079,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "773e2203fe",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 798,
+  "bytes": 1064275,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Outlined Button",
+   "Outlined"
+  ]
+ },
+ {
+  "sig": "1b4fc81a4a",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1829,
+  "bytes": 1065595,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "2ab86242de",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1990,
+  "bytes": 1066041,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "154b8fc1aa",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2303,
+  "bytes": 1076273,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Filled Tonal Button",
+   "Filled Tonal Button"
+  ]
+ },
+ {
+  "sig": "6c943c7156",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2028,
+  "bytes": 1037735,
+  "texts": [
+   "Experiments",
+   "Experiments",
+   "Mood",
+   "Control",
+   "Analytics",
+   "Statistics",
+   "0",
+   "Taps"
+  ]
+ },
+ {
+  "sig": "dee7deda45",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 2335,
+  "bytes": 760702,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Slider Value: 50%",
+   "Slider with value 50 percent"
+  ]
+ },
+ {
+  "sig": "6100d60a76",
+  "depth": 4,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1837,
+  "bytes": 66518,
+  "texts": [
+   "\u2764\ufe0f",
+   "Open Source",
+   "Hosted on GitHub",
+   "Back",
+   "Get Started"
+  ]
+ },
+ {
+  "sig": "7dae31cdf4",
+  "depth": 5,
+  "status": "done",
+  "ok": true,
+  "screenshot_ms": 1704,
+  "bytes": 38074,
+  "texts": [
+   "Hide player controls",
+   "Previous",
+   "Play",
+   "Next",
+   "00:00",
+   "Settings",
+   "Back",
+   "AutoMobile Promo"
+  ]
+ }
+]

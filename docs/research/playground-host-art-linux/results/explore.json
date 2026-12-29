@@ -1,0 +1,6560 @@
+{
+ "machine": {
+  "cores": 4,
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "mem_total_mib": 3939,
+  "kernel": "6.1.189",
+  "lsm": "capability,selinux",
+  "disk_free_gib": 35.6
+ },
+ "screens": [
+  {
+   "sig": "a45fc6ab9a",
+   "path": [],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Skip",
+    "AutoMobile Logo",
+    "Welcome to AutoMobile",
+    "Experience the future of mobile device automation with intelligent source mapping and self-healing tests.",
+    "Next"
+   ],
+   "depth": 0,
+   "candidates": [
+    "Skip @962,169",
+    "Next @885,2149",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "tried": [
+    "Next @885,2149",
+    "Skip @962,169",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "elements": 23,
+   "held": true,
+   "shot": true,
+   "queued": true
+  },
+  {
+   "sig": "96ae19fdba",
+   "path": [
+    "tap 962,169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "AutoMobile Logo",
+    "AutoMobile",
+    "Email",
+    "Password",
+    "Continue as Guest"
+   ],
+   "depth": 1,
+   "candidates": [
+    "Email @540,936",
+    "Password @540,1188",
+    "Continue as Guest @540,1461"
+   ],
+   "tried": [
+    "Continue as Guest @540,1461",
+    "Email @540,936",
+    "Password @540,1188"
+   ],
+   "elements": 21,
+   "first_seen_ms": 11,
+   "queued": true
+  },
+  {
+   "sig": "0c9853b46f",
+   "path": [
+    "tap 885,2149"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Skip",
+    "\ud83d\udd0d",
+    "Source Code Intelligence",
+    "Leverage your project source code mapped to what is displayed",
+    "Back",
+    "Next"
+   ],
+   "depth": 1,
+   "candidates": [
+    "Skip @962,169",
+    "Back @169,2149",
+    "Next @885,2149",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "tried": [
+    "Back @169,2149",
+    "Next @885,2149",
+    "Skip @962,169",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "elements": 26,
+   "first_seen_ms": 14,
+   "queued": true
+  },
+  {
+   "sig": "1b2f33f687",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "TAP SCREEN",
+    "Tap and long press widgets for testing gestures",
+    "Press Duration Tracker",
+    "Touch and hold to watch the timer update in real time",
+    "Duration: 0ms",
+    "Tap and hold to begin",
+    "Buttons",
+    "Regular Button",
+    "Button",
+    "Elevated Button",
+    "Elevated",
+    "Outlined Button",
+    "Outlined",
+    "Text Button",
+    "Text",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 2,
+   "candidates": [
+    "Swipe @270,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Regular Button / Button @306,1506",
+    "Elevated Button / Elevated @773,1506",
+    "Outlined Button / Outlined @306,1653",
+    "Text Button / Text @773,1653",
+    "Filled Tonal Button @540,1800",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Demos @403,2169",
+    "Elevated Button / Elevated @773,1506",
+    "Filled Tonal Button @540,1800",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Outlined Button / Outlined @306,1653",
+    "Regular Button / Button @306,1506",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Text @630,400",
+    "Text Button / Text @773,1653",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 94,
+   "first_seen_ms": 20,
+   "queued": true
+  },
+  {
+   "sig": "1b5e1f9969",
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Skip",
+    "\u270b",
+    "Smart Gestures & Input",
+    "Precise gestures with window inset awareness and Unicode text input via virtual keyboards for comprehensive testing.",
+    "Back",
+    "Next"
+   ],
+   "depth": 2,
+   "candidates": [
+    "Skip @962,169",
+    "Back @169,2149",
+    "Next @885,2149",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "tried": [
+    "Back @169,2149",
+    "Next @885,2149",
+    "Skip @962,169",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "elements": 26,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "f1940325d9",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Swipeable Cards",
+    "Swipe Left/Right",
+    "Swipe Left/Right",
+    "Try swiping this card left or right to see the animation",
+    "Swipe indicator",
+    "Another Swipeable Card",
+    "Another Swipeable Card",
+    "This card also supports horizontal swipe gestures",
+    "Swipe indicator",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Tap @90,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Demos @403,2169",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Tap @90,400",
+    "Text @630,400",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 77,
+   "first_seen_ms": 13,
+   "queued": true
+  },
+  {
+   "sig": "870d1a97ed",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "AutoMobile Promo",
+    "00:32",
+    "Play",
+    "AutoMobile Promo",
+    "Sample video for testing AutoMobile media player",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Tap @90,400",
+    "Swipe @270,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "AutoMobile Promo / 00:32 / Play / Sample video for testing A @540,960",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "AutoMobile Promo / 00:32 / Play / Sample video for testing A @540,960",
+    "Chat @990,400",
+    "Demos @403,2169",
+    "IC Trace @810,400",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Tap @90,400",
+    "Text @630,400",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 72,
+   "first_seen_ms": 12,
+   "queued": true
+  },
+  {
+   "sig": "96bf257b20",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "INPUT TEXT SCREEN",
+    "Comprehensive text input and display components",
+    "Basic Text Fields",
+    "Basic Text Field",
+    "Email",
+    "Password Field",
+    "Password",
+    "Show password",
+    "Multiline Text Area",
+    "Comments",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Tap @90,400",
+    "Swipe @270,400",
+    "Media @450,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Basic Text Field @540,1042",
+    "Email @540,1221",
+    "Show password / Password @540,1599",
+    "Show password @934,1611",
+    "Comments @540,1956",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Basic Text Field @540,1042",
+    "Chat @990,400",
+    "Comments @540,1956",
+    "Demos @403,2169",
+    "Email @540,1221",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Settings @953,2169",
+    "Show password / Password @540,1599",
+    "Show password @934,1611",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Tap @90,400",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 91,
+   "first_seen_ms": 14,
+   "queued": true
+  },
+  {
+   "sig": "1d4a60dcaa",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Type here with any keyboard",
+    "unspecified",
+    "Scenario",
+    "Include text",
+    "Clear",
+    "Export",
+    "0 events; 0 older events dropped",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Tap @90,400",
+    "Swipe @270,400",
+    "Media @450,400",
+    "Text @630,400",
+    "Chat @990,400",
+    "text_field @540,639",
+    "Scenario @333,824",
+    "checkbox @710,815",
+    "Clear @153,983",
+    "Export @408,983",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Clear @153,983",
+    "Demos @403,2169",
+    "Export @408,983",
+    "Media @450,400",
+    "Scenario @333,824",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Tap @90,400",
+    "Text @630,400",
+    "checkbox @710,815",
+    "swipe-up in 1080x1432@0,506",
+    "text_field @540,639"
+   ],
+   "elements": 79,
+   "first_seen_ms": 21,
+   "queued": true
+  },
+  {
+   "sig": "e6d8435f9b",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "AI",
+    "Chat Assistant",
+    "Online",
+    "Request Message",
+    "AI",
+    "Hello! Welcome to the chat screen. This is an example of a realistic chat interface.",
+    "AI",
+    "You can type messages and they will appear here. Try sending a message!",
+    "What do you want to say?",
+    "Send message",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Tap @90,400",
+    "Swipe @270,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Request Message @827,654",
+    "What do you want to say? @456,1822",
+    "Send message @964,1822",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Demos @403,2169",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Request Message @827,654",
+    "Send message @964,1822",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Tap @90,400",
+    "Text @630,400",
+    "What do you want to say? @456,1822",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 91,
+   "first_seen_ms": 24,
+   "queued": true
+  },
+  {
+   "sig": "b6b8299f3f",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "TAP SCREEN",
+    "Tap and long press widgets for testing gestures",
+    "Buttons pressed: 1 times",
+    "Press Duration Tracker",
+    "Touch and hold to watch the timer update in real time",
+    "Duration: 0ms",
+    "Tap and hold to begin",
+    "Buttons",
+    "Regular Button",
+    "Button",
+    "Elevated Button",
+    "Elevated",
+    "Outlined Button",
+    "Outlined",
+    "Text Button",
+    "Text",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Swipe @270,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Regular Button / Button @306,1695",
+    "Elevated Button / Elevated @773,1695",
+    "Outlined Button / Outlined @306,1842",
+    "Text Button / Text @773,1842",
+    "Filled Tonal Button @540,1989",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Demos @403,2169",
+    "Elevated Button / Elevated @773,1695",
+    "Filled Tonal Button @540,1989",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Outlined Button / Outlined @306,1842",
+    "Regular Button / Button @306,1695",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Swipe @270,400",
+    "Text @630,400",
+    "Text Button / Text @773,1842",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 96,
+   "first_seen_ms": 16,
+   "queued": true
+  },
+  {
+   "sig": "afe60ac252",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Use these screens for AutoMobile docs workflows.",
+    "UX Exploration Flow",
+    "Multi-screen path for navigation graph exploration.",
+    "Open UX Flow",
+    "Startup Performance",
+    "Stable screen used as startup target.",
+    "Open Startup",
+    "Scroll + Transition Performance",
+    "Long list with detail navigation for metrics.",
+    "Open List",
+    "Accessibility: Contrast",
+    "Intentional low-contrast UI examples.",
+    "Open Contrast",
+    "Accessibility: Tap Targets",
+    "Small target sizes and tight spacing.",
+    "Open Tap Targets",
+    "Back",
+    "Docs Demo Index"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Back @75,148",
+    "Open UX Flow @807,590",
+    "Open Startup @813,972",
+    "Open List @848,1354",
+    "Open Contrast @802,1736",
+    "Open Tap Targets @774,2118",
+    "swipe-up in 996x1898@42,344"
+   ],
+   "tried": [
+    "Back @75,148",
+    "Open Contrast @802,1736",
+    "Open List @848,1354",
+    "Open Startup @813,972",
+    "Open Tap Targets @774,2118",
+    "Open UX Flow @807,590",
+    "swipe-up in 996x1898@42,344"
+   ],
+   "elements": 47,
+   "first_seen_ms": 14,
+   "queued": true
+  },
+  {
+   "sig": "23f08ccca7",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 678,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "AutoMobile",
+    "Jason Pearson",
+    "Previous",
+    "Next"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Previous @162,1184",
+    "Next @918,1184",
+    "group @996,2319"
+   ],
+   "tried": [
+    "Next @918,1184",
+    "Previous @162,1184",
+    "group @996,2319"
+   ],
+   "elements": 17,
+   "first_seen_ms": 7,
+   "queued": true
+  },
+  {
+   "sig": "99cea0d81d",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Experiments",
+    "Experiments",
+    "Mood",
+    "Control",
+    "Analytics",
+    "Statistics",
+    "0",
+    "Taps",
+    "0",
+    "Swipes",
+    "19",
+    "Screens",
+    "Enable Tracking",
+    "For demo purposes only. No data is transmitted anywhere.",
+    "Account Actions",
+    "Logout",
+    "Logout",
+    "Anon Ymous",
+    "you@somewhere.net",
+    "Profile Photo",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "you@somewhere.net @221,252",
+    "Mood / Control @540,582",
+    "group @916,1319",
+    "Logout @540,1858",
+    "Discover @127,2169",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "swipe-up in 996x1560@42,336"
+   ],
+   "tried": [
+    "Demos @403,2169",
+    "Discover @127,2169",
+    "Logout @540,1858",
+    "Mood / Control @540,582",
+    "Slides @678,2169",
+    "group @916,1319",
+    "swipe-up in 996x1560@42,336",
+    "you@somewhere.net @221,252"
+   ],
+   "elements": 72,
+   "first_seen_ms": 16,
+   "queued": true
+  },
+  {
+   "sig": "39c9fef3c2",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Slider & Progress",
+    "Slider Value: 50%",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Swipe @270,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Switch is off @152,717",
+    "Checkbox is unchecked @148,844",
+    "Radio button is not selected @148,970",
+    "Edit @195,1306",
+    "Delete @368,1306",
+    "Favorite @541,1306",
+    "Star @714,1306",
+    "Refresh @887,1306",
+    "Chip 1 is not selected / Chip 1 @178,1641",
+    "Chip 2 is selected / Chip 2 @393,1641",
+    "Chip 3 is not selected / Chip 3 @613,1641",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Checkbox is unchecked @148,844",
+    "Chip 1 is not selected / Chip 1 @178,1641",
+    "Chip 2 is selected / Chip 2 @393,1641",
+    "Chip 3 is not selected / Chip 3 @613,1641",
+    "Delete @368,1306",
+    "Demos @403,2169",
+    "Edit @195,1306",
+    "Favorite @541,1306",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Radio button is not selected @148,970",
+    "Refresh @887,1306",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Star @714,1306",
+    "Swipe @270,400",
+    "Switch is off @152,717",
+    "Text @630,400",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 115,
+   "first_seen_ms": 16,
+   "queued": true
+  },
+  {
+   "sig": "b9d8390d42",
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Skip",
+    "\ud83e\udd16",
+    "Automated Test Generation",
+    "Automatically write tests with configurable credentials and experiment settings. Get highly actionable errors and self-healing capabilities.",
+    "Back",
+    "Next"
+   ],
+   "depth": 3,
+   "candidates": [
+    "Skip @962,169",
+    "Back @169,2149",
+    "Next @885,2149",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "tried": [
+    "Back @169,2149",
+    "Next @885,2149",
+    "Skip @962,169",
+    "swipe-up in 1080x1665@0,273"
+   ],
+   "elements": 26,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "fe75be54bd",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Gesture Recognition",
+    "Gesture Recognition",
+    "Each swipe is detected and animated smoothly",
+    "Swipe indicator",
+    "Reorderable Grid (3x2)",
+    "Image 1",
+    "Drag handle",
+    "Image 2",
+    "Drag handle",
+    "Image 3",
+    "Drag handle",
+    "Image 4",
+    "Drag handle",
+    "Image 5",
+    "Drag handle",
+    "Image 6",
+    "Drag handle",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [
+    "Tap @90,400",
+    "Media @450,400",
+    "Text @630,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Chat @990,400",
+    "Demos @403,2169",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Settings @953,2169",
+    "Slides @678,2169",
+    "Tap @90,400",
+    "Text @630,400",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "elements": 90,
+   "first_seen_ms": 13,
+   "queued": true
+  },
+  {
+   "sig": "ec3084d6d0",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 540,960"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Error",
+    "Media file not found. The content may have been moved or deleted.",
+    "Retry",
+    "Back",
+    "AutoMobile Promo"
+   ],
+   "depth": 4,
+   "candidates": [
+    "Back @106,169",
+    "Retry @540,1317"
+   ],
+   "tried": [
+    "Back @106,169",
+    "Retry @540,1317"
+   ],
+   "elements": 18,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "3c2a4027bf",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Experiments",
+    "Experiments",
+    "Mood",
+    "Control",
+    "Analytics",
+    "Statistics",
+    "0",
+    "Taps",
+    "0",
+    "Swipes",
+    "24",
+    "Screens",
+    "Enable Tracking",
+    "For demo purposes only. No data is transmitted anywhere.",
+    "Account Actions",
+    "Logout",
+    "Logout",
+    "Anon Ymous",
+    "you@somewhere.net",
+    "Profile Photo",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [
+    "you@somewhere.net @221,252",
+    "Mood / Control @540,582",
+    "group @916,1319",
+    "Logout @540,1858",
+    "Discover @127,2169",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "swipe-up in 996x1560@42,336"
+   ],
+   "tried": [
+    "Demos @403,2169",
+    "Discover @127,2169",
+    "Logout @540,1858",
+    "Mood / Control @540,582",
+    "Slides @678,2169",
+    "group @916,1319",
+    "swipe-up in 996x1560@42,336",
+    "you@somewhere.net @221,252"
+   ],
+   "elements": 72,
+   "first_seen_ms": 13,
+   "queued": true
+  },
+  {
+   "sig": "93d11f539b",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "INPUT TEXT SCREEN",
+    "Comprehensive text input and display components",
+    "Basic Text Fields",
+    "Basic Text Field",
+    "Enter some text...",
+    "Email",
+    "Password Field",
+    "Password",
+    "Show password",
+    "Multiline Text Area",
+    "Comments",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [
+    "Tap @90,400",
+    "Swipe @270,400",
+    "Media @450,400",
+    "IC Trace @810,400",
+    "Chat @990,400",
+    "Basic Text Field / Enter some text... @540,1042",
+    "Email @540,1221",
+    "Show password / Password @540,1599",
+    "Show password @934,1611",
+    "Comments @540,1956",
+    "Demos @403,2169",
+    "Slides @678,2169",
+    "Settings @953,2169",
+    "swipe-up in 1080x1432@0,506"
+   ],
+   "tried": [
+    "Basic Text Field / Enter some text... @540,1042",
+    "Chat @990,400",
+    "Email @540,1221",
+    "IC Trace @810,400",
+    "Media @450,400",
+    "Show password / Password @540,1599",
+    "Swipe @270,400",
+    "Tap @90,400"
+   ],
+   "elements": 92,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "781738f666",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1221"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "INPUT TEXT SCREEN",
+    "Comprehensive text input and display components",
+    "Basic Text Fields",
+    "Basic Text Field",
+    "Email",
+    "Enter your email",
+    "Password Field",
+    "Password",
+    "Show password",
+    "Multiline Text Area",
+    "Comments",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "d89049dcbf",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1599"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "INPUT TEXT SCREEN",
+    "Comprehensive text input and display components",
+    "Basic Text Fields",
+    "Basic Text Field",
+    "Email",
+    "Password Field",
+    "Password",
+    "Enter password",
+    "Show password",
+    "Multiline Text Area",
+    "Comments",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "abe9a7e8ed",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 934,1611"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "INPUT TEXT SCREEN",
+    "Comprehensive text input and display components",
+    "Basic Text Fields",
+    "Basic Text Field",
+    "Email",
+    "Password Field",
+    "Password",
+    "Hide password",
+    "Multiline Text Area",
+    "Comments",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "f66a465f89",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Comments",
+    "Specialized Input Fields",
+    "Numeric Input",
+    "Search",
+    "Search",
+    "Chip Input Tags",
+    "Select your interests:",
+    "Technology",
+    "Sports",
+    "Music",
+    "Art",
+    "Travel",
+    "Food",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "798f891dd6",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400",
+    "tap 408,983"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.ShareSinkActivity",
+   "texts": [
+    "Action: android.intent.action.SEND",
+    "MIME type: text/plain",
+    "Subject: ",
+    "Text: ",
+    "Stream count: 0"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "5ed899dbdc",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400",
+    "tap 827,654"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "AI",
+    "Chat Assistant",
+    "Online",
+    "Request Message",
+    "AI",
+    "Hello! Welcome to the chat screen. This is an example of a realistic chat interface.",
+    "AI",
+    "You can type messages and they will appear here. Try sending a message!",
+    "AI",
+    "Could you elaborate on that?",
+    "What do you want to say?",
+    "Send message",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "50f154a3fd",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506",
+    "tap 306,1695"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "TAP SCREEN",
+    "Tap and long press widgets for testing gestures",
+    "Buttons pressed: 2 times",
+    "Press Duration Tracker",
+    "Touch and hold to watch the timer update in real time",
+    "Duration: 0ms",
+    "Tap and hold to begin",
+    "Buttons",
+    "Regular Button",
+    "Button",
+    "Elevated Button",
+    "Elevated",
+    "Outlined Button",
+    "Outlined",
+    "Text Button",
+    "Text",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 14,
+   "queued": true
+  },
+  {
+   "sig": "ca96c47ceb",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506",
+    "tap 953,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Experiments",
+    "Experiments",
+    "Mood",
+    "Control",
+    "Analytics",
+    "Statistics",
+    "1",
+    "Taps",
+    "0",
+    "Swipes",
+    "9",
+    "Screens",
+    "Enable Tracking",
+    "For demo purposes only. No data is transmitted anywhere.",
+    "Account Actions",
+    "Logout",
+    "Logout",
+    "Anon Ymous",
+    "you@somewhere.net",
+    "Profile Photo",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 13,
+   "queued": true
+  },
+  {
+   "sig": "9bda9cb8bb",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506",
+    "swipe 540,1651 540,792 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 17,
+   "queued": true
+  },
+  {
+   "sig": "e06c1bb59b",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "tap 807,590"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Step 1: Start the exploration flow.",
+    "Use the buttons below to navigate through the demo screens.",
+    "Continue to Details",
+    "Back",
+    "UX Flow: Start"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "aaed5ac744",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "tap 813,972"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "This screen is used as a stable startup target.",
+    "When measuring startup, wait for the Ready signal below.",
+    "Ready",
+    "UI is stable and interactive.",
+    "Back",
+    "Startup Demo"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 7,
+   "queued": true
+  },
+  {
+   "sig": "96e5200417",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "tap 848,1354"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Product 1",
+    "Demo item 3A",
+    "$2",
+    "View",
+    "Product 2",
+    "Demo item 6A",
+    "$4",
+    "View",
+    "Product 3",
+    "Demo item 9A",
+    "$6",
+    "View",
+    "Product 4",
+    "Demo item 12A",
+    "$8",
+    "View",
+    "Product 5",
+    "Demo item 15A",
+    "$10",
+    "View",
+    "Product 6",
+    "Demo item 18A",
+    "$12",
+    "View",
+    "Product 7",
+    "Demo item 21A",
+    "$14",
+    "View",
+    "Product 8",
+    "View",
+    "Back",
+    "Performance List"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 11,
+   "queued": true
+  },
+  {
+   "sig": "d5552b5f52",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "tap 802,1736"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Intentional contrast failures for auditing.",
+    "Low contrast body text",
+    "Secondary text with insufficient contrast",
+    "Low Contrast Action",
+    "Back",
+    "Contrast Demo"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 7,
+   "queued": true
+  },
+  {
+   "sig": "e3cc7f3d3e",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "tap 774,2118"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "These targets are intentionally small or tightly spaced.",
+    "Edit",
+    "Edit",
+    "Close",
+    "Close",
+    "Favorite",
+    "Favorite",
+    "Tiny Link",
+    "Another Link",
+    "Spacing below 8dp and sizes under 44dp.",
+    "Back",
+    "Tap Targets Demo"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 11,
+   "queued": true
+  },
+  {
+   "sig": "0ac8b0b819",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169",
+    "swipe 540,1862 540,723 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Use these screens for AutoMobile docs workflows.",
+    "Open View/XML Links",
+    "Accessibility: Semantic Links (Compose)",
+    "LinkAnnotation links, including duplicate inline link text.",
+    "Open Compose Links",
+    "Nested Selection",
+    "Two carts with duplicate item ids, quantity fields and remove buttons.",
+    "Open Nested Selection",
+    "Bug Reproduction",
+    "Toggleable bug to reproduce reliably.",
+    "Open Bug Demo",
+    "Handled Exceptions",
+    "Test handled exception reporting API.",
+    "Open Exception Demo",
+    "Network Test",
+    "HTTP requests, failures, and random user images.",
+    "Back",
+    "Docs Demo Index"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 11,
+   "queued": true
+  },
+  {
+   "sig": "b860dcfb82",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 678,2169",
+    "tap 918,1184"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "\ud83d\udc68\u200d\ud83d\udcbb",
+    "Who am I?",
+    "Previous",
+    "Next"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 12,
+   "queued": true
+  },
+  {
+   "sig": "5ba035ad26",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169",
+    "tap 221,252"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Close sheet",
+    "Drag handle",
+    "Edit Email",
+    "you@somewhere.net",
+    "Email",
+    "Cancel",
+    "Save"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 6,
+   "queued": true
+  },
+  {
+   "sig": "fd8dc5b7f3",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169",
+    "tap 540,582"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Close sheet",
+    "Drag handle",
+    "Select Treatment for Mood",
+    "Control",
+    "Party"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 6,
+   "queued": true
+  },
+  {
+   "sig": "6ce3e209f6",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169",
+    "tap 916,1319"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Experiments",
+    "Experiments",
+    "Mood",
+    "Control",
+    "Analytics",
+    "Statistics",
+    "0",
+    "Taps",
+    "0",
+    "Swipes",
+    "9",
+    "Screens",
+    "Enable Tracking",
+    "For demo purposes only. No data is transmitted anywhere.",
+    "Account Actions",
+    "Logout",
+    "Logout",
+    "Anon Ymous",
+    "you@somewhere.net",
+    "Profile Photo",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 12,
+   "queued": true
+  },
+  {
+   "sig": "21e98a40b9",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 152,717"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is on",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 16,
+   "queued": true
+  },
+  {
+   "sig": "293cfa17fe",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 148,844"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is checked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "4816b2a792",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 148,970"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "773e2203fe",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 541,1306"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Outlined Button",
+    "Outlined",
+    "Text Button",
+    "Text",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 18,
+   "queued": true
+  },
+  {
+   "sig": "1b4fc81a4a",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 178,1641"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 17,
+   "queued": true
+  },
+  {
+   "sig": "2ab86242de",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 393,1641"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is not selected",
+    "Chip 2",
+    "Chip 3 is not selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 16,
+   "queued": true
+  },
+  {
+   "sig": "154b8fc1aa",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 613,1641"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Filled Tonal Button",
+    "Filled Tonal Button",
+    "Toggle Controls",
+    "Switch is off",
+    "Switch",
+    "Checkbox is unchecked",
+    "Checkbox",
+    "Radio button is not selected",
+    "Radio Button",
+    "Icon Buttons",
+    "Edit",
+    "Edit",
+    "Delete",
+    "Delete",
+    "Favorite",
+    "Favorite",
+    "Star",
+    "Star",
+    "Refresh",
+    "Refresh",
+    "Filter Chips",
+    "Chip 1 is not selected",
+    "Chip 1",
+    "Chip 2 is selected",
+    "Chip 2",
+    "Chip 3 is selected",
+    "Chip 3",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 15,
+   "queued": true
+  },
+  {
+   "sig": "6c943c7156",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "tap 953,2169"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Experiments",
+    "Experiments",
+    "Mood",
+    "Control",
+    "Analytics",
+    "Statistics",
+    "0",
+    "Taps",
+    "0",
+    "Swipes",
+    "14",
+    "Screens",
+    "Enable Tracking",
+    "For demo purposes only. No data is transmitted anywhere.",
+    "Account Actions",
+    "Logout",
+    "Logout",
+    "Anon Ymous",
+    "you@somewhere.net",
+    "Profile Photo",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 11,
+   "queued": true
+  },
+  {
+   "sig": "dee7deda45",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300",
+    "swipe 540,1651 540,792 300"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Tap",
+    "Swipe",
+    "Media",
+    "Text",
+    "IC Trace",
+    "Chat",
+    "Slider Value: 50%",
+    "Slider with value 50 percent",
+    "Progress Indicators",
+    "Linear progress indicator showing 50 percent",
+    "Circular progress indicator showing 50 percent",
+    "Floating Action Buttons",
+    "Add",
+    "Add",
+    "Settings",
+    "Settings",
+    "Settings",
+    "Long Press Scenarios",
+    "Try long press gestures to validate timing and behavior",
+    "Basic Long Press",
+    "Basic long press card",
+    "Long press me",
+    "Hold to trigger",
+    "Discover",
+    "Discover",
+    "Demos",
+    "Slides",
+    "Settings"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 14,
+   "queued": true
+  },
+  {
+   "sig": "6100d60a76",
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "\u2764\ufe0f",
+    "Open Source",
+    "Hosted on GitHub",
+    "Back",
+    "Get Started"
+   ],
+   "depth": 4,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 8,
+   "queued": true
+  },
+  {
+   "sig": "7dae31cdf4",
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 540,960",
+    "tap 540,1317"
+   ],
+   "activity": "dev.jasonpearson.automobile.playground.MainActivity",
+   "texts": [
+    "Hide player controls",
+    "Previous",
+    "Play",
+    "Next",
+    "00:00",
+    "Settings",
+    "Back",
+    "AutoMobile Promo"
+   ],
+   "depth": 5,
+   "candidates": [],
+   "tried": [],
+   "elements": 0,
+   "first_seen_ms": 24,
+   "queued": true
+  }
+ ],
+ "edges": [
+  {
+   "from": "a45fc6ab9a",
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "a45fc6ab9a",
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "to": "0c9853b46f",
+   "home": null
+  },
+  {
+   "from": "a45fc6ab9a",
+   "step": "swipe 540,1605 540,606 300",
+   "name": "swipe-up in 1080x1665@0,273",
+   "to": "a45fc6ab9a",
+   "home": null
+  },
+  {
+   "from": "96ae19fdba",
+   "step": "tap 540,936",
+   "name": "Email @540,936",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "96ae19fdba",
+   "step": "tap 540,1188",
+   "name": "Password @540,1188",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "96ae19fdba",
+   "step": "tap 540,1461",
+   "name": "Continue as Guest @540,1461",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "0c9853b46f",
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "0c9853b46f",
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "to": "a45fc6ab9a",
+   "home": null
+  },
+  {
+   "from": "0c9853b46f",
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "to": "1b5e1f9969",
+   "home": null
+  },
+  {
+   "from": "0c9853b46f",
+   "step": "swipe 540,1605 540,606 300",
+   "name": "swipe-up in 1080x1665@0,273",
+   "to": "0c9853b46f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 306,1506",
+   "name": "Regular Button / Button @306,1506",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 773,1506",
+   "name": "Elevated Button / Elevated @773,1506",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 306,1653",
+   "name": "Outlined Button / Outlined @306,1653",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 773,1653",
+   "name": "Text Button / Text @773,1653",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 540,1800",
+   "name": "Filled Tonal Button @540,1800",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "1b2f33f687",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "39c9fef3c2",
+   "home": null
+  },
+  {
+   "from": "1b5e1f9969",
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "1b5e1f9969",
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "to": "0c9853b46f",
+   "home": null
+  },
+  {
+   "from": "1b5e1f9969",
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "to": "b9d8390d42",
+   "home": null
+  },
+  {
+   "from": "1b5e1f9969",
+   "step": "swipe 540,1605 540,606 300",
+   "name": "swipe-up in 1080x1665@0,273",
+   "to": "1b5e1f9969",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "f1940325d9",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "fe75be54bd",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 540,960",
+   "name": "AutoMobile Promo / 00:32 / Play / Sample video for testing A @540,960",
+   "to": "ec3084d6d0",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "3c2a4027bf",
+   "home": null
+  },
+  {
+   "from": "870d1a97ed",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 540,1042",
+   "name": "Basic Text Field @540,1042",
+   "to": "93d11f539b",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 540,1221",
+   "name": "Email @540,1221",
+   "to": "781738f666",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 540,1599",
+   "name": "Show password / Password @540,1599",
+   "to": "d89049dcbf",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 934,1611",
+   "name": "Show password @934,1611",
+   "to": "abe9a7e8ed",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 540,1956",
+   "name": "Comments @540,1956",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "96bf257b20",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "f66a465f89",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 540,639",
+   "name": "text_field @540,639",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 333,824",
+   "name": "Scenario @333,824",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 710,815",
+   "name": "checkbox @710,815",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 153,983",
+   "name": "Clear @153,983",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 408,983",
+   "name": "Export @408,983",
+   "to": "798f891dd6",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "1d4a60dcaa",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 827,654",
+   "name": "Request Message @827,654",
+   "to": "5ed899dbdc",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 456,1822",
+   "name": "What do you want to say? @456,1822",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 964,1822",
+   "name": "Send message @964,1822",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "e6d8435f9b",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 306,1695",
+   "name": "Regular Button / Button @306,1695",
+   "to": "50f154a3fd",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 773,1695",
+   "name": "Elevated Button / Elevated @773,1695",
+   "to": "50f154a3fd",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 306,1842",
+   "name": "Outlined Button / Outlined @306,1842",
+   "to": "50f154a3fd",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 773,1842",
+   "name": "Text Button / Text @773,1842",
+   "to": "50f154a3fd",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 540,1989",
+   "name": "Filled Tonal Button @540,1989",
+   "to": "b6b8299f3f",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "ca96c47ceb",
+   "home": null
+  },
+  {
+   "from": "b6b8299f3f",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "9bda9cb8bb",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 75,148",
+   "name": "Back @75,148",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 807,590",
+   "name": "Open UX Flow @807,590",
+   "to": "e06c1bb59b",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 813,972",
+   "name": "Open Startup @813,972",
+   "to": "aaed5ac744",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 848,1354",
+   "name": "Open List @848,1354",
+   "to": "96e5200417",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 802,1736",
+   "name": "Open Contrast @802,1736",
+   "to": "d5552b5f52",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "tap 774,2118",
+   "name": "Open Tap Targets @774,2118",
+   "to": "e3cc7f3d3e",
+   "home": null
+  },
+  {
+   "from": "afe60ac252",
+   "step": "swipe 540,1862 540,723 300",
+   "name": "swipe-up in 996x1898@42,344",
+   "to": "0ac8b0b819",
+   "home": null
+  },
+  {
+   "from": "23f08ccca7",
+   "step": "tap 162,1184",
+   "name": "Previous @162,1184",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "23f08ccca7",
+   "step": "tap 918,1184",
+   "name": "Next @918,1184",
+   "to": "b860dcfb82",
+   "home": null
+  },
+  {
+   "from": "23f08ccca7",
+   "step": "tap 996,2319",
+   "name": "group @996,2319",
+   "to": "b860dcfb82",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 221,252",
+   "name": "you@somewhere.net @221,252",
+   "to": "5ba035ad26",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 540,582",
+   "name": "Mood / Control @540,582",
+   "to": "fd8dc5b7f3",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 916,1319",
+   "name": "group @916,1319",
+   "to": "6ce3e209f6",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 540,1858",
+   "name": "Logout @540,1858",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 127,2169",
+   "name": "Discover @127,2169",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "99cea0d81d",
+   "step": "swipe 540,1584 540,648 300",
+   "name": "swipe-up in 996x1560@42,336",
+   "to": "6ce3e209f6",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 152,717",
+   "name": "Switch is off @152,717",
+   "to": "21e98a40b9",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 148,844",
+   "name": "Checkbox is unchecked @148,844",
+   "to": "293cfa17fe",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 148,970",
+   "name": "Radio button is not selected @148,970",
+   "to": "4816b2a792",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 195,1306",
+   "name": "Edit @195,1306",
+   "to": "9bda9cb8bb",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 368,1306",
+   "name": "Delete @368,1306",
+   "to": "9bda9cb8bb",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 541,1306",
+   "name": "Favorite @541,1306",
+   "to": "773e2203fe",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 714,1306",
+   "name": "Star @714,1306",
+   "to": "9bda9cb8bb",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 887,1306",
+   "name": "Refresh @887,1306",
+   "to": "9bda9cb8bb",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 178,1641",
+   "name": "Chip 1 is not selected / Chip 1 @178,1641",
+   "to": "1b4fc81a4a",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 393,1641",
+   "name": "Chip 2 is selected / Chip 2 @393,1641",
+   "to": "2ab86242de",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 613,1641",
+   "name": "Chip 3 is not selected / Chip 3 @613,1641",
+   "to": "154b8fc1aa",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "6c943c7156",
+   "home": null
+  },
+  {
+   "from": "39c9fef3c2",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "dee7deda45",
+   "home": null
+  },
+  {
+   "from": "b9d8390d42",
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "b9d8390d42",
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "to": "1b5e1f9969",
+   "home": null
+  },
+  {
+   "from": "b9d8390d42",
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "to": "6100d60a76",
+   "home": null
+  },
+  {
+   "from": "b9d8390d42",
+   "step": "swipe 540,1605 540,606 300",
+   "name": "swipe-up in 1080x1665@0,273",
+   "to": "b9d8390d42",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "to": "96bf257b20",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "to": "99cea0d81d",
+   "home": null
+  },
+  {
+   "from": "fe75be54bd",
+   "step": "swipe 540,1651 540,792 300",
+   "name": "swipe-up in 1080x1432@0,506",
+   "to": "fe75be54bd",
+   "home": null
+  },
+  {
+   "from": "ec3084d6d0",
+   "step": "tap 106,169",
+   "name": "Back @106,169",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "ec3084d6d0",
+   "step": "tap 540,1317",
+   "name": "Retry @540,1317",
+   "to": "7dae31cdf4",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 221,252",
+   "name": "you@somewhere.net @221,252",
+   "to": "5ba035ad26",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 540,582",
+   "name": "Mood / Control @540,582",
+   "to": "fd8dc5b7f3",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 916,1319",
+   "name": "group @916,1319",
+   "to": "6ce3e209f6",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 540,1858",
+   "name": "Logout @540,1858",
+   "to": "96ae19fdba",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 127,2169",
+   "name": "Discover @127,2169",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 403,2169",
+   "name": "Demos @403,2169",
+   "to": "afe60ac252",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "tap 678,2169",
+   "name": "Slides @678,2169",
+   "to": "23f08ccca7",
+   "home": null
+  },
+  {
+   "from": "3c2a4027bf",
+   "step": "swipe 540,1584 540,648 300",
+   "name": "swipe-up in 996x1560@42,336",
+   "to": "6ce3e209f6",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "to": "1b2f33f687",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "to": "f1940325d9",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "to": "870d1a97ed",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "to": "1d4a60dcaa",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "to": "e6d8435f9b",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 540,1042",
+   "name": "Basic Text Field / Enter some text... @540,1042",
+   "to": "93d11f539b",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 540,1221",
+   "name": "Email @540,1221",
+   "to": "781738f666",
+   "home": null
+  },
+  {
+   "from": "93d11f539b",
+   "step": "tap 540,1599",
+   "name": "Show password / Password @540,1599",
+   "to": "d89049dcbf",
+   "home": null
+  }
+ ],
+ "failures": [
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 403,2169",
+   "what": "back did not return to the screen",
+   "name": "Demos @403,2169",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 678,2169",
+   "what": "back did not return to the screen",
+   "name": "Slides @678,2169",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 678,2169"
+   ],
+   "step": "tap 162,1184",
+   "what": "back did not return to the screen",
+   "name": "Previous @162,1184",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 678,2169"
+   ],
+   "step": "tap 918,1184",
+   "what": "back did not return to the screen",
+   "name": "Next @918,1184",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 678,2169"
+   ],
+   "step": "tap 996,2319",
+   "what": "back did not return to the screen",
+   "name": "group @996,2319",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 221,252",
+   "what": "back did not return to the screen",
+   "name": "you@somewhere.net @221,252",
+   "ended_on": "6ce3e209f6"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 540,582",
+   "what": "back did not return to the screen",
+   "name": "Mood / Control @540,582",
+   "ended_on": "6ce3e209f6"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 403,2169",
+   "what": "back did not return to the screen",
+   "name": "Demos @403,2169",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 678,2169",
+   "what": "back did not return to the screen",
+   "name": "Slides @678,2169",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 403,2169",
+   "what": "back did not return to the screen",
+   "name": "Demos @403,2169",
+   "ended_on": "d6e49d0682"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 540,960"
+   ],
+   "step": "tap 540,1317",
+   "what": "back did not return to the screen",
+   "name": "Retry @540,1317",
+   "ended_on": "870d1a97ed"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 221,252",
+   "what": "back did not return to the screen",
+   "name": "you@somewhere.net @221,252",
+   "ended_on": "6ce3e209f6"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 540,582",
+   "what": "back did not return to the screen",
+   "name": "Mood / Control @540,582",
+   "ended_on": "6ce3e209f6"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 403,2169",
+   "what": "back did not return to the screen",
+   "name": "Demos @403,2169",
+   "ended_on": "1b2f33f687"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 678,2169",
+   "what": "back did not return to the screen",
+   "name": "Slides @678,2169",
+   "ended_on": "1b2f33f687"
+  }
+ ],
+ "notes": [
+  {
+   "path": [],
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [],
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169"
+   ],
+   "step": "tap 540,936",
+   "name": "Email @540,936",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169"
+   ],
+   "step": "tap 540,1188",
+   "name": "Password @540,1188",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169"
+   ],
+   "step": "tap 540,1461",
+   "name": "Continue as Guest @540,1461",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149"
+   ],
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149"
+   ],
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149"
+   ],
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 306,1506",
+   "name": "Regular Button / Button @306,1506",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 773,1506",
+   "name": "Elevated Button / Elevated @773,1506",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 306,1653",
+   "name": "Outlined Button / Outlined @306,1653",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 773,1653",
+   "name": "Text Button / Text @773,1653",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 540,1800",
+   "name": "Filled Tonal Button @540,1800",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 540,1042",
+   "name": "Basic Text Field @540,1042",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 540,1221",
+   "name": "Email @540,1221",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 540,1599",
+   "name": "Show password / Password @540,1599",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 934,1611",
+   "name": "Show password @934,1611",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 540,1956",
+   "name": "Comments @540,1956",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 540,639",
+   "name": "text_field @540,639",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 333,824",
+   "name": "Scenario @333,824",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 710,815",
+   "name": "checkbox @710,815",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 153,983",
+   "name": "Clear @153,983",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 810,400"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 827,654",
+   "name": "Request Message @827,654",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 456,1822",
+   "name": "What do you want to say? @456,1822",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 964,1822",
+   "name": "Send message @964,1822",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 990,400"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 306,1695",
+   "name": "Regular Button / Button @306,1695",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 773,1695",
+   "name": "Elevated Button / Elevated @773,1695",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 306,1842",
+   "name": "Outlined Button / Outlined @306,1842",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 773,1842",
+   "name": "Text Button / Text @773,1842",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 540,1989",
+   "name": "Filled Tonal Button @540,1989",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 306,1506"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 403,2169"
+   ],
+   "step": "tap 75,148",
+   "name": "Back @75,148",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 916,1319",
+   "name": "group @916,1319",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 540,1858",
+   "name": "Logout @540,1858",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 953,2169"
+   ],
+   "step": "tap 127,2169",
+   "name": "Discover @127,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 152,717",
+   "name": "Switch is off @152,717",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 148,844",
+   "name": "Checkbox is unchecked @148,844",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 148,970",
+   "name": "Radio button is not selected @148,970",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 195,1306",
+   "name": "Edit @195,1306",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 368,1306",
+   "name": "Delete @368,1306",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 541,1306",
+   "name": "Favorite @541,1306",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 714,1306",
+   "name": "Star @714,1306",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 887,1306",
+   "name": "Refresh @887,1306",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 178,1641",
+   "name": "Chip 1 is not selected / Chip 1 @178,1641",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 393,1641",
+   "name": "Chip 2 is selected / Chip 2 @393,1641",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 613,1641",
+   "name": "Chip 3 is not selected / Chip 3 @613,1641",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 962,169",
+   "name": "Skip @962,169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 169,2149",
+   "name": "Back @169,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 885,2149",
+    "tap 885,2149",
+    "tap 885,2149"
+   ],
+   "step": "tap 885,2149",
+   "name": "Next @885,2149",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 630,400",
+   "name": "Text @630,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 270,400",
+    "swipe 540,1651 540,792 300"
+   ],
+   "step": "tap 953,2169",
+   "name": "Settings @953,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 540,960"
+   ],
+   "step": "tap 106,169",
+   "name": "Back @106,169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 916,1319",
+   "name": "group @916,1319",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 540,1858",
+   "name": "Logout @540,1858",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 450,400",
+    "tap 953,2169"
+   ],
+   "step": "tap 127,2169",
+   "name": "Discover @127,2169",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 90,400",
+   "name": "Tap @90,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 270,400",
+   "name": "Swipe @270,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 450,400",
+   "name": "Media @450,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 810,400",
+   "name": "IC Trace @810,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 990,400",
+   "name": "Chat @990,400",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 540,1042",
+   "name": "Basic Text Field / Enter some text... @540,1042",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 540,1221",
+   "name": "Email @540,1221",
+   "what": "back leaves the app (home)"
+  },
+  {
+   "path": [
+    "tap 962,169",
+    "tap 540,1461",
+    "tap 630,400",
+    "tap 540,1042"
+   ],
+   "step": "tap 540,1599",
+   "name": "Show password / Password @540,1599",
+   "what": "back leaves the app (home)"
+  }
+ ],
+ "runs": [
+  {
+   "steps": 1,
+   "wall_s": 2.529,
+   "status": "done",
+   "start_ms": 1507,
+   "duration_ms": 2146,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 7.834,
+   "status": "done",
+   "start_ms": 1506,
+   "duration_ms": 7474,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 8,
+   "wall_s": 4.469,
+   "status": "done",
+   "start_ms": 1500,
+   "duration_ms": 4125,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 4,
+   "wall_s": 3.35,
+   "status": "done",
+   "start_ms": 1573,
+   "duration_ms": 2994,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 13,
+   "wall_s": 5.68,
+   "status": "done",
+   "start_ms": 1505,
+   "duration_ms": 5293,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 9,
+   "wall_s": 5.064,
+   "status": "done",
+   "start_ms": 1518,
+   "duration_ms": 4689,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 5,
+   "wall_s": 4.673,
+   "status": "done",
+   "start_ms": 1571,
+   "duration_ms": 4305,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 17,
+   "wall_s": 5.831,
+   "status": "done",
+   "start_ms": 1460,
+   "duration_ms": 5430,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 13,
+   "wall_s": 5.968,
+   "status": "done",
+   "start_ms": 1466,
+   "duration_ms": 5571,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 9,
+   "wall_s": 5.456,
+   "status": "done",
+   "start_ms": 1462,
+   "duration_ms": 5072,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 5,
+   "wall_s": 4.191,
+   "status": "done",
+   "start_ms": 1461,
+   "duration_ms": 3829,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 9.902,
+   "status": "done",
+   "start_ms": 1468,
+   "duration_ms": 9465,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 9.219,
+   "status": "done",
+   "start_ms": 1502,
+   "duration_ms": 8739,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 8.528,
+   "status": "done",
+   "start_ms": 1454,
+   "duration_ms": 8084,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 7.345,
+   "status": "done",
+   "start_ms": 1264,
+   "duration_ms": 6927,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 6.798,
+   "status": "done",
+   "start_ms": 1516,
+   "duration_ms": 6388,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 8.489,
+   "status": "done",
+   "start_ms": 1491,
+   "duration_ms": 8072,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 9.965,
+   "status": "done",
+   "start_ms": 1494,
+   "duration_ms": 9546,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 10.564,
+   "status": "done",
+   "start_ms": 1502,
+   "duration_ms": 10147,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 10.566,
+   "status": "done",
+   "start_ms": 1488,
+   "duration_ms": 10148,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 22,
+   "wall_s": 12.239,
+   "status": "done",
+   "start_ms": 1471,
+   "duration_ms": 11820,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 18,
+   "wall_s": 11.203,
+   "status": "done",
+   "start_ms": 1472,
+   "duration_ms": 10793,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 6,
+   "wall_s": 6.032,
+   "status": "done",
+   "start_ms": 1244,
+   "duration_ms": 5640,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 18,
+   "wall_s": 6.886,
+   "status": "done",
+   "start_ms": 1475,
+   "duration_ms": 6462,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 14,
+   "wall_s": 7.503,
+   "status": "done",
+   "start_ms": 1480,
+   "duration_ms": 7110,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 10,
+   "wall_s": 6.519,
+   "status": "done",
+   "start_ms": 1523,
+   "duration_ms": 6141,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 6,
+   "wall_s": 5.251,
+   "status": "done",
+   "start_ms": 1533,
+   "duration_ms": 4888,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.994,
+   "status": "done",
+   "start_ms": 1475,
+   "duration_ms": 10538,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.656,
+   "status": "done",
+   "start_ms": 1464,
+   "duration_ms": 11179,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.327,
+   "status": "done",
+   "start_ms": 1489,
+   "duration_ms": 11901,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.653,
+   "status": "done",
+   "start_ms": 1480,
+   "duration_ms": 12252,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.879,
+   "status": "done",
+   "start_ms": 1479,
+   "duration_ms": 12447,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 11.661,
+   "status": "done",
+   "start_ms": 1483,
+   "duration_ms": 11283,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 7.487,
+   "status": "done",
+   "start_ms": 1471,
+   "duration_ms": 7090,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.898,
+   "status": "done",
+   "start_ms": 1488,
+   "duration_ms": 10472,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.29,
+   "status": "done",
+   "start_ms": 1495,
+   "duration_ms": 9866,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.887,
+   "status": "done",
+   "start_ms": 1506,
+   "duration_ms": 10457,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.514,
+   "status": "done",
+   "start_ms": 1474,
+   "duration_ms": 11078,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.821,
+   "status": "done",
+   "start_ms": 1526,
+   "duration_ms": 11346,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 14.264,
+   "status": "done",
+   "start_ms": 1462,
+   "duration_ms": 13824,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.291,
+   "status": "done",
+   "start_ms": 1500,
+   "duration_ms": 5917,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.925,
+   "status": "done",
+   "start_ms": 1470,
+   "duration_ms": 10485,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.195,
+   "status": "done",
+   "start_ms": 1498,
+   "duration_ms": 9733,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.406,
+   "status": "done",
+   "start_ms": 1524,
+   "duration_ms": 8961,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.609,
+   "status": "done",
+   "start_ms": 1567,
+   "duration_ms": 8264,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.026,
+   "status": "done",
+   "start_ms": 1493,
+   "duration_ms": 7606,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.315,
+   "status": "done",
+   "start_ms": 1264,
+   "duration_ms": 7897,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.872,
+   "status": "done",
+   "start_ms": 1517,
+   "duration_ms": 9453,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.531,
+   "status": "done",
+   "start_ms": 1487,
+   "duration_ms": 11107,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.641,
+   "status": "done",
+   "start_ms": 1505,
+   "duration_ms": 11219,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.123,
+   "status": "done",
+   "start_ms": 1492,
+   "duration_ms": 11666,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 12.006,
+   "status": "done",
+   "start_ms": 1488,
+   "duration_ms": 11540,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 7.464,
+   "status": "done",
+   "start_ms": 1460,
+   "duration_ms": 7071,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.005,
+   "status": "done",
+   "start_ms": 1491,
+   "duration_ms": 10578,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.213,
+   "status": "done",
+   "start_ms": 1470,
+   "duration_ms": 9791,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.501,
+   "status": "done",
+   "start_ms": 1485,
+   "duration_ms": 9082,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.744,
+   "status": "done",
+   "start_ms": 1462,
+   "duration_ms": 8324,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.841,
+   "status": "done",
+   "start_ms": 1476,
+   "duration_ms": 7427,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 17.25,
+   "status": "done",
+   "start_ms": 1475,
+   "duration_ms": 16807,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 19.013,
+   "status": "done",
+   "start_ms": 1489,
+   "duration_ms": 18536,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.545,
+   "status": "done",
+   "start_ms": 1481,
+   "duration_ms": 12123,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.711,
+   "status": "done",
+   "start_ms": 1532,
+   "duration_ms": 12284,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 16.178,
+   "status": "done",
+   "start_ms": 1474,
+   "duration_ms": 15748,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.194,
+   "status": "done",
+   "start_ms": 1484,
+   "duration_ms": 5822,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.929,
+   "status": "done",
+   "start_ms": 1494,
+   "duration_ms": 10506,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.239,
+   "status": "done",
+   "start_ms": 1489,
+   "duration_ms": 9821,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.6,
+   "status": "done",
+   "start_ms": 1465,
+   "duration_ms": 9182,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.002,
+   "status": "done",
+   "start_ms": 1486,
+   "duration_ms": 8579,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.801,
+   "status": "done",
+   "start_ms": 1513,
+   "duration_ms": 9390,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.685,
+   "status": "done",
+   "start_ms": 1476,
+   "duration_ms": 11267,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.729,
+   "status": "done",
+   "start_ms": 1508,
+   "duration_ms": 11296,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.934,
+   "status": "done",
+   "start_ms": 1518,
+   "duration_ms": 12491,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 11.611,
+   "status": "done",
+   "start_ms": 1462,
+   "duration_ms": 11198,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.076,
+   "status": "done",
+   "start_ms": 1266,
+   "duration_ms": 5695,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.866,
+   "status": "done",
+   "start_ms": 1452,
+   "duration_ms": 10458,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.0,
+   "status": "done",
+   "start_ms": 1475,
+   "duration_ms": 9666,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.342,
+   "status": "done",
+   "start_ms": 1500,
+   "duration_ms": 8922,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.972,
+   "status": "done",
+   "start_ms": 1276,
+   "duration_ms": 8558,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.252,
+   "status": "done",
+   "start_ms": 1566,
+   "duration_ms": 7841,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.262,
+   "status": "done",
+   "start_ms": 1508,
+   "duration_ms": 9831,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.136,
+   "status": "done",
+   "start_ms": 1541,
+   "duration_ms": 10677,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.682,
+   "status": "done",
+   "start_ms": 1276,
+   "duration_ms": 11216,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.602,
+   "status": "done",
+   "start_ms": 1463,
+   "duration_ms": 11176,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.841,
+   "status": "done",
+   "start_ms": 1463,
+   "duration_ms": 11416,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 12.603,
+   "status": "done",
+   "start_ms": 1288,
+   "duration_ms": 12187,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 9.583,
+   "status": "done",
+   "start_ms": 1347,
+   "duration_ms": 9177,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 11,
+   "wall_s": 8.188,
+   "status": "done",
+   "start_ms": 1455,
+   "duration_ms": 7793,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 7.781,
+   "status": "done",
+   "start_ms": 1576,
+   "duration_ms": 7336,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.144,
+   "status": "done",
+   "start_ms": 1485,
+   "duration_ms": 7691,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 14.54,
+   "status": "done",
+   "start_ms": 1501,
+   "duration_ms": 14108,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 7.914,
+   "status": "done",
+   "start_ms": 1495,
+   "duration_ms": 7491,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 7.403,
+   "status": "done",
+   "start_ms": 1491,
+   "duration_ms": 6952,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 11,
+   "wall_s": 7.051,
+   "status": "done",
+   "start_ms": 1638,
+   "duration_ms": 6646,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.507,
+   "status": "done",
+   "start_ms": 1464,
+   "duration_ms": 6118,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.609,
+   "status": "done",
+   "start_ms": 1489,
+   "duration_ms": 10187,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.492,
+   "status": "done",
+   "start_ms": 1457,
+   "duration_ms": 9087,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.273,
+   "status": "done",
+   "start_ms": 1498,
+   "duration_ms": 7875,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.28,
+   "status": "done",
+   "start_ms": 1529,
+   "duration_ms": 7894,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 12.541,
+   "status": "done",
+   "start_ms": 1485,
+   "duration_ms": 12108,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 11.658,
+   "status": "done",
+   "start_ms": 1479,
+   "duration_ms": 11182,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 11,
+   "wall_s": 9.632,
+   "status": "done",
+   "start_ms": 1479,
+   "duration_ms": 9184,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.686,
+   "status": "done",
+   "start_ms": 1205,
+   "duration_ms": 6303,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.839,
+   "status": "done",
+   "start_ms": 1466,
+   "duration_ms": 10418,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.775,
+   "status": "done",
+   "start_ms": 1278,
+   "duration_ms": 9354,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.473,
+   "status": "done",
+   "start_ms": 1487,
+   "duration_ms": 9049,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.65,
+   "status": "done",
+   "start_ms": 1518,
+   "duration_ms": 8233,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.887,
+   "status": "done",
+   "start_ms": 1494,
+   "duration_ms": 7471,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.66,
+   "status": "done",
+   "start_ms": 1518,
+   "duration_ms": 8227,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 8.601,
+   "status": "done",
+   "start_ms": 1464,
+   "duration_ms": 8177,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.848,
+   "status": "done",
+   "start_ms": 1461,
+   "duration_ms": 7424,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.864,
+   "status": "done",
+   "start_ms": 1463,
+   "duration_ms": 7436,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.844,
+   "status": "done",
+   "start_ms": 1470,
+   "duration_ms": 7407,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.934,
+   "status": "done",
+   "start_ms": 1489,
+   "duration_ms": 7487,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 7.873,
+   "status": "done",
+   "start_ms": 1494,
+   "duration_ms": 7412,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 9.074,
+   "status": "done",
+   "start_ms": 1277,
+   "duration_ms": 8617,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 10.696,
+   "status": "done",
+   "start_ms": 1388,
+   "duration_ms": 10252,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 11.129,
+   "status": "done",
+   "start_ms": 1230,
+   "duration_ms": 10699,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 23,
+   "wall_s": 12.863,
+   "status": "done",
+   "start_ms": 1277,
+   "duration_ms": 12429,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 11.84,
+   "status": "done",
+   "start_ms": 1480,
+   "duration_ms": 11421,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 10.954,
+   "status": "done",
+   "start_ms": 1457,
+   "duration_ms": 10446,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 8.277,
+   "status": "done",
+   "start_ms": 1566,
+   "duration_ms": 7621,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 19,
+   "wall_s": 7.851,
+   "status": "done",
+   "start_ms": 1459,
+   "duration_ms": 7407,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 15,
+   "wall_s": 8.458,
+   "status": "done",
+   "start_ms": 1446,
+   "duration_ms": 8050,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 11,
+   "wall_s": 7.461,
+   "status": "done",
+   "start_ms": 1485,
+   "duration_ms": 7041,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 7,
+   "wall_s": 6.241,
+   "status": "done",
+   "start_ms": 1474,
+   "duration_ms": 5838,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 11.877,
+   "status": "done",
+   "start_ms": 1465,
+   "duration_ms": 11437,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 12.599,
+   "status": "done",
+   "start_ms": 1466,
+   "duration_ms": 12170,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 13.347,
+   "status": "done",
+   "start_ms": 1475,
+   "duration_ms": 12912,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 13.552,
+   "status": "done",
+   "start_ms": 1479,
+   "duration_ms": 13116,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 13.522,
+   "status": "done",
+   "start_ms": 1263,
+   "duration_ms": 13096,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 20,
+   "wall_s": 12.505,
+   "status": "done",
+   "start_ms": 1260,
+   "duration_ms": 12089,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 8,
+   "wall_s": 7.81,
+   "status": "done",
+   "start_ms": 1270,
+   "duration_ms": 7409,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 12,
+   "wall_s": 9.472,
+   "status": "done",
+   "start_ms": 1462,
+   "duration_ms": 9059,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 8,
+   "wall_s": 8.265,
+   "status": "done",
+   "start_ms": 1502,
+   "duration_ms": 7856,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 11.066,
+   "status": "done",
+   "start_ms": 1256,
+   "duration_ms": 10635,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 10.034,
+   "status": "done",
+   "start_ms": 1273,
+   "duration_ms": 9625,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 8.772,
+   "status": "done",
+   "start_ms": 1236,
+   "duration_ms": 8375,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 8.524,
+   "status": "done",
+   "start_ms": 1263,
+   "duration_ms": 8133,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 20,
+   "wall_s": 12.767,
+   "status": "done",
+   "start_ms": 1272,
+   "duration_ms": 12344,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 16,
+   "wall_s": 11.754,
+   "status": "done",
+   "start_ms": 1266,
+   "duration_ms": 11317,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 12,
+   "wall_s": 10.486,
+   "status": "done",
+   "start_ms": 1483,
+   "duration_ms": 10075,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 8,
+   "wall_s": 7.443,
+   "status": "done",
+   "start_ms": 1277,
+   "duration_ms": 7061,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 11.589,
+   "status": "done",
+   "start_ms": 1468,
+   "duration_ms": 11175,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 10.371,
+   "status": "done",
+   "start_ms": 1286,
+   "duration_ms": 9944,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 9.891,
+   "status": "done",
+   "start_ms": 1490,
+   "duration_ms": 9467,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 9.223,
+   "status": "done",
+   "start_ms": 1554,
+   "duration_ms": 8802,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 8.562,
+   "status": "done",
+   "start_ms": 1466,
+   "duration_ms": 8097,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 9.172,
+   "status": "done",
+   "start_ms": 1463,
+   "duration_ms": 8719,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 10.524,
+   "status": "done",
+   "start_ms": 1467,
+   "duration_ms": 10095,
+   "ok": true,
+   "error": null
+  },
+  {
+   "steps": 24,
+   "wall_s": 11.611,
+   "status": "done",
+   "start_ms": 1456,
+   "duration_ms": 11183,
+   "ok": true,
+   "error": null
+  }
+ ],
+ "stood_in": [
+  {
+   "kind": "native",
+   "name": "android.app.Activity.getDlWarning",
+   "harmless": "none: read only to warn, in a debuggable app, of trouble with its own native libraries, which are listed themselves"
+  },
+  {
+   "kind": "native",
+   "name": "android.app.ActivityThread.nInitZygoteChildHeapProfiling",
+   "harmless": "returns nothing: lets a heap profiler attach"
+  },
+  {
+   "kind": "native",
+   "name": "android.app.ActivityThread.nPurgePendingResources",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.graphics.BLASTBufferQueue.nativeSetTransactionHangCallback",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.hardware.OverlayProperties.nGetDestructor",
+   "harmless": "the function that frees an object: the object is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "android.media.AudioSystem.native_getMaxChannelCount",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.media.AudioSystem.native_getMaxSampleRate",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.media.AudioSystem.native_getMinSampleRate",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.media.AudioSystem.newAudioSessionId",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.net.NetworkUtils.getBoundNetworkHandleForProcess",
+   "harmless": "0: the process is bound to no network, and there is none"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.GraphicsEnvironment.hintActivityLaunch",
+   "harmless": "returns nothing: allows the driver's statistics to be sent"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.GraphicsEnvironment.isDebuggable",
+   "harmless": "false: read only to pick GPU debug layers and drivers, which the unset settings turn off either way"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.GraphicsEnvironment.setGpuStats",
+   "harmless": "returns nothing: the driver's name and version for statistics"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.GraphicsEnvironment.setLayerPaths",
+   "harmless": "returns nothing: where to look for GPU debug layers"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.Process.setArgV0Native",
+   "harmless": "returns nothing: the process's name in a process list"
+  },
+  {
+   "kind": "native",
+   "name": "android.os.Process.setThreadPriority",
+   "harmless": "returns nothing: how much of the processor a thread gets, which changes when work is done and not what"
+  },
+  {
+   "kind": "native",
+   "name": "android.util.StatsLog.writeImpl",
+   "harmless": "returns nothing: one event for the statistics log"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.DisplayEventReceiver.nativeGetDisplayEventReceiverFinalizer",
+   "harmless": "the function that frees an object: the object is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.DisplayEventReceiver.nativeGetLatestVsyncEventData",
+   "harmless": "none: a late frame then keeps the times it has, and frames here come from a timer, not from the screen"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.DisplayEventReceiver.nativeInit",
+   "harmless": "a handle only the receiver's other functions take: frames here come from a timer, not from the screen"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.InputChannel.nativeDispose",
+   "harmless": "returns nothing: closes a channel that was never open, since a step's touches and keys go to the window itself"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.InputChannel.nativeGetFinalizer",
+   "harmless": "the function that frees an object: the object is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.InputEventReceiver.nativeDispose",
+   "harmless": "returns nothing: closes a receiver that was never open, since a step's touches and keys go to the window itself"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.InputEventReceiver.nativeInit",
+   "harmless": "a handle only the receiver's other functions take: a step's touches and keys go to the window itself"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeApplyTransaction",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeCreate",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeCreateTransaction",
+   "harmless": "a handle only the other surface functions take, and each of those is listed itself when called"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeGetHandle",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeGetNativeSurfaceControlFinalizer",
+   "harmless": "the function that frees an object: the object is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeGetNativeTransactionFinalizer",
+   "harmless": "the function that frees an object: the object is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeReparent",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetColor",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetCornerRadius",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetDesiredHdrHeadroom",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetDestinationFrame",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetFlags",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetMatrix",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetPosition",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetRelativeLayer",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetTransformHint",
+   "harmless": "returns nothing: how a turned screen's buffers are turned, and this one never turns"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceControl.nativeSetWindowCrop",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceSession.nativeCreate",
+   "harmless": "a handle only the other surface functions take, and each of those is listed itself when called"
+  },
+  {
+   "kind": "native",
+   "name": "android.view.SurfaceSession.nativeDestroy",
+   "harmless": "returns nothing: frees a session that is a stand-in too, with nothing to free"
+  },
+  {
+   "kind": "native",
+   "name": "com.android.internal.os.ClassLoaderFactory.createClassloaderNamespace",
+   "harmless": "none, which is success: where native libraries may be loaded from, and the app's are listed themselves"
+  },
+  {
+   "kind": "outside",
+   "name": "a broadcast nothing here receives: dev.jasonpearson.automobile.sdk.EVENT_BATCH",
+   "harmless": "the sender isn't told who received it, and a phone that lacks the other app does the same"
+  },
+  {
+   "kind": "outside",
+   "name": "a broadcast nothing here receives: dev.jasonpearson.automobile.sdk.FRAME_METRICS_SNAPSHOT",
+   "harmless": "the sender isn't told who received it, and a phone that lacks the other app does the same"
+  },
+  {
+   "kind": "outside",
+   "name": "a broadcast nothing here receives: dev.jasonpearson.automobile.sdk.RECOMPOSITION_SNAPSHOT",
+   "harmless": "the sender isn't told who received it, and a phone that lacks the other app does the same"
+  },
+  {
+   "kind": "outside",
+   "name": "the on-screen keyboard",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "outside",
+   "name": "the share sheet",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "outside",
+   "name": "the system bars: hidden, and the window is laid out as if they weren't",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityClientController.activityDestroyed",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityClientController.activityIdle",
+   "harmless": "returns nothing: says the activity has nothing left to do, after which a system stops the ones below, as the program does itself"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityClientController.reportSizeConfigurations",
+   "harmless": "returns nothing: which size changes restart the activity, and the screen's size never changes"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityClientController.setTaskDescription",
+   "harmless": "returns nothing: the app's card among the recent apps"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityManager.attachApplication",
+   "harmless": "returns nothing: asks the system to start the app in this process, which the program does itself"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityManager.finishAttachApplication",
+   "harmless": "returns nothing: says the app has started"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityManager.publishContentProviders",
+   "harmless": "returns nothing: offers the app's providers to other apps, after they were installed in this process"
+  },
+  {
+   "kind": "service",
+   "name": "android.app.IActivityManager.setRenderThread",
+   "harmless": "returns nothing: the drawing thread's scheduling"
+  },
+  {
+   "kind": "service",
+   "name": "android.content.pm.IPackageManager.notifyDexLoad",
+   "harmless": "returns nothing: which dex files to compile ahead of time"
+  },
+  {
+   "kind": "service",
+   "name": "android.hardware.display.IDisplayManager.registerCallbackWithEventMask",
+   "harmless": "returns nothing: asks to be told when a screen comes, goes or changes, and none does"
+  },
+  {
+   "kind": "service",
+   "name": "android.hardware.input.IInputManager.getVelocityTrackerStrategy",
+   "harmless": "none: the framework then uses its own way of measuring a swipe's speed, as on a phone where nobody set another"
+  },
+  {
+   "kind": "service",
+   "name": "android.hardware.input.IInputManager.registerInputDevicesChangedListener",
+   "harmless": "returns nothing: asks to be told when an input device comes, goes or changes, and none does"
+  },
+  {
+   "kind": "service",
+   "name": "android.media.IAudioService.areNavigationRepeatSoundEffectsEnabled",
+   "harmless": "false: whether a held arrow key clicks, and nothing is heard"
+  },
+  {
+   "kind": "service",
+   "name": "android.media.IAudioService.playSoundEffect",
+   "harmless": "returns nothing: a click's sound"
+  },
+  {
+   "kind": "service",
+   "name": "android.media.metrics.IMediaMetricsManager.reportPlaybackErrorEvent",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.media.metrics.IMediaMetricsManager.reportPlaybackMetrics",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.media.metrics.IMediaMetricsManager.reportPlaybackStateEvent",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.os.INetworkManagementService.setUidCleartextNetworkPolicy",
+   "harmless": "returns nothing: a rule for network traffic, and there is none"
+  },
+  {
+   "kind": "service",
+   "name": "android.os.IPowerManager.acquireWakeLock",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.os.IPowerManager.releaseWakeLock",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "android.view.IGraphicsStats.requestBufferForProcess",
+   "harmless": "none: a buffer for frame time statistics, and the framework goes on without one"
+  },
+  {
+   "kind": "service",
+   "name": "android.view.IWindowSession.onRectangleOnScreenRequested",
+   "harmless": "returns nothing: where a screen magnifier should look, and there is none"
+  },
+  {
+   "kind": "service",
+   "name": "android.view.IWindowSession.reportSystemGestureExclusionChanged",
+   "harmless": "returns nothing: where the system's own swipes must not start, and a step's touches go to the window"
+  },
+  {
+   "kind": "service",
+   "name": "android.view.IWindowSession.setOnBackInvokedCallbackInfo",
+   "harmless": "returns nothing: what a back swipe calls. The window keeps it too, and the back step's key calls it there"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.app.IVoiceInteractionManagerService.notifyActivityEventChanged",
+   "harmless": "returns nothing: tells the voice assistant of an activity"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.inputmethod.IImeTracker.onCancelled",
+   "harmless": "returns nothing: a record of how a request for the keyboard ended"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.inputmethod.IImeTracker.onFailed",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.inputmethod.IImeTracker.onProgress",
+   "harmless": "returns nothing: a record of how far a request for the keyboard got"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.inputmethod.IImeTracker.onStart",
+   "harmless": "a name for the record of a request for the keyboard, which is listed itself"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.textservice.ITextServicesManager.getCurrentSpellCheckerSubtype",
+   "harmless": "UNREVIEWED"
+  },
+  {
+   "kind": "service",
+   "name": "com.android.internal.view.IInputMethodManager.isImeTraceEnabled",
+   "harmless": "false: whether the keyboard's service is recording a trace, and there is none"
+  }
+ ],
+ "queue_left": 30
+}
