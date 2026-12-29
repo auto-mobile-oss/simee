@@ -6,7 +6,11 @@ import android.system.ErrnoException
 import android.system.OsConstants
 
 /** Names of `OsConstants` with what they are on Android's arm64, as "NAME number, ...". */
-private fun of(text: String): List<Pair<String, Int>> = text.split(',').map { it.trim().split(' ') }.map { (name, number) -> name to number.toInt() }
+private fun of(text: String): List<Pair<String, Int>> {
+  // Every start of an app reads them all, so with the runtime's own compiled code.
+  val words = java.util.StringTokenizer(text, " ,\n")
+  return List(words.countTokens() / 2) { words.nextToken() to words.nextToken().toInt() }
+}
 
 private val ERRORS =
   of(
