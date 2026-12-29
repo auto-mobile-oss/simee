@@ -921,6 +921,29 @@ and `location-always` from locationd's `Library/Caches/locationd/clients.plist` 
 reads `limited`). A change to one service that doesn't read back as the table says within 3 seconds
 is an error.
 
+`notifications` on iOS is an app's authorization to show notifications on an iPhone or iPad. Neither
+TCC nor `simctl privacy` has it, so there is no stock path: `backend: stock` reads it and refuses a
+change. SpringBoard keeps it in memory and writes it to
+`Library/BulletinBoard/VersionedSectionInfo.plist`, and appears to read
+that file only as it starts, so an edit of the file under a booted device would be lost (not tried). simee changes it
+through SpringBoard instead, with a small program in the device that makes the calls Settings makes (BulletinBoard's
+`BBSettingsGateway`): the change is in force at once, nothing restarts, no other app's settings are
+touched, and it outlives a reboot. An uninstall takes it away. The device has to be booted for a
+change; a read is of the file, on a shut-down device too.
+
+| `action` | What the app's next `requestAuthorization` does |
+| --- | --- |
+| `grant` | answers authorized with no prompt, before its first launch or its install too. Everything it asked for is on (alert, badge and sound for one that hasn't asked), as after a tap on Allow; an app that is authorized already keeps its settings |
+| `deny`, `revoke` | answers denied with no prompt |
+| `reset` | prompts |
+
+Its state is `granted`, `denied`, `not_determined`, `provisional` (the app asked for quiet delivery)
+or `ephemeral` (an App Clip's), with `settings: {alert, badge, sound, lock_screen,
+notification_center, style}`: each `true` or `false`, or `null` where the app never asked for it, and
+`style` `none`, `banner` or `alert`. `settings` is `null` for an app that never asked. They are kept
+beside a denial, where they have no effect. `read` of `all` lists it, with `state: null` and `error`
+when the file can't be read; a change to `all` leaves it alone, as `simctl privacy`'s does.
+
 `content_size` sets `settings put system font_scale`. iOS's default size, `large`, is Android's
 1.0; Android's own steps follow, and the three largest accessibility sizes share 2.0, the most
 Android's settings offer:
