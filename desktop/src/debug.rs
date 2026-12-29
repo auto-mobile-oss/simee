@@ -1915,7 +1915,10 @@ impl Debug {
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::Reader => self.reader.read(&value, self.android),
-                Tag::ReaderMove => self.reader.moved(&value),
+                Tag::ReaderMove => {
+                    self.reader.moved(&value, sim_hostclock::mono_ns());
+                    self.reader.saw(self.a11y.newest());
+                }
                 // Only the stage device's: a read that comes back after a switch is dropped.
                 Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => {
                     // A poll that found the screen as it was redraws nothing.
@@ -1923,6 +1926,7 @@ impl Debug {
                         unchanged += 1;
                     }
                     self.a11y.took(&device, &value);
+                    self.reader.saw(self.a11y.newest());
                 }
                 Tag::Observe => {}
                 Tag::Failures if self.failures_follow.accepts(&device, seq) => {
@@ -3839,6 +3843,46 @@ mod tests {
         assert!(d.reader.on == Some(false) && d.reader.says.is_none() && d.reader.error.is_none());
         d.aim("other", true);
         assert_eq!(d.reader.on, None);
+    }
+
+    /// A stand-in for an iPhone with VoiceOver on, whose feed's next poll finds another screen.
+    fn outline_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let mut frame = serde_json::to_value(crate::a11y_pane::demo_frame(false, "phone", 100, 200)).map_err(|e| e.to_string())?;
+        let row = frame["windows"][0]["root"]["children"][2]["children"][1].clone();
+        Ok(match method {
+            "accessibility" => json!({"fields": {"voiceover": {"supported": true, "value": true}}}),
+            "screen_reader_nav" => json!({"moved": true, "focused": {"window": 1, "key": row["key"], "label": row["label"],
+                "bounds": row["bounds"], "announcement": "Bluetooth, On"}}),
+            "watch" if params["cursor"].is_null() => json!({"cursor": "1:0", "frames": [frame]}),
+            "watch" => {
+                frame["captured_ns"] = json!(sim_hostclock::mono_ns());
+                frame["read_ms"] = json!(0);
+                frame["windows"][0]["root"]["children"] = json!([]);
+                json!({"cursor": "2:0", "reset": true, "frames": [frame]})
+            }
+            _ => json!({}),
+        })
+    }
+
+    /// A move's element is outlined from the answer and the feed's frame (#6047), and the next poll
+    /// that finds another screen ends it.
+    #[test]
+    fn a_reader_moves_outline_lasts_until_the_feed_shows_another_screen() {
+        use crate::reader_controls::Op;
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), outline_call);
+        d.aim("phone", false);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("phone");
+        drain_until(&mut d, "the state and the tree land", |d| d.reader.moves() && d.a11y.cursor.is_some());
+        assert_eq!(d.reader.outlined(), None, "nothing was moved here yet");
+        d.perform("phone", DebugAction::Reader(Op::Move("next")));
+        drain_until(&mut d, "the move lands", |d| d.reader.out == 0);
+        assert!(d.reader.outlined().is_some());
+        d.due("phone", 10.0);
+        drain_until(&mut d, "the poll lands", |d| d.a11y.out.is_none());
+        assert_eq!(d.reader.outlined(), None);
+        assert!(d.reader.says.is_some(), "what it said last stays");
     }
 
     /// A device change while a poll is out (#4019): the old feed is stopped with its cursor, the
