@@ -35,7 +35,16 @@ fn file(f: *mut c_void) -> *mut c_void {
 }
 
 pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void {
-    put(unsafe { sys::fopen(path, mode) })
+    // Only to be read: O_RDONLY, with O_CLOEXEC for an `e`.
+    let how = unsafe { std::ffi::CStr::from_ptr(mode) }.to_bytes();
+    if how.starts_with(b"r") && !how.contains(&b'+') {
+        let flags = if how.contains(&b'e') { 0x8_0000 } else { 0 };
+        if let Some(file) = unsafe { super::proc::open(path, flags) } {
+            return if file < 0 { std::ptr::null_mut() } else { unsafe { fdopen(file, c"r".as_ptr()) } };
+        }
+    }
+    let own = unsafe { super::fonts::file(path) };
+    put(unsafe { sys::fopen(own.as_deref().map_or(path, std::ffi::CStr::as_ptr), mode) })
 }
 pub unsafe extern "C" fn fdopen(f: c_int, mode: *const c_char) -> *mut c_void {
     put(unsafe { sys::fdopen(f, mode) })
@@ -73,6 +82,12 @@ pub unsafe extern "C" fn getc(f: *mut c_void) -> c_int {
     let r = unsafe { sys::getc(file(f)) };
     unsafe { checked(r, r == -1, f) }
 }
+pub unsafe extern "C" fn flockfile(f: *mut c_void) {
+    unsafe { sys::flockfile(file(f)) }
+}
+pub unsafe extern "C" fn funlockfile(f: *mut c_void) {
+    unsafe { sys::funlockfile(file(f)) }
+}
 pub unsafe extern "C" fn fread(to: *mut c_void, size: usize, count: usize, f: *mut c_void) -> usize {
     let r = unsafe { sys::fread(to, size, count, file(f)) };
     unsafe { checked(r, r < count, f) }
@@ -102,6 +117,20 @@ pub unsafe extern "C" fn ftello(f: *mut c_void) -> i64 {
 /// Android's BUFSIZ, 1024, is the Mac's.
 pub unsafe extern "C" fn setbuf(f: *mut c_void, room: *mut c_char) {
     unsafe { sys::setvbuf(file(f), room, if room.is_null() { 2 } else { 0 }, 1024) };
+}
+/// The three ways to buffer have the same numbers.
+pub unsafe extern "C" fn setvbuf(f: *mut c_void, room: *mut c_char, mode: c_int, size: usize) -> c_int {
+    unsafe { sys::setvbuf(file(f), room, mode, size) }
+}
+/// A stream of the library's own functions, which are BSD's on both sides.
+pub unsafe extern "C" fn funopen(
+    cookie: *const c_void,
+    read: *const c_void,
+    write: *const c_void,
+    seek: *const c_void,
+    close: *const c_void,
+) -> *mut c_void {
+    put(unsafe { sys::funopen(cookie, read, write, seek, close) })
 }
 /// The Mac's own take the locale of the stream's first use.
 pub unsafe extern "C" fn fputwc(c: u32, f: *mut c_void) -> u32 {
@@ -173,6 +202,9 @@ unsafe fn print_to(f: *mut c_void, format: *const c_char, a: &mut Arguments) -> 
 pub unsafe extern "C" fn vsnprintf(to: *mut u8, size: usize, format: *const c_char, a: &mut Arguments) -> c_int {
     unsafe { print(to, size, format, a) }
 }
+pub unsafe extern "C" fn vsprintf(to: *mut u8, format: *const c_char, a: &mut Arguments) -> c_int {
+    unsafe { print(to, usize::MAX, format, a) }
+}
 pub unsafe extern "C" fn vswprintf(to: *mut u32, size: usize, format: *const u32, a: &mut Arguments) -> c_int {
     unsafe { print_wide(to, size, format, a) }
 }
@@ -191,7 +223,9 @@ variadic! {
     printf, printf_with;
     swprintf, swprintf_with;
     sscanf, sscanf_with;
+    fscanf, fscanf_with;
     log_print, log_print_with;
+    log_assert, log_assert_with;
     syslog, syslog_with;
 }
 
@@ -224,10 +258,32 @@ unsafe extern "C" fn sscanf_with(r: &mut Registers, stack: *const u8) {
     r.answer(i64::from(unsafe { super::print::vsscanf(text as *const c_char, format as *const c_char, &r.after(stack, 2)) }));
 }
 
+pub unsafe extern "C" fn vfscanf(f: *mut c_void, format: *const c_char, list: *const Arguments) -> c_int {
+    unsafe {
+        let r = super::print::scan(None, format, list, |format, slots| sys::vfscanf_l(file(f), utf8(), format, slots));
+        checked(r, r == -1, f)
+    }
+}
+unsafe extern "C" fn fscanf_with(r: &mut Registers, stack: *const u8) {
+    let [f, format] = r.first();
+    r.answer(i64::from(unsafe { vfscanf(f as *mut c_void, format as *const c_char, &r.after(stack, 2)) }));
+}
+pub unsafe extern "C" fn vprintf(format: *const c_char, a: &mut Arguments) -> c_int {
+    unsafe { print_to(STDOUT.0.cast_mut().cast(), format, a) }
+}
+/// The first three are this process's own, whose output simee reads: they stay.
+pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, f: *mut c_void) -> *mut c_void {
+    if file(f) != f {
+        super::unsupported("freopen", "the standard stream", (f as i64 - &raw const FIRST as i64) / 152);
+    }
+    let own = if path.is_null() { None } else { unsafe { super::fonts::file(path) } };
+    put(unsafe { sys::freopen(own.as_deref().map_or(path, CStr::as_ptr), mode, f) })
+}
+
 /// The log is this process's error output here: the Mac's own system log is not for an app's lines.
 fn log(priority: c_int, tag: &str, text: &str) {
     let letter = usize::try_from(priority).ok().and_then(|p| b"  VDIWEF".get(p)).copied().map_or('?', char::from);
-    eprintln!("{letter} {tag}: {text}");
+    crate::said::line(format_args!("{letter} {tag}: {text}"));
 }
 unsafe fn text<'a>(s: *const c_char) -> std::borrow::Cow<'a, str> {
     if s.is_null() { "".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy() }
@@ -251,8 +307,41 @@ unsafe extern "C" fn log_print_with(r: &mut Registers, stack: *const u8) {
 }
 unsafe extern "C" fn syslog_with(r: &mut Registers, stack: *const u8) {
     let [priority, format] = r.first();
+    unsafe { vsyslog(priority as c_int, format as *const c_char, &mut r.after(stack, 2)) };
+}
+pub unsafe extern "C" fn vsyslog(priority: c_int, format: *const c_char, a: &mut Arguments) {
     let priority = [7, 7, 6, 6, 5, 4, 4, 3][priority as usize & 7];
-    unsafe { log_made(priority, c"syslog".as_ptr(), format as *const c_char, &mut r.after(stack, 2)) };
+    unsafe { log_made(priority, c"syslog".as_ptr(), format, a) };
 }
 pub extern "C" fn openlog(_tag: *const c_char, _option: c_int, _facility: c_int) {}
 pub extern "C" fn closelog() {}
+
+pub unsafe extern "C" fn rewind(f: *mut c_void) {
+    unsafe { sys::rewind(file(f)) }
+}
+pub unsafe extern "C" fn clearerr(f: *mut c_void) {
+    unsafe { sys::clearerr(file(f)) }
+}
+pub unsafe extern "C" fn getline(to: *mut *mut c_char, room: *mut usize, f: *mut c_void) -> isize {
+    unsafe { checked(sys::getline(to, room, file(f)), true, f) }
+}
+pub unsafe extern "C" fn putchar(c: c_int) -> c_int {
+    unsafe { fputc(c, STDOUT.0.cast_mut().cast()) }
+}
+/// What failed, a tag, and why with its arguments, or null.
+unsafe extern "C" fn log_assert_with(r: &mut Registers, stack: *const u8) {
+    let [what, tag, format] = r.first();
+    let (what, format) = (what as *const c_char, format as *const c_char);
+    unsafe {
+        if format.is_null() {
+            log(7, &text(tag as *const c_char), &format!("Assertion failed: {}", text(what)));
+        } else {
+            log_made(7, tag as *const c_char, format, &mut r.after(stack, 3));
+        }
+    }
+    say!("a library ended the process: an assertion failed, as its log says");
+    sys::end()
+}
+pub unsafe extern "C" fn log_buf_write(_buffer: c_int, priority: c_int, tag: *const c_char, line: *const c_char) -> c_int {
+    unsafe { log_write(priority, tag, line) }
+}

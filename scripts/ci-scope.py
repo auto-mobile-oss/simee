@@ -3,7 +3,7 @@
 
     scripts/ci-scope.py macos-crates     # the crates that can behave differently on macOS, and why
     scripts/ci-scope.py check            # .config/macos-tests.txt names exactly those crates, and
-                                         # software-mode.yml's push paths take what its build reads
+                                         # linux-x86-boot.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
     scripts/ci-scope.py mac-only-dirs    # the macOS-only crates' directories (a pull request's Mac path rule)
@@ -22,7 +22,7 @@ macOS-only dependency, when it carries Objective-C, Swift or C with `__APPLE__`,
 on macOS and depends (normal or dev) on a crate that is in. Code gated off on macOS
 (`#[cfg(target_os = "linux")] mod soft;`, emu-kvm) doesn't count. `check` fails when a crate is
 missing from the list (or listed without reason), so the macOS test run can't silently drop one.
-`check` also derives what Software mode's `cargo build -p` compiles on Linux (`cargo metadata`,
+`check` also derives what Linux x86 boot's `cargo build -p` compiles on Linux (`cargo metadata`,
 then the module trees) and fails when its push paths skip a file that build reads, or
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
@@ -930,7 +930,7 @@ def cmd_check():
         if name not in crates or "-p %s " % name not in read(user):
             errors.append("%s doesn't build `-p %s`, the crate scripts/ci-scope.py scopes its KVM job by: name the "
                           "crate it builds there" % (user, name))
-    sw_errors, sw_crates = software_errors(crates)
+    sw_errors, sw_crates = x86_boot_errors(crates)
     errors += sw_errors
     errors += build_cfg_errors(crates)
     profile_errors, local = desktop_profile_errors(crates)
@@ -946,7 +946,7 @@ def cmd_check():
     if not errors:
         print("ci-scope: %s matches the %d crates that can behave differently on macOS" % (LIST, sum(1 for v in derived.values() if v)))
         print("ci-scope: %s's push paths take every file its build of %d crates reads on Linux"
-              % (SOFTWARE, len(sw_crates)))
+              % (X86_BOOT, len(sw_crates)))
         print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
 
@@ -966,11 +966,11 @@ def build_cfg_errors(crates):
     return errors
 
 
-# --- Software mode's push paths -------------------------------------------------------------
+# --- Linux x86 boot's push paths ------------------------------------------------------------
 
-SOFTWARE = ".github/workflows/software-mode.yml"
-# Files outside the crates that change what Software mode builds or how.
-SOFTWARE_ALWAYS = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo", ".github/actions/rust-toolchain", SOFTWARE)
+X86_BOOT = ".github/workflows/linux-x86-boot.yml"
+# Files outside the crates that change what Linux x86 boot builds or how.
+X86_BOOT_ALWAYS = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo", ".github/actions/rust-toolchain", X86_BOOT)
 INCLUDE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*("(?:[^"\\]|\\.)*"\s*\))?')
 
 
@@ -1002,15 +1002,15 @@ def filter_runs(patterns, path):
     return hit
 
 
-def software_filter(text):
-    """(push paths, packages its `cargo build -p` builds) from software-mode.yml. It runs after
-    the merge (docs/development.md "What runs after a merge"), so its push filter is the one."""
+def x86_boot_filter(text):
+    """(push paths, packages its `cargo build -p` builds) from linux-x86-boot.yml. Its pull
+    request filter is narrower on purpose (docs/development.md "What runs after a merge")."""
     lines = text.splitlines()
     at = next(i for i, ln in enumerate(lines) if re.match(r"\s+push:\s*$", ln))
     if re.match(r"\s+branches:", lines[at + 1]):
         at += 1
     if not re.match(r"\s+paths:\s*$", lines[at + 1]):
-        raise ValueError("%s: push has no paths list" % SOFTWARE)
+        raise ValueError("%s: push has no paths list" % X86_BOOT)
     patterns = []
     for ln in lines[at + 2:]:
         m = re.match(r'\s+-\s+"([^"]+)"\s*(?:#.*)?$', ln)
@@ -1018,10 +1018,10 @@ def software_filter(text):
             patterns.append(m.group(1))
         elif ln.strip() and not ln.strip().startswith("#"):
             break
-    builds = re.findall(r"^\s*(?:-\s+run:\s+)?cargo build\b(.*)$", text, re.M)
+    builds = re.findall(r"^\s*(?:(?:-\s+)?run:\s+)?cargo build\b(.*)$", text, re.M)
     packages = sorted({p for b in builds for p in re.findall(r"-p\s+(\S+)", b)})
     if not patterns or not packages:
-        raise ValueError("%s: can't read its push paths or its cargo build line" % SOFTWARE)
+        raise ValueError("%s: can't read its push paths or its cargo build line" % X86_BOOT)
     return patterns, packages
 
 
@@ -1037,7 +1037,7 @@ def linux_closure(packages):
         if n in seen:
             continue
         if n not in pkgs:
-            raise ValueError("%s builds %s, which is not a workspace package" % (SOFTWARE, n))
+            raise ValueError("%s builds %s, which is not a workspace package" % (X86_BOOT, n))
         seen.add(n)
         for d in pkgs[n]["dependencies"]:
             t = d.get("target")
@@ -1105,13 +1105,13 @@ def _includes(f, text, env, overrides):
     return out
 
 
-def software_inputs(crates, names):
-    """Every file whose change can change what Software mode builds: the toolchain and lockfile,
+def x86_boot_inputs(crates, names):
+    """Every file whose change can change what Linux x86 boot builds: the toolchain and lockfile,
     each built crate's Cargo.toml and build script, every .rs file its Linux build reaches (one
     gated off only by its own #![cfg] counts: editing it alone can turn it on), and what those
     files include_str!/include_bytes! outside their tests."""
     out = set()
-    for f in SOFTWARE_ALWAYS:
+    for f in X86_BOOT_ALWAYS:
         out |= set(walk_files(f)) if os.path.isdir(os.path.join(ROOT, f)) else {f}
     build = dict(kinds=("lib", "bin", "build"), overrides={"test": False})
     for n in sorted(names):
@@ -1128,21 +1128,21 @@ def software_inputs(crates, names):
     return {f.replace(os.sep, "/") for f in out}
 
 
-def software_errors(crates):
-    """(errors, built crates): software-mode.yml's push paths must take every file its
+def x86_boot_errors(crates):
+    """(errors, built crates): linux-x86-boot.yml's push paths must take every file its
     build reads on Linux, and name no crate it doesn't build."""
-    patterns, packages = software_filter(read(SOFTWARE))
+    patterns, packages = x86_boot_filter(read(X86_BOOT))
     names = linux_closure(packages)
     errors = []
-    for f in sorted(software_inputs(crates, names)):
+    for f in sorted(x86_boot_inputs(crates, names)):
         if not filter_runs(patterns, f):
-            errors.append("%s: a merge changing %s skips Software mode, but `cargo build -p %s` builds it on "
-                          "Linux: include it (or narrow the exclusion that drops it)" % (SOFTWARE, f, " -p ".join(packages)))
+            errors.append("%s: a merge changing %s skips Linux x86 boot, but `cargo build -p %s` builds it on "
+                          "Linux: include it (or narrow the exclusion that drops it)" % (X86_BOOT, f, " -p ".join(packages)))
     dirs = {c.dir: n for n, c in crates.items()}
     for pat in patterns:
         m = re.match(r"((?:apps|crates)/[^/*]+)/\*\*$", pat)
         if m and m.group(1) in dirs and dirs[m.group(1)] not in names:
-            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
+            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (X86_BOOT, pat))
     return errors, names
 
 

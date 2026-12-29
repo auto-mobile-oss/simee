@@ -71,13 +71,14 @@ message() { printf '{"reason":"compiler-message","message":{"message":"a.1f-cgu.
 missing='no profile data available for function'
 changed='function control flow change detected (hash mismatch)'
 
-run plain || fail "the plain build"
 run counters || fail "the counting build"
 grep -q 'cfg simee_profile_training' "$tmp/cargo.log" || fail "the counting build has the cfg"
-[ "$(grep -c -- '--locked --profile dist -p simee-emu --target t --features openh264$' "$tmp/cargo.log")" = 2 ] || fail "both are one command"
 run boot || fail "a boot on simee's own CPU"
 [ -s "$tmp/tree/target/pgo/emu.profdata" ] || fail "it leaves a profile"
 grep -q 'provision 36' "$tmp/emu.log" || fail "it provisions"
+[ ! -e "$tmp/tree/target/t" ] || fail "and needs no plain build"
+run plain || fail "the plain build"
+[ "$(grep -c -- '--locked --profile dist -p simee-emu --target t --features openh264$' "$tmp/cargo.log")" = 2 ] || fail "both are one command"
 
 echo "on KVM, on simee's own x86 board" >"$tmp/cpu"
 run boot && fail "a boot on KVM must fail"

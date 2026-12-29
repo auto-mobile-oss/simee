@@ -421,6 +421,21 @@ pub(crate) fn service_error(op: &'static str, error: &NSError) -> Error {
     Error::Service { op, message }
 }
 
+/// Runs `call`, with an Objective-C exception it throws as [`Error::Service`]: one that reaches Rust
+/// aborts the process. For the calls known to throw; the exception's own reason is in the error.
+#[cfg(not(simee_no_apple_sdk))]
+pub(crate) fn catching<T>(op: &'static str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+    objc2::exception::catch(std::panic::AssertUnwindSafe(call)).unwrap_or_else(|thrown| {
+        let reason = thrown.map(|e| string_prop(&e, sel!(reason))).unwrap_or_default();
+        Err(Error::Service { op, message: format!("the simulator service threw an exception: {reason}") })
+    })
+}
+
+#[cfg(simee_no_apple_sdk)]
+pub(crate) fn catching<T>(_: &'static str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+    call()
+}
+
 /// An error's `NSUnderlyingErrorKey` entry, when it is an error.
 fn underlying_error(error: &AnyObject) -> Option<Obj> {
     let info = optional_prop(error, sel!(userInfo))?;

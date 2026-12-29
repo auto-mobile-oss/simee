@@ -14,16 +14,14 @@ default 5, and the suite, below) and nightly (04:17 UTC). Never on a push or a p
 minutes. On `ubuntu-latest` it:
 
 1. opens `/dev/kvm` to the runner user (`.github/actions/enable-kvm`, the same step `ci.yml` and
-   `software-mode.yml` use);
-2. builds `emu` and `simee` in release, builds or restores QEMU 11.1 and the API 36 x86_64 image
-   (the same pinned versions and cache keys as `software-mode.yml`), and fetches the renderer, so the
+   `linux-x86-boot.yml` use);
+2. builds `emu` and `simee` in release, restores or downloads the API 36 x86_64 image, and fetches the renderer, so the
    first cold boot doesn't include a download;
 3. waits up to two minutes for the 1-minute load to fall under half the CPUs (the build just loaded
    the runner), then runs
-   `scripts/bench/linux-kvm.sh --arms "native emu stock" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
-   x86 board (column `emu-native`, no QEMU, what emu runs on KVM by default; #4812, #4826), emu with QEMU
-   (`emu-kvm`, `EMU_X86_BOARD=qemu`) and the SDK's stock emulator (`SDK emulator`, the release and SHA-256
-   `software-mode.yml` pins, from an SDK of its own that links the same image), one after the other in every round, each
+   `scripts/bench/linux-kvm.sh --arms "native stock" --rounds 5 --port 5700 --no-quiet-gate`: emu on its own
+   x86 board (column `emu-native`; #4812, #4826) and the SDK's stock emulator (`SDK emulator`, the release and SHA-256
+   the workflow pins, from an SDK of its own that links the same image), one after the other in every round, each
    round starting one arm later;
 4. appends the table, `summarize.py check`'s verdict and the runner's profile to
    the job summary, and uploads `bench/results/` as the `bench-linux-kvm` artifact;
@@ -103,7 +101,7 @@ So:
   GitHub's pool mixes CPU generations from run to run, so two runs differ for that reason alone.
 - **Nested KVM costs exits.** Boot times on a runner are slower than on bare metal with the same
   CPU; compare runs of this workflow with each other, and the stock emulator only when it ran on the
-  same runner in the same job (`software-mode.yml`'s KVM leg does that for boot).
+  same runner in the same job, as it does here.
 
 ## Reading the output
 
@@ -127,8 +125,8 @@ On `main`, after the benchmark succeeds, the `history` job:
    line to `history/linux-kvm.jsonl` (`scripts/bench/linux-history.py record`: date, run link, commit,
    runner CPU model, rounds, the median of every measure per arm, and the measures over their noise
    budget, and `summarize.py check`'s verdict as `publishable` and `not_publishable`), and copies
-   the full result to `history/linux-kvm-<date>-<run id>.json`. The arms are `emu-native`, `emu-kvm` and
-   `SDK emulator`. Lines from before 2026-12-26 also hold `stock arm: emu` and `stock arm: SDK emulator`: a
+   the full result to `history/linux-kvm-<date>-<run id>.json`. The arms are `emu-native` and
+   `SDK emulator`; lines up to v0.6.0 also have `emu-kvm`, emu's guest in QEMU, which ended with it (#5252). Lines from before 2026-12-26 also hold `stock arm: emu` and `stock arm: SDK emulator`: a
    separate step then booted the stock emulator against emu's QEMU board with `android-boot.sh`, 3 rounds. Those
    two series end there and nothing continues them under their names, because the numbers now come from another script.
    **Admission is `summarize.py check`'s verdict with two exemptions.** A hosted runner always gets
@@ -213,7 +211,7 @@ with no GPU (above), so the high janky share is not a display-path number.
 
 ### The stock arm (research notes, not publishable)
 
-emu's QEMU board against the stock emulator 37.3.10 (the release `software-mode.yml` pins), both with KVM,
+emu's QEMU board against the stock emulator 37.3.10 (the release `software-mode.yml` pinned), both with KVM,
 on the same `ubuntu-latest` runner in the same job, one after the other: 4 vCPUs of an AMD EPYC 9V45
 and 15.6 GB, Ubuntu 26.04.1 (kernel 7.0.0-1020-azure), 2026-12-05, simee ec4ae93, scheduled run
 [47478189910](https://github.com/auto-mobile-oss/simee/actions/runs/47478189910). API 36 `default` x86_64,
@@ -222,6 +220,7 @@ to 4.24. `summarize.py check`: not publishable (the quiet gate didn't run; the a
 shell loop measures were noisy, so they're left out here). Boot and memory only.
 
 ```bash
+# at tag v0.6.0, the last with QEMU
 EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320 \
   --port 5720 --rounds 3 --no-quiet-gate   # with ANDROID_HOME at the stock emulator's SDK
 ```
@@ -290,7 +289,7 @@ arm enters the history from the first run after this change.
 ## The matrix: emu against the stock emulator across configurations
 
 `.github/workflows/bench-linux-matrix.yml` ("Bench Linux matrix") runs emu and the stock emulator
-(37.3.10, the release `software-mode.yml` pins) over a matrix of configurations, many rounds each.
+(37.3.10, the release the workflow pins) over a matrix of configurations, many rounds each.
 It runs on `workflow_dispatch` and on a push to `bench/linux-matrix`, never nightly and never on a
 pull request. It writes no history and opens no issues: the nightly workflow above keeps the
 history. Every number it prints is labeled "GitHub runner, nested KVM, x86_64, not publishable".
@@ -424,9 +423,9 @@ that run. That change is to the protocol (`docs/research/bench-protocol.md`), no
 - **Why reuse `lib.sh`.** Boots, PID tracking (SIGINT first, only PIDs the script started), AVD
   creation and deletion, port checks (`bench_refuse_protected_port`) and the JSON and table are
   already there and already used by `android-boot.sh` and `android-frames.sh`.
-- **The stock arm.** The stock emulator (the release and SHA-256 `software-mode.yml` pins) is the third arm of
+- **The stock arm.** The stock emulator (the release and SHA-256 `bench-linux.yml` pins) is an arm of
   `linux-kvm.sh` itself since 2026-12-26: its boots, memory, idle CPU, exits, `adb` screenshots and frame pacing alternate with
-  both of emu's boards, 5 rounds each. A download that fails leaves the run without this arm and says so. An arm that
+  emu's, 5 rounds each. A download that fails leaves the run without this arm and says so. An arm that
   boots in no round fails the run. Before that a separate step ran `android-boot.sh`, 3 rounds, boots only.
 - **Cold means a new AVD.** `-no-golden` keeps `emu -create-avd` from starting the AVD with a settled
   userdata, so the cold boot formats and encrypts `/data` as a user's first boot does.

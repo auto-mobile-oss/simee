@@ -15,11 +15,13 @@
 #include <time.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
-#include <unistd.h>
+#include <malloc.h>
 #endif
+#include <unistd.h>
 
 typedef void *object;
 typedef struct { const char *name, *signature; void *function; } method;
@@ -84,6 +86,64 @@ static int64_t now_ms(void) { return now_ns() / 1000000; }
 EXPORT uint8_t Java_simee_host_Natives_oneClock(env e, object c, object clock) {
   method m[] = {{"uptimeMillis", "()J", (void *)now_ms}, {"uptimeNanos", "()J", (void *)now_ns}, {"elapsedRealtime", "()J", (void *)now_ms}, {"elapsedRealtimeNanos", "()J", (void *)now_ns}};
   return answer(e, clock, m, 4);
+}
+
+static int64_t cpu_us(clockid_t which) {
+  struct timespec t;
+  clock_gettime(which, &t);
+  return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static int64_t thread_us(void) { return cpu_us(CLOCK_THREAD_CPUTIME_ID); }
+static int64_t thread_ms(void) { return thread_us() / 1000; }
+static int64_t wall_us(void) { return cpu_us(CLOCK_REALTIME); }
+static int64_t process_ms(env e, object c) { return cpu_us(CLOCK_PROCESS_CPUTIME_ID) / 1000; }
+
+// Android's users and groups have the same names and numbers (android_filesystem_config.h): those an app may ask for, and
+// each app's own. No other name is anyone's.
+static int32_t id_for_name(env e, object c, object name) {
+  static const struct { const char *name; int32_t id; } ids[] = {
+    {"root", 0}, {"system", 1000}, {"radio", 1001}, {"bluetooth", 1002}, {"graphics", 1003}, {"input", 1004}, {"audio", 1005},
+    {"camera", 1006}, {"log", 1007}, {"wifi", 1010}, {"adb", 1011}, {"install", 1012}, {"media", 1013}, {"sdcard_rw", 1015},
+    {"media_rw", 1023}, {"sdcard_r", 1028}, {"shell", 2000}, {"cache", 2001}, {"net_bt_admin", 3001}, {"net_bt", 3002},
+    {"inet", 3003}, {"net_raw", 3004}, {"everybody", 9997}, {"misc", 9998}, {"nobody", 9999},
+  };
+  const char *n = name ? GET_CHARS(e)(e, name, 0) : 0;
+  if (!n) return -1;
+  int32_t id = -1;
+  for (size_t i = 0; id < 0 && i < sizeof ids / sizeof *ids; i++)
+    if (!strcmp(n, ids[i].name)) id = ids[i].id;
+  int user, app, end = 0;
+  if (*n && strspn(n, "0123456789") == strlen(n)) id = atoi(n);
+  else if (id < 0 && sscanf(n, "u%d_a%d%n", &user, &app, &end) == 2 && !n[end] && user >= 0 && user < 1000 && app >= 0 && app < 10000)
+    id = user * 100000 + 10000 + app;
+  RELEASE_CHARS(e)(e, name, n);
+  return id;
+}
+
+static int64_t heap(int which) {
+#if defined(__APPLE__)
+  malloc_statistics_t s;
+  malloc_zone_statistics(0, &s);
+  return which == 0 ? (int64_t)s.size_allocated : which == 1 ? (int64_t)s.size_in_use : (int64_t)(s.size_allocated - s.size_in_use);
+#else
+  // Not mallinfo2: glibc has it since 2.33.
+  struct mallinfo s = mallinfo();
+  return which == 0 ? (int64_t)(unsigned)s.arena + (unsigned)s.hblkhd : which == 1 ? (int64_t)(unsigned)s.uordblks + (unsigned)s.hblkhd : (int64_t)(unsigned)s.fordblks;
+#endif
+}
+static int64_t heap_size(env e, object c) { return heap(0); }
+static int64_t heap_used(env e, object c) { return heap(1); }
+static int64_t heap_free(env e, object c) { return heap(2); }
+
+static int64_t memory(env e, object c) { return (int64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); }
+
+EXPORT uint8_t Java_simee_host_Natives_processFacts(env e, object c, object process, object clock, object debug) {
+  method p[] = {{"getUidForName", "(Ljava/lang/String;)I", (void *)id_for_name}, {"getGidForName", "(Ljava/lang/String;)I", (void *)id_for_name},
+                {"getElapsedCpuTime", "()J", (void *)process_ms}, {"getTotalMemory", "()J", (void *)memory}};
+  // Critical ones, as oneClock's.
+  method t[] = {{"currentThreadTimeMillis", "()J", (void *)thread_ms}, {"currentThreadTimeMicro", "()J", (void *)thread_us}, {"currentTimeMicro", "()J", (void *)wall_us}};
+  method d[] = {{"getNativeHeapSize", "()J", (void *)heap_size}, {"getNativeHeapAllocatedSize", "()J", (void *)heap_used}, {"getNativeHeapFreeSize", "()J", (void *)heap_free}};
+  return answer(e, process, p, 4) && answer(e, clock, t, 3) && answer(e, debug, d, 3);
 }
 
 // How long this process's other threads have run, together, in ms. Called on the main thread.
@@ -176,6 +236,263 @@ static void dec(env e, object c, struct counted *o) {
 EXPORT uint8_t Java_simee_host_Natives_strongRefs(env e, object c, object pointer) {
   method m[] = {{"nIncStrong", "(J)V", (void *)inc}, {"nDecStrong", "(J)V", (void *)dec}};
   return answer(e, pointer, m, 2);
+}
+
+// layoutlib looks up what it needs of java.io.FileDescriptor and of Java's buffers together, the first time it is
+// handed a buffer, with the field names of a desktop's Java: one is missing in Android's, which ends the process.
+// While `buffers` runs what makes it look, this thread's function table answers Android's field for that one.
+static object (*field_id)(env, object, const char *, const char *);
+static object android_field(env e, object owner, const char *name, const char *signature) {
+  return field_id(e, owner, !strcmp(name, "fd") && !strcmp(signature, "I") ? "descriptor" : name, signature);
+}
+
+EXPORT void Java_simee_host_Natives_buffers(env e, object c, object what) {
+  enum { FUNCTIONS = 256, GET_FIELD_ID = 94 }; // JNI's table has 235 functions, and ART's no more.
+  void *const *own = *e;
+  void *patched[FUNCTIONS] = {0};
+  memcpy(patched, own, 235 * sizeof *own);
+  field_id = (object(*)(env, object, const char *, const char *))own[GET_FIELD_ID];
+  patched[GET_FIELD_ID] = (void *)android_field;
+  object runnable = JNI(e, 31, object, object)(e, what);
+  object run = JNI(e, 33, object, object, const char *, const char *)(e, runnable, "run", "()V");
+  if (!run) return;
+  *(void *const **)e = patched;
+  ((void (*)(env, object, object, ...))own[61])(e, what, run);
+  *(void *const **)e = own;
+}
+
+// A Bitmap's pixels as an app copies them out and in: a phone has red first, and this host's renderer blue.
+// The first members of layoutlib's bitmap (Skia's SkPixelRef); redFirst looks whether it still has them there.
+struct pixels {
+  void *functions;
+  int32_t references, width, height;
+  uint8_t *at;
+  size_t row;
+};
+static void (*copy_out)(env, object, int64_t, object), (*copy_in)(env, object, int64_t, object);
+static object bitmap_class, buffer_array, buffer_offset, buffer_position, buffer_shift, bitmap_config;
+enum { ARGB_8888 = 5 }; // Bitmap.Config's number for its natives
+
+static void swap(uint8_t *at, size_t bytes) {
+  for (size_t i = 0; i + 4 <= bytes; i += 4) {
+    uint32_t p;
+    memcpy(&p, at + i, 4);
+    p = (p & 0xff00ff00) | (p >> 16 & 0xff) | (p & 0xff) << 16;
+    memcpy(at + i, &p, 4);
+  }
+}
+
+static struct pixels *colored(env e, int64_t bitmap) {
+  int32_t config = ((int32_t(*)(env, object, object, ...))(*e)[129])(e, bitmap_class, bitmap_config, bitmap);
+  return config == ARGB_8888 ? *(struct pixels **)bitmap : 0;
+}
+
+static void pixels_out(env e, object c, int64_t bitmap, object to) {
+  copy_out(e, c, bitmap, to);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (!p) return;
+  size_t bytes = p->row * (size_t)p->height;
+#define INT(id) ((int32_t(*)(env, object, object, ...))(*e)[49])(e, to, id)
+  size_t start = (size_t)INT(buffer_position) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+  uint8_t *direct = JNI(e, 230, uint8_t *, object)(e, to);
+  if (direct) return swap(direct + start, bytes);
+  object array = ((object(*)(env, object, object, ...))(*e)[34])(e, to, buffer_array);
+  if (EXCEPTION_CHECK(e)(e)) return EXCEPTION_CLEAR(e)(e);
+  start += (size_t)INT(buffer_offset) << JNI(e, 100, int32_t, object, object)(e, to, buffer_shift);
+#undef INT
+  uint8_t *held = JNI(e, 222, uint8_t *, object, uint8_t *)(e, array, 0);
+  if (!held) return;
+  swap(held + start, bytes);
+  JNI(e, 223, void, object, void *, int32_t)(e, array, held, 0);
+}
+
+static void pixels_in(env e, object c, int64_t bitmap, object from) {
+  copy_in(e, c, bitmap, from);
+  struct pixels *p = EXCEPTION_CHECK(e)(e) ? 0 : colored(e, bitmap);
+  if (p) swap(p->at, p->row * (size_t)p->height);
+}
+
+// known: a Bitmap of 3 x 2.
+EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps, int64_t out, int64_t in, int64_t known) {
+  struct pixels *p = *(struct pixels **)known;
+  if (p->width != 3 || p->height != 2 || p->row != 12) return 0;
+  object buffers = FIND_CLASS(e)(e, "java/nio/Buffer");
+  if (!buffers) return 0;
+#define METHOD(name, signature) JNI(e, 33, object, object, const char *, const char *)(e, buffers, name, signature)
+  if (!(buffer_array = METHOD("array", "()Ljava/lang/Object;")) || !(buffer_offset = METHOD("arrayOffset", "()I")) ||
+      !(buffer_position = METHOD("position", "()I")))
+    return 0;
+#undef METHOD
+  buffer_shift = JNI(e, 94, object, object, const char *, const char *)(e, buffers, "_elementSizeShift", "I");
+  if (!buffer_shift) return 0;
+  bitmap_config = JNI(e, 113, object, object, const char *, const char *)(e, bitmaps, "nativeConfig", "(J)I");
+  if (!bitmap_config) return 0;
+  bitmap_class = JNI(e, 21, object, object)(e, bitmaps);
+  copy_out = (void (*)(env, object, int64_t, object))out;
+  copy_in = (void (*)(env, object, int64_t, object))in;
+  method m[] = {{"nativeCopyPixelsToBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_out},
+                {"nativeCopyPixelsFromBuffer", "(JLjava/nio/Buffer;)V", (void *)pixels_in}};
+  return answer(e, bitmaps, m, 2);
+}
+
+// The Surfaces an app draws into (app/src/Surfaces.kt): each has a number there where Android's has a pointer, and any
+// other goes to what answered before.
+#define OURS(h) ((h) > 0 && (h) < 1 << 20)
+enum { VALID, LOCK, POST, RELEASE, WIDTH, HEIGHT, FRAME, QUEUE, RESIZE, FROM_QUEUE,
+       FOREIGN, TEXTURE, TEXTURE_SIZE, TEXTURE_GONE, TEXTURE_RELEASED, TEXTURE_SURFACE, WINDOW, WINDOW_GONE, READER, IMAGE,
+       SURFACE_ANSWERS };
+static object keeper, ask[SURFACE_ANSWERS];
+// Surface's others, which have nothing to do for one of these.
+enum { BEHIND = QUEUE, ALLOCATE, SCALING, DISCONNECT, SHARED, REFRESH, RATE, DESTROY, SURFACE_NATIVES };
+static int64_t surface_was[SURFACE_NATIVES];
+#define ASK(e, slot, result, which, ...) (((result(*)(env, object, object, ...))(*(e))[slot])(e, keeper, ask[which], ##__VA_ARGS__))
+#define WAS(which, result, ...) ((result(*)(__VA_ARGS__))surface_was[which])
+
+static uint8_t surface_valid(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 117, uint8_t, VALID, h) : WAS(VALID, uint8_t, env, object, int64_t)(e, c, h);
+}
+static int64_t surface_lock(env e, object c, int64_t h, object canvas, object dirty) {
+  // An ImageReader's is Android's own, and is drawn into as one of these.
+  int64_t ours = OURS(h) ? h : ASK(e, 132, int64_t, FOREIGN, h);
+  return ours ? ASK(e, 132, int64_t, LOCK, ours, canvas, dirty) : WAS(LOCK, int64_t, env, object, int64_t, object, object)(e, c, h, canvas, dirty);
+}
+static void surface_post(env e, object c, int64_t h, object canvas) {
+  if (OURS(h)) ASK(e, 141, void, POST, h, canvas);
+  else WAS(POST, void, env, object, int64_t, object)(e, c, h, canvas);
+}
+static void surface_release(env e, object c, int64_t h) {
+  if (OURS(h)) ASK(e, 141, void, RELEASE, h);
+  else WAS(RELEASE, void, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_width(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 129, int32_t, WIDTH, h) : WAS(WIDTH, int32_t, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_height(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 129, int32_t, HEIGHT, h) : WAS(HEIGHT, int32_t, env, object, int64_t)(e, c, h);
+}
+static int64_t surface_frame(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 132, int64_t, FRAME, h) : WAS(FRAME, int64_t, env, object, int64_t)(e, c, h);
+}
+static uint8_t surface_behind(env e, object c, int64_t h) { return OURS(h) ? 0 : WAS(BEHIND, uint8_t, env, object, int64_t)(e, c, h); }
+static void surface_allocate(env e, object c, int64_t h) {
+  if (!OURS(h)) WAS(ALLOCATE, void, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_scaling(env e, object c, int64_t h, int32_t mode) {
+  return OURS(h) ? 0 : WAS(SCALING, int32_t, env, object, int64_t, int32_t)(e, c, h, mode);
+}
+static int32_t surface_disconnect(env e, object c, int64_t h) { return OURS(h) ? 0 : WAS(DISCONNECT, int32_t, env, object, int64_t)(e, c, h); }
+static int32_t surface_shared(env e, object c, int64_t h, uint8_t on) {
+  return OURS(h) ? 0 : WAS(SHARED, int32_t, env, object, int64_t, uint8_t)(e, c, h, on);
+}
+static int32_t surface_refresh(env e, object c, int64_t h, uint8_t on) {
+  return OURS(h) ? 0 : WAS(REFRESH, int32_t, env, object, int64_t, uint8_t)(e, c, h, on);
+}
+static int32_t surface_rate(env e, object c, int64_t h, float rate, int32_t compatibility, int32_t strategy) {
+  return OURS(h) ? 0 : WAS(RATE, int32_t, env, object, int64_t, float, int32_t, int32_t)(e, c, h, rate, compatibility, strategy);
+}
+static void surface_destroy(env e, object c, int64_t h) {
+  if (!OURS(h)) WAS(DESTROY, void, env, object, int64_t)(e, c, h);
+}
+static int64_t queue_make(env e, object c, object name, uint8_t updates) { return ASK(e, 132, int64_t, QUEUE); }
+static void queue_resize(env e, object c, int64_t h, int64_t control, int64_t w, int64_t height, int32_t format) {
+  ASK(e, 141, void, RESIZE, h, w, height, format);
+}
+static void queue_destroy(env e, object c, int64_t h) { ASK(e, 141, void, RELEASE, h); }
+static int64_t surface_from_texture(env e, object c, object texture) { return ASK(e, 132, int64_t, TEXTURE_SURFACE, texture); }
+static int64_t surface_from_queue(env e, object c, int64_t had, int64_t queue) { return ASK(e, 132, int64_t, FROM_QUEUE, had, queue); }
+
+// A SurfaceTexture is one of these too, and a TextureView's window is its SurfaceTexture's.
+static void texture_make(env e, object c, uint8_t detached, int32_t name, uint8_t single, object weak) { ASK(e, 141, void, TEXTURE, c, weak); }
+static void texture_size(env e, object c, int32_t w, int32_t h) { ASK(e, 141, void, TEXTURE_SIZE, c, w, h); }
+static void texture_gone(env e, object c) { ASK(e, 141, void, TEXTURE_GONE, c); }
+static uint8_t texture_released(env e, object c) { return ASK(e, 117, uint8_t, TEXTURE_RELEASED, c); }
+static void view_window(env e, object c, object texture) { ASK(e, 141, void, WINDOW, c, texture); }
+static void view_window_gone(env e, object c) { ASK(e, 141, void, WINDOW_GONE, c); }
+static uint8_t view_lock(env e, object c, int64_t h, object canvas, object dirty) { return ASK(e, 132, int64_t, LOCK, h, canvas, dirty) != 0; }
+static void view_post(env e, object c, int64_t h, object canvas) {
+  ASK(e, 141, void, POST, h, canvas);
+  ASK(e, 141, void, RELEASE, h);
+}
+// The renderer's picture of a TextureView: Surfaces draws that itself.
+static uint8_t layer_prepare(env e, object c, int64_t layer, int32_t w, int32_t h, uint8_t opaque) { return 1; }
+
+EXPORT uint8_t Java_simee_host_Natives_textures(env e, object c, object texture, object view, object layer) {
+  method t[] = {{"nativeInit", "(ZIZLjava/lang/ref/WeakReference;)V", (void *)texture_make},
+                {"nativeSetDefaultBufferSize", "(II)V", (void *)texture_size},
+                {"nativeRelease", "()V", (void *)texture_gone},
+                {"nativeFinalize", "()V", (void *)texture_gone},
+                {"nativeIsReleased", "()Z", (void *)texture_released}};
+  method v[] = {{"nCreateNativeWindow", "(Landroid/graphics/SurfaceTexture;)V", (void *)view_window},
+                {"nDestroyNativeWindow", "()V", (void *)view_window_gone},
+                {"nLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)Z", (void *)view_lock},
+                {"nUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V", (void *)view_post}};
+  method l[] = {{"nPrepare", "(JIIZ)Z", (void *)layer_prepare},
+                {"nSetLayerPaint", "(JJ)V", (void *)nothing},
+                {"nSetTransform", "(JJ)V", (void *)nothing},
+                {"nSetSurfaceTexture", "(JLandroid/graphics/SurfaceTexture;)V", (void *)nothing},
+                {"nUpdateSurfaceTexture", "(J)V", (void *)nothing}};
+  return answer(e, texture, t, 5) && answer(e, view, v, 4) && answer(e, layer, l, 5);
+}
+
+// An ImageReader's Surface is Android's own, for its renderer; Surfaces is told of each, and of an image it is asked for.
+static int64_t reader_was[2];
+static object reader_surface(env e, object c) {
+  object surface = ((object(*)(env, object))reader_was[0])(e, c);
+  if (surface) ASK(e, 141, void, READER, c, surface);
+  return surface;
+}
+static int32_t reader_image(env e, object c, object image) {
+  // Whether there is one, and then what is in it, as Android's own code makes one always.
+  int32_t none = ASK(e, 129, int32_t, IMAGE, c, (object)0);
+  if (none) return none;
+  int32_t r = ((int32_t(*)(env, object, object))reader_was[1])(e, c, image);
+  return r ? r : ASK(e, 129, int32_t, IMAGE, c, image);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_readers(env e, object c, object reader, int64_t surface, int64_t image) {
+  reader_was[0] = surface;
+  reader_was[1] = image;
+  method m[] = {{"nativeGetSurface", "()Landroid/view/Surface;", (void *)reader_surface},
+                {"nativeImageSetup", "(Landroid/media/Image;)I", (void *)reader_image}};
+  return answer(e, reader, m, 2);
+}
+
+EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface, object queue, object answers, object was) {
+  static const char *const asked[][2] = {
+    {"valid", "(J)Z"}, {"lock", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J"}, {"post", "(JLandroid/graphics/Canvas;)V"},
+    {"release", "(J)V"}, {"width", "(J)I"}, {"height", "(J)I"}, {"frame", "(J)J"}, {"queue", "()J"}, {"resize", "(JJJI)V"},
+    {"fromQueue", "(JJ)J"}, {"foreign", "(J)J"},
+    {"texture", "(Landroid/graphics/SurfaceTexture;Ljava/lang/ref/WeakReference;)V"}, {"textureSize", "(Landroid/graphics/SurfaceTexture;II)V"},
+    {"textureGone", "(Landroid/graphics/SurfaceTexture;)V"}, {"textureReleased", "(Landroid/graphics/SurfaceTexture;)Z"},
+    {"textureSurface", "(Landroid/graphics/SurfaceTexture;)J"}, {"window", "(Landroid/view/TextureView;Landroid/graphics/SurfaceTexture;)V"},
+    {"windowGone", "(Landroid/view/TextureView;)V"}, {"reader", "(Landroid/media/ImageReader;Landroid/view/Surface;)V"},
+    {"image", "(Landroid/media/ImageReader;Landroid/media/Image;)I"},
+  };
+  keeper = JNI(e, 21, object, object)(e, answers);
+  for (int i = 0; i < SURFACE_ANSWERS; i++)
+    if (!(ask[i] = JNI(e, 113, object, object, const char *, const char *)(e, answers, asked[i][0], asked[i][1]))) return 0;
+  JNI(e, 204, void, object, int32_t, int32_t, int64_t *)(e, was, 0, SURFACE_NATIVES, surface_was);
+  method s[] = {{"nativeIsValid", "(J)Z", (void *)surface_valid},
+                {"nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", (void *)surface_lock},
+                {"nativeUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V", (void *)surface_post},
+                {"nativeRelease", "(J)V", (void *)surface_release},
+                {"nativeGetWidth", "(J)I", (void *)surface_width},
+                {"nativeGetHeight", "(J)I", (void *)surface_height},
+                {"nativeGetNextFrameNumber", "(J)J", (void *)surface_frame},
+                {"nativeIsConsumerRunningBehind", "(J)Z", (void *)surface_behind},
+                {"nativeAllocateBuffers", "(J)V", (void *)surface_allocate},
+                {"nativeSetScalingMode", "(JI)I", (void *)surface_scaling},
+                {"nativeForceScopedDisconnect", "(J)I", (void *)surface_disconnect},
+                {"nativeSetSharedBufferModeEnabled", "(JZ)I", (void *)surface_shared},
+                {"nativeSetAutoRefreshEnabled", "(JZ)I", (void *)surface_refresh},
+                {"nativeSetFrameRate", "(JFII)I", (void *)surface_rate},
+                {"nativeDestroy", "(J)V", (void *)surface_destroy},
+                {"nativeCreateFromSurfaceTexture", "(Landroid/graphics/SurfaceTexture;)J", (void *)surface_from_texture},
+                {"nativeGetFromBlastBufferQueue", "(JJ)J", (void *)surface_from_queue}};
+  method q[] = {{"nativeCreate", "(Ljava/lang/String;Z)J", (void *)queue_make},
+                {"nativeUpdate", "(JJJJI)V", (void *)queue_resize},
+                {"nativeDestroy", "(J)V", (void *)queue_destroy}};
+  return answer(e, surface, s, sizeof s / sizeof *s) && answer(e, queue, q, 3);
 }
 
 // Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are

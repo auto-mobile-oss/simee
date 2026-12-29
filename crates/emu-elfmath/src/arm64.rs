@@ -6,6 +6,8 @@ const B: u32 = 0x1400_0000;
 const DISTANCES: u32 = 0x400_0000;
 /// `mrs x0, TPIDR_EL0`: the register is the last 5 bits.
 const READ: u32 = 0xd53b_d040;
+/// `mrs x0, CTR_EL0`: the register is the last 5 bits.
+const CACHES: u32 = 0xd53b_0020;
 /// `msr TPIDR_EL0, x0`: the register is the last 5 bits.
 const WRITE: u32 = 0xd51b_d040;
 /// `svc #0`: its number is bits 5 to 20.
@@ -51,11 +53,19 @@ pub fn thread_pointer_read(word: u32) -> Option<u32> {
     if word < READ || word - READ >= 31 { None } else { Some(word - READ) }
 }
 
+/// The register that `word` reads the size of a cache's lines (`CTR_EL0`) into, 0 to 30, or `None` when it is another
+/// instruction. A Mac ends a process that reads it.
+pub fn cache_type_read(word: u32) -> Option<u32> {
+    if word < CACHES || word - CACHES >= 31 { None } else { Some(word - CACHES) }
+}
+
 /// An instruction that can't run as it is in a process that isn't Android's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foreign {
     /// Reads the thread pointer into this register, 0 to 30.
     Read(u32),
+    /// Reads the size of a cache's lines into this register, 0 to 30.
+    Caches(u32),
     /// `msr TPIDR_EL0, xN`: would change the host's own.
     Write,
     /// `svc`: a Linux system call, which the host would take for one of its own.
@@ -72,6 +82,9 @@ pub fn foreign(word: u32) -> Option<Foreign> {
     }
     match thread_pointer_read(word) {
         Some(n) => Some(Foreign::Read(n)),
-        None => None,
+        None => match cache_type_read(word) {
+            Some(n) => Some(Foreign::Caches(n)),
+            None => None,
+        },
     }
 }

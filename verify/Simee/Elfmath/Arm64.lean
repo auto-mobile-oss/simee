@@ -75,32 +75,53 @@ theorem thread_pointer_read_spec (word : U32) :
   simp only [arm64.READ]
   step*
 
-/-- `foreign` never panics. It names exactly the instructions `msr TPIDR_EL0, xN`, `svc #n` and
-`mrs xN, TPIDR_EL0` for the registers 0 to 30, and lets every other one stay. -/
+/-- `cache_type_read` never panics, and accepts exactly the instructions `mrs xN, CTR_EL0`
+(0xd53b0020 with `N` in the low 5 bits) for the registers 0 to 30, with that `N`. -/
+theorem cache_type_read_spec (word : U32) :
+    cache_type_read word ⦃ r => match r with
+      | some n => n.val ≤ 30 ∧ word.val = 0xd53b0020 + n.val
+      | none => ∀ n ≤ 30, word.val ≠ 0xd53b0020 + n ⦄ := by
+  unfold cache_type_read
+  simp only [arm64.CACHES]
+  step*
+
+/-- `foreign` never panics. It names exactly the instructions `msr TPIDR_EL0, xN`, `svc #n`, and
+`mrs xN, TPIDR_EL0` and `mrs xN, CTR_EL0` for the registers 0 to 30, and lets every other one stay. -/
 theorem foreign_spec (word : U32) :
     foreign word ⦃ r => match r with
       | some .Write => ∃ n < 32, word.val = 0xd51bd040 + n
       | some .Call => ∃ n < 2 ^ 16, word.val = 0xd4000001 + 32 * n
       | some (.Read n) => n.val ≤ 30 ∧ word.val = 0xd53bd040 + n.val
+      | some (.Caches n) => n.val ≤ 30 ∧ word.val = 0xd53b0020 + n.val
       | none => (∀ n < 32, word.val ≠ 0xd51bd040 + n) ∧ (∀ n < 2 ^ 16, word.val ≠ 0xd4000001 + 32 * n) ∧
-          ∀ n ≤ 30, word.val ≠ 0xd53bd040 + n ⦄ := by
+          (∀ n ≤ 30, word.val ≠ 0xd53bd040 + n) ∧ ∀ n ≤ 30, word.val ≠ 0xd53b0020 + n ⦄ := by
   obtain ⟨o, ho, hm⟩ := run_ok (thread_pointer_read_spec word)
+  obtain ⟨o1, ho1, hm1⟩ := run_ok (cache_type_read_spec word)
   -- What is left once the word is neither a write nor a call.
   have rest : (∀ n < 32, word.val ≠ 0xd51bd040 + n) → (∀ n < 2 ^ 16, word.val ≠ 0xd4000001 + 32 * n) →
       (do
         let o ← arm64.thread_pointer_read word
         match o with
-        | none => ok none
+        | none =>
+          let o1 ← arm64.cache_type_read word
+          match o1 with
+          | none => ok none
+          | some n => ok (some (arm64.Foreign.Caches n))
         | some n => ok (some (arm64.Foreign.Read n))) ⦃ r => match r with
       | some .Write => ∃ n < 32, word.val = 0xd51bd040 + n
       | some .Call => ∃ n < 2 ^ 16, word.val = 0xd4000001 + 32 * n
       | some (.Read n) => n.val ≤ 30 ∧ word.val = 0xd53bd040 + n.val
+      | some (.Caches n) => n.val ≤ 30 ∧ word.val = 0xd53b0020 + n.val
       | none => (∀ n < 32, word.val ≠ 0xd51bd040 + n) ∧ (∀ n < 2 ^ 16, word.val ≠ 0xd4000001 + 32 * n) ∧
-          ∀ n ≤ 30, word.val ≠ 0xd53bd040 + n ⦄ := by
+          (∀ n ≤ 30, word.val ≠ 0xd53bd040 + n) ∧ ∀ n ≤ 30, word.val ≠ 0xd53b0020 + n ⦄ := by
     intro h1 h2
     rw [ho, Aeneas.Std.bind_ok]
     cases o with
-    | none => simpa using ⟨h1, h2, hm⟩
+    | none =>
+      simp only [ho1, Aeneas.Std.bind_ok]
+      cases o1 with
+      | none => simpa using ⟨h1, h2, hm, hm1⟩
+      | some n => simpa using hm1
     | some n => simpa using hm
   unfold foreign
   simp only [arm64.WRITE, arm64.CALL]

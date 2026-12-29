@@ -80,10 +80,13 @@ else
   first="$failing (no failed test line in the job's log)"
 fi
 
-# The commits since the last green run of this workflow on main, skipping cancelled runs.
+# The commits since the last green run of this workflow on main, skipping cancelled runs, and green
+# runs of a commit that also has a failed one (post-merge-mac.yml doesn't test a red commit twice).
 workflow_id="$(field workflow_id)"
 base_json="$(gh api "/repos/$repo/actions/workflows/$workflow_id/runs?branch=main&status=completed&per_page=100" 2>/dev/null |
-  jq -c --argjson id "$MAIN_RED_RUN_ID" --arg ev "$(field event)" '[.workflow_runs[] | select(.id < $id and .event == $ev and (.conclusion == "success" or .conclusion == "failure"))]' || true)"
+  jq -c --argjson id "$MAIN_RED_RUN_ID" --arg ev "$(field event)" '[.workflow_runs[] | select(.id < $id and .event == $ev and (.conclusion == "success" or .conclusion == "failure"))]
+    | ([.[] | select(.conclusion == "failure") | .head_sha]) as $red
+    | [.[] | select(.conclusion == "failure" or (.head_sha as $s | $red | index($s) | not))]' || true)"
 last_green="$(jq -r '[.[] | select(.conclusion == "success")] | first | select(. != null) | "\(.head_sha) \(.html_url)"' <<<"${base_json:-[]}" || true)"
 previous="$(jq -r 'first | .conclusion // empty' <<<"${base_json:-[]}" || true)"
 range="No earlier green run of this workflow on main was found, so the range is unknown."

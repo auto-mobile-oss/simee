@@ -1,0 +1,47 @@
+diff --git a/src/tools/java/com/google/devtools/build/android/r8/BUILD b/src/tools/java/com/google/devtools/build/android/r8/BUILD
+--- a/src/tools/java/com/google/devtools/build/android/r8/BUILD
++++ b/src/tools/java/com/google/devtools/build/android/r8/BUILD
+@@ -83,8 +83,8 @@
+         # b/71513487
+         "-XX:+TieredCompilation",
+         "-XX:TieredStopAtLevel=1",
+-        "-Xms8g",
+-        "-Xmx8g",
++        "-Xms128m",
++        "-Xmx1536m",
+     ],
+     main_class = "com.google.devtools.build.android.r8.Desugar",
+     visibility = [
+diff --git a/tools/android/BUILD b/tools/android/BUILD
+--- a/tools/android/BUILD
++++ b/tools/android/BUILD
+@@ -260,8 +260,8 @@
+     "-XX:+TieredCompilation",
+     "-XX:TieredStopAtLevel=1",
+     # Consistent with what we use for desugar.
+-    "-Xms8g",
+-    "-Xmx8g",
++    "-Xms128m",
++    "-Xmx2g",
+ ]
+ 
+ java_binary(
+@@ -334,6 +334,7 @@
+ # without needing the SDK repo's name (typically @androidsdk but not required).
+ java_binary(
+     name = "d8_dexbuilder",
++    jvm_flags = ["-Xmx1536m"],
+     main_class = "com.google.devtools.build.android.r8.CompatDexBuilder",
+     visibility = ["//visibility:private"],
+     runtime_deps = ["//src/tools/java/com/google/devtools/build/android/r8"],
+@@ -370,8 +371,8 @@
+         "-XX:+TieredCompilation",
+         "-XX:TieredStopAtLevel=1",
+         # Consistent with what we use for desugar.
+-        "-Xms8g",
+-        "-Xmx8g",
++        "-Xms128m",
++        "-Xmx2g",
+     ],
+     main_class = "com.android.tools.r8.GlobalSyntheticsGenerator",
+     runtime_deps = ["@rules_android_maven//:com_android_tools_r8"],

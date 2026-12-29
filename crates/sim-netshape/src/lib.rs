@@ -475,12 +475,22 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     run(sim_apple_tooling::xcode_host::xcrun()
         .args(["--sdk", sdk.sdk(), "clang", "-target", sdk.target(), "-O2"])
         .args(flags)
+        .args(name_flags(&out))
         .arg("-o")
         .arg(&tmp)
         .arg(&src))?;
     run(Command::new("/usr/bin/codesign").args(["-fs", "-"]).arg(&tmp))?;
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// The linker options that name a library for itself (none for a program): `@rpath/<file>`, or it would carry the
+/// building machine's path, which package managers rewrite in the signed file. The free space is for one that does.
+fn name_flags(out: &Path) -> Vec<String> {
+    match out.file_name().and_then(|f| f.to_str()).filter(|f| f.ends_with(".dylib")) {
+        Some(file) => vec!["-install_name".into(), format!("@rpath/{file}"), "-Wl,-headerpad_max_install_names".into()],
+        None => Vec::new(),
+    }
 }
 
 /// The variable that names the shaper's profile file in an injected process.
@@ -622,6 +632,13 @@ mod tests {
         assert!(DYLIB.owns(&built.display().to_string()));
         assert!(!DYLIB.owns(&cache_dir().join("carplay_shim-0001.dylib").display().to_string()));
         assert!(!DYLIB.owns("/d/simee/camera-1/libsimee-camera.dylib"));
+    }
+
+    #[test]
+    fn a_library_is_named_by_rpath_and_a_program_not_at_all() {
+        let flags = name_flags(Path::new("/c/uitrace-tvos-00ff.dylib"));
+        assert_eq!(flags, ["-install_name", "@rpath/uitrace-tvos-00ff.dylib", "-Wl,-headerpad_max_install_names"]);
+        assert!(name_flags(Path::new("/c/scproxy-00ff")).is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 #   entrypoint.sh <command> [args]   runs that command
 #
 # It starts with what runs the guests (`emu -accel-check`): KVM, or simee's own CPU. Where neither can, it stops
-# with emu's reasons, before `emu -provision` would fetch a QEMU instead: this image goes without one.
+# with emu's reasons, before `emu -provision` downloads an image that no guest here could boot.
 #
 # SIMEE_PROVISION_API (36) and SIMEE_PROVISION_TAG (google_apis) name the system image `emu -provision`
 # installs with platform-tools and the renderer; what is there already isn't downloaded again.
@@ -33,7 +33,7 @@ rm -f /data/Library/Caches/TemporaryItems/avd/running/pid_*.ini
 
 # To stderr, as all of this: stdout is the protocol in `simee mcp`.
 if ! emu -accel-check >&2; then
-  echo 'simee: nothing in this container can run an Android guest, for the reasons above. The image has no QEMU and does not fetch one: give the container /dev/kvm, or lift what stops simee'"'"'s own CPU.' >&2
+  echo 'simee: nothing in this container can run an Android guest, for the reasons above. Give the container /dev/kvm, or lift what stops simee'"'"'s own CPU.' >&2
   exit 1
 fi
 

@@ -148,6 +148,9 @@ impl References {
         if let Some(child) = fields.get("child") {
             self.collect(child);
         }
+        if let Some(accessory) = crate::accessory::drawn(fields) {
+            self.collect(accessory);
+        }
         for child in array(fields.get("children")) {
             self.collect(child);
         }

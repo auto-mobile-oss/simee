@@ -659,7 +659,7 @@ pub(crate) fn notifications_run(g: &impl Guest, req: &ListRequest) -> Result<Val
 }
 
 /// How often a waiting `notifications_watch` reads the list again.
-const WATCH_POLL: Duration = Duration::from_millis(500);
+pub(crate) const WATCH_POLL: Duration = Duration::from_millis(500);
 /// The longest one call waits, as for the other feeds.
 const MAX_WATCH: Duration = Duration::from_secs(60);
 
@@ -672,17 +672,31 @@ pub(crate) struct WatchRequest {
 }
 
 pub(crate) fn watch_request(p: &Value) -> Result<WatchRequest, String> {
+    watch_of(p, package(p)?)
+}
+
+/// `notifications_watch`'s parameters on either platform, for the app `package`.
+pub(crate) fn watch_of(p: &Value, package: Option<String>) -> Result<WatchRequest, String> {
     let wait = Duration::from_millis(opt_whole(p, "wait_ms")?.unwrap_or(0)).min(MAX_WATCH);
-    Ok(WatchRequest { package: package(p)?, cursor: str_param(p, "cursor").map(Cursor::parse).transpose()?, wait })
+    Ok(WatchRequest { package, cursor: str_param(p, "cursor").map(Cursor::parse).transpose()?, wait })
 }
 
 /// `notifications_watch` on either path (#5630): what the list gained and lost after the cursor. The
 /// cursor is of the whole list, whatever app is asked for, so a caller can ask for another with it.
 fn notifications_watch(g: &impl Guest, req: &WatchRequest, poll: Duration) -> Result<Value, String> {
+    watch_list(|| Ok(active(g)?.iter().map(Notification::to_json).collect()), req, poll)
+}
+
+/// `notifications_watch` of the list `read` answers, as `notifications` lists it.
+pub(crate) fn watch_list(
+    mut read: impl FnMut() -> Result<Vec<Value>, String>,
+    req: &WatchRequest,
+    poll: Duration,
+) -> Result<Value, String> {
     let deadline = Instant::now() + req.wait;
     let of_app = |package: Option<&str>| req.package.is_none() || package == req.package.as_deref();
     loop {
-        let list: Vec<Value> = active(g)?.iter().map(Notification::to_json).collect();
+        let list = read()?;
         let now = Cursor::of(&list);
         let Some(then) = &req.cursor else {
             return Ok(json!({"cursor": now.encode(), "added": [], "removed": []}));

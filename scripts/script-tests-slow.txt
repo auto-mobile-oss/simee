@@ -1,7 +1,8 @@
-# Script tests that start first in scripts/script-tests.sh, longest first (#3309): the two that
-# scope the whole tree several times (about 45 s and 35 s of one core each on a CI runner) and the
-# slowest of the rest. A test not listed starts after these; one that is gone fails the run.
+# Script tests that start first in scripts/script-tests.sh, longest first (#3309): one that
+# mostly waits for its fake devices (86 s on a CI runner on 2026-12-29), then the slowest of the rest. A test not listed starts after these; one that is gone fails the run.
 # Times: docs/build.md "The checks job".
+scripts/bench/test-stock-gpu.sh
+scripts/test-post-merge-verify.sh
 scripts/test-ci-scope.sh
 scripts/ci/test-job-scope.sh
 scripts/bench/test-quiet.sh

@@ -13,19 +13,19 @@
 //! the file: it is the JNI calls, the entries in assembly, and calling what `memory` says is code.
 //!
 //! - `plan`: the file's headers and tables, from its bytes. No `unsafe`.
-//! - `thunk`: the instructions written at run time. No `unsafe`.
+//! - `arch`: what depends on the CPU: the entries in assembly, `calls`' arguments, and `thunk`, the instructions written at
+//!   run time (no `unsafe`).
+//! - `os`: what depends on the operating system: `sys`, the system calls, and `errno`, the error numbers (no `unsafe`).
 //! - `memory`: the image and the pages of run-time code.
 //! - `library`, `exports`: one library, from its file to its functions, and what it gives to others. No `unsafe`.
 //! - `loads`: which libraries are loaded, by `emu-libset`'s rules, and running their code.
 //! - `dl`: Android's `dlopen` and its kin.
-//! - `calls`: arguments that Android and Apple pass differently.
-//! - `errno`, `quad`, `wide`: error numbers, `long double` and characters, as Android has them. No `unsafe`.
+//! - `quad`, `wide`: `long double` and characters, as Android has them. No `unsafe`.
 //! - `bionic`: Android's C library over the Mac's, name by name.
 //! - `thread`, `jni`, `android`: what a library finds in place of Android's.
-//! - `sys`: the system calls.
 //!
-//! What depends on arm64 is in `thunk`, `thread` and `jni`'s entry, and what depends on macOS in `sys`: x86-64 Linux
-//! needs those, and its relocation types in `plan`.
+//! What depends on arm64 is in `arch` (`memory`'s rewriting of the thread pointer's reads is not yet),
+//! and what depends on macOS in `os`: x86-64 Linux needs those, and its relocation types in `plan`.
 
 // `LIBRARY` too, with what the build script made.
 #[cfg(all(library, not(in_process)))]
@@ -35,11 +35,33 @@ include!(concat!(env!("OUT_DIR"), "/library.rs"));
 pub const LIBRARY: Option<&[u8]> = None;
 
 /// Says something on ART's standard error, where the caller of `host_app` reads it.
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 macro_rules! say {
-    ($($t:tt)*) => { eprintln!("loader: {}", format_args!($($t)*)) };
+    ($($t:tt)*) => { crate::said::line(format_args!("loader: {}", format_args!($($t)*))) };
 }
 
+#[cfg(any(in_process, test))]
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+mod arch;
+#[cfg(any(in_process, test))]
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+mod os;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+use arch::arm64::calls;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+use arch::arm64::thunk;
+#[cfg(all(any(in_process, test), target_os = "linux", target_arch = "x86_64"))]
+use arch::x86_64::thunk;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+use os::host::sys;
+#[cfg(all(any(in_process, test), target_os = "linux", target_arch = "x86_64"))]
+use os::linux::{bionic, thread};
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]
@@ -59,34 +81,75 @@ mod quad;
 #[cfg(any(in_process, test))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 #[forbid(unsafe_code)]
-mod thunk;
-#[cfg(any(in_process, test))]
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
-#[forbid(unsafe_code)]
 mod wide;
 
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg_attr(not(in_process), allow(dead_code))]
+mod activity;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod android;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod assets;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 #[allow(clippy::undocumented_unsafe_blocks, reason = "compiled C code calls these; the module says what it promises, once for all")]
 mod bionic;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-mod calls;
+mod bitmap;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod configuration;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod dl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-mod jni;
+mod gl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod input;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod java_gl;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod jni;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 #[forbid(unsafe_code)]
 mod library;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod loads;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod looper;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
 mod memory;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
-mod sys;
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "`loads`, `dl` and `jni` use it, and are not built here yet")
+)]
+mod said;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod thread;
+#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+mod window;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

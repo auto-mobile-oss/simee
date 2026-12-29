@@ -40,6 +40,9 @@
 #            bundle; the .xctestrun that `ctrlproxy` reads comes only from xcodebuild. BAZEL_FLAGS
 #            and BAZEL_STARTUP_FLAGS add flags to every bazel command. (Android always builds with Bazel.)
 #
+# The iOS half keeps to ONDEVICE_JOBS cores (default: the cores of the waaagh grant it runs in,
+# WAAAGH_BUILD_CORES; unset, every tool takes its own default).
+#
 # DIR defaults to ondevice/out (not tracked). Prints one `<kind> <path>` line per artifact on
 # stdout; build output goes to stderr. Exit 2 for a usage error, 1 for a failed or unavailable build.
 set -euo pipefail
@@ -78,7 +81,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -243,7 +246,7 @@ prototype_agent_swift() {
 # effects: the Mac tests never see its UIKit half, and this needs no Metal Toolchain. Its contract
 # must be written.
 check_prototype_agent() {
-  local dir sdk swift=() f
+  local dir sdk swift=() f jobs=${xcode_jobs[1]:-$(getconf _NPROCESSORS_ONLN)}
   mkdir -p "$1"
   dir=$(cd "$1" && pwd)
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
@@ -253,7 +256,7 @@ check_prototype_agent() {
   (
     cd "$dir"
     xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" -swift-version 6 \
-      -warnings-as-errors -Onone -enable-batch-mode -j "$(getconf _NPROCESSORS_ONLN)" -module-name AutoMobilePrototypeAgent \
+      -warnings-as-errors -Onone -enable-batch-mode -j "$jobs" -module-name AutoMobilePrototypeAgent \
       -parse-as-library -c "${swift[@]}" "$dir/PrototypeEffectsMetallib.swift"
   ) >&2
 }
@@ -307,7 +310,7 @@ build_ios_fixtures() {
     return 1
   }
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} build ${BAZEL_FLAGS:-} --xcode_version="$xcode" //ondevice/ios:fixtures) >&2
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} build ${BAZEL_FLAGS:-} ${bazel_jobs[@]+"${bazel_jobs[@]}"} --xcode_version="$xcode" //ondevice/ios:fixtures) >&2
   mkdir -p "$out/ios/fixtures"
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r app; do
@@ -318,6 +321,15 @@ build_ios_fixtures() {
     echo "ios-fixture $out/ios/fixtures/$name"
   done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --xcode_version="$xcode" --output=files //ondevice/ios:fixtures 2>/dev/null | grep '\.app$' | sort)
 }
+
+# The iOS tools' core limits: no environment variable sets them for Bazel, xcodebuild or swift.
+ios_jobs=${ONDEVICE_JOBS:-${WAAAGH_BUILD_CORES:-}}
+bazel_jobs=() xcode_jobs=() swift_jobs=()
+if [[ $ios_jobs =~ ^[1-9][0-9]*$ ]]; then
+  bazel_jobs=("--jobs=$ios_jobs" "--local_cpu_resources=$ios_jobs")
+  xcode_jobs=(-jobs "$ios_jobs")
+  swift_jobs=(--jobs "$ios_jobs")
+fi
 
 build_ios() {
   local v
@@ -382,7 +394,7 @@ build_ios() {
       cd "$root/ondevice/ios"
       xcodegen generate --quiet
       xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$dd" build-for-testing
+        ${xcode_jobs[@]+"${xcode_jobs[@]}"} -derivedDataPath "$dd" build-for-testing
     ) >&2
     list_ios_products "$dd" Debug-iphonesimulator ios Placeholder
     wanted="iphone tvos visionos watchos"
@@ -407,7 +419,7 @@ build_ios() {
     (
       cd "$root/ondevice/ios/control-proxy"
       xcodebuild -project CtrlProxy.xcodeproj -scheme "$scheme" -destination "generic/platform=$platform Simulator" \
-        -derivedDataPath "$cdd" CODE_SIGNING_ALLOWED=NO build-for-testing
+        ${xcode_jobs[@]+"${xcode_jobs[@]}"} -derivedDataPath "$cdd" CODE_SIGNING_ALLOWED=NO build-for-testing
     ) >&2
     list_ios_products "$cdd" "Debug-$products" "ctrlproxy-$name" "${scheme}_"
   done
@@ -417,7 +429,7 @@ build_ios() {
     local pkg
     write_prototype_contract
     for pkg in sdk-wire control-proxy prototype-agent; do
-      swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
+      swift test ${swift_jobs[@]+"${swift_jobs[@]}"} --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
     check_prototype_agent "$out/ios/prototype-agent-check"
   fi
@@ -446,7 +458,7 @@ build_ios_bazel() {
     targets+=(//ondevice/ios/...)
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} --xcode_version="$xcode" \
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} ${bazel_jobs[@]+"${bazel_jobs[@]}"} --xcode_version="$xcode" \
     --test_tag_filters=-simulator "${targets[@]}") >&2
   if ((run_tests)); then
     write_prototype_contract

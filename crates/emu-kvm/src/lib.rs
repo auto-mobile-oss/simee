@@ -29,6 +29,8 @@ mod kick;
 #[cfg(target_os = "linux")]
 mod kvm;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod ready;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod state;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod tsc;
@@ -51,6 +53,8 @@ pub use kick::{Kicks, Running};
 pub(crate) use kvm::kvm_err;
 #[cfg(target_os = "linux")]
 pub use kvm::{Error, Kvm, Result, open};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use ready::SPARE_VCPU;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use state::{CounterFile, Counters, MSRS, Registers};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

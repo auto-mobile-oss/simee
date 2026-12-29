@@ -32,7 +32,8 @@ pub(crate) fn isolate(ctx: &Context, template: &Device, made: Device, name: &str
         .map_err(|e| format!("relocating {name} from {}: {e}", template.info().name))
 }
 
-fn relocate(template: &str, d: &Device) -> Result<Value, String> {
+/// Rewrites `template`'s UDID in `d`'s data to `d`'s own: what changed.
+pub(crate) fn relocate(template: &str, d: &Device) -> Result<Value, String> {
     let t = Instant::now();
     let r = Relocation::new(template, &d.info().udid)?;
     let report = clone_relocate::relocate(Path::new(&d.data_path()), &r, &mut Sqlite)?;

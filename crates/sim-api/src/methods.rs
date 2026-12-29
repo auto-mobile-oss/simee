@@ -749,13 +749,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "relocate",
-        "device, to, dry_run?(true), plan_token?",
-        "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. \
-         With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the \
-         file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, \
-         compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole \
-         device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that \
-         name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
+        "device, to, dry_run?(true), plan_token?; iOS: set?, backend?(auto|native|stock)",
+        "Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that \
+         `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the \
+         copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a \
+         `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes \
+         the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while \
+         the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's \
+         snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their \
+         containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call",
     ),
     (
         "export",
@@ -1541,10 +1543,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk, activity?, steps?, grant?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
-         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
@@ -1818,7 +1820,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
         "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
-         maps (not META or WAKEUP); stock is `adb shell input`",
+         maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`",
     ),
     (
         "repair_input",
@@ -2480,7 +2482,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
          device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): \
-         native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
+         native through CoreSimulator, stock `simctl addmedia`, then \
+         the device's Photos library read, up to 10 s, until it lists each file: indexed, asset_id (PHAsset's localIdentifier), a reason with indexed: false (a file the device refuses, such as \
+         a damaged or VP9 video; the others are still added, and a call that adds none is an error) or null (the library can't be read), and a warning for a file it took but read no picture from. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
@@ -2488,7 +2492,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
@@ -2500,7 +2504,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
          documents: its top), the local File Provider's storage found by its app group \
          (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
-         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+         then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos \
+         library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",
@@ -3340,15 +3345,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "crash_reports",
-        "device, wait_ms?; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
-         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
+        "device, bundle_id?, details?(false), wait_ms?; iOS: set?",
+        "Crash reports for this device, newest first; bundle_id keeps that app's. iOS entries are host file paths of reports for programs in the device's \
+         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), or with details: true, `failures_watch`'s entries without the report's text: {at, kind, tag (the report's bug_type), \
+         process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text, or with details: true, `failures_watch`'s entries, text included (report). Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the \
+         after an `incomplete:` line (with details, an entry of kind incomplete, the note in its summary) when a tag's dump was cut. A report whose app had used something the \
          device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
          for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or \
-         before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), \
-         pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
+         before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list, always as without details, \
+         details: true's entries under details), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
          still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is \
          known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one \
          killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS \
@@ -3631,42 +3637,44 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notifications",
-        "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "device, bundle_id?, backend?(auto|native|stock); iOS: source?(store|screen), set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
          importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, \
          actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
          what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
-         stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
-         {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
-         others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl \
-         neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+         stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a \
+         locked device answers: {count, source: \"store\", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. \
+         With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: \"screen\" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the \
+         row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes \
+         it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
     ),
     (
         "notifications_watch",
-        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock)",
-        "Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
+        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock); iOS: set?",
+        "The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
          {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for \
          either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); \
          removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or \
-         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center",
+         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error",
     ),
     (
         "notification",
-        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); Android: cursor?, absent?; iOS: set?",
-        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
-         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
-         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
+        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, cursor?, absent?, backend?(auto|native|stock); iOS: unlock?, set?",
+        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and \
+         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
          an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
          With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
          presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
-         unless it was open (iOS closes it with Home), and find and wait on Android open nothing. \
-         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
-         cursor?: where the list stands after a wait, absent?, \
+         unless it was open (iOS closes it with Home), and find and wait open nothing. \
+         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, \
+         cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, \
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
-         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
-         (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
+         that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
@@ -4538,6 +4546,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "set_ui_state",
     // The active notifications, and one found, tapped, dismissed or answered (#2471).
     "notifications",
+    "notifications_watch",
     "notification",
     "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
@@ -4657,15 +4666,13 @@ const ALL_PLATFORMS: &[&str] = &[
     "select",
     // Android swings the accelerometer; iOS posts UIKit's shake notification (#2486).
     "shake",
+    // An AVD to another AVD home, a simulator to another device set (#5613).
+    "relocate",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // Android's list as a feed (#5630); iOS has no list outside Notification Center.
-    "notifications_watch",
     // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
     "prototype_stamp",
-    // An AVD to another AVD home (#5613).
-    "relocate",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
@@ -7459,7 +7466,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let screen = sim_core::geometry::Size { width: side("width")?, height: side("height")? };
         return routed_around(s, method, &sim_core::coordinate_space::to_pixels(p, max, screen)?);
     }
-    // The tray (#2471): read by this session's `observe`, acted on by its gestures. iOS has no other list of notifications.
+    // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {
         let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
         let (platform, _) = resolve(s, p)?;
@@ -7474,8 +7481,16 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         if let Some(req) = req {
             return crate::notification::run(&mut live, platform, p, &req);
         }
+        let screen = crate::notification::from_screen(platform, p)?;
         if platform == Platform::Ios {
-            return crate::notification::list_ios(&mut live, p);
+            if screen {
+                return crate::notification::list_drawn(&mut live, p, None);
+            }
+            // `backend: native` is the store alone: what `notification` asks for.
+            return match routed(live.session, method, p) {
+                Err(e) if str_param(p, "backend").is_none_or(|b| b == "auto") => crate::notification::list_drawn(&mut live, p, Some(&e)),
+                answer => answer,
+            };
         }
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.

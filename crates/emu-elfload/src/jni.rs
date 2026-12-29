@@ -2,7 +2,6 @@
 //! has to know which library asks is written here. The functions with variable arguments (`...` and `va_list`) differ
 //! between Android's calls and Apple's, and end the process by name.
 
-use std::arch::naked_asm;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -61,8 +60,60 @@ impl Env {
     pub fn new(table: *const *const usize) -> Env {
         Env(table)
     }
+    /// The one a native method got as its first argument.
+    ///
+    /// # Safety
+    /// It is that, and the method hasn't returned.
+    pub unsafe fn of(argument: u64) -> Env {
+        Env(argument as *const *const usize)
+    }
     fn find_class(self, name: &CStr) -> Object {
         call!(self, 6, fn(*const c_char) -> Object, name.as_ptr())
+    }
+    pub fn find(self, name: &CStr) -> Object {
+        self.find_class(name)
+    }
+    /// Has `class`, one of Java's own exceptions, thrown when the native method returns.
+    pub fn throw(self, class: &CStr, why: &CStr) {
+        let class = self.find_class(class);
+        if !class.is_null() {
+            self.throw_new(class, why);
+        }
+    }
+    pub fn length(self, array: Object) -> i32 {
+        call!(self, 171, fn(Object) -> i32, array)
+    }
+    pub fn put_item(self, array: Object, n: i32, one: Object) {
+        call!(self, 174, fn(Object, i32, Object) -> (), array, n, one);
+    }
+    pub fn field(self, class: Object, name: &CStr, signature: &CStr) -> Id {
+        call!(self, 94, fn(Object, *const c_char, *const c_char) -> Id, class, name.as_ptr(), signature.as_ptr())
+    }
+    pub fn long(self, object: Object, field: Id) -> i64 {
+        call!(self, 101, fn(Object, Id) -> i64, object, field)
+    }
+    pub fn static_int(self, class: Object, method: Id, arguments: &[i64]) -> i32 {
+        call!(self, 131, fn(Object, Id, *const i64) -> i32, class, method, arguments.as_ptr())
+    }
+    pub fn static_long(self, class: Object, method: Id, arguments: &[i64]) -> i64 {
+        call!(self, 134, fn(Object, Id, *const i64) -> i64, class, method, arguments.as_ptr())
+    }
+    /// What is in a Java array of `int`s.
+    pub fn ints(self, array: Object) -> Vec<i32> {
+        let mut to = vec![0; self.length(array) as usize];
+        call!(self, 203, fn(Object, i32, i32, *mut i32) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
+        to
+    }
+    /// Writes `from` in a Java array of `int`s; an exception when there is no room at `at`.
+    pub fn put_ints(self, array: Object, at: i32, from: &[i32]) {
+        call!(self, 211, fn(Object, i32, i32, *const i32) -> (), array, at, from.len() as i32, from.as_ptr());
+    }
+    /// Where a Java array of numbers starts; until `let_go`, this thread may call no other function of the environment.
+    pub fn hold(self, array: Object) -> *mut c_void {
+        call!(self, 222, fn(Object, *mut u8) -> *mut c_void, array, std::ptr::null_mut())
+    }
+    pub fn let_go(self, array: Object, start: *mut c_void) {
+        call!(self, 223, fn(Object, *mut c_void, i32) -> (), array, start, 0);
     }
     fn throw_new(self, class: Object, text: &CStr) {
         call!(self, 14, fn(Object, *const c_char) -> i32, class, text.as_ptr());
@@ -119,13 +170,71 @@ impl Env {
     pub fn register(self, class: Object, methods: &[Method]) -> i32 {
         call!(self, 215, fn(Object, *const Method, i32) -> i32, class, methods.as_ptr(), methods.len() as i32)
     }
-    fn vm(self) -> *const c_void {
+    pub fn drop_global(self, object: Object) {
+        call!(self, 22, fn(Object) -> (), object);
+    }
+    pub fn call_object(self, object: Object, method: Id, arguments: &[Object]) -> Object {
+        call!(self, 36, fn(Object, Id, *const Object) -> Object, object, method, arguments.as_ptr())
+    }
+    pub fn call_int(self, object: Object, method: Id) -> i32 {
+        call!(self, 51, fn(Object, Id, *const Object) -> i32, object, method, std::ptr::null())
+    }
+    /// A method that takes and answers nothing.
+    pub fn call_void(self, object: Object, method: Id) {
+        call!(self, 63, fn(Object, Id, *const Object) -> (), object, method, std::ptr::null());
+    }
+    /// A method that takes objects and answers nothing.
+    pub fn call_void_with(self, object: Object, method: Id, arguments: &[Object]) {
+        call!(self, 63, fn(Object, Id, *const Object) -> (), object, method, arguments.as_ptr());
+    }
+    /// A direct ByteBuffer around that memory.
+    pub fn buffer(self, at: *mut c_void, size: i64) -> Object {
+        call!(self, 229, fn(*mut c_void, i64) -> Object, at, size)
+    }
+    pub fn call_long(self, object: Object, method: Id) -> i64 {
+        call!(self, 54, fn(Object, Id, *const Object) -> i64, object, method, std::ptr::null())
+    }
+    /// What is in a Java array of bytes.
+    pub fn bytes(self, array: Object) -> Vec<u8> {
+        let mut to = vec![0; call!(self, 171, fn(Object) -> i32, array) as usize];
+        call!(self, 200, fn(Object, i32, i32, *mut u8) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
+        to
+    }
+    /// A Java array of those bytes; null, and an exception, when there is no room.
+    pub fn new_bytes(self, from: &[u8]) -> Object {
+        let array = call!(self, 176, fn(i32) -> Object, from.len() as i32);
+        if !array.is_null() {
+            call!(self, 208, fn(Object, i32, i32, *const u8) -> (), array, 0, from.len() as i32, from.as_ptr());
+        }
+        array
+    }
+    pub fn vm(self) -> *const c_void {
         let mut vm = std::ptr::null();
         call!(self, 219, fn(*mut *const c_void) -> i32, &mut vm);
         vm
     }
     pub fn thrown(self) -> bool {
         call!(self, 228, fn() -> u8,) != 0
+    }
+}
+
+/// Runs `f` with this thread's environment, which a thread that has none gets for that long.
+pub fn here<T>(vm: *const c_void, f: impl FnOnce(Env) -> T) -> Option<T> {
+    // SAFETY: ART's JavaVM, whose table has these three at 5, 6 and 7 with these arguments.
+    unsafe {
+        let table = *vm.cast::<*const usize>();
+        let get = std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void, *mut Env, i32) -> i32>(*table.add(6));
+        let mut env = Env(std::ptr::null());
+        if get(vm, &mut env, 0x1_0006) == 0 {
+            return Some(f(env));
+        }
+        let attach = std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void, *mut Env, *const c_void) -> i32>(*table.add(7));
+        if attach(vm, &mut env, std::ptr::null()) != 0 {
+            return None;
+        }
+        let answer = f(env);
+        std::mem::transmute::<usize, unsafe extern "C" fn(*const c_void) -> i32>(*table.add(5))(vm);
+        Some(answer)
     }
 }
 
@@ -244,7 +353,7 @@ impl Loaded {
 }
 
 /// This thread's environment for a library, with ART's as it is now.
-extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
+pub extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
     let s = state();
     // SAFETY: what is under the key is null or this thread's own list, which only this function and `end` touch, and
     // neither calls anything that comes back here while it has it.
@@ -269,23 +378,11 @@ unsafe extern "C" fn end(own: *mut c_void) {
     drop(unsafe { Box::from_raw(own.cast::<Vec<Box<Guest>>>()) });
 }
 
-/// A registered native's entry, from `thunk::native`: x16 is the library's function, x17 the library. Every argument
-/// is in a register, but the first is ART's environment, and the library's takes its place.
-#[unsafe(naked)]
-extern "C" fn enter() {
-    naked_asm!(
-        "stp x29, x30, [sp, #-160]!", "mov x29, sp",
-        "stp x1, x2, [sp, #16]", "stp x3, x4, [sp, #32]", "stp x5, x6, [sp, #48]", "stp x7, x16, [sp, #64]",
-        "stp d0, d1, [sp, #80]", "stp d2, d3, [sp, #96]", "stp d4, d5, [sp, #112]", "stp d6, d7, [sp, #128]",
-        "mov x1, x17",
-        "bl {guest}",
-        "ldp d6, d7, [sp, #128]", "ldp d4, d5, [sp, #112]", "ldp d2, d3, [sp, #96]", "ldp d0, d1, [sp, #80]",
-        "ldp x7, x16, [sp, #64]", "ldp x5, x6, [sp, #48]", "ldp x3, x4, [sp, #32]", "ldp x1, x2, [sp, #16]",
-        "ldp x29, x30, [sp], #160",
-        "br x16",
-        guest = sym guest,
-    )
-}
+crate::arch::native_entry!(
+    /// A registered native's entry, from `thunk::native`: x16 is the library's function, x17 the library. Every argument
+    /// is in a register, but the first is ART's environment, and the library's takes its place.
+    enter, guest
+);
 
 /// FindClass. ART goes by the Java method that is running, which is right for a native method. While `JNI_OnLoad` runs
 /// that is `Runtime.nativeLoad`, where ART puts the new library's class loader in its place, and only for its own
@@ -325,23 +422,30 @@ unsafe extern "C" fn register_natives(g: &Guest, class: Object, methods: *const 
     }
     // SAFETY: JNI asks the caller for that many methods.
     let methods = unsafe { std::slice::from_raw_parts(methods, count as usize) };
+    let named = |m: &Method| {
+        // SAFETY: JNI asks the caller for two strings.
+        let (name, signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
+        // The old way to say @FastNative.
+        let rest = signature.to_bytes_with_nul().strip_prefix(b"!");
+        (name, rest.and_then(|r| CStr::from_bytes_with_nul(r).ok()).unwrap_or(signature))
+    };
+    // Not by GetMethodID, which starts the class: what it does as it starts may call what is registered here.
+    let Some(ids) = calls::declared(e, class, methods.iter().map(named)) else {
+        // ART's own answer for the one that isn't there: an exception.
+        for (name, signature) in methods.iter().map(named) {
+            if e.static_method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                e.clear();
+                if e.method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                    break;
+                }
+            }
+        }
+        return -1;
+    };
     let mut own = methods.to_vec();
     let mut pieces = Vec::new();
-    for m in &mut own {
-        // SAFETY: JNI asks the caller for two strings.
-        let (name, mut signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
-        // The old way to say @FastNative.
-        if let Some(rest) = signature.to_bytes_with_nul().strip_prefix(b"!") {
-            signature = CStr::from_bytes_with_nul(rest).unwrap_or(signature);
-        }
-        let mut id = e.static_method(class, m.name, signature.as_ptr());
-        if e.thrown() {
-            e.clear();
-            id = e.method(class, m.name, signature.as_ptr());
-        }
-        if id.is_null() {
-            return -1;
-        }
+    for (m, id) in own.iter_mut().zip(ids) {
+        let (name, signature) = named(m);
         pieces.push(entry(library, name, signature, is_critical(id), m.function));
     }
     if place(&pieces, &mut own).is_none() {

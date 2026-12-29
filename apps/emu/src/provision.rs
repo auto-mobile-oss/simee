@@ -79,29 +79,6 @@ fn provision_line(api: &str, tag: &str, abi: &str) -> String {
     format!("emu -provision {api} -tag {tag} -abi {abi}")
 }
 
-/// What a failed QEMU download tells the user to do (#4507): the command that provisions the same
-/// image, with the channel and renderer options of this run, so a retry installs nothing else, and
-/// `EMU_X86_BOARD=qemu`, without which guests run on simee's own board and no QEMU is fetched.
-fn qemu_retry_warning(e: &dyn std::fmt::Display, image: &str, opts: &Opts) -> String {
-    let (api, tag, abi) = match emu_sdk::SysImagePath::parse(image) {
-        Some(p) => (p.api(), p.tag, p.abi),
-        None => ("", "", ""),
-    };
-    let mut command = format!("EMU_X86_BOARD=qemu {}", provision_line(api, tag, abi));
-    if let Some(channel) = &opts.channel {
-        command.push_str(&format!(" -channel {channel}"));
-    }
-    if opts.no_renderer {
-        command.push_str(" -no-renderer");
-    }
-    if opts.provision_renderer {
-        command.push_str(" -provision-renderer");
-    }
-    format!(
-        "emu: warning: QEMU wasn't installed: {e}\nemu: a guest that is to run in QEMU needs one to boot: run `{command}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
-    )
-}
-
 /// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
 /// where it boots none): the image installs, but an AVD made from it fails to boot here (#2366).
 fn abi_warning(api: &str, tag: &str, abi: &str, host_abi: Option<&str>) -> Option<String> {
@@ -155,6 +132,14 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
 }
 
 pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
+    // Before anything is downloaded, as a boot refuses before it starts anything.
+    #[cfg(soft)]
+    {
+        crate::software::refuse_qemu().map_err(anyhow::Error::msg)?;
+        if let Err(why) = crate::software::x86_board(opts.accel) {
+            eprintln!("emu: warning: no guest starts here as things are: {why}");
+        }
+    }
     let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
@@ -191,11 +176,6 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         image.clone_from(&d.path);
         install(&sdk, opts, &image, || Ok(d))?;
     }
-    // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
-    // fetched now is fetched by running this again, and a boot says what is missing.
-    if let Err(e) = qemu(&sdk, opts) {
-        eprintln!("{}", qemu_retry_warning(&format!("{e:#}"), &image, opts));
-    }
     if !opts.no_renderer {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
@@ -213,65 +193,6 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
             crate::create_avd(&env, name, &sysdir, opts)?;
         }
     }
-    Ok(())
-}
-
-/// The QEMU (#4397) for guests that run in one, by `EMU_X86_BOARD=qemu` or because simee's own x86-64 CPU can't run
-/// here (`crate::software::why_no_qemu`): a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
-/// otherwise the pinned prebuilt release of auto-mobile-oss/qemu is fetched, SHA-256 checked, and
-/// installed under the SDK. Where the pin has no archive for this host, a note says to build one:
-/// provisioning the image goes on.
-#[cfg(soft)]
-fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
-    use emu_sdk::qemu;
-    match crate::software::why_no_qemu(opts.accel) {
-        Ok(None) => {}
-        Ok(Some(why)) => {
-            println!("no QEMU needed: {why}");
-            return Ok(());
-        }
-        Err(why) => {
-            println!("note: no guest starts with these settings, so no QEMU is fetched: {why}");
-            return Ok(());
-        }
-    }
-    if let Some(q) = crate::software::find_qemu()
-        && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
-    {
-        println!("have QEMU {major}.{minor} ({})", q.display());
-        return Ok(());
-    }
-    // Before a 50 MB download: a binary this host can't load is no use.
-    if let Err(why) = qemu::host_glibc_verdict() {
-        println!("note: {why}");
-        return Ok(());
-    }
-    let pin = qemu::pin()?;
-    let host = Host::current();
-    let Some(asset) = pin.asset_for(host) else {
-        println!("note: {} (release {}, {host})", qemu::UNAVAILABLE, pin.release);
-        return Ok(());
-    };
-    let d = qemu::download(&pin, asset, &qemu::base_url());
-    if opts.dry_run {
-        println!("QEMU: {} {}", pin.qemu, pin.release);
-        println!("  url    {}", d.url);
-        println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
-        println!("  sha256 {}", asset.sha256);
-        println!("  into   {}", qemu::dir(sdk.root(), &pin.release).display());
-        return Ok(());
-    }
-    println!("installing QEMU {} {} ({}, {})", pin.qemu, pin.release, asset.file, emu_sdk::format_size(asset.size));
-    let bin = sdk.install_qemu(&pin, host, &qemu::base_url())?;
-    println!("installed QEMU at {}", bin.display());
-    if crate::software::env_qemu_set() {
-        eprintln!("emu: EMU_QEMU names another QEMU, which can't run the guest, and it wins over this one: unset EMU_QEMU");
-    }
-    Ok(())
-}
-
-#[cfg(not(soft))]
-fn qemu(_: &Sdk, _: &Opts) -> Result<()> {
     Ok(())
 }
 
@@ -655,18 +576,6 @@ mod tests {
             pin.release,
             mac.sha256
         );
-    }
-
-    #[test]
-    fn the_qemu_retry_hint_names_the_image_and_keeps_the_options() {
-        let image = "system-images;android-34;google_apis_playstore;x86_64";
-        let hint = super::qemu_retry_warning(&"offline", image, &super::Opts::default());
-        assert!(hint.contains("`EMU_X86_BOARD=qemu emu -provision 34 -tag google_apis_playstore -abi x86_64`"), "{hint}");
-        assert!(hint.contains("QEMU wasn't installed: offline"), "{hint}");
-        let opts = super::Opts { channel: Some("beta".into()), no_renderer: true, ..super::Opts::default() };
-        let hint = super::qemu_retry_warning(&"offline", image, &opts);
-        assert!(hint.contains("-abi x86_64 -channel beta -no-renderer`"), "{hint}");
-        assert!(!hint.contains("-provision-renderer"), "{hint}");
     }
 
     #[test]

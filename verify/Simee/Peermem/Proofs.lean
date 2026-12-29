@@ -2,7 +2,7 @@
 Proofs about `crates/emu-peermem`, what a vhost-user or vfio-user peer may say about memory
 (docs/verification.md). `Simee/Peermem/Code/` is Aeneas's translation of that crate:
 scripts/verify.sh regenerates it and fails when the committed copy is stale, so these theorems are
-about the code `emu-vmm`'s `vhost_user` and `vfio_user` run.
+about the code `emu-vmm`'s `virtio::blob_window` runs. Nothing calls the functions for such a peer now.
 
 The peer writes every value these functions read (region addresses, sizes and fd offsets, ring
 addresses and sizes, access offsets and counts), so no theorem assumes anything of them.

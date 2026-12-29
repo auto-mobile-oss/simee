@@ -21,5 +21,6 @@ codesign -s - -f "$G" 2>/dev/null
 $S clang -target $T -fobjc-arc -framework UIKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework IOSurface metal.m -o "$O/metal"
 $S clang -target $T printenv.c -o "$O/printenv"
 $S clang -target $T -fobjc-arc -framework UIKit classes.m -o "$O/classes"
+$S clang -target $T -fobjc-arc -framework UIKit uses.m -o "$O/uses"
 cp Info.plist "$A/Info.plist"
 codesign -s - -f "$A" 2>/dev/null

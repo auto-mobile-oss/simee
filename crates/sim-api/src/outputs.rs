@@ -546,7 +546,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "relocate",
         "{device: string, from: string, to: string, files: number, bytes: number, needs_bytes: number, free_bytes?: number, clones: boolean,
             keeps_holes: boolean, resumes: boolean, plan_token: string, dry_run: boolean, executed: boolean, blocked?: string, next?: string,
-            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string}",
+            copied?: \"reflink\"|\"sparse copy\"|\"copy\", note?: string, udid?: string, previous_udid?: string,
+            relocated?: {files: number, links: number, checkpointed: number, verified: number, relocate_s: number, checkpoint_failed?: [string], reindexed?: [string]},
+            repathed?: {files: number, links: number, dropped: number, left: [string]}, backend_used?: string, fallback_reason?: string}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
     ("shutdown_all", "{devices: [{udid: string, name: string, platform: \"android\"|\"ios\", state: \"stopped\"|\"left\"|\"stopping\"|\"failed\", ms?: number, synced?: boolean, sync_error?: string, reason?: string, writing?: boolean, error?: string}], stopped: number, left: number, stopping: number, failed: number, within_s: number, ok: boolean}"),
@@ -1065,7 +1067,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "add_media",
         "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
-         uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
+         uri?: string|null, indexed?: boolean|null, asset_id?: string|null, reason?: string, warning?: string}], album?: string, \
+         commands?: [string], note?: string}",
     ),
     (
         "add_files",
@@ -1351,7 +1354,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "crash_reports",
-        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+        "[string] | [{at: string|null, kind: \"crash\"|\"watchdog\"|\"anr\"|\"native_crash\"|\"incomplete\", tag: string|null, process: string|null, pid: number|null, package: string|null,
+            summary: string|null, path?: string, report?: string}] | {reports: [string], details?: [object], pending: boolean|null, pending_unknown?: string,
+            unreported: [{pid: number, process: string, reason: string}]}",
     ),
     (
         "stand_ins",
@@ -1439,15 +1444,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "notifications",
-        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], warning?: string, backend_used?: "native"}"#,
+        r#"{count: number, notifications: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null}], backend_used: "native"|"stock", fallback_reason?: string} | {count: number, notifications: [{key: string, bundle_id: string, app: string|null, identifier: string, title: string|null, subtitle: string|null, text: string|null, thread: string|null, posted_ms: number, updated_ms: number}], source: "store", backend_used: "native"} | {count: number, notifications: [{app: string|null, title: string|null, text: string|null, time: string|null, stacked: boolean}], source: "screen", warning?: string, fallback_reason?: string, backend_used?: "native"}"#,
     ),
     (
         "notifications_watch",
-        r#"{cursor: string, added: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null, again: boolean}], removed: [{key: string, bundle_id: string|null}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+        r#"{cursor: string, added: [{key: string, bundle_id: string, id: number, tag: string|null, channel: string|null, importance: number|null, title: string|null, text: string|null, sub_text: string|null, big_text: string|null, lines: [string], conversation_title: string|null, entries: [{sender: string|null, text: string|null}], ongoing: boolean, clearable: boolean, group_summary: boolean, picture: boolean, actions: [string], posted_ms: number|null, updated_ms: number|null, again: boolean}], removed: [{key: string, bundle_id: string|null}], backend_used: "native"|"stock", fallback_reason?: string} | {cursor: string, added: [{key: string, bundle_id: string, app: string|null, identifier: string, title: string|null, subtitle: string|null, text: string|null, thread: string|null, posted_ms: number, updated_ms: number, again: boolean}], removed: [{key: string, bundle_id: string|null}], source: "store", backend_used: "native"}"#,
     ),
     (
         "notification",
-        r#"{action: "find"|"wait"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, cursor?: string, absent?: boolean, button?: string, cleared?: [object], kept?: number, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
+        r#"{action: "find"|"wait"|"tap"|"dismiss"|"reply"|"clear_all", notification?: object, cursor?: string, absent?: boolean, button?: string, cleared?: [object], kept?: number, source?: "store"|"screen", locked?: boolean, waited_ms: number, warning?: string, backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "notification_post",

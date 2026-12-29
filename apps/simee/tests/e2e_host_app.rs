@@ -34,17 +34,30 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
-/// The answer of `simee host-app`, with whether it exited 0.
+/// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
+/// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
+/// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
+/// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-    simee.arg("host-app").args(args).arg("--json");
-    // Linux has no sandbox yet, and an app isn't run without one unasked.
-    if !cfg!(target_os = "macos") {
-        simee.arg("--no-sandbox");
+    let run = |unconfined: bool| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").args(args).arg("--json");
+        if unconfined {
+            simee.arg("--no-sandbox");
+        }
+        simee.output().expect("simee runs")
+    };
+    let mut out = run(false);
+    let refused = String::from_utf8_lossy(&out.stderr).contains("it can't be confined");
+    if refused && std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none() {
+        eprintln!("NOT CONFINED: this kernel can't confine the app, so it runs as you: {}", String::from_utf8_lossy(&out.stderr).trim());
+        out = run(true);
     }
-    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        assert_eq!(v["sandboxed"], true, "the app ran unconfined, where it must be confined: {v:#}");
+    }
     (out.status.success(), v)
 }
 
@@ -80,7 +93,10 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
-    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    // On Linux `host_app` above says what it did where the kernel can't confine, and CI's `SIMEE_REQUIRE_SANDBOX` makes that a failure.
+    if cfg!(target_os = "macos") {
+        assert_eq!(v["sandboxed"], true);
+    }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
@@ -97,7 +113,12 @@ fn broadcasts(to: &Path) -> Option<()> {
     let library = fixture().join("../../../emu-elfload/src/tests/libfixture.so");
     pack(
         &fixture().join("AndroidManifest.xml"),
-        &[("classes.dex", fixture().join("Broadcasts.dex")), ("lib/arm64-v8a/libfixture.so", library)],
+        &[
+            ("classes.dex", fixture().join("Broadcasts.dex")),
+            ("lib/arm64-v8a/libfixture.so", library),
+            ("lib/arm64-v8a/libdrawing.so", fixture().join("libdrawing.so")),
+            ("lib/arm64-v8a/libopengl.so", fixture().join("libopengl.so")),
+        ],
         to,
     )
 }
@@ -169,6 +190,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -227,6 +249,486 @@ fn a_media_session_opens() {
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// What the fixture's screen with a WebView says, as an Android 16 emulator without a network does.
+const BROWSED: &[&str] = &[
+    "package: com.google.android.webview 133.0.6943.137 694313732",
+    "feature: true",
+    "roles: [ASSISTANT, BROWSER, CALL_REDIRECTION, CALL_SCREENING, DIALER, EMERGENCY, HOME, SMS, WALLET]",
+    "held: []",
+    "getJavaScriptEnabled: false",
+    "getTextZoom: 100",
+    "new: null  100 false 0 0",
+    "error: https://simee.invalid/page true GET -2 net::ERR_NAME_NOT_RESOLVED",
+    "title: Webpage not available",
+    "visible: https://simee.invalid/page",
+    "started: about:blank null about:blank about:blank",
+    "error: file:///android_asset/none.html true GET -1 net::ERR_FILE_NOT_FOUND",
+    "list: 3 2 file:///android_asset/none.html true",
+    "cookies: true true one=1; two=2 null",
+    "datagram: true true ::/:: IOException sendto failed: ENETUNREACH (Network is unreachable) SocketTimeoutException",
+    "over",
+];
+
+/// A WebView shows no page here, and the screen around it is the app's.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_web_view_is_empty() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-browsing");
+    let apk = dir.join("browsing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    // The screen does one thing after the other for 7 seconds, which the drag waits for.
+    let args = [apk, "--activity", "simee.fixture.broadcasts.Browsing", "--step", "swipe 500,1500 500,1490 7500", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][1]["texts"][0].as_str().unwrap_or_default();
+    let missing: Vec<&&str> = BROWSED.iter().filter(|b| !said.lines().any(|l| l == **b)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    assert!(v["stood_in"].to_string().contains("WebView: an empty one"), "{v:#}");
+
+    // Without the native library, which alone has a strict run refused where simee doesn't load one.
+    let plain = dir.join("plain.apk");
+    pack(&fixture().join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &plain).expect("packed before");
+    let plain = plain.to_str().expect("a path");
+    let (passed, v) = host_app(&[plain, "--activity", "simee.fixture.broadcasts.Browsing", "--strict"]);
+    assert!(!passed && v["status"] == "refused", "{v:#}");
+}
+
+/// What the fixture's screen is told of the surface it draws in, as on an Android 16 emulator.
+const DREW: &[&str] = &[
+    "image: true 30x20 false [255, 0, 0, 255]",
+    "images: [0, 255, 0, 255] null",
+    "created: true Rect(0, 0 - 1080, 300)",
+    "changed: 4 1080x300",
+    "filled: 1080x300 false",
+    "redraw",
+    "changed: 4 1080x200",
+    "destroyed: true",
+    "texture: 1080x300 true",
+    "texture filled: 1080x300 false",
+    "bitmap: 1080x300 ff0000ff",
+];
+
+/// Whether the pixel at `x`, `y` of the PNG is `color`.
+fn shows(png: &Path, (x, y): (usize, usize), color: [u8; 3]) -> bool {
+    let picture = sim_core::frame::decode_png(&std::fs::read(png).expect("a picture")).expect("a PNG");
+    let at = (y * picture.width as usize + x) * 4;
+    picture.rgba[at..at + 3] == color
+}
+
+/// A screen that draws by itself: in a SurfaceView, a TextureView and an ImageReader, and as an activity in a library that has the window to itself.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_draws_in_its_own_surfaces() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-drawing");
+    let apk = dir.join("drawing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    let shot = dir.join("shot.png");
+    let screenshot = format!("screenshot {}", shot.display());
+    let args = [
+        apk,
+        "--activity",
+        "simee.fixture.broadcasts.Drawing",
+        "--step",
+        "swipe 500,1500 500,1490 3000",
+        "--step",
+        "observe",
+        "--step",
+        &screenshot,
+    ];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][1]["texts"].to_string();
+    let missing: Vec<&&str> = DREW.iter().filter(|b| !said.contains(**b)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    assert!(shows(&shot, (540, 250), [255, 0, 0]), "the surface is red");
+    assert!(shows(&shot, (540, 450), [0, 0, 255]), "the TextureView under it is blue");
+
+    if cfg!(not(target_os = "macos")) {
+        return eprintln!("an app's native libraries load on a Mac only so far");
+    }
+    let args = [apk, "--activity", "android.app.NativeActivity", "--step", "tap 200,400", "--step", &screenshot];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let output = v["output"].as_str().unwrap_or_default();
+    let mut lines = output.lines().filter_map(|l| l.split_once("simee.drawing: ")).map(|l| l.1);
+    for told in [
+        "create: sdk 36 saved 0, the configuration's 36, touch 3",
+        "start",
+        "resume",
+        "window: 1 1 format 4",
+        "first: lock 0 1, 1080x2400 format 4, all 1",
+        "first: posted 0 1",
+        "geometry: 0",
+        "then: 1 format 1",
+        "small: lock 0 1, 300x200 format 1, all 1",
+        "small: posted 0 1",
+        "bad geometry: 1",
+        "surface: 1 the same 1",
+        "motion 0: 1 at 200,400 tool 1",
+        "motion 1: 1 at 200,400 tool 1",
+    ] {
+        assert!(lines.any(|l| l == told), "{told}, in its order, in {output}");
+    }
+    assert!(shows(&shot, (540, 1200), [0, 0, 255]), "the window is blue");
+}
+
+/// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and
+/// `onBackPressed` is only for a screen whose manifest entry says so. Android 15 has it the other way round.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn back_goes_where_the_manifest_says() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-back");
+    let apk = dir.join("back.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    let after = |activity: &str| {
+        let (passed, v) =
+            host_app(&[apk, "--activity", activity, "--step", "back", "--step", "observe", "--step", "back", "--step", "observe"]);
+        assert!(passed, "{v:#}");
+        let texts = [1, 3].map(|i| v["steps"][i]["texts"][0].as_str().expect("a text").to_owned());
+        (texts, v["runtime"]["api"].as_u64().expect("the runtime's API level"))
+    };
+    let (texts, api) = after("simee.fixture.broadcasts.BackLast");
+    let expected = if api >= 36 { ["Back: open\ninvoked", "last"] } else { ["Back: open\npressed", "Back: open\npressed\npressed"] };
+    assert_eq!(texts, expected, "on API {api}");
+    assert_eq!(after("simee.fixture.broadcasts.BackOn").0[0], "BackOn: open\ninvoked");
+    assert_eq!(after("simee.fixture.broadcasts.BackOff").0, ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
+}
+
+/// Java's own OpenGL: a `GLSurfaceView`, and `EGL14` with `GLES30` in a `TextureView`'s surface.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
+fn an_app_draws_with_javas_opengl() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-java-gl");
+    let apk = dir.join("java-gl.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let shot = dir.join("shot.png");
+    let screenshot = format!("screenshot {}", shot.display());
+    let activity = "simee.fixture.broadcasts.JavaGl";
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", activity, "--step", "observe", "--step", &screenshot]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][1]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).max_by_key(|t| t.len()).expect("a text");
+    assert_eq!(said.lines().collect::<Vec<_>>(), JAVA_GL, "{v:#}");
+    // The TextureView above, and a picture whose first row is the lower one, as OpenGL has it.
+    for (at, color) in [((360, 360), [0, 255, 0]), ((360, 585), [0, 0, 255]), ((360, 735), [255, 0, 0])] {
+        assert!(shows(&shot, at, color), "{color:?} at {at:?}");
+    }
+}
+
+/// What JavaGl.kt says, as on an Android 16 emulator.
+#[cfg(target_os = "macos")]
+const JAVA_GL: &[&str] = &[
+    "version: true, by GL10: true",
+    "shader: [7, 0, 7], a log: true, source kept: true",
+    "shader: [7, 1, 7], a log: false, source kept: true",
+    "shader: [7, 1, 7], a log: false, source kept: true",
+    "attribute: corner 1 at 3, uniforms: [picture, tint[0], turn], a type: true",
+    "no such: -1, log: ''",
+    "size: 720 x 300",
+    "drawn: [-1, 0, 0, -1] [0, 0, -1, -1], error: 0",
+    "too short: IllegalArgumentException, no array: IllegalArgumentException, before it: IllegalArgumentException, not direct: IllegalArgumentException",
+    "wrong: true",
+    "display: true, started: true 1, none now: true",
+    "chose: true 1 [false, true, true]",
+    "current: true, the same: true true",
+    "width: 720, a long: 0 true, a fence: true true, an extension: true",
+    "error: 0, shown: true",
+    "ended: true true true true",
+    "no surface: UnsupportedOperationException",
+];
+
+/// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
+/// An app's native libraries load on a Mac only so far.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
+fn an_app_draws_with_opengl() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-opengl");
+    let apk = dir.join("opengl.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let shot = dir.join("shot.png");
+    let screenshot = format!("screenshot {}", shot.display());
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.OpenGl", "--step", &screenshot]);
+    let told = v.to_string();
+    if !passed && told.contains("called the C function egl") {
+        return eprintln!("skipped: simee's Android renderer isn't installed (emu -provision-renderer)");
+    }
+    assert!(passed, "{v:#}");
+    let output = v["output"].as_str().unwrap_or_default();
+    let lines: Vec<&str> = output.lines().filter_map(|l| l.split_once("simee.opengl: ")).map(|l| l.1).collect();
+    assert_eq!(lines, OPENGL, "{output}");
+    assert!(shows(&shot, (540, 600), [0, 255, 0]), "the upper half is green");
+    assert!(shows(&shot, (540, 1800), [0, 0, 255]), "the lower half is blue");
+}
+
+/// What opengl.c says, as on an Android 16 emulator.
+#[cfg(target_os = "macos")]
+const OPENGL: &[&str] = &[
+    "initialize: 1",
+    "config: 1 1",
+    "visual: 1 1",
+    "current: 1, error 3000",
+    "the same: 1",
+    "size: 1",
+    "version: OpenGL ES 3.1",
+    "a function: 1 0",
+    "shader: 1",
+    "shader: 1",
+    "a layer: 200",
+    "a part: 1 2 3 4",
+    "blitted: 200",
+    "swap: 1",
+    "left as it was: 1 7",
+    "errors: 0 3000",
+    "gone: 1",
+];
+
+/// Services that the manifest puts in other processes: one runs here, and one that can't start leaves the app running.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_service_of_another_process_fails_alone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-apart");
+    let apk = dir.join("apart.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let (passed, v) = host_app(&[
+        apk.to_str().expect("a path"),
+        "--activity",
+        "simee.fixture.broadcasts.Apart",
+        "--step",
+        "swipe 500,1500 500,1490 500",
+        "--step",
+        "observe",
+    ]);
+    assert!(passed, "{v:#}");
+    assert_eq!(v["steps"][1]["texts"][0], "Far: bound true\nBroken: bound true\nFar: connected true\n", "{v:#}");
+    let listed = v.to_string();
+    assert!(listed.contains("simee.fixture.broadcasts:broken") && !listed.contains("simee.fixture.broadcasts:far"), "{v:#}");
+}
+
+/// A permission that is given in the settings: denied at first, given by `--grant`, and one the manifest lacks ends the run.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_run_starts_with_the_permissions_it_is_given() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-granted");
+    let apk = dir.join("granted.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    let (passed, v) = host_app(&[
+        apk,
+        "--activity",
+        "simee.fixture.broadcasts.Granted",
+        "--step",
+        "observe",
+        "--step",
+        "tap Settings",
+        "--step",
+        "observe",
+    ]);
+    assert!(passed, "{v:#}");
+    let texts = |v: &Value, step: usize| v["steps"][step]["texts"].to_string();
+    assert!(texts(&v, 0).contains("files false, camera false") && texts(&v, 0).contains("shown first"), "{v:#}");
+    assert!(texts(&v, 2).contains("files true, camera false"), "{v:#}");
+    let both = ["android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.CAMERA"];
+    let (passed, v) =
+        host_app(&[apk, "--activity", "simee.fixture.broadcasts.Granted", "--grant", both[0], "--grant", both[1], "--step", "observe"]);
+    assert!(passed && texts(&v, 0).contains("files true, camera true"), "{v:#}");
+    let (passed, v) = host_app(&[apk, "--grant", "android.permission.RECORD_AUDIO"]);
+    assert!(!passed && v["error"].to_string().contains("doesn't ask for"), "{v:#}");
+}
+
+/// What the fixture's screen says of its PendingIntents, of the system's own package and of the phone, as an Android 16
+/// emulator does.
+const ASKED: &[&str] = &[
+    "none yet: null",
+    "a broadcast: [true, true, false, true, false, false, true]",
+    "an activity: [true, true, true, false, false, false, false]",
+    "a service: [true, true, false, false, true, false, true]",
+    "a foreground service: [true, true, false, false, false, true, true]",
+    "the same: [true, true, false, false]",
+    "parceled: true",
+    "neither: IllegalArgumentException",
+    "open to all: IllegalArgumentException",
+    "canceled: false canceled null",
+    "as made: 1 null 5, true true 7",
+    "filled in: 1 x 5, true true 7",
+    "changed: 2 null 5, true true 7",
+    "not changed: 1 null 5, true true 7",
+    "once: 1 null 5, true true 7",
+    "and no more: CanceledException",
+    "a service started: service: 3 0 1",
+    "own result: 9 1 y",
+    "an activity's: -1 2",
+];
+
+/// The same screen's lines about the system and the phone, for any version of Android.
+const PHONE: &[&str] = &[
+    "its signers: (1, true)",
+    "its permissions: true",
+    "its uid: 1000",
+    "signed alike: [-3, 0, -4]",
+    "nobody: NameNotFoundException",
+    "nobody's uid: NameNotFoundException",
+    "number: true",
+    "storage: [true, true]",
+    "features: [true, true, true, true, true, true]",
+    "screen on: true",
+    "routes: [true, true]",
+    "installed by: [null, com.android.shell, null]",
+    "its services: [Working]",
+    "touch: 3",
+    "exact alarms: false",
+    "playback session: 16",
+    "switched off: [0, 0, false, 1, 1, false, 0, 0, false]",
+    "all files: [false, false]",
+    "operations: [1, 1, 3, 0, 0]",
+    "fonts: [Roboto-Regular.ttf, true, true, true, false]",
+    "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
+    "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
+    "drawn: true 0",
+    "services: [true, true, true, true, false, false]",
+];
+
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_asks_for_what_a_phone_has() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-asking");
+    let apk = dir.join("asking.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][0]["texts"][0].as_str().unwrap_or_default();
+    let lines: Vec<&str> = said.lines().collect();
+    let missing: Vec<&&str> = ASKED.iter().chain(PHONE).filter(|l| !lines.contains(l)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    if cfg!(target_os = "macos") {
+        assert!(lines.contains(&"kernel: [Linux, aarch64, Linux, Dalvik]"), "{said}");
+    }
+
+    // One built for Android 9 gets that version's rules: it needn't say whether another may change what it sends.
+    let old = dir.join("old.apk");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let manifest = manifest.replace("android:targetSdkVersion=\"36\"", "android:targetSdkVersion=\"28\"");
+    std::fs::write(dir.join("AndroidManifest.xml"), manifest).expect("written");
+    pack(&dir.join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &old).expect("packed as before");
+    let (passed, v) = host_app(&[old.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    // Its first text is the title such an app's bar has.
+    let said = v["steps"][0]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
+    for line in ["neither: PendingIntent{", "open to all: PendingIntent{"] {
+        assert!(said.lines().any(|l| l.starts_with(line)), "{line}: {said}");
+    }
+}
+
+/// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
+/// library makes no Ed25519 key, and that no certificate vouches for a key where there is no hardware to.
+const KEYS: &[&str] = &[
+    "providers: [AndroidNSSP, AndroidOpenSSL, CertPathProvider, AndroidKeyStoreBCWorkaround, BC, HarmonyJSSE, AndroidKeyStore]",
+    "AES/GCM/NoPadding: 12 34 true",
+    "AES/CBC/PKCS7Padding: 16 32 true",
+    "AES/CTR/NoPadding: 16 18 true",
+    "signed beside: 100000",
+    "changed: AEADBadTagException 10",
+    "too short: IllegalBlockSizeException 13",
+    "own IV: InvalidAlgorithmParameterException",
+    "no whole block: IllegalBlockSizeException 13",
+    "bad padding: BadPaddingException 10",
+    "another mode: InvalidKeyException 13",
+    "shown: null",
+    "told: 256 1 3 [CBC, CTR, GCM] [NoPadding, PKCS7Padding] [] [] false -1",
+    "kept by: 0 false",
+    "only reads: InvalidKeyException 13",
+    "HMAC: true 60a3043b472e16d3",
+    "given: f29000b62a499fd0a9f39a6add2e7780",
+    "later: KeyNotYetValidException",
+    "over: KeyExpiredException",
+    "once: false KeyPermanentlyInvalidatedException",
+    "StrongBox: StrongBoxUnavailableException 12",
+    "asks its owner: InvalidAlgorithmParameterException",
+    "SHA256withECDSA: true false",
+    "SHA512withECDSA: true false",
+    "another digest: InvalidKeyException 13",
+    "EC told: 256 1 12 [] [] [] [NONE, SHA-256, SHA-512] false -1",
+    "certificate: 3 1 CN=Fake CN=Fake 0 2461449600000 SHA256withECDSA 0 true 1",
+    "ECDH: 32 true",
+    "Ed25519: ProviderException 12",
+    "XDH: XDH",
+    "vouched for: ProviderException 10",
+    "SHA256withRSA: true false",
+    "SHA256withRSA/PSS: true false",
+    "SHA512withRSA/PSS: true false",
+    "RSA/ECB/PKCS1Padding: true",
+    "RSA/ECB/OAEPWithSHA-256AndMGF1Padding: true",
+    "not sealed: IllegalBlockSizeException 10",
+    "RSA told: 2048 1 3 [] [OAEPPadding, PKCS1Padding] [] [SHA-1, SHA-256] false -1",
+    "a pair given: true",
+    "names: [aes, agree, ec, ecb, given, later, mac, opens, over, reads, rsa, x]",
+    "kinds: [true, false, true, false, null]",
+    "a certificate: [true, false, null, rsa]",
+    "deleted: false KeyPermanentlyInvalidatedException",
+    "left: (12, 0)",
+    "digest aee7eb63",
+];
+
+/// Keys of every kind are made, given, used, refused and deleted as on a phone with Android's key storage.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn keys_are_kept_as_on_a_phone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-keeping");
+    let apk = dir.join("keeping.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Keeping", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).find(|t| t.starts_with("providers")).expect("the answers");
+    assert_eq!(said.lines().collect::<Vec<_>>(), KEYS, "{v:#}");
+    let unread = |l: &Value| l.as_array().is_some_and(|l| l.iter().any(|s| s["name"].as_str().is_some_and(|n| n.contains("keystore"))));
+    assert!(!unread(&v["stood_in"]) && !unread(&v["steps"][0]["stood_in"]), "every call was answered: {v:#}");
+}
+
+/// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
+/// the size of /data; the same when another activity of its starts the screen and ends.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_content_provider_is_found_by_name() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-sharing");
+    let apk = dir.join("sharing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    for from in ["Sharing", "Forwarding"] {
+        let args = [apk.to_str().expect("a path"), "--activity", &format!("simee.fixture.broadcasts.{from}"), "--step", "observe"];
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let texts = v["steps"][0]["texts"].as_array().expect("texts");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
+        assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
+    }
 }
 
 /// Code in a split of a bundle is found, and a library in another, as the parts of one installed app.

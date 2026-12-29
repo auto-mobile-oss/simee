@@ -24,6 +24,7 @@ fake=$work/root
 mkdir -p "$fake/scripts" "$fake/desktop" "$fake/assets/brand/macos" "$fake/assets/macos" "$fake/shims/ios-camera" "$work/bin"
 cp "$here/desktop-app.sh" "$fake/scripts/desktop-app.sh"
 printf '[package]\nname = "simee-desktop"\nversion = "1.2.3"\n' >"$fake/desktop/Cargo.toml"
+printf '[workspace.package]\nversion = "1.2.3"\n' >"$fake/Cargo.toml"
 echo icns >"$fake/assets/brand/macos/simee.icns"
 echo '<string>@VERSION@</string>' >"$fake/assets/macos/Info.plist.in"
 cat >"$fake/shims/ios-camera/build.sh" <<'STUB'
@@ -78,6 +79,13 @@ status=$?
 check "a shim that doesn't build fails the bundle" "$(is [ "$status" != 0 ])"
 check "and says what it needs" "$(is grep -q 'iOS camera shim.*iOS simulator SDK' "$work/err")"
 check "and builds no bundle" "$(is [ ! -e "$app" ])"
+
+printf '[workspace.package]\nversion = "1.3.0"\n' >"$fake/Cargo.toml"
+out=$(PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" 2>"$work/err")
+status=$?
+check "another version than the release's fails the bundle" "$(is [ "$status" != 0 ])"
+check "and says both" "$(is grep -q "'1.2.3'.*'1.3.0'" "$work/err")"
+check "and leaves no bundle" "$(is [ ! -e "$app" ])"
 
 if [ "$fails" -gt 0 ]; then
   echo "test-desktop-app: $fails failed"

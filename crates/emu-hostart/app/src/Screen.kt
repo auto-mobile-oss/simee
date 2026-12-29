@@ -89,7 +89,19 @@ class Screen {
     val roots = g.get("mRoots") as List<*>
     val views = g.get("mViews") as List<*>
     val attrs = g.get("mParams") as List<*>
-    return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
+    val all = roots.indices.mapTo(ArrayList()) { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }
+    // An activity's own window is under its others, also under a dialog it showed in onCreate, before there was one.
+    for (own in all.filter { it.attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION }) {
+      val lowest = all.indexOfFirst { it.attrs.token === own.attrs.token }
+      if (lowest < all.indexOf(own)) all.remove(own).also { all.add(lowest, own) }
+    }
+    return all.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
+  }
+
+  /** Why there is nothing to look at: no window, or what is wrong with each. */
+  fun none(): String {
+    val views = (WindowManagerGlobal.getInstance().get("mViews") as List<*>).map { it as View }
+    return "the app has no window" + views.joinToString("") { "; one of ${it.context.javaClass.name} is ${if (it.visibility == View.VISIBLE) "shown" else "hidden"}, ${it.width}x${it.height}" }
   }
 
   private fun List<Window>.active() = lastOrNull { it.attrs.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0 }
@@ -121,9 +133,12 @@ class Screen {
     for (w in windows()) {
       val dirty = w.root.get("mDirty") as Rect
       if (dirty.isEmpty) continue
+      // A phone draws in the frame that lays out, after it: a view that asked for a layout isn't ready to be drawn.
+      if (w.view.isLayoutRequested && w.root.get("mTraversalScheduled") as Boolean) method(w.root.javaClass, "doTraversal", 0).on(w.root)
       dirty.setEmpty()
       drew = true
       Spans.of("draw") {
+        Surfaces.layers(w.view)
         recording.setPosition(0, 0, w.view.width, w.view.height)
         w.view.draw(recording.beginRecording(w.view.width, w.view.height))
         recording.endRecording()
@@ -164,19 +179,23 @@ class Screen {
    */
   fun settle(quiet: Long = 40, most: Long = 1500, loading: Long = 10_000) {
     val start = SystemClock.uptimeMillis()
+    var began = start
     var last = start
     var worked = start
     var ran = Natives.othersRan()
     while (true) {
+      val before = SystemClock.uptimeMillis()
       frame(8)
       val now = SystemClock.uptimeMillis()
+      // The main thread did something long, such as starting an activity: what that asked for is still to come.
+      if (now - before > 100 && now - start < 3 * loading) began = now
       val runs = Natives.othersRan()
       if (!still()) last = now
       // At least a fourth of the time: less is a timer that ticks.
       else if (runs - ran >= 2 || Natives.othersReady()) worked = now
       ran = runs
       val quieted = now - worked >= quiet || now - start >= loading
-      if (quieted && (now - last >= quiet || now - start >= most)) return
+      if (quieted && (now - last >= quiet || now - began >= most)) return
     }
   }
 
@@ -189,7 +208,12 @@ class Screen {
     for (w in windows()) {
       if (w.attrs.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) c.drawColor(((w.attrs.dimAmount * 255).toInt() shl 24))
       val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
-      c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+      val (under, over) = Surfaces.views(w.view).partition { it.layer < 0 }
+      for (s in under) s.draw(c)
+      val own = Surfaces.ofWindow(w.root)
+      if (own != null) c.drawBitmap(own, null, Rect(at[0], at[1], at[0] + w.view.width, at[1] + w.view.height), null)
+      else c.drawBitmap(rendered(w.view), at[0].toFloat(), at[1].toFloat(), null)
+      for (s in over) s.draw(c)
     }
     return screen
   }
@@ -198,14 +222,14 @@ class Screen {
   private fun rendered(v: View): Bitmap {
     val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
     try {
-      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.draw(v, b)
+      renderers.getOrPut(Point(v.width, v.height)) { OffScreen(v.width, v.height) }.let { r -> Surfaces.withTextures(v) { r.draw(v, b) } }
       return b
     } catch (t: Throwable) {
       println(t.stackTraceToString())
       StoodIn.add(StoodIn.OUTSIDE, "the renderer: a window drawn in software", null)
     }
     b.eraseColor(0)
-    v.draw(Canvas(b))
+    Surfaces.withTextures(v) { v.draw(Canvas(b)) }
     return b
   }
 
@@ -222,8 +246,11 @@ class Screen {
       }).orStep { "no window takes a touch at ${x1.toInt()},${y1.toInt()}" }
     val at = IntArray(2).also { w.view.getLocationOnScreen(it) }
     val down = SystemClock.uptimeMillis()
-    fun event(action: Int, x: Float, y: Float) =
-      MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN; offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    val finger = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+    fun event(action: Int, x: Float, y: Float): MotionEvent {
+      val now = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f; size = 1f }
+      return MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, finger, arrayOf(now), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0).apply { offsetLocation(-at[0].toFloat(), -at[1].toFloat()) }
+    }
     send(w.root, event(MotionEvent.ACTION_DOWN, x1, y1))
     val moves = if (x1 == x2 && y1 == y2) 0 else (ms / 17).toInt().coerceAtLeast(1)
     for (i in 1..moves) {
@@ -237,7 +264,7 @@ class Screen {
   }
 
   fun back() {
-    val root = windows().active().orStep { "the app has no window" }.root
+    val root = windows().active().orStep { none() }.root
     val down = SystemClock.uptimeMillis()
     for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
       send(root, KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD))
