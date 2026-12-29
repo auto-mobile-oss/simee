@@ -4,11 +4,11 @@
 mod bionic;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod calls;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 mod gl;
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 mod java;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 mod java_gl;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;

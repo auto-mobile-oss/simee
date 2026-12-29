@@ -391,7 +391,9 @@ extern "C" fn call(r: &mut Registers, stack: *const u8, native: u64) {
     };
     r.answer(match (answer, native.answer) {
         (None, _) | (_, Answer::Nothing) => 0,
-        (Some(n), Answer::Truth) => i64::from(n as u32 != 0),
+        // OpenGL's `GLboolean` is a byte, and the bytes above it in the register are the callee's: x86-64 leaves what was there.
+        // EGL's is a word of 0 or 1, which the byte holds.
+        (Some(n), Answer::Truth) => i64::from(n as u8 != 0),
         (Some(n), Answer::Made(class)) => made(e, class, n),
         (Some(n), Answer::Text) if matches!(native.by, Way::Plain) => {
             // SAFETY: OpenGL's own string, or null.
@@ -412,26 +414,12 @@ fn given(r: &Registers, stack: *const u8, native: &Native) -> Vec<Given> {
     let mut next = |is_real: bool| {
         let at = if is_real { &mut real } else { &mut whole };
         *at += 1;
-        if *at <= 8 {
+        if *at <= if is_real { calls::REAL } else { calls::WHOLE } {
             return if is_real { i64::from(r.real(*at - 1)) } else { r.whole(*at - 1) as i64 };
         }
         let Some(m) = moved.next() else { return 0 };
-        let size = match m.kind {
-            b'Z' | b'B' => 1,
-            b'C' | b'S' => 2,
-            b'I' | b'F' => 4,
-            _ => 8,
-        };
-        // SAFETY: where `calls::on_stack` says that Apple's convention put it, in its size.
-        unsafe {
-            let at = stack.add(m.at as usize * size);
-            match size {
-                1 => i64::from(at.read()),
-                2 => i64::from(at.cast::<i16>().read()),
-                4 => i64::from(at.cast::<i32>().read()),
-                _ => at.cast::<i64>().read(),
-            }
-        }
+        // SAFETY: `native.moved` is what `calls::on_stack` made for this method's signature.
+        unsafe { calls::stacked(stack, m) }
     };
     let each = |a: &Argument| Given {
         value: next(*a == Argument::Real),

@@ -267,7 +267,11 @@ pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
 }
 
 /// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+#[cfg(target_os = "macos")]
 pub const OPENGL: [&str; 3] = ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftshader.dylib"];
+/// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+#[cfg(not(target_os = "macos"))]
+pub const OPENGL: [&str; 3] = ["libEGL.so", "libGLESv2.so", "libvk_swiftshader.so"];
 
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_SCREENSHOT: u64 = 32 << 20;

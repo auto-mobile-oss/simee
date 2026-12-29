@@ -84,6 +84,10 @@ pub(crate) fn unsupported(function: &str, what: &str, value: i64) -> ! {
 /// The host's function or variable for a name of Android's C library.
 pub fn find(name: &CStr) -> Option<u64> {
     let text = name.to_str().ok()?;
+    // EGL and OpenGL ES are ANGLE's, where the run was given its folder: no table names them.
+    if let Some(at) = crate::gl::find(name) {
+        return Some(at);
+    }
     match class(text)? {
         Class::Same => sys::symbol(name).map(|at| at as u64),
         Class::Missing => None,
