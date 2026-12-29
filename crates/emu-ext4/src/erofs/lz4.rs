@@ -157,12 +157,26 @@ mod tests {
 
     #[test]
     fn a_block_decodes_to_what_it_was_made_from() {
-        for len in (0..80).chain([254, 255, 269, 270, 271, 4096, 70_000]) {
+        for len in (0..80).chain([254, 255, 269, 270, 271, 4096]) {
             for data in [sample(len, 7 + len as u64), vec![0; len], (0..len).map(|i| (i * 7 + i / 256) as u8).collect()] {
                 let block = smallest(&data);
                 assert_eq!(lz4_block(&block, len).expect("decodes"), data, "{len}");
                 assert_ne!(block.first(), (len > 0).then_some(&0), "a block starts where the zeros before it end");
             }
+        }
+    }
+
+    #[test]
+    fn a_match_is_never_too_far_back() {
+        // The start again, past the reach of an offset and just within it.
+        for (gap, again) in [(MAX_OFFSET + 1, false), (MAX_OFFSET, true)] {
+            let mut data: Vec<u8> = (0..gap as u32).map(|i| (i / 256) as u8 ^ (i % 256) as u8).collect();
+            data[..8].copy_from_slice(b"\xFEstart\xFE\xFD");
+            data.extend_from_within(..8);
+            data.extend([0; 12]);
+            let block = smallest(&data);
+            assert_eq!(lz4_block(&block, data.len()).expect("decodes"), data);
+            assert_eq!(block.windows(8).filter(|w| *w == b"\xFEstart\xFE\xFD").count(), if again { 1 } else { 2 });
         }
     }
 
