@@ -190,7 +190,7 @@ install_hint() {
 
 # Docs need the linters too: before the docs-only exit. shellcheck needs shfmt to list the
 # scripts. A missing linter is a check CI will run and this push didn't. They run in one lane
-# (scripts/lint.sh puts shellcheck on every CPU itself).
+# (scripts/lint.sh puts shellcheck on every CPU, or granted core, itself).
 skipped=()
 linters=()
 for tool in shellcheck shfmt lychee typos actionlint yamllint; do

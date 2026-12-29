@@ -49,6 +49,14 @@ impl Package {
     }
 }
 
+/// The absolute path a wrapper script runs: its `exec "<path>" "$@"` line, as Homebrew's
+/// `write_exec_script` writes. `None` for a file that isn't a script or starts something else.
+pub fn exec_target(text: &str) -> Option<PathBuf> {
+    let mut lines = text.strip_prefix("#!")?.lines().skip(1);
+    let path = lines.find_map(|l| l.trim().strip_prefix("exec \"")?.strip_suffix("\" \"$@\""))?;
+    (path.starts_with('/') && !path.contains(['"', '$', '`', '\\'])).then(|| PathBuf::from(path))
+}
+
 /// Every place simee looks for `emu`, in the order it looks, as text. `explicit` is `$SIMEE_EMU`
 /// (or `$EMU_BIN`); `candidates` is the resolver's own ordered file list, each with a label (so
 /// this list cannot drift from `sim-android`'s `choose_emu`); `path` is `$PATH`.
@@ -143,6 +151,16 @@ pub fn exit_reason(last_line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapper_script_names_the_program_it_starts() {
+        let brew = "#!/bin/bash\nexec \"/opt/homebrew/Cellar/simee/0.7.0/libexec/emu\" \"$@\"\n";
+        assert_eq!(exec_target(brew), Some(PathBuf::from("/opt/homebrew/Cellar/simee/0.7.0/libexec/emu")));
+        assert_eq!(exec_target(&brew.replace("#!/bin/bash\n", "")), None, "not a script");
+        assert_eq!(exec_target("#!/bin/sh\nexec \"$HOME/emu\" \"$@\"\n"), None, "a path only a shell can read");
+        assert_eq!(exec_target("#!/bin/sh\nexec \"emu\" \"$@\"\n"), None, "not absolute");
+        assert_eq!(exec_target("#!/bin/sh\necho hi\n"), None);
+    }
 
     #[test]
     fn the_embedded_plist_is_the_scripts_one() {

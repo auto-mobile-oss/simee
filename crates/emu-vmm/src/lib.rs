@@ -22,6 +22,7 @@ pub mod gdb;
 mod graphics;
 #[cfg(boots)]
 mod guest_devices;
+mod guest_kernel;
 pub mod guest_ram;
 #[cfg(any(hv, hv_x86, test))]
 pub mod hv;

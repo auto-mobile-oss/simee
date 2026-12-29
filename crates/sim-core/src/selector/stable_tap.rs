@@ -26,6 +26,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use sim_a11y::Bounds;
 use sim_a11y::wire::{Node, ObserveFrame};
 
 use super::{Error, Intent, Query, element_id, resolve};
@@ -189,14 +190,28 @@ fn poll<R: Reader + ?Sized>(reader: &mut R, query: &Query, first: &ObserveFrame)
         };
         last_miss = None;
         let b = found.bounds;
-        let edges = [b.x, b.y, b.x.saturating_add(b.width), b.y.saturating_add(b.height)];
-        streak = if prev.is_some_and(|p| p.iter().zip(&edges).all(|(a, b)| (a - b).abs() <= BOUNDS_EPSILON_PX)) { streak + 1 } else { 1 };
+        let edges = edges(b);
+        streak = if prev.is_some_and(|p| agree(p, edges)) { streak + 1 } else { 1 };
         prev = Some(edges);
         if streak >= REQUIRED {
             return Ok(Stable { point, polls });
         }
     }
     Err(Failure::Unstable { polls, last: last_miss })
+}
+
+/// A box's left, top, right and bottom.
+fn edges(b: Bounds) -> [i32; 4] {
+    [b.x, b.y, b.x.saturating_add(b.width), b.y.saturating_add(b.height)]
+}
+
+fn agree(a: [i32; 4], b: [i32; 4]) -> bool {
+    a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= BOUNDS_EPSILON_PX)
+}
+
+/// Whether two reads found the target in one place, as the loop has it.
+pub fn same_place(a: Bounds, b: Bounds) -> bool {
+    agree(edges(a), edges(b))
 }
 
 static LOADING_ID: LazyLock<Regex> =
