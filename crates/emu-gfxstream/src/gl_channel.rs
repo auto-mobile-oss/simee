@@ -9,6 +9,9 @@ use super::{ChannelRead, ChannelWrite, Error, Renderer, Result};
 /// What one read takes at most; a longer reply comes in several.
 const READ: usize = 16 * 1024;
 
+/// `EAGAIN`, what a write to a full queue returns negated: 11 on Linux and in Windows's C runtime, where this crate has no `libc`.
+const EAGAIN: c_int = 11;
+
 type Create = unsafe extern "C" fn() -> *mut c_void;
 type Call = unsafe extern "C" fn(*mut c_void);
 type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int;
@@ -45,7 +48,7 @@ impl RenderChannel {
         // SAFETY: a live channel, and `data` is readable for its length; the renderer copies it.
         match unsafe { (self.api.write)(self.obj, data.as_ptr().cast(), data.len()) } {
             0 => ChannelWrite::Done,
-            e if e == -libc::EAGAIN => ChannelWrite::Full,
+            e if e == -EAGAIN => ChannelWrite::Full,
             _ => ChannelWrite::Stopped,
         }
     }
