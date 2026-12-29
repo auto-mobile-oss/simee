@@ -246,6 +246,75 @@ fn a_media_session_opens() {
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
 }
 
+/// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
+/// library makes no Ed25519 key, and that no certificate vouches for a key where there is no hardware to.
+const KEYS: &[&str] = &[
+    "providers: [AndroidNSSP, AndroidOpenSSL, CertPathProvider, AndroidKeyStoreBCWorkaround, BC, HarmonyJSSE, AndroidKeyStore]",
+    "AES/GCM/NoPadding: 12 34 true",
+    "AES/CBC/PKCS7Padding: 16 32 true",
+    "AES/CTR/NoPadding: 16 18 true",
+    "signed beside: 100000",
+    "changed: AEADBadTagException 10",
+    "too short: IllegalBlockSizeException 13",
+    "own IV: InvalidAlgorithmParameterException",
+    "no whole block: IllegalBlockSizeException 13",
+    "bad padding: BadPaddingException 10",
+    "another mode: InvalidKeyException 13",
+    "shown: null",
+    "told: 256 1 3 [CBC, CTR, GCM] [NoPadding, PKCS7Padding] [] [] false -1",
+    "kept by: 0 false",
+    "only reads: InvalidKeyException 13",
+    "HMAC: true 60a3043b472e16d3",
+    "given: f29000b62a499fd0a9f39a6add2e7780",
+    "later: KeyNotYetValidException",
+    "over: KeyExpiredException",
+    "once: false KeyPermanentlyInvalidatedException",
+    "StrongBox: StrongBoxUnavailableException 12",
+    "asks its owner: InvalidAlgorithmParameterException",
+    "SHA256withECDSA: true false",
+    "SHA512withECDSA: true false",
+    "another digest: InvalidKeyException 13",
+    "EC told: 256 1 12 [] [] [] [NONE, SHA-256, SHA-512] false -1",
+    "certificate: 3 1 CN=Fake CN=Fake 0 2461449600000 SHA256withECDSA 0 true 1",
+    "ECDH: 32 true",
+    "Ed25519: ProviderException 12",
+    "XDH: XDH",
+    "vouched for: ProviderException 10",
+    "SHA256withRSA: true false",
+    "SHA256withRSA/PSS: true false",
+    "SHA512withRSA/PSS: true false",
+    "RSA/ECB/PKCS1Padding: true",
+    "RSA/ECB/OAEPWithSHA-256AndMGF1Padding: true",
+    "not sealed: IllegalBlockSizeException 10",
+    "RSA told: 2048 1 3 [] [OAEPPadding, PKCS1Padding] [] [SHA-1, SHA-256] false -1",
+    "a pair given: true",
+    "names: [aes, agree, ec, ecb, given, later, mac, opens, over, reads, rsa, x]",
+    "kinds: [true, false, true, false, null]",
+    "a certificate: [true, false, null, rsa]",
+    "deleted: false KeyPermanentlyInvalidatedException",
+    "left: (12, 0)",
+    "digest aee7eb63",
+];
+
+/// Keys of every kind are made, given, used, refused and deleted as on a phone with Android's key storage.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn keys_are_kept_as_on_a_phone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-keeping");
+    let apk = dir.join("keeping.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Keeping", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).find(|t| t.starts_with("providers")).expect("the answers");
+    assert_eq!(said.lines().collect::<Vec<_>>(), KEYS, "{v:#}");
+    let unread = |l: &Value| l.as_array().is_some_and(|l| l.iter().any(|s| s["name"].as_str().is_some_and(|n| n.contains("keystore"))));
+    assert!(!unread(&v["stood_in"]) && !unread(&v["steps"][0]["stood_in"]), "every call was answered: {v:#}");
+}
+
 /// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
 /// the size of /data; the same when another activity of its starts the screen and ends.
 #[test]

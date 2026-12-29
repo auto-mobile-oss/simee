@@ -718,7 +718,7 @@ mismatch and on a fixture that now matches but is still listed
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
-| `tabBar`, `bottomNav` | `UITabBar` |
+| `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26 |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
 | `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
 | `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control; `ios.sheet.sizing` is ignored |

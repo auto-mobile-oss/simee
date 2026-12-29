@@ -39,18 +39,27 @@
         }
 
         var body: some View {
-            PrototypeSystemTabBar(
-                items: (node.items ?? []).map {
-                    PrototypeSystemTabBar.Item(label: $0.label, image: image($0), showsLabel: showsLabels)
-                },
-                selected: selection(),
-                tint: palette.themed ? palette.navSelected.map { UIColor(Color($0)) } : nil,
-                select: { index in
-                    model.select(index: index, pager: node.pager, key: node.stateKey, then: node.onTap ?? [])
-                    return selection()
-                },
-                touched: { model.consumeDeadTap() }
-            )
+            let items = (node.items ?? []).map {
+                PrototypeSystemTabBar.Item(label: $0.label, image: image($0), showsLabel: showsLabels)
+            }
+            Group {
+                if #available(iOS 26, *), let search = node.searchTab {
+                    // Both start at the top of the bar's frame, as UIKit's glass does.
+                    HStack(alignment: .top, spacing: 0) {
+                        bar(Array(items.prefix(search)))
+                            .frame(maxWidth: PrototypeSearchTab.barWidth(tabs: search))
+                        Spacer(minLength: 0)
+                        PrototypeSearchTab(
+                            item: items[search],
+                            selected: selection() == search,
+                            tint: palette.themed ? palette.navSelected.map { Color($0) } : nil
+                        ) { choose(search) }
+                            .padding(.trailing, PrototypeSearchTab.edge)
+                    }
+                } else {
+                    bar(items)
+                }
+            }
             .padding(.leading, insets.left)
             .padding(.trailing, insets.right)
             .padding(.top, insets.top)
@@ -60,6 +69,23 @@
                     if let image = await PrototypeMediaPictures.load(file) { pictures[id] = image }
                 }
             }
+        }
+
+        private func choose(_ index: Int) {
+            model.select(index: index, pager: node.pager, key: node.stateKey, then: node.onTap ?? [])
+        }
+
+        private func bar(_ items: [PrototypeSystemTabBar.Item]) -> some View {
+            PrototypeSystemTabBar(
+                items: items,
+                selected: selection(),
+                tint: palette.themed ? palette.navSelected.map { UIColor(Color($0)) } : nil,
+                select: { index in
+                    choose(index)
+                    return selection()
+                },
+                touched: { model.consumeDeadTap() }
+            )
         }
 
         /// 24 pt, the size of the Material drawing's pictures, in its own colours.
@@ -78,6 +104,48 @@
             UIColor.gray.withAlphaComponent(0.3).setFill()
             $0.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
         }.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// The search tab, which iOS 26 sets apart from the others in a circle of its own. UIKit does that
+    /// only for the tabs of a `UITabBarController`, which would own the whole screen.
+    @available(iOS 26, *)
+    @MainActor
+    private struct PrototypeSearchTab: View {
+        /// The gap UIKit leaves between a tab bar's glass and the bar's edge.
+        static let edge = 21.0
+        private static let side = 62.0
+
+        /// As wide as UIKit makes the glass around this many tabs; the rest is left free.
+        static func barWidth(tabs: Int) -> CGFloat { 2 * edge + 92 * Double(tabs) }
+
+        let item: PrototypeSystemTabBar.Item
+        let selected: Bool
+        let tint: Color?
+        let choose: @MainActor () -> Void
+
+        var body: some View {
+            Button(action: choose) {
+                glyph
+                    .foregroundStyle(selected ? tint ?? .accentColor : .primary)
+                    .frame(width: Self.side, height: Self.side)
+                    .background {
+                        if selected { Circle().fill(Color(UIColor.tertiarySystemFill)).padding(4) }
+                    }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel(item.label)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+
+        /// A symbol at the size of the bar's own, in the tab's color; a picture as it is.
+        private var glyph: Image {
+            let image = item.image ?? UIImage(systemName: "magnifyingglass") ?? UIImage()
+            guard image.isSymbolImage else { return Image(uiImage: image) }
+            let size = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium, scale: .large)
+            return Image(uiImage: image.applyingSymbolConfiguration(size) ?? image).renderingMode(.template)
+        }
     }
 
     private struct PrototypeSystemTabBar: UIViewRepresentable {

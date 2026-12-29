@@ -99,6 +99,18 @@ the same confined process, with Android's C library answered by the Mac's.
   NDK's bitmap, asset and window functions have none yet.
 - An APK without arm64 libraries, and any APK on Linux, runs without them. They are listed as `library`.
 
+## Keys
+
+An app that keeps keys in `AndroidKeyStore` finds it (#5806): AES, HMAC, RSA and elliptic curve keys are made, imported, used and
+deleted by Android's own provider, and simee is the service behind it. A key does only what it was made for, with the same
+errors as on an Android 16 emulator in a test screen that tries each kind.
+
+- The keys are in the app's process and end with the run. None is put in the Mac's keychain, and none is read from it.
+- `KeyInfo` says software, as on an emulator. A StrongBox key is refused as on a phone without one. So is a key with an
+  attestation challenge: simee makes no certificate that vouches for a key. An emulator does make one.
+- There is no screen lock and no fingerprint, so a key that asks for its owner can't be made.
+- Ed25519 keys and importing a wrapped key are refused.
+
 ## Steps
 
 | Step | What it does |
@@ -167,7 +179,7 @@ on the network and a native library that doesn't load here always make a run ine
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
 - `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
-  stayed on a splash screen or a message. Known gaps are `AndroidKeyStore` (#5806) and `WebView` (#5775).
+  stayed on a splash screen or a message. A known gap is `WebView` (#5775).
 
 ## What works on a Mac and on Linux
 
