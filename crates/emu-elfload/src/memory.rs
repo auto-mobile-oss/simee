@@ -87,6 +87,8 @@ impl Entry {
 pub struct Image<'a> {
     area: Area,
     layout: Layout<'a>,
+    /// How far the library is moved up in it ([`Headers::shift`]).
+    shift: u64,
     room: Room,
     /// The instructions that can't stay.
     sites: Vec<(Site, Foreign)>,
@@ -118,7 +120,7 @@ impl<'a> Image<'a> {
         let first = sites.iter().map(|(site, _)| site.at()).min().unwrap_or(0);
         let room = layout.room(first, sites.len() as u64, EACH as u64).ok_or_else(far)?;
         let area = Area::new((layout.span() + room.size()) as usize).ok_or("no memory")?;
-        let mut image = Image { area, layout, room, sites };
+        let mut image = Image { area, layout, shift: headers.shift, room, sites };
         let mut i = 0;
         while let Some(fill) = layout.fill(i) {
             image.fill(fill, bytes(file, fill.part()));
@@ -133,14 +135,19 @@ impl<'a> Image<'a> {
         unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), self.area.at.add(fill.to() as usize), from.len()) }
     }
 
-    /// Where the image is.
+    /// The address of the library's place 0.
     pub fn base(&self) -> u64 {
-        self.area.address()
+        self.area.address() + self.shift
     }
 
-    /// Its size, whole pages.
+    /// How far it goes from there.
     pub fn span(&self) -> u64 {
-        self.layout.span()
+        self.layout.span().saturating_sub(self.shift)
+    }
+
+    /// The place in the image of the library's place `at`. A sum that is too large is in no segment.
+    fn place(&self, at: u64) -> u64 {
+        at.saturating_add(self.shift)
     }
 
     fn slot(&mut self, slot: Slot) -> &mut u64 {
@@ -151,14 +158,14 @@ impl<'a> Image<'a> {
     /// Writes `value` for a relocation at `at`. None may write but in the library's data (`slot_spec`): its code was
     /// looked through already.
     pub fn write(&mut self, at: u64, value: u64) -> Result<(), String> {
-        let slot = self.layout.slot(at).ok_or_else(outside)?;
+        let slot = self.layout.slot(self.place(at)).ok_or_else(outside)?;
         *self.slot(slot) = value;
         Ok(())
     }
 
     /// Adds the image's address to the word at `at`.
     pub fn rebase(&mut self, at: u64) -> Result<(), String> {
-        let (slot, base) = (self.layout.slot(at).ok_or_else(outside)?, self.base());
+        let (slot, base) = (self.layout.slot(self.place(at)).ok_or_else(outside)?, self.base());
         let word = self.slot(slot);
         *word = word.wrapping_add(base);
         Ok(())
@@ -166,7 +173,7 @@ impl<'a> Image<'a> {
 
     /// The words of eight bytes in the `size` bytes at `at`, but for those that are 0 or -1.
     pub fn words(&self, at: u64, size: u64) -> Option<Vec<u64>> {
-        let array = self.layout.array(at, size)?;
+        let array = self.layout.array(self.place(at), size)?;
         Some((0..array.count()).filter_map(|n| array.item(n)).map(|i| self.read(i)).filter(|&w| w.wrapping_add(1) > 1).collect())
     }
 
@@ -189,19 +196,19 @@ impl<'a> Image<'a> {
 
     /// The function at `at` in the image, if that is code.
     pub fn function(&self, at: u64) -> Option<Entry> {
-        self.layout.function(at).map(|f| self.entry(f))
+        self.layout.function(self.place(at)).map(|f| self.entry(f))
     }
 
     /// The function at an address of this process, if that is this image's code.
     pub fn function_at(&self, address: u64) -> Option<Entry> {
-        self.layout.mapped(self.base(), address).map(|f| self.entry(f))
+        self.layout.mapped(self.area.address(), address).map(|f| self.entry(f))
     }
 
     /// Replaces the instructions that can't stay, each with a jump to code of its own. `stop` gives the code that ends
     /// the process and names what was called. Answers how many read the thread pointer.
     pub fn replace(&mut self, key: u64, slow: u64, stop: impl Fn() -> Vec<u32>) -> Result<usize, String> {
         let sites = std::mem::take(&mut self.sites);
-        let (base, room) = (self.base(), self.room.at());
+        let (base, room) = (self.area.address(), self.room.at());
         for (i, &(site, what)) in sites.iter().enumerate() {
             let place = i * EACH / 4;
             let (from, to) = (base + site.at(), base + room + 4 * place as u64);
@@ -236,10 +243,15 @@ impl<'a> Image<'a> {
             };
             area.protect(pages.start() as usize, pages.size() as usize, use_for)
         };
-        let mut i = 0;
-        while let Some(pages) = layout.pages(i) {
-            set(pages)?;
-            i += 1;
+        // Constants first: those beside code are on a page that has to run.
+        for last in [false, true] {
+            let mut i = 0;
+            while let Some(pages) = layout.pages(i) {
+                if last != (pages.kind() == SegmentKind::Constant) {
+                    set(pages)?;
+                }
+                i += 1;
+            }
         }
         for &(at, size) in relro {
             layout.sealed(at, size).map_or(Ok(()), set)?;

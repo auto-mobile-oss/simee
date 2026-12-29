@@ -1200,7 +1200,8 @@ after a change to a TLB: whether a store is ever lost while a kernel moves, clea
 `copies.rs` asks the coherence tests' question of blocks that were copied to another address, for a device's store, an eviction and host memory that goes away.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
-`x86-coherence-nightly.yml` runs all of these every night, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
+`x86-coherence-nightly.yml` runs all of these every night, a million changes of `mmstress.rs`'s mappings, and a tenth of the coherence tests'
+rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
 tests that its first lines name. `x86cache` there is a unit test of `crates/emu-x86cache`.
 And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from

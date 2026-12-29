@@ -1993,6 +1993,8 @@ dumpsys_meminfo() {
 }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # Where the focused field's selection is (#5853): `caret` beside the script, else nothing.
+    "dumpsys input_method | grep mCursorSel") cat "$d/caret" 2>/dev/null; exit 0;;
     "dumpsys package "*" | grep -e versionCode -e versionName")
       pkg=${2#dumpsys package }; pkg=${pkg%% *}
       if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
