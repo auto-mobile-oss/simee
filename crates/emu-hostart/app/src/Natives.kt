@@ -135,7 +135,7 @@ object Natives {
 
   @JvmStatic private external fun ready(key: Long, events: Long)
 
-  /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/arch/arm64/calls.rs). */
+  /** The signature of a method a library has an id of; the loader asks (crates/emu-elfload/src/calls.rs). */
   @JvmStatic
   fun signatureOf(m: Any): String =
     when (m) {
