@@ -285,6 +285,11 @@ fn a_library_is_opened_by_another() {
     let nowhere = many.find("libb.so").library.image.address() + CODE + 4;
     assert_eq!((loads::find(Some(id), c"nowhere", from), loads::find(None, c"nowhere", from)), (Some(nowhere), None));
     assert_eq!(loads::find(Some(id), c"strlen", from), find(c"strlen"));
+    // The next after the library that asks isn't its own, and nothing is next for whoever is no library.
+    assert_eq!(
+        (loads::next(c"strlen", nowhere), loads::next(c"nowhere", nowhere), loads::next(c"strlen", 1)),
+        (find(c"strlen"), None, None)
+    );
     let system = loads::dlopen("/system/lib64/libc.so", false, from).unwrap();
     assert_eq!((loads::find(Some(system), c"strlen", from), loads::find(Some(system), c"nowhere", from)), (find(c"strlen"), None));
 

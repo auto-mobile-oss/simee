@@ -8,7 +8,7 @@ which library comes next, and this crate maps, writes and calls.
 
 - `android.rs` (the end of a process that calls what the host doesn't have, with the names)
 - `assets.rs` (the app's assets, through its `AssetManager`)
-- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `data.rs` variables that libraries read, `proc.rs` the files of `/proc`, `zlib.rs` the Mac's zlib, `events.rs` `epoll`, `eventfd` and `timerfd` on kqueues, `files.rs`, `kernel.rs` Linux's system calls, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `process.rs` limits, properties and memory by size, `signals.rs` signal numbers, sets and handlers, `sockets.rs` addresses, options and messages without a network, `streams.rs` `FILE`s, `text.rs` characters and locales, `users.rs` users and groups, `threads.rs` mutexes, semaphores, keys and a thread's exit)
+- `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `data.rs` variables that libraries read, `proc.rs` the files of `/proc`, `zlib.rs` the Mac's zlib, `events.rs` `epoll`, `eventfd` and `timerfd` on kqueues, `files.rs`, `fonts.rs` the phone's fonts by their paths, `kernel.rs` Linux's system calls, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `process.rs` limits, properties and memory by size, `signals.rs` signal numbers, sets and handlers, `sockets.rs` addresses, options and messages without a network, `streams.rs` `FILE`s, `text.rs` characters and locales, `users.rs` users and groups, `threads.rs` mutexes, semaphores, keys and a thread's exit)
 - `bitmap.rs` (`libjnigraphics.so`: a Java Bitmap's size and pixels)
 - `calls.rs` (arguments Android and Apple pass differently: variable ones, and those on the stack)
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
@@ -22,6 +22,7 @@ which library comes next, and this crate maps, writes and calls.
 - `memory.rs` (the image and the pages of code written at run time)
 - `plan.rs` (a file's headers, tables and relocations, from its bytes)
 - `quad.rs` (Android's 128-bit `long double`: arithmetic and text)
+- `said.rs` (what the loader and the log say, on the standard error the process began with)
 - `sys.rs` (the system calls, declared by hand: the library links no crate)
 - `tests/` (`made.rs` builds libraries byte by byte; `many.rs` several at once, `java.rs` a stand-in for ART, `mac.rs`, `registers.rs`, `calls.rs`, `bionic.rs`, `pure.rs`)
 - `tests.rs` (what the tests share, such as the check that pages are given back)

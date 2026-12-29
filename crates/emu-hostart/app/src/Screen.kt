@@ -127,6 +127,8 @@ class Screen {
     for (w in windows()) {
       val dirty = w.root.get("mDirty") as Rect
       if (dirty.isEmpty) continue
+      // A phone draws in the frame that lays out, after it: a view that asked for a layout isn't ready to be drawn.
+      if (w.view.isLayoutRequested && w.root.get("mTraversalScheduled") as Boolean) method(w.root.javaClass, "doTraversal", 0).on(w.root)
       dirty.setEmpty()
       drew = true
       Spans.of("draw") {
