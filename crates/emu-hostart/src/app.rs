@@ -328,7 +328,7 @@ fn link(_: &Path, at: &Path) -> Result<()> {
 }
 
 /// [`run`], with more of the runtime's own options. With `record_app`, the app's APK is also on the runtime's class path,
-/// whose code is what ART records ([`host_art::record_app_profile`]).
+/// whose code is what ART records ([`sim_core::host_art::record_app_profile`]).
 pub(crate) fn run_with(req: &Request<'_>, options: &[OsString], record_app: bool) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);
