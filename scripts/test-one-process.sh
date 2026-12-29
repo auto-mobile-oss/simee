@@ -47,8 +47,10 @@ run() { # TESTS [ARGS]
 has() { grep -qF -- "$1" "$work/out"; }
 
 run $'a::one\na::two\nb::lazy\n'
-check "every test runs, each in its own process" "$([[ $code == 0 && $(cut -d' ' -f1 "$work/ran" | sort | tr '\n' ' ') == "a::one a::two b::lazy " &&
-  $(cut -d' ' -f2 "$work/ran" | sort -u | wc -l) -eq 3 ]] && has "3 tests, each in its own process: passed" && echo ok)"
+names=$(cut -d' ' -f1 "$work/ran" | sort | tr '\n' ' ')
+processes=$(cut -d' ' -f2 "$work/ran" | sort -u | wc -l)
+check "every test runs, each in its own process" "$([[ $code == 0 && $names == "a::one a::two b::lazy " && $processes -eq 3 ]] &&
+  has "3 tests, each in its own process: passed" && echo ok)"
 check "an ignored test is named as one" "$(has "test b::lazy ... ignored, needs a device" && echo ok)"
 
 run $'a::one\na::bad\na::two\n'
