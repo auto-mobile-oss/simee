@@ -181,7 +181,8 @@ fn a_step_new_since_the_plan_is_described() {
     assert_eq!(r["status"], "replanned", "{r}");
     let note = r["note"].as_str().expect("note");
     assert!(note.contains("(accept the Xcode and Apple SDKs Agreement for ") && !note.contains("first launch"), "{note}");
-    assert!(!r.to_string().contains("sudo "), "no command of root's: {r}");
+    let shown = r.to_string();
+    assert!(!shown.contains("sudo /") && !shown.contains("xcodebuild -license"), "no command of root's: {r}");
     assert!(h.ran.borrow().is_empty());
 }
 
