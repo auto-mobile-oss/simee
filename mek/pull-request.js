@@ -230,30 +230,6 @@ await Promise.all([
       "//ondevice/android/control-proxy:tests",
     ],
   }),
-  // Most of ci.yml's `checks` and its `script-tests`, on every change. `together` runs its checks side by side on one machine. The rest
-  // of the two (scripts/ci/checks.sh's `repo` and `dex` lanes, and the links) runs in ci.yml's `checks-host`, which waits for these
-  // reports: change them together with scripts/ci/mek-route.sh.
-  together({
-    checks: [
-      { function: "textLint", report: "checks-text", tools: ["typos"] },
-      { function: "shellLint", report: "checks-shell", tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] },
-      { function: "format", report: "checks-fmt" },
-      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs"] },
-      { function: "check", report: "checks-lock-desktop", locked: true, workspace: "desktop" },
-      { function: "check", report: "checks-lock-website", locked: true, workspace: "website" },
-      { function: "check", report: "checks-lock-tear", locked: true, workspace: "tear" },
-      { function: "pythonTest", report: "checks-python-tests", paths: ["clients/python/tests"] },
-      { function: "pythonLint", report: "checks-python-lint", workspace: "clients/python" },
-      { function: "goFormat", report: "checks-go-fmt", workspace: "clients/go" },
-      { function: "goTest", report: "checks-go-test", workspace: "clients/go" },
-    ],
-  }),
-  shellTest({
-    report: "script-tests",
-    paths: ["scripts/**/test-*.sh"],
-    excludeFile: "scripts/script-tests-exceptions.txt",
-    firstFile: "scripts/script-tests-slow.txt",
-  }),
   // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network, on the `ci`
   // profile: of the crates of .config/macos-tests.txt (MAC_CRATES) that the change reaches, the tests
   // that can differ on macOS (macTerms). Not here yet: lint-test's MediaMTX binary
