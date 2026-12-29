@@ -11,4 +11,7 @@ simee_library(
         "//crates/emu-libset:simee-emu-libset",
         "//crates/emu-x86dec:simee-emu-x86dec",
     ],
+    integration = {
+        "abi": "tests/abi.rs",
+    },
 )

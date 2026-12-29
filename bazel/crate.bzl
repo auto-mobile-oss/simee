@@ -53,7 +53,7 @@ def _common(test_skip):
         args += ["--skip", t]
     return files, src_files, env, test_env, args
 
-def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = []):
+def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = [], integration = {}, integration_data = []):
     """A library crate and its `:unit` tests.
 
     `crate_name` is the name the workspace's other crates use (`sim_core` for `simee-core`).
@@ -62,7 +62,9 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
     and the root's filegroups that this crate's tests read (its library's `include_str!`s too).
     `tags` go on the library and its test, `test_tags` on the `:unit` test only, and `test_skip`
     names unit tests Bazel doesn't run. `optimized` compiles the library and its tests with optimizations, checks kept.
-    `cfgs` are what the crate's build script sets on x86_64 Linux.
+    `cfgs` are what the crate's build script sets on x86_64 Linux. `integration` is the crate's
+    integration tests, name to root file, each a target of its own (`:test_<name>`), and
+    `integration_data` the files outside the crate that only they read.
     """
     rustc_flags = _flags(cfgs, optimized)
     files, src_files, env, test_env, args = _common(test_skip)
@@ -99,6 +101,25 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
         deps = all_crate_deps(normal_dev = True) + dev_deps,
     )
+    for test, root in integration.items():
+        rust_test(
+            name = "test_" + test,
+            size = "medium",
+            tags = tags + test_tags,
+            aliases = aliases(normal = True, normal_dev = True, proc_macro_dev = True),
+            crate_features = crate_features + test_features,
+            crate_name = test.replace("-", "_"),
+            crate_root = root,
+            srcs = native.glob(["tests/**/*.rs"]),
+            compile_data = files + src_files + test_data + integration_data,
+            data = files + test_data + integration_data,
+            env = test_env,
+            rustc_env = env,
+            rustc_flags = rustc_flags,
+            lint_config = ":lints",
+            proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+            deps = all_crate_deps(normal = True, normal_dev = True) + deps + dev_deps + [":" + name],
+        )
 
 def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], cfgs = []):
     """A binary crate (`src/main.rs`) and its `:unit` tests; the arguments are `simee_library`'s."""

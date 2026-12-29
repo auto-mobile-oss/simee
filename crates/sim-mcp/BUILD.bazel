@@ -20,4 +20,8 @@ simee_library(
     test_data = [
         "//:simee_mcp_repo_files",
     ],
+    integration = {
+        "conformance": "tests/conformance.rs",
+        "evals": "tests/evals.rs",
+    },
 )

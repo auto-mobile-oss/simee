@@ -11,4 +11,8 @@ simee_library(
         "//crates/emu-x86dec:simee-emu-x86dec",
         "//crates/emu-x86walk:simee-emu-x86walk",
     ],
+    integration = {
+        "model": "tests/model.rs",
+        "speed": "tests/speed.rs",
+    },
 )

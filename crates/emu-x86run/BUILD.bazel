@@ -18,4 +18,13 @@ simee_library(
     dev_deps = [
         "//crates/emu-x86interp:simee-emu-x86interp",
     ],
+    integration = {
+        "chain": "tests/chain.rs",
+        "generated": "tests/generated.rs",
+        "groups": "tests/groups.rs",
+        "run": "tests/run.rs",
+        "serialize": "tests/serialize.rs",
+        "speed": "tests/speed.rs",
+        "vector": "tests/vector.rs",
+    },
 )

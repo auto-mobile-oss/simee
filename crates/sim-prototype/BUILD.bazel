@@ -9,4 +9,10 @@ simee_library(
     test_data = [
         "//:simee_prototype_repo_files",
     ],
+    integration = {
+        "it": "tests/it/main.rs",
+    },
+    integration_data = [
+        "//:simee_prototype_integration_files",
+    ],
 )

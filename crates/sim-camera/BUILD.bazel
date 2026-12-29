@@ -12,4 +12,7 @@ simee_library(
     test_data = [
         "//:simee_camera_repo_files",
     ],
+    integration = {
+        "e2e": "tests/e2e.rs",
+    },
 )

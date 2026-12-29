@@ -100,6 +100,32 @@ CFGS = {
     "simee-emu": ["soft", "boots"],
     "simee-emu-vmm": ["hv_x86", "hv_kvm_x86", "boots"],
 }
+# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need a program Cargo builds first
+# (`CARGO_BIN_EXE_*`: simee, simee-emu, simee-emu-container), Chromium (simee-whep-tests) or a Mac (simee-coresim).
+INTEGRATION = {
+    "simee-aap",
+    "simee-api",
+    "simee-audio",
+    "simee-camera",
+    "simee-core",
+    "simee-emu-elfload",
+    "simee-emu-ext4",
+    "simee-emu-gfxstream",
+    "simee-emu-hvf",
+    "simee-emu-proto",
+    "simee-emu-vmm",
+    "simee-emu-x86dec",
+    "simee-emu-x86diff",
+    "simee-emu-x86interp",
+    "simee-emu-x86run",
+    "simee-emu-x86soft",
+    "simee-encode",
+    "simee-mcp",
+    "simee-netshape",
+    "simee-plan",
+    "simee-prototype",
+    "simee-rtc",
+}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
@@ -148,11 +174,11 @@ def literals(path):
     return out
 
 
-def outside_files(pkg_dir):
-    """Files outside `pkg_dir` that its sources name by a path that exists (relative to the source
+def outside_files(pkg_dir, sub="src"):
+    """Files outside `pkg_dir` that its sources (or, with "tests", its integration tests) name by a path that exists (relative to the source
     file, the crate or the repository root)."""
     found = set()
-    src = os.path.join(ROOT, pkg_dir, "src")
+    src = os.path.join(ROOT, pkg_dir, sub)
     for base, _, files in os.walk(src):
         for f in files:
             if not f.endswith(".rs"):
@@ -228,14 +254,11 @@ def main():
 
     builds = {}
     root_groups = {}
-    for n in order:
-        p = by_name[n]
+    def data_labels(n, found, suffix):
+        """The labels a target of crate `n` needs for the files in `found`, with a root filegroup for those above crates/."""
         d = pkg_dir[n]
-        features = sorted(f for f in nodes[p["id"]]["features"] if f != "default")
-        deps = sorted(label(x) for x in ws_deps(n, None))
-        dev = sorted(label(x) for x in ws_deps(n, "dev") - ws_deps(n, None))
         data, top = set(), set()
-        for f in sorted(outside_files(d) | set(EXTRA.get(n, []))):
+        for f in sorted(found):
             owner = next((x for x in by_name if f.startswith(pkg_dir[x] + "/")), None)
             if owner:
                 inner = f[len(pkg_dir[owner]) + 1:]
@@ -266,10 +289,19 @@ def main():
             return any(p.startswith(x + "/") for x in deep) or os.path.dirname(p) in flat
 
         top = {t for t in top if not covered(t)}
-        group = n.replace("-", "_") + "_repo_files"
+        group = n.replace("-", "_") + suffix
         if top:
             root_groups[group] = (sorted(top), d)
             data.add(f"//:{group}")
+        return data
+
+    for n in order:
+        p = by_name[n]
+        d = pkg_dir[n]
+        features = sorted(f for f in nodes[p["id"]]["features"] if f != "default")
+        deps = sorted(label(x) for x in ws_deps(n, None))
+        dev = sorted(label(x) for x in ws_deps(n, "dev") - ws_deps(n, None))
+        data = data_labels(n, outside_files(d) | set(EXTRA.get(n, [])), "_repo_files")
         lib = any("lib" in t["kind"] for t in p["targets"])
         args = [
             f'    name = "{n}",',
@@ -292,6 +324,12 @@ def main():
         skip = SKIP.get(n, []) + CURL.get(n, [])
         if skip:
             args.append("    test_skip = [\n" + "".join(f'        "{x}",\n' for x in skip) + "    ],")
+        tests = sorted((t for t in p["targets"] if t["kind"] == ["test"]), key=lambda t: t["name"]) if n in INTEGRATION else []
+        if tests:
+            root = os.path.join(ROOT, d)
+            args.append("    integration = {\n" + "".join(f'        "{t["name"]}": "{os.path.relpath(t["src_path"], root)}",\n' for t in tests) + "    },")
+            if more := data_labels(n, outside_files(d, "tests"), "_integration_files") - data:
+                args.append("    integration_data = [\n" + "".join(f'        "{x}",\n' for x in sorted(more)) + "    ],")
         macro = "simee_library" if lib else "simee_binary"
         builds[os.path.join(d, "BUILD.bazel")] = (
             HEADER + f'load("//bazel:crate.bzl", "{macro}")\n\nexports_files(["Cargo.toml"])\n\n'
