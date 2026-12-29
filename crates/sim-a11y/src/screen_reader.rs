@@ -216,23 +216,36 @@ fn operated(n: &Node) -> bool {
     ["clickable", "long_clickable", "focusable", "screen_reader_focusable", "checkable"].iter().any(|f| has_flag(n, f))
 }
 
-/// The text a node speaks: its own, else what the nodes below it say that aren't stops of their own.
-fn spoken(n: &Node) -> Option<String> {
-    let own = |n: &Node| n.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    if let Some(s) = own(n) {
-        return Some(s);
-    }
-    fn below(n: &Node, own: &dyn Fn(&Node) -> Option<String>, out: &mut Vec<String>) {
-        for c in n.children.iter().filter(|c| c.visible && !operated(c)) {
-            match own(c) {
-                Some(s) => out.push(s),
-                None => below(c, own, out),
-            }
+/// A node's own text.
+fn own(n: &Node) -> Option<String> {
+    n.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// A switch or a checkbox a row holds for itself: it is checked through the row, and TalkBack stops
+/// on the row and speaks both.
+fn held_toggle(n: &Node) -> bool {
+    has_flag(n, "checkable") && !["clickable", "long_clickable", "focusable", "screen_reader_focusable"].iter().any(|f| has_flag(n, f))
+}
+
+/// The nodes below `n` it speaks for, in tree order: each with text, or a toggle, that isn't a stop
+/// of its own.
+fn spoken_below(n: &Node) -> Vec<&Node> {
+    let mut out = Vec::new();
+    for c in n.children.iter().filter(|c| c.visible && (!operated(c) || held_toggle(c))) {
+        match own(c).is_some() || held_toggle(c) {
+            true => out.push(c),
+            false => out.extend(spoken_below(c)),
         }
     }
-    let mut parts = Vec::new();
-    below(n, &own, &mut parts);
-    (!parts.is_empty()).then(|| parts.join(", "))
+    out
+}
+
+/// The text a node speaks: its own, else what the nodes below it say that aren't stops of their own.
+fn spoken(n: &Node) -> Option<String> {
+    own(n).or_else(|| {
+        let parts: Vec<String> = spoken_below(n).into_iter().filter_map(own).collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    })
 }
 
 /// The first element of the active window TalkBack would stop on: the first, in reading order, that
@@ -293,7 +306,9 @@ pub fn announcement(reader: Reader, n: &Node) -> Announcement {
     }
 }
 
-/// TalkBack's default order: state, name, role; then that it is disabled, and the element's hint.
+/// TalkBack's default order: state, name, role; then that it is disabled, and the element's hint. A
+/// row that holds a switch speaks what it holds in tree order, as TalkBack 16 logs it for Settings'
+/// "Use location, ON, Switch", and the switch's state and role are the row's.
 fn talkback(n: &Node) -> Announcement {
     let native = |name: &str| some(n.native.get(name).and_then(Value::as_str));
     let role = match n.role {
@@ -326,6 +341,14 @@ fn talkback(n: &Node) -> Announcement {
     // An empty field shows its hint in place of text.
     let hint = some(n.hint.as_deref()).filter(|h| !same(Some(h), label.as_ref()) && !same(Some(h), value.as_ref()));
     let disabled = (n.enabled == Some(false)).then_some("Disabled");
+    let held = if own(n).is_none() { spoken_below(n) } else { Vec::new() };
+    let toggle = held.iter().find(|c| held_toggle(c)).filter(|_| n.checked.is_none() && own_state.is_none()).map(|c| talkback(c));
+    let words = match &toggle {
+        Some(_) => {
+            held.iter().filter_map(|c| if held_toggle(c) { Some(talkback(c).text) } else { own(c) }).reduce(|a, b| format!("{a}, {b}"))
+        }
+        None => label.clone(),
+    };
     let mut parts: Vec<String> = Vec::new();
     if own_state.is_some() {
         parts.extend(value.clone());
@@ -333,14 +356,18 @@ fn talkback(n: &Node) -> Announcement {
     parts.extend(state.map(str::to_owned));
     if field {
         parts.extend(value.clone().filter(|_| own_state.is_none()));
-        parts.extend(label.clone());
+        parts.extend(words);
     } else {
-        parts.extend(label.clone());
+        parts.extend(words);
         parts.extend(value.clone().filter(|_| own_state.is_none()));
     }
     parts.extend(role.map(str::to_owned));
     parts.extend(disabled.map(str::to_owned));
     parts.extend(hint.clone());
+    let (value, state, role) = match toggle {
+        Some(t) => (value.or(t.value), state.or(t.state), role.or(t.role)),
+        None => (value, state, role),
+    };
     Announcement { label, value, state, role, disabled, hint, text: parts.join(", ") }
 }
 

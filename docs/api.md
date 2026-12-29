@@ -1099,7 +1099,7 @@ The mappings live in `crates/sim-core/src/accessibility.rs`.
 | `invert` | `secure accessibility_display_inversion_enabled` | `defaults write com.apple.Accessibility InvertColorsEnabled -bool`: the framebuffer inverts at once |
 | `magnification` | `secure accessibility_display_magnification_enabled` | unavailable |
 | `extra_dim` | `secure reduce_bright_colors_activated` (API 31+) | none |
-| `voiceover` | none: `talkback` | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
+| `voiceover` | none: `talkback` | `AutomationTrueTouch` (read as VoiceOver starts: without it iOS 26.5's leaves a simulator's touches to the app, #673) and `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; one already on without `AutomationTrueTouch` is ended and started again; reads `true` while that service runs (#4753) |
 | `talkback` | TalkBack's service added to (or taken out of) `secure enabled_accessibility_services`, the others left as they are, and `accessibility_enabled`; `pm enable` first where a slim profile disabled it. Reads `true` while `dumpsys accessibility` has it bound and touch exploration on (#673) | none: `voiceover` |
 
 `rendered_in_captures` says whether the change shows in a captured frame. On the emulator the
@@ -1112,19 +1112,21 @@ Reduce Motion on, an app opened from the home screen cross-fades in instead of z
 and Settings' Motion switch follows while open (iOS 27.2, #473). `reduce_motion`'s
 `rendered_in_captures` is `null`: a still frame looks the same, a transition doesn't.
 Turning `voiceover` on for the first time shows iOS's "VoiceOver Gestures" sheet, which stays, VoiceOver on or
-off, until OK is pressed; with VoiceOver on a tap selects and a double tap presses.
+off, until OK is pressed (`screen_reader_nav {action: activate}` once VoiceOver is on it); with VoiceOver on a tap selects and a
+double tap presses.
 Turning `talkback` on for the first time (API 33+) raises Android's "Allow Android Accessibility Suite to send you
 notifications?" over the app. The answer names it as `blocking_prompt: {package, activity}` when it comes within 4 s, and
 nothing is tapped: it stays, TalkBack on or off, until `tap {selector}` or `act` presses one of its buttons.
 With either reader on, drive it as its user does with [`screen_reader_nav`](api/methods/screen_reader_nav.md) (below): a `tap`
 only moves the reader to what is under the finger. `observe`'s `a11y_focus` is the
 element TalkBack is on, and `act` works on a node whatever the reader does: `accessibility_focus` moves TalkBack there, `click`
-presses. `accessibility_reset` turns either reader off.
+presses. On iOS, though, `act` sends one tap when the app refuses the click action (`via: hid` in its answer), and with VoiceOver on
+that only selects: move there and use `activate`. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
 Android settings above (API-gated ones only where the API has them), takes TalkBack out of the services and writes
-`InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` false on iOS, posting the last two's
-notifications.
+`InvertColorsEnabled`, `ReduceMotionEnabled`, `VoiceOverTouchEnabled` and `AutomationTrueTouch` false on iOS, posting Reduce
+Motion's and VoiceOver's notifications.
 
 ### Moving the screen reader (`screen_reader_nav`)
 
@@ -1140,18 +1142,22 @@ afterwards.
 | `first` | an accessibility focus on the first element of the active window (`via: action`) | four fingers tapped in the upper half |
 
 - `via` in the answer is the route that ran, `gesture` its name (`swipe_right`; null for an action). One call activates once: an
-  activate that shows nothing is never repeated the other way. On iOS an app may refuse the action (some table rows do); when a read
+  activate that shows nothing is never repeated the other way. On iOS an app may refuse the action (a plain UIKit button or switch does); when a read
   after the refusal shows the element as it was, the double tap is sent, and `via`, `gesture` and `note` say so. `via: action` stops
-  at the refusal. The iOS double tap hasn't been checked on a device yet, which is why it isn't the default there.
+  at the refusal. VoiceOver's double tap goes on the element, because VoiceOver then presses where the finger was (iOS 26.5 and
+  27.2); an element with no box on the screen is refused.
 - It waits for the focus to move, up to 2 s, not for a fixed time. When it stays, `moved` is `false`, `note` says so (the end of
   the screen, likely, unless the screen changed meanwhile, which `note` says instead) and the rest of `count` isn't sent. `activate` and the scrolls answer `changed`, whether anything on
   the screen but the status bar did.
 - `focused` is `{window, key, role, label, value, state, spoken_role, disabled, hint, identifier, bounds, announcement}`; `act`
   takes its `window` and `key`. `visited` lists every stop of a `count` above 1.
 - `announcement` is composed in English from the element, in the reader's default order: "On, Wi-Fi, Switch" (TalkBack), "Wi-Fi,
-  on, switch button" (VoiceOver). It isn't captured speech: the usage hint ("double tap to activate"), an item's place in its
+  on, switch button" (VoiceOver), and "Use location, ON, Switch" for an Android row that holds the switch, as TalkBack speaks it.
+  It isn't captured speech: the usage hint ("double tap to activate"), an item's place in its
   list and the user's verbosity settings aren't in it.
-- Refused, with nothing sent, when the reader is off (its gestures would be plain touches) and when its focus can't be read. A
+- Refused, with nothing sent, when the reader is off (its gestures would be plain touches), when its focus can't be read, and, on
+  a runtime before iOS 27.2, when VoiceOver was turned on some other way than `accessibility {voiceover: true}`: it may leave touches
+  to the app, and that call restarts it to take them. A
   focus that can't be read after a move is `focus_error` with `focused` and `moved` null, never a guess. On iOS the focus is asked of
   each element on screen ([how](research/a11y-tree.md#voiceovers-focus-673)), and an element of the app in front that doesn't answer,
   with no other saying it has the focus, makes it one that can't be read.

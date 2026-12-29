@@ -201,6 +201,11 @@ pub(crate) fn voiceover_runs(_: &mut Session, _: &Value) -> Result<bool, String>
     Err(REASON.into())
 }
 
+/// `screen_reader_nav` asks whether that VoiceOver takes simee's touches (#673).
+pub(crate) fn voiceover_ignores_touches(_: &mut Session, _: &Value) -> Result<Option<String>, String> {
+    Err(REASON.into())
+}
+
 /// `screen_reader_nav`'s activate runs an accessibility action in the simulator (#673).
 pub(crate) fn action_refusal(_: &mut Session, _: &Value) -> Result<Option<String>, String> {
     Err(REASON.into())

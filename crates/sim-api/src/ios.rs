@@ -3936,6 +3936,23 @@ pub(crate) fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String>
     sim_core::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
 }
 
+/// Why the VoiceOver that runs on the simulator `p` names leaves touches to the app, if it may: one
+/// that simee didn't start, on a runtime not known to take them anyway (iOS 27.2 is, #673).
+pub(crate) fn voiceover_ignores_touches(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if sim_core::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
+        || sim_core::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        "VoiceOver was turned on some other way, and on this runtime it may leave simee's touches to the app, so nothing was sent: \
+         `accessibility {voiceover: true}` restarts it to take them"
+            .into(),
+    ))
+}
+
 /// Why the accessibility actions aren't sent on the simulator `p` names, if they aren't
 /// (`sim_a11y::ios_act::runtime_refusal`): `screen_reader_nav`'s activate runs one (#673).
 pub(crate) fn action_refusal(s: &mut Session, p: &Value) -> Result<Option<String>, String> {

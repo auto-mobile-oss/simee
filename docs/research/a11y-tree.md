@@ -25,15 +25,27 @@ matters for screen-reader navigation (#673).
 
 ### VoiceOver's focus (#673)
 
-Found in the iOS 26.5 simulator's frameworks by disassembly, not yet seen on a device: `-[AXElement assistiveTechFocused]` reads
+Found in the iOS 26.5 simulator's frameworks by disassembly: `-[AXElement assistiveTechFocused]` reads
 accessibility attribute **2018** of an element, which UIKit answers from `accessibilityElementIsFocused`, and VoiceOver sets the
 same attribute when it moves. So the in-device helper asks each element of its last read for 2018 until one says yes
 (`{"op":"reader_focus"}`), then that one for its hint (attribute **2002**, `accessibilityHint`). It asks
 for at most 5 s, and a process that answers `kAXErrorCannotComplete` is asked nothing more. An element that answers with an AX
 error, or wasn't asked, counts as not answered; when no element says yes and one of the app in front didn't answer,
-`screen_reader_nav` says the focus can't be read. iOS 27.2's frameworks weren't
-looked at. To check it on a device: with VoiceOver on, `simee screen-reader next <udid>` names the element VoiceOver's box
-is on.
+`screen_reader_nav` says the focus can't be read. Seen on iPhone 17 simulators (iOS 26.5 and 27.2, 2026-12-29): the element that
+says yes is the one VoiceOver's box is on in a screenshot.
+
+### Whether VoiceOver takes a simulator's touches (#673)
+
+VoiceOver takes touches with an HID event filter, which `-[AXEventTapManager _installHIDFilter:skipDeviceMatching:filterEvents:]`
+(AccessibilityUtilities, iOS 26.5) installs for services matched by usage. Of the digitizers a simulator's touch screen is page 13,
+usage 4, and that pair is in the list only when `-[AXSettings automationTrueTouch]` is on. Without it VoiceOver on iOS 26.5 is on and
+draws its box, but every touch goes to the app: a swipe scrolls or types, and `next` never moves. With `AutomationTrueTouch` true in
+`com.apple.Accessibility` before VoiceOver starts, its swipes, four-finger tap and double tap work on 26.5. On 27.2 they work either
+way. `accessibility {voiceover: true}` writes it.
+
+VoiceOver's double tap asks the element to activate, and when the app says no (`accessibilityActivate` false, a plain UIKit button
+or switch) it presses at a point. For touches from a simulator that point is where the finger was, not the element's: a double tap in
+the middle of the screen pressed nothing, one on the element pressed it, on both runtimes.
 
 ## What was not verified in this change
 

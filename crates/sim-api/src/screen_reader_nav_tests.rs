@@ -14,6 +14,9 @@ struct Form {
     /// How far the page is scrolled, and how far it goes.
     page: usize,
     pages: usize,
+    /// Where the last double tap went, and how far the whole form is moved to the right.
+    tapped: Option<(f64, f64)>,
+    shift: i64,
     /// The gestures and actions, as sent.
     log: Vec<String>,
     unread: Option<&'static str>,
@@ -34,6 +37,8 @@ fn form(reader: sr::Reader, at: Option<usize>) -> Form {
         on: false,
         page: 0,
         pages: 2,
+        tapped: None,
+        shift: 0,
         log: Vec::new(),
         unread: None,
         reads: None,
@@ -68,7 +73,7 @@ impl Remote for Form {
         }
         let node = |i: usize, role: &str, label: &str, more: Value| {
             let mut n = json!({"key": format!("k{}", i + self.above.unwrap_or(0)), "role": role, "label": label, "enabled": true, "actions": ["click", "accessibility_focus"],
-                "bounds": {"x": 0, "y": 100 * i as i64 - 50 * self.page as i64, "width": 400, "height": 80},
+                "bounds": {"x": self.shift, "y": 100 * i as i64 - 50 * self.page as i64, "width": 400, "height": 80},
                 "native": {"flags": ["focusable"]}, "children": []});
             for (k, v) in more.as_object().unwrap() {
                 n[k.as_str()] = v.clone();
@@ -97,7 +102,7 @@ impl Remote for Form {
         Ok((ObserveFrame::from_value(&v).map_err(|e| e.to_string())?, self.unread.map(str::to_owned)))
     }
 
-    fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
+    fn gesture(&mut self, gesture: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
         assert_eq!(size, (1000.0, 2000.0));
         self.log.push(gesture.name());
         self.above = self.above.map(|n| n + 1);
@@ -106,7 +111,10 @@ impl Remote for Form {
             Gesture::Swipe { fingers: 1, toward: Toward::Left } => self.go(self.at.map_or(0, |i| i.saturating_sub(1))),
             Gesture::Swipe { toward: Toward::Up, .. } => self.page = (self.page + 1).min(self.pages),
             Gesture::Swipe { .. } => self.page = self.page.saturating_sub(1),
-            Gesture::DoubleTap => self.press(),
+            Gesture::DoubleTap => {
+                self.tapped = Some(at);
+                self.press();
+            }
             Gesture::TopTap { .. } => self.go(0),
         }
         Ok(None)
@@ -202,6 +210,21 @@ fn an_activate_that_shows_nothing_is_sent_once_and_says_so() {
     assert!(e.contains("no element has VoiceOver's focus") && f.log.is_empty(), "{e}");
 }
 
+/// VoiceOver presses where the finger was, not where its element is (iOS 26.5 and 27.2).
+#[test]
+fn a_voiceover_double_tap_goes_on_the_part_of_the_element_that_shows() {
+    let tap = |reader, shift| {
+        let mut f = Form { shift, ..form(reader, Some(2)) };
+        let r = go(&mut f, json!({"action": "activate", "via": "gesture"}));
+        (r.map(|_| ()), f.tapped)
+    };
+    assert_eq!(tap(sr::Reader::VoiceOver, 0), (Ok(()), Some((200.0, 240.0))));
+    assert_eq!(tap(sr::Reader::VoiceOver, 800), (Ok(()), Some((900.0, 240.0))));
+    assert_eq!(tap(sr::Reader::TalkBack, 0), (Ok(()), Some((500.0, 1000.0))));
+    let (r, tapped) = tap(sr::Reader::VoiceOver, 1000);
+    assert!(r.unwrap_err().contains("isn't on the screen") && tapped.is_none());
+}
+
 #[test]
 fn a_refused_ios_activate_falls_back_to_the_double_tap_and_names_it() {
     let refusing = |a: Acted| Form { refuses: Some(a), ..form(sr::Reader::VoiceOver, Some(2)) };
@@ -271,8 +294,8 @@ fn a_focus_that_cant_be_read_is_never_guessed() {
             self.0.unread = (self.1 > 1).then_some("AX error -25205");
             self.0.read()
         }
-        fn gesture(&mut self, g: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
-            self.0.gesture(g, size)
+        fn gesture(&mut self, g: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
+            self.0.gesture(g, size, at)
         }
         fn act(&mut self, _: i64, _: &str, _: &str) -> Result<Acted, String> {
             unreachable!()
@@ -318,13 +341,13 @@ fn a_reader_that_is_off_is_refused_with_how_to_turn_it_on() {
 #[test]
 fn gestures_are_the_touch_calls_a_reader_takes() {
     let size = (1000.0, 2000.0);
-    let of = |g| calls(g, size);
+    let of = |g| calls(g, size, (120.0, 40.4));
     assert_eq!(
         of(Gesture::Swipe { fingers: 1, toward: Toward::Right }),
         [("swipe", json!({"x1": 300, "y1": 1000, "x2": 700, "y2": 1000, "duration_ms": 120}))]
     );
     assert_eq!(of(Gesture::Swipe { fingers: 1, toward: Toward::Left })[0].1["x2"], 300);
-    assert_eq!(of(Gesture::DoubleTap), vec![("tap", json!({"x": 500, "y": 1000, "hold_ms": 30})); 2]);
+    assert_eq!(of(Gesture::DoubleTap), vec![("tap", json!({"x": 120, "y": 40, "hold_ms": 30})); 2]);
     // The multi-finger ones are plans `multi_touch` takes whole on a phone, none cut short at an edge.
     let phone = sim_core::geometry::Size::new(1179.0, 2556.0);
     for g in [
@@ -334,7 +357,7 @@ fn gestures_are_the_touch_calls_a_reader_takes() {
         Gesture::Swipe { fingers: 3, toward: Toward::Down },
         Gesture::TopTap { fingers: 4 },
     ] {
-        let sent = calls(g, (phone.width, phone.height));
+        let sent = calls(g, (phone.width, phone.height), (0.0, 0.0));
         let [(method, p)] = sent.as_slice() else { panic!("{sent:?}") };
         assert_eq!(*method, "multi_touch");
         let plan = sim_core::multitouch::plan_multi_touch(&crate::params::multi_touch_request(p).unwrap(), phone).unwrap();

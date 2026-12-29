@@ -3277,8 +3277,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or \
          the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
          the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
-         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`), and \
-         when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
+         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
          stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
     ),
     (

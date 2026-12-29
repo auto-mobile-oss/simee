@@ -10,7 +10,7 @@
 //!   focus that can't be read is `focus_error`, never a guess.
 //! - Activate is a double tap on Android. On iOS it is the accessibility activate action on the
 //!   focused element, unless `via: gesture` asks for the double tap. An app that refuses the action
-//!   (some table rows do) gets the double tap when the caller named no way and a read after the
+//!   (a plain UIKit button or switch does) gets the double tap when the caller named no way and a read after the
 //!   refusal shows the element as it was, so one call activates once; the answer names the way that ran.
 //!
 //! Native only: gestures through emu's display socket or the simulator's HID port, reads through
@@ -129,8 +129,9 @@ enum Acted {
 trait Remote {
     /// The screen, and why the reader's focus couldn't be read when it couldn't.
     fn read(&mut self) -> Result<(ObserveFrame, Option<String>), String>;
-    /// Makes `gesture` on a display of `size` pixels; a note when it may not have read as meant.
-    fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String>;
+    /// Makes `gesture` on a display of `size` pixels, a double tap at `at`; a note when it may not
+    /// have read as meant.
+    fn gesture(&mut self, gesture: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String>;
     /// Performs `action` on the node `key` of `window`.
     fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String>;
     fn now(&mut self) -> Duration;
@@ -182,6 +183,28 @@ fn size(frame: &ObserveFrame) -> Result<(f64, f64), String> {
     Ok((f64::from(d.width), f64::from(d.height)))
 }
 
+/// Sends `gesture` on the screen `seen` shows. TalkBack takes a double tap anywhere. VoiceOver presses
+/// where the finger was when the app refuses its activate action, not where its element is (iOS 26.5
+/// and 27.2), so the double tap goes on the element, and nowhere when that has no box on the screen.
+fn send(remote: &mut dyn Remote, reader: sr::Reader, gesture: Gesture, seen: &Seen) -> Result<Option<String>, String> {
+    let (w, h) = size(&seen.frame)?;
+    let mut at = (w / 2.0, h / 2.0);
+    if (reader, gesture) == (sr::Reader::VoiceOver, Gesture::DoubleTap) {
+        let (_, n) = sr::focused(&seen.frame).ok_or("no element has VoiceOver's focus to activate: move it with next or first")?;
+        at = n
+            .bounds
+            .and_then(|b| {
+                let middle = |start: i32, length: i32, end: f64| {
+                    let (from, to) = (f64::from(start).max(0.0), (f64::from(start) + f64::from(length)).min(end));
+                    (to > from).then_some((from + to) / 2.0)
+                };
+                Some((middle(b.x, b.width, w)?, middle(b.y, b.height, h)?))
+            })
+            .ok_or("VoiceOver's element isn't on the screen to double tap: scroll to it")?;
+    }
+    remote.gesture(gesture, (w, h), at)
+}
+
 /// An error once a gesture was sent, which says so: the reader may have moved.
 fn after(sent: u64, e: &str) -> String {
     let s = if sent == 1 { "" } else { "s" };
@@ -217,7 +240,7 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
     while sent < req.count {
         let before = (seen.stop.clone(), seen.signature);
         match gesture {
-            Some(g) => notes.extend(size(&seen.frame).and_then(|size| remote.gesture(g, size)).map_err(|e| after(sent, &e))?),
+            Some(g) => notes.extend(send(remote, req.reader, g, &seen).map_err(|e| after(sent, &e))?),
             None => {
                 let (target, action) = match req.nav {
                     Nav::First => (sr::first_stop(&seen.frame), "accessibility_focus"),
@@ -239,9 +262,7 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
                     Acted::Refused if req.falls_back => {
                         let g = Gesture::DoubleTap;
                         notes.push(format!("{refused}, so {title}'s double tap was sent"));
-                        notes.extend(
-                            size(&seen.frame).and_then(|size| remote.gesture(g, size)).map_err(|e| format!("{refused}, then: {e}"))?,
-                        );
+                        notes.extend(send(remote, req.reader, g, &seen).map_err(|e| format!("{refused}, then: {e}"))?);
                         out["via"] = json!(Via::Gesture.as_str());
                         out["gesture"] = json!(g.name());
                     }
@@ -327,9 +348,9 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
     Ok(out)
 }
 
-/// The touch call for each step of `gesture` on a display of `w` by `h` pixels: the method and its
-/// parameters.
-fn calls(gesture: Gesture, (w, h): (f64, f64)) -> Vec<(&'static str, Value)> {
+/// The touch call for each step of `gesture` on a display of `w` by `h` pixels, a double tap at `at`:
+/// the method and its parameters.
+fn calls(gesture: Gesture, (w, h): (f64, f64), at: (f64, f64)) -> Vec<(&'static str, Value)> {
     let px = |v: f64| v.round() as i64;
     match gesture {
         Gesture::Swipe { fingers: 1, toward } => {
@@ -355,7 +376,7 @@ fn calls(gesture: Gesture, (w, h): (f64, f64)) -> Vec<(&'static str, Value)> {
                     "distance": px(length * 0.4), "duration_ms": SCROLL_MS}),
             )]
         }
-        Gesture::DoubleTap => vec![("tap", json!({"x": px(w / 2.0), "y": px(h / 2.0), "hold_ms": TAP_HOLD_MS})); 2],
+        Gesture::DoubleTap => vec![("tap", json!({"x": px(at.0), "y": px(at.1), "hold_ms": TAP_HOLD_MS})); 2],
         Gesture::TopTap { fingers } => {
             vec![("multi_touch", json!({"action": "tap", "fingers": fingers, "x": px(w / 2.0), "y": px(h / 4.0)}))]
         }
@@ -390,10 +411,10 @@ impl Remote for Device<'_> {
         Ok((frame, unread))
     }
 
-    fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
+    fn gesture(&mut self, gesture: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
         let mut first = None;
         let mut note = None;
-        for (method, mut p) in calls(gesture, size) {
+        for (method, mut p) in calls(gesture, size, at) {
             if let Some(started) = first {
                 std::thread::sleep(TAP_GAP);
                 note = slow_taps(Instant::now().duration_since(started));
@@ -473,6 +494,9 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &V
                 return Err(coded(code::UNSUPPORTED, why));
             }
             let runs = crate::ios::voiceover_runs(&mut s.ios, p)?;
+            if runs && let Some(why) = crate::ios::voiceover_ignores_touches(&mut s.ios, p)? {
+                return Err(coded(code::UNSUPPORTED, why));
+            }
             s.observe.ios.use_set(s.ios.set()?);
             runs
         }

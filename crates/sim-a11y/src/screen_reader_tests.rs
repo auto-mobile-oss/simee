@@ -77,6 +77,27 @@ fn a_container_with_no_words_says_what_the_nodes_below_it_do() {
     assert!(announcement(Reader::TalkBack, &node(json!({}))).is_empty());
 }
 
+/// The words TalkBack 16 logs as it lands on Settings' location row (its tree, cut down).
+#[test]
+fn a_row_that_holds_a_switch_says_its_state_and_role_too() {
+    let row = |toggle: Value| {
+        json!({"native": {"flags": ["clickable", "focusable"]}, "children": [
+            {"key": "a", "role": "group", "children": [{"key": "b", "role": "text", "label": "Use location", "children": []}]}, toggle]})
+    };
+    let held = json!({"key": "c", "role": "switch", "checked": true, "children": [],
+        "native": {"flags": ["checkable", "checked"], "state_description": "ON"}});
+    let a = announcement(Reader::TalkBack, &node(row(held)));
+    assert_eq!(a.text, "Use location, ON, Switch");
+    assert_eq!((a.label.as_deref(), a.value.as_deref(), a.role), (Some("Use location"), Some("ON"), Some("Switch")));
+    let plain = json!({"key": "c", "role": "checkbox", "checked": false, "children": [], "native": {"flags": ["checkable"]}});
+    let a = announcement(Reader::TalkBack, &node(row(plain)));
+    assert_eq!((a.text.as_str(), a.state, a.role), ("Use location, Not checked, Checkbox", Some("Not checked"), Some("Checkbox")));
+    // A switch that is a stop of its own speaks for itself.
+    let own = json!({"key": "c", "role": "switch", "checked": true, "children": [], "native": {"flags": ["checkable", "clickable"]}});
+    let a = announcement(Reader::TalkBack, &node(row(own)));
+    assert_eq!((a.text.as_str(), a.value, a.role), ("Use location", None, None));
+}
+
 #[test]
 fn voiceover_says_label_value_trait_and_hint() {
     let v = |j| says(Reader::VoiceOver, j);
