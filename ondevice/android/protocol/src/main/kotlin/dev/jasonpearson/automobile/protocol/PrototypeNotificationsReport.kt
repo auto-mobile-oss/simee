@@ -94,6 +94,7 @@ object PrototypeNotificationsReport {
     if (entry["group"].text() != null) fields["group"] = entry.getValue("group")
     fields["ongoing"] = JsonPrimitive(entry["ongoing"].isTrue())
     progress(entry["progress"])?.let { fields["progress"] = it }
+    if (entry["promoted"].isTrue()) fields["promoted"] = JsonPrimitive(true)
     fields["actions"] =
       JsonArray((entry["actions"] as? JsonArray).orEmpty().filter { it.text() != null })
     fields["postedAt"] = entry.getValue("postedAt")

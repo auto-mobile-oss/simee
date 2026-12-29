@@ -64,6 +64,11 @@ cat >"$bin/fake-date" <<'EOF'
 #!/usr/bin/env bash
 cat "$FAKE_NOW"
 EOF
+cat >"$bin/cargo-nextest" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${FAKE_NEXTEST_FAILS:-}" ] || exit 1
+printf 'cargo-nextest 0.9.152 (26ebeda79 2026-11-13)\nrelease: 0.9.152\n'
+EOF
 chmod +x "$bin"/*
 export PATH="$bin:$PATH" FAKE_GH_LOG="$work/gh.log" FAKE_NOW="$work/now"
 
@@ -416,11 +421,16 @@ mac() {
 }
 mkdir -p "$work/runner-temp"
 
+mac FAKE_NEXTEST_FAILS=1 setup
+check "setup: without a cargo-nextest that runs, the job goes on and downloads one" "$([ "$status" = 0 ] && is grep -qx 'SIMEE_MAC_NEXTEST=cargo-nextest@' "$work/env")"
 mac setup
 check "setup: the owner's same-repository pull request is accepted" "$(is test "$status" -eq 0)"
 check "setup: the target dir is the runner's, per job" "$(is grep -qx "CARGO_TARGET_DIR=$work/runner-work/simee-ci.noindex/target/lint-test" "$work/env")"
 check "setup: incremental compilation is on, overriding ci.yml's CARGO_INCREMENTAL=0" "$(is grep -qx 'CARGO_INCREMENTAL=1' "$work/env")"
 check "setup: sign-run stamps live in the runner's directory, not the job's TMPDIR" "$(is grep -qx "SIGN_RUN_STAMPS=$work/runner-work/simee-ci.noindex/sign-run-stamps" "$work/env")"
+check "setup: names the Mac's own cargo-nextest" "$(is grep -qx 'SIMEE_MAC_NEXTEST=cargo-nextest@0.9.152' "$work/env")"
+nextest_ifs=$(grep -hoE "SIMEE_MAC_NEXTEST != '[^']*'" "$here/../../.github/workflows/ci.yml" "$here/../../.github/workflows/post-merge-mac.yml" | sort | uniq -c | sed 's/^ *//')
+check "both Mac workflows skip the download for one version, the pinned one" "$(is test "$nextest_ifs" = "2 SIMEE_MAC_NEXTEST != 'cargo-nextest@$(sed -n 's/^NEXTEST_V=//p' "$here/../../scripts/cloud-env-setup.sh")'")"
 check "setup: HOME moves under RUNNER_TEMP" "$(is grep -qx "HOME=$work/runner-temp/simee-job/home" "$work/env")"
 check "setup: rustup is read, never auto-installed into" "$(is grep -qx 'RUSTUP_AUTO_INSTALL=0' "$work/env")"
 check "setup: Xcode is pinned for the job" "$(is grep -qx 'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer' "$work/env")"

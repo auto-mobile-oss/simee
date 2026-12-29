@@ -141,6 +141,18 @@ pub fn concurrency(p: &Value) -> Result<usize, String> {
     }
 }
 
+/// Why `boot_many` boots `at_once` devices at once, for its answer, when `wanted` (what
+/// [`concurrency`] gave for `p`) was the most it could: the caller's number, the default, or
+/// `held`, what let fewer start.
+pub fn concurrency_why(p: &Value, wanted: usize, at_once: usize, held: &str) -> String {
+    let from = if opt_u64(p, "concurrency").is_some() {
+        "`concurrency` in the call"
+    } else {
+        "the default, a quarter of the host's CPUs and at least 2"
+    };
+    if at_once < wanted { format!("{held} allowed no more; {wanted} would be {from}") } else { from.to_owned() }
+}
+
 /// An optional boolean: absent or null is `None`, any other type is refused.
 pub fn opt_bool(p: &Value, key: &str) -> Result<Option<bool>, String> {
     match p.get(key) {
@@ -1083,6 +1095,16 @@ pub fn read_capped(path: &str, cap: u64, who: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn boot_many_says_where_its_number_comes_from() {
+        let given = json!({"concurrency": 3});
+        assert_eq!(concurrency_why(&given, 3, 3, "a cap"), "`concurrency` in the call");
+        assert_eq!(concurrency_why(&given, 3, 1, "a cap"), "a cap allowed no more; 3 would be `concurrency` in the call");
+        let default = "the default, a quarter of the host's CPUs and at least 2";
+        assert_eq!(concurrency_why(&json!({}), 4, 4, "a cap"), default);
+        assert_eq!(concurrency_why(&json!({}), 4, 2, "a cap"), format!("a cap allowed no more; 4 would be {default}"));
+    }
+
     #[test]
     fn ios_rotate_refuses_androids_lock() {
         let e = refuse_android_rotate_params(&json!({"orientation": "portrait", "lock": true})).expect_err("lock");

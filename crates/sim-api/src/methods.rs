@@ -423,7 +423,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
-         failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
+         failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why \
+         (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
          none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
@@ -1633,7 +1634,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), \
          matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), \
          `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches, or all that do are held and the host admits another; `clone_of` names the golden instead; `create: never` as `session_open` takes it) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, \
-         `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
+         `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). \
+         `runtimes` [{runtime, release?, api_level?}] (#5919) lists every installed runtime or system image that runs the hardware `create` picks, whatever `os` asks for, newest first (Android: images of the host's own ABI first; `release` is what `os` is compared with, absent for a preview image): the releases an `os` can name here. It is there when a device is free too and beside a `missing_runtime`, is empty when no hardware fits, and is left out with a `state`, for a client that may not make a device, and when the host can't list them. Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
     ),
     (
         "session_open",
@@ -6280,7 +6282,9 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         let (at_once, _slot) = crate::farm::start(s, boot, &coming, concurrency, mode == Mode::Ignore, &mut a);
         gate(mode, &a)?;
         tally.borrow_mut().place = place;
-        let result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
+        let mut result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
+        let cap = "the farm's cap on boots in progress (`farm_ceiling`)";
+        result["concurrency_why"] = crate::params::concurrency_why(p, concurrency, at_once, cap).into();
         return Ok(with_admission(result, &a, None));
     }
     let wait = wait_options(p)?;
@@ -6293,6 +6297,8 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     let chunks = std::cell::RefCell::new(Vec::<Vec<String>>::new());
     // The next chunk's places under the platform's boots cap (#4244): how many boot at once.
     let slot = std::cell::RefCell::new((concurrency, None));
+    // The most that booted at once in any chunk.
+    let most = std::cell::Cell::new(0);
     let starts = |u: &[Target]| u.iter().filter(|t| !t.running).count();
     let paced = pace(
         &units,
@@ -6335,6 +6341,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
             let devices: Vec<Target> = chunk.iter().flatten().cloned().collect();
             chunks.borrow_mut().push(devices.iter().map(|t| t.udid.clone()).collect());
             let (at_once, held) = slot.replace((concurrency, None));
+            most.set(at_once.max(most.get()));
             let result = boot_window(&fleet, p, &devices, at_once, &mut tally.borrow_mut());
             tally.borrow_mut().place = None;
             // Under a cap the next chunk waits for a place again, ahead of the boots queued behind.
@@ -6371,7 +6378,11 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         }
     }
     let all_s = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-    let mut result = json!({"concurrency": concurrency, "all_s": all_s, "failed": failed, "unsettled": unsettled, "devices": devices});
+    // Nothing started: what would have booted at once.
+    let at_once = if most.get() == 0 { concurrency } else { most.get() };
+    let why = crate::params::concurrency_why(p, concurrency, at_once, "the host's verdict or a cap of the farm (`pacing`)");
+    let mut result = json!({"concurrency": at_once, "concurrency_why": why, "all_s": all_s, "failed": failed, "unsettled": unsettled,
+        "devices": devices});
     if paced.canceled || paced.results.iter().any(|r| r.as_ref().is_ok_and(|r| r["canceled"] == true)) {
         result["canceled"] = true.into();
     }
@@ -9631,6 +9642,7 @@ pub(crate) mod tests {
         let _fake = fake_emulator(s.android.backend(), "pixel");
         let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "concurrency": 2, "timeout_s": 20})).expect("boot_many");
         assert_eq!((r["concurrency"].as_u64(), r["failed"].as_u64(), r["unsettled"].as_u64()), (Some(2), Some(0), Some(0)), "{r}");
+        assert_eq!(r["concurrency_why"], "`concurrency` in the call");
         let d = &r["devices"][0];
         assert_eq!(d["device"], "pixel");
         let port = d["console_port"].as_u64().expect("port");
@@ -10515,6 +10527,15 @@ pub(crate) mod tests {
             let r = call(&mut s, method, &asks(method, mode));
             assert!(!format!("{r:?}").contains("cap android_boots"), "{method} {mode}: {r:?}");
             assert_eq!(limits(&mut s), free, "{method} {mode}");
+            if method == "boot_many" {
+                // The default is 2 at least; the cap lets one boot, and the answer says so (#5812).
+                let r = r.expect("boot_many answers with each device's error");
+                assert_eq!(r["concurrency"], 1, "{mode}: {r}");
+                assert!(
+                    r["concurrency_why"].as_str().is_some_and(|w| w.contains("a cap of the farm") || w.contains("`farm_ceiling`")),
+                    "{mode}: {r}"
+                );
+            }
         }
         // A queued boot already booting holds the next one only where no boots cap counts it.
         let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
