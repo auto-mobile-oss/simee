@@ -769,7 +769,9 @@ keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does not
 - Android types one key stroke every 5 ms: a burst with no gap lost stretches of text in Gboard on API 34 to 36.
 - Android's `clear: true` empties the focused field first (Ctrl+A, then Delete). `select` extends a selection with
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
-  replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
+  replaces it. The Shift of a typed capital or symbol can stay in the text view's state on API 36, and the next Shift then
+  selects nothing (#5853), so `select` first presses Shift+Left and Right, which leave the caret where it was: only where
+  adb says there is a caret with text before it (`sim_core::textedit::DROP_SHIFT`). The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with Alt and Shift each pressed once
   and held (a modifier released and pressed again can lock instead, and then nothing is selected, #2213), `clear` is that then
@@ -1180,10 +1182,16 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {bundle_id}` keeps one app's reports, on both platforms. On iOS the list is of report files' paths, and
+  `details: true` (#5588) lists `failures_watch`'s entries without the report's text instead, so a caller can tell which process
+  each is for: `{at, kind, tag, process, pid, package, summary, path}`, `package` being the bundle id and `tag` the report's
+  `bug_type`. What a report doesn't say is null. A report that names no app stays in the whole list and is never `bundle_id`'s.
+  With `wait_ms`, `reports` stays the paths and the entries are under `details`. Android refuses `details: true`; each
+  report's first line says as much there.
 - `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
   instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
   captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
-  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process (`bundle_id`'s alone, if given) by its pid. A crash after the call began isn't
   waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
   `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
   On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or

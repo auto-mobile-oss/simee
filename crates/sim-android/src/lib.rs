@@ -2863,6 +2863,10 @@ impl Device {
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
     /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
     /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
+    ///
+    /// A Shift left over from typing would cost the selection, so [`textedit::DROP_SHIFT`] goes first
+    /// where adb says there is a caret with text before it. `all` needs none: its chord has no Shift,
+    /// or arrows before it.
     pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
         let level = self.api_level(android);
         let events = textedit::select_events(extent, count, self.keys_by_adb() || sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
@@ -2873,7 +2877,16 @@ impl Device {
             }
         })?;
         sleep(textedit::ANDROID_SELECT_SETTLE);
+        if extent != Extent::All && self.caret_past_start(android) {
+            self.key_events(android, &textedit::DROP_SHIFT)?;
+        }
         self.key_events(android, &events)
+    }
+
+    /// [`textedit::caret_past_start`] of the focused field; false with no adb to ask.
+    fn caret_past_start(&self, android: &Android) -> bool {
+        let read = |adb: apps::Adb| adb.shell(textedit::ANDROID_SELECTION_COMMAND, adb.deadlines.query);
+        self.adb(android).and_then(read).is_ok_and(|out| textedit::caret_past_start(&out))
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
@@ -4621,6 +4634,20 @@ mod tests {
         assert_eq!(log[0], "event send EV_KEY:42:1");
         assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
         assert_eq!(log[5], "event send EV_KEY:42:0");
+        // With a caret after text, Shift+Left and Right first (#5853); not where a selection is there
+        // to extend, nor for `all`.
+        let sent = |caret: &str, extent| {
+            std::fs::write(f.root.join("sdk/platform-tools/caret"), caret).expect("caret");
+            fake.console.lock().expect("log").clear();
+            d.select_text(&f.android, extent, 1).expect("select");
+            sent_codes(&wait_for(&fake.console, 4))
+        };
+        let (shift, left, right) = (42, 105, 106);
+        let chord = vec![shift, left, left, shift];
+        let after_text = sent("  mCursorSelStart=11 mCursorSelEnd=11\n", Extent::Left);
+        assert_eq!(after_text, [chord.clone(), vec![right, right], chord.clone()].concat());
+        assert_eq!(sent("  mCursorSelStart=11 mCursorSelEnd=8\n", Extent::Left), chord);
+        assert_eq!(sent("  mCursorSelStart=11 mCursorSelEnd=11\n", Extent::All), [KEY_CTRL, 30, 30, KEY_CTRL]);
     }
 
     /// The Linux key codes `d.clear_text` and `d.select_text` sent, from the fake emulator's log.

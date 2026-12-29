@@ -2,7 +2,7 @@
 //! machine are the Mac's; there is no network, as on a phone in airplane mode.
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::{put, set_errno, unsupported};
 use crate::sys;
@@ -456,6 +456,111 @@ pub struct Found {
 struct Kept {
     found: Found,
     address: [u8; 28],
+}
+
+/// Android's `struct hostent`.
+#[repr(C)]
+pub struct HostEntry {
+    name: *const c_char,
+    aliases: *const *const c_char,
+    family: c_int,
+    length: c_int,
+    addresses: *const *const u8,
+}
+/// The last answer of the functions below, which the next one on the same thread takes the place of.
+struct Host {
+    name: std::ffi::CString,
+    address: [u8; 16],
+    /// The address and the end of its list; the second is the end of the aliases too.
+    list: [*const u8; 2],
+    entry: HostEntry,
+}
+thread_local! {
+    static HOST: std::cell::RefCell<Option<Box<Host>>> = const { std::cell::RefCell::new(None) };
+    static HOST_ERROR: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
+}
+fn host(name: &str, address: IpAddr) -> *const HostEntry {
+    let (family, length, mut bytes) = match address {
+        IpAddr::V4(a) => (2, 4, a.octets().to_vec()),
+        IpAddr::V6(a) => (10, 16, a.octets().to_vec()),
+    };
+    bytes.resize(16, 0);
+    let none = std::ptr::null();
+    let mut h = Box::new(Host {
+        name: std::ffi::CString::new(name).unwrap_or_default(),
+        address: bytes.try_into().unwrap_or_default(),
+        list: [none; 2],
+        entry: HostEntry { name: std::ptr::null(), aliases: std::ptr::null(), family, length, addresses: std::ptr::null() },
+    });
+    h.list[0] = h.address.as_ptr();
+    h.entry.name = h.name.as_ptr();
+    h.entry.addresses = h.list.as_ptr();
+    h.entry.aliases = (&raw const h.list[1]).cast();
+    HOST.with_borrow_mut(|last| &raw const last.insert(h).entry)
+}
+/// HOST_NOT_FOUND
+fn no_host() -> *const HostEntry {
+    HOST_ERROR.set(1);
+    std::ptr::null()
+}
+pub extern "C" fn host_error() -> *mut c_int {
+    HOST_ERROR.with(std::cell::Cell::as_ptr)
+}
+/// As [`getaddrinfo`]: numbers and this machine's own names.
+pub unsafe extern "C" fn gethostbyname2(name: *const c_char, family: c_int) -> *const HostEntry {
+    let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+    let address = match (name, family) {
+        ("localhost", 2) => Some(Ipv4Addr::LOCALHOST.into()),
+        ("ip6-localhost", 10) => Some(Ipv6Addr::LOCALHOST.into()),
+        (n, 2) => n.parse::<Ipv4Addr>().ok().map(IpAddr::from),
+        (n, 10) => n.parse::<Ipv6Addr>().ok().map(IpAddr::from),
+        _ => None,
+    };
+    let Some(address) = address else {
+        say!("a library asked for the address of a name: there is no network here");
+        return no_host();
+    };
+    host(name, address)
+}
+pub unsafe extern "C" fn gethostbyname(name: *const c_char) -> *const HostEntry {
+    unsafe { gethostbyname2(name, 2) }
+}
+pub unsafe extern "C" fn gethostbyaddr(address: *const c_void, length: u32, family: c_int) -> *const HostEntry {
+    // SAFETY: the caller's address, of the length it says.
+    let address: IpAddr = match (family, length) {
+        (2, 4..) => unsafe { address.cast::<[u8; 4]>().read_unaligned() }.into(),
+        (10, 16..) => unsafe { address.cast::<[u8; 16]>().read_unaligned() }.into(),
+        _ => return no_host(),
+    };
+    match address {
+        IpAddr::V4(Ipv4Addr::LOCALHOST) => host("localhost", address),
+        IpAddr::V6(Ipv6Addr::LOCALHOST) => host("ip6-localhost", address),
+        _ => no_host(),
+    }
+}
+/// Android knows no protocol by name or number.
+pub extern "C" fn no_protocol(_name_or_number: *const c_void) -> *const c_void {
+    std::ptr::null()
+}
+
+/// A question for a name server gets a file, which can be read at once, and then the answer that a phone without a network
+/// gives.
+pub unsafe extern "C" fn name_query(_network: u64, _name: *const c_char, _class: c_int, _kind: c_int, _flags: u32) -> c_int {
+    say!("a library asked for the address of a name: there is no network here");
+    let mut ends = [-1; 2];
+    // SAFETY: a place for two, and the second is this function's own.
+    unsafe {
+        if super::files::pipe(ends.as_mut_ptr().cast()) != 0 {
+            return -super::errno();
+        }
+        sys::close(ends[1]);
+    }
+    ends[0]
+}
+pub extern "C" fn name_result(file: c_int, _code: *mut c_int, _answer: *mut u8, _size: usize) -> c_int {
+    // SAFETY: the file of `name_query`, which this ends.
+    unsafe { sys::close(file) };
+    -3
 }
 
 /// Numbers and this machine's own name; any other name is one to ask the network for.

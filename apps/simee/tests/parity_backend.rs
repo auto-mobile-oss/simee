@@ -142,7 +142,10 @@ fn keys_reach_android_by_every_backend() {
             let mut p = press.clone();
             p["backend"] = json!(backend);
             match call(method, p) {
-                Err(e) if backend == "native" && e.contains("stock emulator") => ran.push(format!("{method} native refused")),
+                // By a stock emulator, or for `key` below API 34.
+                Err(e) if backend == "native" && (e.contains("stock emulator") || e.contains("needs OS version")) => {
+                    ran.push(format!("{method} native refused"));
+                }
                 Err(e) => panic!("{method} {backend}: {e}"),
                 Ok(out) => {
                     ran.push(format!("{method} {backend} by {}", out["backend_used"]));
@@ -170,10 +173,17 @@ fn keys_reach_android_by_every_backend() {
         let out = call(method, p.clone()).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
         until(&format!("{text:?} after {method} {p} ({out})"), &mut || field().contains(&format!("text=\"{text}\"")));
     };
-    holds("type", json!({"text": "hello world"}), "hello world");
-    holds("select", json!({"extent": "left", "count": 3}), "hello world");
-    holds("type", json!({"text": "x"}), "hello wox");
-    holds("key", json!({"usage": 0x2a}), "hello wo");
+    // A capital typed before the select: its Shift must not cost the selection (#5853).
+    holds("type", json!({"text": "Hello World"}), "Hello World");
+    holds("select", json!({"extent": "left", "count": 3}), "Hello World");
+    holds("type", json!({"text": "x"}), "Hello Wox");
+    holds("key", json!({"usage": 0x2a}), "Hello Wo");
+    // A second select extends the first.
+    holds("select", json!({"extent": "left"}), "Hello Wo");
+    holds("select", json!({"extent": "left"}), "Hello Wo");
+    holds("type", json!({"text": "OK!"}), "Hello OK!");
+    holds("select", json!({"extent": "line_start"}), "Hello OK!");
+    holds("type", json!({"text": "b"}), "b");
     holds("type", json!({"text": "Wifi 5%s it's", "clear": true}), "Wifi 5%s it's");
     close_settings(&mut session, &avd);
 }

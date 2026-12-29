@@ -1543,10 +1543,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk, activity?, steps?, grant?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
-         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. \
@@ -2490,7 +2490,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
@@ -2502,7 +2502,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
          documents: its top), the local File Provider's storage found by its app group \
          (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
-         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+         then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos \
+         library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",
@@ -3342,15 +3343,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "crash_reports",
-        "device, wait_ms?; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
-         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
+        "device, bundle_id?, wait_ms?; iOS: details?(false), set?",
+        "Crash reports for this device, newest first; bundle_id keeps that app's. iOS entries are host file paths of reports for programs in the device's \
+         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), or with details: true, `failures_watch`'s entries without the report's text: {at, kind, tag (the report's bug_type), \
+         process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's. A report whose app had used something the \
+         after an `incomplete:` line when a tag's dump was cut. A report whose app had used something the \
          device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
          for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or \
-         before `session_close`: until a report names each process that crashed in the 2 minutes before the call, and answers {reports (the list), \
-         pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
+         before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list; on iOS always paths, with \
+         details: true's entries under details), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
          still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is \
          known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one \
          killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS \
