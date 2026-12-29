@@ -1029,7 +1029,7 @@ fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
         let mut o = with_springboard(app(vec![row(0, 800, 200)], true));
         let mut cell = boxed(Role::Button, "Order, Ready", "sheet/cell", (24, 900, 1158, 220), vec![]);
         cell.identifier = Some(marker.into());
-        cell.focused = editing;
+        cell.focused = Some(editing);
         let root = boxed(Role::Group, "", "com.apple.springboard/SBCoverSheetWindow[0]", (0, 0, 1206, 2622), vec![cell]);
         let sheet = o.windows.last().expect("a window").clone();
         o.windows.push(Window { class: Some("SBCoverSheetWindow".into()), root, ..sheet });
