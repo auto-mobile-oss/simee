@@ -53,6 +53,8 @@ impl Host {
     fn new(tag: &str, running: &[&str], off: &[&str], limits: &Value) -> Host {
         let root = sim_core::scratch::Scratch::short(&format!("sim-api-places-{tag}"));
         fake_adb(&root);
+        let state = state_dir(&format!("places-{tag}"));
+        let table: &'static _ = Box::leak(Box::new(sim_core::device_lease_store::Store::new(state.join("leases"))));
         let how: Arc<(Mutex<Boots>, Condvar)> = Arc::default();
         let boots = Arc::new_cyclic(|this: &std::sync::Weak<FakeBoots>| {
             let (this, how) = (this.clone(), how.clone());
@@ -83,10 +85,11 @@ impl Host {
                     ended.1.notify_all();
                     Ok(())
                 }),
+                leases: table,
             }
         });
         let leases = running.iter().chain(off).map(|id| ((*id).to_owned(), "someone".to_owned())).collect();
-        let host = Host { state: state_dir(&format!("places-{tag}")), root, boots, how, leases: Arc::new(Mutex::new(leases)) };
+        let host = Host { state, root, boots, how, leases: Arc::new(Mutex::new(leases)) };
         let mut s = host.session();
         for id in off {
             crate::methods::call(&mut s, "create", &json!({"platform": "android", "name": id, "system_image": IMAGE, "cores": 4}))
@@ -96,8 +99,9 @@ impl Host {
         host
     }
 
-    /// A caller of its own, as another process is.
+    /// A caller of its own, as another process is, whose thread uses this host's lease table.
     fn session(&self) -> Session {
+        crate::lease::use_table_in_test(Some(self.boots.leases));
         let mut s = android_session_at(&self.root);
         s.fake_host = Some(fake_host(512, None));
         s.fake_farm_dir = Some(self.state.join("farm"));
@@ -129,6 +133,7 @@ impl Host {
 
     fn open_as(&self, p: &Value) -> Result<Value, String> {
         let start = Instant::now();
+        let _call = crate::undo::in_call();
         open_clocked(&mut self.table(), &self.state, &mut FakeProviders(None), p, &|| 1_000 + start.elapsed().as_millis() as u64)
     }
 
@@ -430,6 +435,10 @@ fn a_canceled_open_undoes_the_boot_it_waits_for() {
         assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
         assert_eq!((host.running(), host.places().len()), (0, 0), "and its places");
         assert_eq!(host.how.0.lock().expect("boots").booting, 0, "and its boot is over");
+        let made = host.how.0.lock().expect("boots").begun.clone();
+        for id in made {
+            assert_eq!(crate::lease::table_test_acquire(DevicePlatform::Android, &id), Ok(()), "the undo's hold ended with it");
+        }
     }
 }
 
@@ -453,6 +462,81 @@ fn an_open_canceled_after_its_boot_gives_the_device_back() {
     assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
     // Nothing is there for the next one to take.
     assert_eq!(host.open().expect("opens")["created"], true);
+}
+
+/// A canceled open gives its device back after the boot has undone itself, without waiting past the call's
+/// time, and nobody has the device in between: a pool never hears of a clean device that still goes down.
+#[test]
+fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<String>>>);
+    impl Methods for Log {
+        fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+            assert!(crate::undo::is_on_this_thread("give-slow"), "{method} is the undo's");
+            assert_eq!(p["owner"], "session:1", "{method}");
+            self.0.lock().expect("log").push(p["action"].as_str().unwrap_or(method).to_owned());
+            Ok(Value::Null)
+        }
+        fn resolve(&mut self, _: &Value) -> Result<(DevicePlatform, String), String> {
+            unreachable!("no name to look up")
+        }
+        fn apart(&mut self) -> Option<sim_api_core::Apart> {
+            let log = self.clone();
+            Some(Box::new(move || Box::new(log)))
+        }
+    }
+    let android = DevicePlatform::Android;
+    crate::undo::TEST_LIMIT.set(Some(Duration::from_millis(200)));
+    let hooks = crate::CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
+    let (go_on, held) = std::sync::mpsc::channel::<()>();
+    let (begun, begins) = std::sync::mpsc::channel::<()>();
+    let mut log = Log::default();
+    let since = Instant::now();
+    let left = crate::with_call_hooks(hooks, || {
+        let _call = crate::undo::in_call();
+        let boot = crate::undo::start(android, "give-slow", move || {
+            begun.send(()).expect("the test listens");
+            held.recv().expect("let go");
+        });
+        begins.recv().expect("it runs");
+        assert!(boot.map_err(drop).expect("free").wait(Some(crate::undo::until())).is_none());
+        let target = Target {
+            id: "give-slow",
+            platform: android,
+            form_factor: None,
+            owner: "session:1",
+            booted: false,
+            created: true,
+            device_type: None,
+            api_level: None,
+            pools: None,
+        };
+        prepare::give_back(&mut log, &target, &[], true)
+    });
+    assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
+    assert_eq!(left, ["give-slow is still being given back, so it may be left running"]);
+    let done = || log.0.lock().expect("log").clone();
+    assert!(done().is_empty() && crate::undo::refuse(android, "give-slow").is_err());
+    go_on.send(()).expect("it waits");
+    while crate::undo::refuse(android, "give-slow").is_err() {
+        assert!(since.elapsed() < LONG, "never given up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(done(), ["shutdown", "delete", "release"]);
+}
+
+/// A device being undone isn't booted by a `boot_many` or a `boot`, whoever asks.
+#[test]
+fn no_boot_starts_a_device_that_is_being_undone() {
+    let host = Host::new("undone", &[], &["undone-x", "undone-y"], &json!({"ceiling": 3}));
+    let undo = crate::undo::hold(DevicePlatform::Android, "undone-x").map_err(drop).expect("free");
+    let many = host.call("boot_many", json!({"devices": ["undone-x", "undone-y"], "concurrency": 1})).expect("a partial result");
+    let said = many["devices"][0]["error"].as_str().unwrap_or_default();
+    assert!(said.contains("being shut down after a canceled call") && said.ends_with("try again in a few seconds"), "{many}");
+    assert_eq!((&many["failed"], host.how.0.lock().expect("boots").begun.clone()), (&json!(1), vec!["undone-y".to_owned()]));
+    assert!(host.boot("undone-x").is_err_and(|e| e.contains("being shut down after a canceled call")));
+    drop(undo);
+    host.boot("undone-x").expect("boots");
 }
 
 /// Sends `method` on a connection, hangs up once `when` returns, and returns what the call answered nobody.
@@ -488,7 +572,6 @@ fn hang_up(
 fn a_client_that_hangs_up_on_a_boot_leaves_no_device_on() {
     let real = |host: &Host, method: &str, p: &Value| host.call(method, p.clone());
     let stopped = |host: &Host| host.how.0.lock().expect("boots").stopped.clone();
-    // Ids of their own: the lease table is the process's.
     let host = Host::new("hang-boot", &[], &["hang-x"], &json!({"ceiling": 3}));
     host.set(None, Goes::Held);
     let e = hang_up(&host, "boot", &json!({"device": "hang-x"}), || host.begun(1), real).expect_err("canceled");

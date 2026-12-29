@@ -173,7 +173,7 @@ fn boot_by(
         if !launched.get() || crate::progress::caller_left() || !e.starts_with(crate::settle::CANCELED) {
             return e;
         }
-        let _held = match crate::lease::hold_for_undo(Platform::Ios, &d.info().udid) {
+        let _held = match crate::undo::hold(Platform::Ios, &d.info().udid) {
             Ok(held) => held,
             Err(theirs) => return format!("{e}; this call had started it, but {theirs}, so it was left running"),
         };

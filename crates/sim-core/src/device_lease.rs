@@ -1,7 +1,8 @@
 //! Device leases (#2461): who may mutate a device. A lease gives one owner exclusive control for a
 //! ttl; other callers' mutating calls are refused naming the holder, their reads still work, and a
 //! caller can attach as a read-only observer. With no lease held nothing is refused: a lease only
-//! refuses other owners. Pure state with an injected clock (milliseconds since any fixed start), so
+//! refuses other owners. The undo of a canceled call ([`Leases::begin_undo`]) has the device before
+//! everyone, its lease's holder included. Pure state with an injected clock (milliseconds since any fixed start), so
 //! expiry, renewal and takeover are tested without sleeping; `sim-api`'s dispatcher keeps one
 //! [`Leases`] per server process and asks [`Leases::check`] before each call on a leased device.
 
@@ -63,6 +64,8 @@ pub enum Refusal {
     NoLease,
     /// The device has [`MAX_OBSERVERS`] attached.
     TooManyObservers,
+    /// The undo of a canceled call has the device ([`Leases::begin_undo`]): its lease's holder waits too.
+    Undoing { by: String },
 }
 
 impl Refusal {
@@ -85,6 +88,10 @@ impl Refusal {
             ),
             Refusal::NoLease => format!("device_not_leased: nobody holds a lease on {device} (it expired or was never taken)"),
             Refusal::TooManyObservers => format!("device_observers_full: {device} has {MAX_OBSERVERS} observers already"),
+            Refusal::Undoing { by } => format!(
+                "device_owned_by_other: {device} is being shut down after a canceled call (`{by}`), and nobody can take it over \
+                 meanwhile, its lease's holder included; try again in a few seconds"
+            ),
         }
     }
 }
@@ -92,6 +99,7 @@ impl Refusal {
 /// The state of one device's lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
+    /// The holder of its lease, also while an undo has the device ([`Leases::undo`]).
     pub holder: Option<Holder>,
     pub observers: usize,
 }
@@ -99,7 +107,30 @@ pub struct Status {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     holder: Option<Holder>,
+    /// The undo of a canceled call that has the device, beside its lease ([`Leases::begin_undo`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<Holder>,
     observers: BTreeSet<ConnId>,
+}
+
+impl Entry {
+    fn idle(&self) -> bool {
+        self.holder.is_none() && self.undo.is_none() && self.observers.is_empty()
+    }
+
+    /// Drops a holder and an undo whose time is up.
+    fn expire(&mut self, now: u64) {
+        for held in [&mut self.holder, &mut self.undo] {
+            if held.as_ref().is_some_and(|h| h.expires_ms <= now) {
+                *held = None;
+            }
+        }
+    }
+
+    /// Who has the device at `now`: its undo, else its lease's holder.
+    fn has(&self, now: u64) -> Option<&Holder> {
+        [&self.undo, &self.holder].into_iter().flatten().find(|h| h.expires_ms > now)
+    }
 }
 
 /// Every device's lease, by device id.
@@ -134,38 +165,32 @@ impl Leases {
         self.devices.is_empty()
     }
 
-    /// How many devices have a holder whose lease hasn't expired.
+    /// How many devices have a holder whose lease hasn't expired, or are being undone.
     pub fn active(&self, now: u64) -> usize {
-        self.devices.values().filter(|e| e.holder.as_ref().is_some_and(|h| h.expires_ms > now)).count()
+        self.devices.values().filter(|e| e.has(now).is_some()).count()
     }
 
-    /// Every device whose lease hasn't expired, with its holder.
+    /// Every device whose lease hasn't expired, with its holder; for one being undone, the undo.
     pub fn holders(&self, now: u64) -> BTreeMap<String, Holder> {
-        self.devices.iter().filter_map(|(d, e)| Some((d.clone(), e.holder.clone().filter(|h| h.expires_ms > now)?))).collect()
+        self.devices.iter().filter_map(|(d, e)| Some((d.clone(), e.has(now)?.clone()))).collect()
     }
 
     /// Drops every expired holder, and the entries left with no holder and no observer, so a
     /// stale lease stops costing every call a device lookup.
     pub fn sweep(&mut self, now: u64) {
-        for e in self.devices.values_mut() {
-            if e.holder.as_ref().is_some_and(|h| h.expires_ms <= now) {
-                e.holder = None;
-            }
-        }
-        self.devices.retain(|_, e| e.holder.is_some() || !e.observers.is_empty());
+        self.devices.values_mut().for_each(|e| e.expire(now));
+        self.devices.retain(|_, e| !e.idle());
     }
 
     /// The entry of `device` with an expired holder dropped.
     fn live(&mut self, device: &str, now: u64) -> Option<&mut Entry> {
         let entry = self.devices.get_mut(device)?;
-        if entry.holder.as_ref().is_some_and(|h| h.expires_ms <= now) {
-            entry.holder = None;
-        }
+        entry.expire(now);
         Some(entry)
     }
 
     fn tidy(&mut self, device: &str) {
-        if self.devices.get(device).is_some_and(|e| e.holder.is_none() && e.observers.is_empty()) {
+        if self.devices.get(device).is_some_and(Entry::idle) {
             self.devices.remove(device);
         }
     }
@@ -181,7 +206,7 @@ impl Leases {
     /// Takes the lease for `owner`: refused while another owner holds it; the holder asking again
     /// renews (and rebinds the connection). `conn` is `None` for a lease that outlives the connection.
     pub fn acquire(&mut self, device: &str, owner: &str, conn: Option<ConnId>, ttl_ms: u64, now: u64) -> Result<Holder, Refusal> {
-        self.live(device, now);
+        self.not_undone(device, now)?;
         let entry = self.devices.entry(device.to_owned()).or_default();
         if let Some(h) = &entry.holder
             && h.owner != owner
@@ -217,13 +242,63 @@ impl Leases {
         Ok(true)
     }
 
-    /// Takes the lease from whoever holds it; returns the holder it replaced.
-    pub fn force(&mut self, device: &str, owner: &str, conn: Option<ConnId>, ttl_ms: u64, now: u64) -> (Holder, Option<Holder>) {
-        self.live(device, now);
+    /// Takes the lease from whoever holds it; returns the holder it replaced. An undo isn't one to take over.
+    pub fn force(
+        &mut self,
+        device: &str,
+        owner: &str,
+        conn: Option<ConnId>,
+        ttl_ms: u64,
+        now: u64,
+    ) -> Result<(Holder, Option<Holder>), Refusal> {
+        self.not_undone(device, now)?;
         let entry = self.devices.entry(device.to_owned()).or_default();
         let holder = Holder { owner: owner.to_owned(), conn, expires_ms: now.saturating_add(ttl_ms) };
         let previous = entry.holder.replace(holder.clone());
-        (holder, previous)
+        Ok((holder, previous))
+    }
+
+    /// Gives the device to `by`, the undo of a canceled call of `caller`, until [`Leases::end_undo`], its
+    /// time is up or `conn` ends: until then it is nobody else's, whoever holds its lease, which goes on
+    /// beside it. `Err`: another owner has it.
+    pub fn begin_undo(
+        &mut self,
+        device: &str,
+        by: &str,
+        conn: Option<ConnId>,
+        caller: Caller<'_>,
+        ttl_ms: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        self.live(device, now);
+        let entry = self.devices.entry(device.to_owned()).or_default();
+        if let Some(u) = entry.undo.as_ref().filter(|u| u.owner != by) {
+            return Err(u.owner.clone());
+        }
+        if let Some(h) = entry.holder.as_ref().filter(|h| !Self::held_by(h, caller)) {
+            return Err(h.owner.clone());
+        }
+        entry.undo = Some(Holder { owner: by.to_owned(), conn, expires_ms: now.saturating_add(ttl_ms) });
+        Ok(())
+    }
+
+    /// The undo `by` is done with the device.
+    pub fn end_undo(&mut self, device: &str, by: &str) {
+        if let Some(entry) = self.devices.get_mut(device)
+            && entry.undo.as_ref().is_some_and(|u| u.owner == by)
+        {
+            entry.undo = None;
+        }
+        self.tidy(device);
+    }
+
+    /// The undo that has the device now.
+    pub fn undo(&mut self, device: &str, now: u64) -> Option<Holder> {
+        self.live(device, now)?.undo.clone()
+    }
+
+    fn not_undone(&mut self, device: &str, now: u64) -> Result<(), Refusal> {
+        self.undo(device, now).map_or(Ok(()), |u| Err(Refusal::Undoing { by: u.owner }))
     }
 
     /// Attaches `conn` as a read-only observer of the device.
@@ -257,18 +332,22 @@ impl Leases {
         let mut ended = Vec::new();
         for (device, entry) in &mut self.devices {
             entry.observers.retain(|c| !dead(*c));
+            if entry.undo.as_ref().is_some_and(|u| u.conn.is_some_and(&mut dead)) {
+                entry.undo = None;
+            }
             if entry.holder.as_ref().is_some_and(|h| h.conn.is_some_and(&mut dead)) {
                 entry.holder = None;
                 ended.push(device.clone());
             }
         }
-        self.devices.retain(|_, e| e.holder.is_some() || !e.observers.is_empty());
+        self.devices.retain(|_, e| !e.idle());
         ended
     }
 
-    /// Every connection a holder or an observer names.
+    /// Every connection a holder, an undo or an observer names.
     pub fn conns(&self) -> BTreeSet<ConnId> {
-        self.devices.values().flat_map(|e| e.holder.iter().filter_map(|h| h.conn).chain(e.observers.iter().copied())).collect()
+        let named = |e: &Entry| [&e.holder, &e.undo].into_iter().flatten().filter_map(|h| h.conn).collect::<Vec<_>>();
+        self.devices.values().flat_map(|e| named(e).into_iter().chain(e.observers.iter().copied())).collect()
     }
 
     /// Ends what a closed connection held: its leases (those bound to it) and observations.
@@ -282,13 +361,21 @@ impl Leases {
                 ended.push(device.clone());
             }
         }
-        self.devices.retain(|_, e| e.holder.is_some() || !e.observers.is_empty());
+        self.devices.retain(|_, e| !e.idle());
         ended
     }
 
     /// Whether `caller` may make a call on `device`: reads always, a mutation unless another owner
-    /// holds a live lease. No lease: always.
+    /// holds a live lease or the device is being undone. No lease: always.
     pub fn check(&mut self, device: &str, caller: Caller<'_>, mutating: bool, now: u64) -> Result<(), Refusal> {
+        if mutating {
+            self.not_undone(device, now)?;
+        }
+        self.check_lease(device, caller, mutating, now)
+    }
+
+    /// [`Leases::check`] for the undo's own calls: the lease alone.
+    pub fn check_lease(&mut self, device: &str, caller: Caller<'_>, mutating: bool, now: u64) -> Result<(), Refusal> {
         if !mutating {
             return Ok(());
         }
@@ -400,14 +487,44 @@ mod tests {
     fn force_takes_over_and_reports_the_previous_holder() {
         let mut l = Leases::default();
         l.acquire(D, "alice", Some(1), 10_000, 0).expect("acquire");
-        let (now_held, previous) = l.force(D, "bob", Some(2), 10_000, 5);
+        let (now_held, previous) = l.force(D, "bob", Some(2), 10_000, 5).expect("taken");
         assert_eq!(now_held.owner, "bob");
         assert_eq!(previous.map(|h| h.owner), Some("alice".to_owned()));
         assert!(l.check(D, caller(1, Some("alice")), true, 6).is_err());
         assert_eq!(l.check(D, caller(2, None), true, 6), Ok(()));
         // Forcing a free device just takes it.
-        let (_, none) = l.force("dev-2", "bob", None, 1_000, 0);
+        let (_, none) = l.force("dev-2", "bob", None, 1_000, 0).expect("free");
         assert_eq!(none, None);
+    }
+
+    #[test]
+    fn a_device_being_undone_is_nobody_elses_its_leases_holder_included() {
+        let mut l = Leases::default();
+        let alice = caller(1, Some("alice"));
+        l.acquire(D, "alice", None, 10_000, 0).expect("acquire");
+        assert_eq!(l.begin_undo(D, "undo", None, caller(2, Some("bob")), 5_000, 1), Err("alice".into()));
+        l.begin_undo(D, "undo", Some(conn_id(9, 0)), alice, 5_000, 1).expect("alice's call");
+        assert_eq!(l.begin_undo(D, "undo-2", None, alice, 5_000, 1), Err("undo".into()));
+        let undoing = Refusal::Undoing { by: "undo".into() };
+        assert_eq!(l.check(D, alice, true, 2), Err(undoing.clone()));
+        assert!(undoing.message(D).starts_with("device_owned_by_other: ") && undoing.message(D).ends_with("try again in a few seconds"));
+        assert_eq!((l.check(D, alice, false, 2), l.check_lease(D, alice, true, 2)), (Ok(()), Ok(())));
+        assert_eq!(l.acquire(D, "alice", None, 10_000, 2), Err(undoing.clone()));
+        assert_eq!(l.force(D, "bob", None, 10_000, 2).map(drop), Err(undoing));
+        assert_eq!(l.holders(2)[D].owner, "undo");
+        // The lease goes on beside it, or ends: the device isn't free until the undo is over.
+        assert_eq!(l.status(D, 2).holder.map(|h| h.owner), Some("alice".into()));
+        assert_eq!(l.release(D, "alice", 3), Ok(true));
+        l.sweep(3);
+        assert!(l.acquire(D, "bob", None, 10_000, 3).is_err());
+        l.end_undo(D, "undo");
+        assert!(l.is_empty());
+        // Its time is up, or its process is gone.
+        l.begin_undo(D, "undo", None, alice, 5_000, 0).expect("free");
+        assert_eq!(l.check(D, alice, true, 5_000), Ok(()));
+        l.begin_undo(D, "undo", Some(conn_id(9, 0)), alice, 5_000, 6_000).expect("free");
+        assert_eq!(l.conns(), [conn_id(9, 0)].into());
+        assert!(l.drop_where(|c| conn_process(c) == 9).is_empty() && l.is_empty());
     }
 
     #[test]

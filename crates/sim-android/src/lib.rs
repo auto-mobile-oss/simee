@@ -2400,8 +2400,9 @@ impl Device {
         }
     }
 
-    /// Ends the canceled boot of `child`, which hasn't come up: stopped within [`CANCEL_GRACE`] by the PID
-    /// it was started with, unless it is to be left, or is writing its disks out. The boot's error.
+    /// Ends the canceled boot of `child`, which hasn't come up: stopped by the PID it was started with within
+    /// [`CANCEL_GRACE`], and once its disks are written out if its machine is coming down by then, unless it
+    /// is to be left. The boot's error.
     fn cancel_boot(&self, mut child: std::process::Child, undo: Undo, find: impl Fn() -> Option<Running>, watch: &loss::Watch) -> String {
         let (name, pid) = (&self.info.name, child.id());
         let theirs = |r: &Running| u32::try_from(r.pid).is_ok_and(|p| p == pid);
@@ -2410,11 +2411,21 @@ impl Device {
             return format!("the boot was canceled; {name}'s emulator (PID {pid}) runs on");
         }
         let console = cfg!(windows).then(&find).flatten().filter(theirs).map(|r| r.console_port);
+        let writing = || find().filter(theirs).is_some_and(|r| r.writing_out());
         let left = match ask_to_stop(&mut child, CANCEL_GRACE, console) {
             Ok(true) => None,
-            Ok(false) if find().filter(theirs).is_some_and(|r| r.writing_out()) => Some("it is writing its disks out".to_owned()),
-            // It had its time to quit.
-            Ok(false) => stop_child(&mut child, Duration::ZERO, console).err(),
+            Ok(false) => {
+                let since = Instant::now();
+                while matches!(child.try_wait(), Ok(None)) && writing() && since.elapsed() < WRITE_OUT_WAIT {
+                    sleep(SHUTDOWN_POLL);
+                }
+                // It had its time to quit.
+                if matches!(child.try_wait(), Ok(None)) && writing() {
+                    Some("it is writing its disks out".to_owned())
+                } else {
+                    stop_child(&mut child, Duration::ZERO, console).err()
+                }
+            }
             Err(e) => Some(e),
         };
         match left {

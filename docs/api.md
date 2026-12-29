@@ -273,10 +273,13 @@ covers the boot.
 The call stops at its next safe point (a settle wait's next sample) and shuts down the devices it
 started, never one another call booted, nor one that another owner has leased since (`device_lease`,
 `session_open`): that one runs on, and the error says so. With its client gone, `boot_many` also shuts
-down the devices that had already booted, and deletes the clones it made. While a device is shut down
-this way its lease is held by `simee-undo-<pid>`, so another call for it is refused with
-`device_owned_by_other` for those few seconds. The call answers within about 7 s of the cancel; a device
-that isn't off by then is named in the error, and keeps that lease until it is. Every other method runs to its end.
+down the devices that had already booted, and deletes the clones it made. From the cancel until that is
+over a device belongs to the undo alone, `simee-undo-<pid>` in the lists: a call that would boot, shut
+down, delete or lease it is refused with `device_owned_by_other` and told to try again in a few seconds,
+also when it names the owner of the device's own lease (`force` included). The call answers within about
+7 s of the cancel. What isn't done by then (a shutdown, a clone's deletion, a session's device going back to
+its pool) is named in the error and goes on, and the device stays the undo's until it is over. Every other
+method runs to its end.
 
 A `session_open` with a `request_id` may be asked again on a new connection: it waits for the
 canceled one to undo itself, then opens the session. On Windows a pipe doesn't say that its client has

@@ -5569,6 +5569,7 @@ fn boot_device(
     let start = std::time::Instant::now();
     let info = device.info();
     let udid = info.udid;
+    crate::undo::refuse(sim_core::platform::Platform::Ios, &udid)?;
     let mut env = plan.env.clone();
     if !plan.shapers.is_empty() {
         env.extend(sim_netshape::launch_env(&udid, shaper_for(&plan.shapers, &info.runtime_id)?));
@@ -5589,6 +5590,7 @@ fn boot_device(
     let boot_started = std::time::SystemTime::now();
     // Read again now: another caller may have booted it since, and then this call only waits.
     if !matches!(device.state(), DeviceState::Booted | DeviceState::Booting) {
+        crate::undo::refuse(sim_core::platform::Platform::Ios, &udid)?;
         launching()?;
     }
     // A device booted (by another caller) since `was_booted` was read gets no options: it only

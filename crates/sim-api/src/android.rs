@@ -1020,18 +1020,27 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
 
 /// A [`crate::progress::BootHook`] as the Android window's hook: each outcome as its `devices` entry.
 /// `blocked[i]` refuses AVD `i`'s launch with why this host can't boot it (#2366), as `boot` does;
-/// one already running is only waited on, so never asked.
-struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>);
+/// one already running is only waited on, so never asked. The third are the AVDs.
+struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>, &'a [String]);
+
+impl Outcomes<'_> {
+    fn not_undone(&self, i: usize) -> Result<(), String> {
+        self.2.get(i).map_or(Ok(()), |avd| crate::undo::refuse(sim_core::platform::Platform::Android, avd))
+    }
+}
 
 impl sim_android::BootHook for Outcomes<'_> {
     fn start(&self, i: usize) -> Result<(), String> {
-        self.0.start(i)
+        self.0.start(i)?;
+        // One that hasn't begun has no outcome of its own to be told.
+        self.not_undone(i).inspect_err(|e| self.0.finished(i, &json!({"device": self.2[i], "error": e})))
     }
 
     fn launching(&self, i: usize) -> Result<(), String> {
         if let Some(why) = self.1.get(i).cloned().flatten() {
             return Err(why);
         }
+        self.not_undone(i)?;
         self.0.launching(i)
     }
 
@@ -1154,7 +1163,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked))?;
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked, udids))?;
     let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     if let Some(mib) = balloon.target_mib {
         // Each booted device settles and takes its target on a thread of its own.
@@ -1875,7 +1884,10 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
                 crate::android_screen_lock::forget(&d);
             }
-            let note = d.boot_canceling(&android, timeout, audio, &flags, &crate::progress::launching, &crate::progress::undo_asked)?;
+            let not_undone = || crate::undo::refuse(sim_core::platform::Platform::Android, &d.info.udid);
+            not_undone()?;
+            let launching = || not_undone().and_then(|()| crate::progress::launching());
+            let note = d.boot_canceling(&android, timeout, audio, &flags, &launching, &crate::progress::undo_asked)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {

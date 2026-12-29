@@ -69,13 +69,9 @@ pub const SLOW_TEARDOWN_STEP: Duration = Duration::from_millis(250);
 pub fn teardown_step(what: Option<&str>, verbose: bool) {
     let next = what.map(|w| (w.to_owned(), Instant::now()));
     // Printed without the lock: a stderr nobody reads must not stop the watcher from seeing the step.
-    let writes = what.is_some_and(|w| !has_limit(w));
     let ended = std::mem::replace(&mut *TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner), next);
-    let wrote = ended.as_ref().is_some_and(|(w, _)| !has_limit(w));
-    if writes != wrote
-        && let Some(hook) = DISK_RELEASE.get()
-    {
-        hook(writes);
+    if what == Some(RETURNING_STEP) {
+        tell_coming_down(false);
     }
     if let Some((prev, since)) = ended
         && verbose
@@ -95,10 +91,17 @@ type DiskHook = Box<dyn Fn(bool) + Send + Sync>;
 /// [`on_disk_release`]'s hook. One per process, as the machine is.
 static DISK_RELEASE: OnceLock<DiskHook> = OnceLock::new();
 
-/// Sets what is told `true` when a stopped machine starts writing its disks out and `false` when it is done:
-/// on a slow drive that takes as long as it takes (#5616). The first one set stays.
+/// Sets what is told `true` as soon as a machine that stopped starts to come down, its disks still to be
+/// written out, and `false` once it is down: on a slow drive that takes as long as it takes (#5616), and a
+/// kill before the disks' turn would lose what they hold (#6042). The first one set stays.
 pub fn on_disk_release(hook: impl Fn(bool) + Send + Sync + 'static) {
     let _ = DISK_RELEASE.set(Box::new(hook));
+}
+
+fn tell_coming_down(coming_down: bool) {
+    if let Some(hook) = DISK_RELEASE.get() {
+        hook(coming_down);
+    }
 }
 
 /// Whether a stopped machine is writing its disks out.
@@ -133,9 +136,10 @@ fn has_limit(what: &str) -> bool {
     !what.strip_prefix("releasing ").is_some_and(crate::bus::is_disk)
 }
 
-/// Holds the teardown of a machine that stopped for `reason` to [`TEARDOWN_STEP_LIMIT`] a step, until
-/// the answer is dropped.
+/// Begins the teardown of a machine that stopped for `reason` ([`on_disk_release`] is told), and holds it to
+/// [`TEARDOWN_STEP_LIMIT`] a step, until the answer is dropped.
 pub(crate) fn limit_teardown(reason: &StopReason) -> Sender<()> {
+    tell_coming_down(true);
     let reason = reason.clone();
     let ticks = (TEARDOWN_STEP_LIMIT.as_millis() / WATCH_TICK.as_millis()) as u32;
     watch_teardown(ticks, move |_| {
@@ -260,19 +264,20 @@ mod tests {
     }
 
     #[test]
-    fn whoever_waits_is_told_when_the_disks_are_written_out() {
+    fn whoever_waits_is_told_from_the_start_until_the_disks_are_written_out() {
         let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
         static TOLD: Mutex<Vec<bool>> = Mutex::new(Vec::new());
         on_disk_release(|writing| TOLD.lock().expect("told").push(writing));
         let told = || std::mem::take(&mut *TOLD.lock().expect("told"));
         let name = |slot| format!("releasing {}", crate::bus::region_name(crate::layout::virtio_slot_addr(slot)));
         use crate::layout::slots::{CACHE, GPU, USERDATA};
-        teardown_step(Some("stopping the vCPUs"), false);
-        told();
-        teardown_step(Some(&name(CACHE)), false);
-        teardown_step(Some(&name(USERDATA)), false);
-        assert_eq!(told(), [true], "once for all disks");
-        teardown_step(Some(&name(GPU)), false);
+        let _limit = limit_teardown(&StopReason::Requested);
+        assert_eq!(told(), [true], "before the first step: a kill now would lose what the disks hold");
+        for step in ["stopping the vCPUs", &name(CACHE), &name(GPU), &name(USERDATA), "destroying the VM"] {
+            teardown_step(Some(step), false);
+        }
+        assert_eq!(told(), Vec::<bool>::new());
+        teardown_step(Some(RETURNING_STEP), false);
         teardown_step(None, false);
         assert_eq!(told(), [false]);
     }

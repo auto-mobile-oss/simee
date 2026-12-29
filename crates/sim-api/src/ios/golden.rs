@@ -11,6 +11,7 @@ use sim_apple_tooling::ios_golden::{self as reg, Ensure, Golden, Validity};
 use sim_core::boot_watch::{self, Watchdog};
 use sim_core::clone_slots::{Outcome, Slots};
 use sim_core::device::{DeviceState, RuntimeInfo};
+use sim_core::platform::Platform;
 use sim_coresim::{Context, Device};
 
 use super::{Session, boot_device, boot_plan, shutdown_device};
@@ -204,10 +205,12 @@ impl Devices for Service<'_> {
     fn shut_down(&self, udid: &str) -> Result<(), String> {
         let d = self.0.device(udid).map_err(err)?;
         shutdown_device(&d)?;
-        let deadline = Instant::now() + SHUTDOWN;
+        let since = Instant::now();
+        // A canceled call answers in time.
+        let deadline = crate::undo::deadline().map_or(since + SHUTDOWN, |d| d.min(since + SHUTDOWN));
         while d.state() != DeviceState::Shutdown {
             if Instant::now() >= deadline {
-                return Err(format!("the golden didn't shut down within {} s", SHUTDOWN.as_secs()));
+                return Err(format!("it didn't shut down within {} s", since.elapsed().as_secs()));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -240,9 +243,12 @@ fn stop_ours(devices: &dyn Devices, udid: &str, launched: bool) -> Result<(), St
 }
 
 /// `udid` held while this call undoes it, or why it is left as it is: another owner has leased it.
-fn hold(udid: &str) -> Result<crate::lease::UndoLease, String> {
-    crate::lease::hold_for_undo(sim_core::platform::Platform::Ios, udid)
-        .map_err(|theirs| format!("{KEPT}: {theirs}, so {udid} was left as it is"))
+fn hold(udid: &str) -> Result<crate::undo::Held, String> {
+    crate::undo::hold(Platform::Ios, udid).map_err(|theirs| left_to(udid, &theirs))
+}
+
+fn left_to(udid: &str, theirs: &str) -> String {
+    format!("{KEPT}: {theirs}, so {udid} was left as it is")
 }
 
 /// Deletes a device a build or a farm made and couldn't finish, shutting it down first
@@ -659,8 +665,17 @@ fn unsettled_warning(g: &Golden) -> Option<String> {
 /// whole or was canceled. What it did; `None` when there were none, but for a boot that keeps none.
 pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan, keep: &[String]) -> Option<String> {
     let made = made_but(plan, keep)?;
-    let Ok(ctx) = s.ctx() else { return Some("the clones it made couldn't be reached to delete them".into()) };
-    Some(discard_made(&Service(ctx), &made))
+    let (set, open) = (s.set(), s.opener());
+    let discard_one = move |udid: &str| {
+        // On this thread: the service's objects stay on the one that made them.
+        let mut s = Session::with_opener(open.clone());
+        s.use_set(set.clone());
+        match s.ctx() {
+            Ok(ctx) => discard_if_there(&Service(ctx), udid),
+            Err(e) => Some(format!("{KEPT}: {udid} couldn't be reached to delete it ({e})")),
+        }
+    };
+    Some(discard_made(&made, crate::progress::call_canceled().then(crate::undo::until), discard_one))
 }
 
 /// The clones `plan` made but those in `keep`; `None` when all of them are kept.
@@ -669,15 +684,35 @@ fn made_but(plan: &ClonePlan, keep: &[String]) -> Option<Vec<String>> {
     (!made.is_empty() || keep.is_empty()).then_some(made)
 }
 
-/// Shuts down and deletes the clones `made`, but those that are gone already; what became of them.
-fn discard_made(devices: &dyn Devices, made: &[String]) -> String {
-    let there = made.iter().filter(|udid| devices.is_off(udid).is_some());
-    let outcomes: Vec<String> = there.map(|udid| discard(devices, udid, true)).collect();
+/// [`discard`]s a clone; `None` when it is gone already.
+fn discard_if_there(devices: &dyn Devices, udid: &str) -> Option<String> {
+    devices.is_off(udid).map(|_| discard(devices, udid, true))
+}
+
+/// Shuts down and deletes the clones `made` with `discard_one`, all at once, each as a step of its undo
+/// ([`crate::undo::start`]); what became of them by `until`.
+fn discard_made(made: &[String], until: Option<Instant>, discard_one: impl Fn(&str) -> Option<String> + Clone + Send + 'static) -> String {
+    let begun: Vec<_> = made
+        .iter()
+        .map(|udid| {
+            let (one, id) = (discard_one.clone(), udid.clone());
+            (udid, crate::undo::start(Platform::Ios, udid, move || one(&id)))
+        })
+        .collect();
+    let outcomes: Vec<String> = begun
+        .into_iter()
+        .filter_map(|(udid, step)| match step {
+            Ok(step) => {
+                step.wait(until).unwrap_or_else(|| Some(format!("{KEPT} for now: {udid} is still being deleted, so it may be left")))
+            }
+            Err(theirs) => Some(left_to(udid, &theirs)),
+        })
+        .collect();
     clones_discarded(&outcomes, made.len())
 }
 
-/// What [`discard_clones`] says, from each reachable clone's [`discard`] outcome: how many went,
-/// and each one kept because its boot was still outstanding.
+/// What [`discard_clones`] says, from the [`discard`] outcome of each clone that was there: how many went,
+/// and each one kept, and why.
 fn clones_discarded(outcomes: &[String], made: usize) -> String {
     let gone = outcomes.iter().filter(|o| *o == "the device was deleted").count();
     let mut said = format!("{gone} of the {made} clones it made were deleted");
@@ -992,7 +1027,7 @@ mod tests {
             slots: Mutex::new(Slots::new(names.to_vec())),
             locks: Mutex::new(None),
         };
-        let fake = Fake::default();
+        let fake = Arc::new(Fake::default());
         // The first runs and is kept, the second runs, the third was made as the call was canceled.
         for (n, on) in [(1, true), (2, true), (3, false)] {
             plan.record(&names[n - 1], Outcome::Made { udid: format!("clone-{n}"), clone_s: 1.0 });
@@ -1002,10 +1037,40 @@ mod tests {
         assert_eq!(plan.udid_of("c 2").as_deref(), Some("clone-2"));
         let keep = ["clone-1".to_owned()];
         let made = made_but(&plan, &keep).expect("two to delete");
-        assert_eq!(discard_made(&fake, &made), "2 of the 2 clones it made were deleted");
-        assert_eq!(fake.log(), ["shutdown clone-2", "delete clone-2", "delete clone-3"]);
+        let theirs = fake.clone();
+        let one = move |udid: &str| discard_if_there(&*theirs, udid);
+        assert_eq!(discard_made(&made, None, one), "2 of the 2 clones it made were deleted");
+        let mut log = fake.log();
+        log.sort();
+        assert_eq!(log, ["delete clone-2", "delete clone-3", "shutdown clone-2"]);
         assert_eq!(fake.is_off("clone-1"), Some(false), "kept");
         assert_eq!(made_but(&plan, &[1, 2, 3].map(|n| format!("clone-{n}"))), None, "nothing to say");
+    }
+
+    #[test]
+    fn clones_that_take_long_to_delete_are_named_in_time_and_deleted_after() {
+        let made = ["late-1", "late-2"].map(str::to_owned);
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let (held, log) = (Arc::new(Mutex::new(held)), Arc::new(Mutex::new(Vec::new())));
+        let theirs = log.clone();
+        let one = move |udid: &str| {
+            if udid == "late-1" {
+                held.lock().expect("held").recv().expect("let go");
+            }
+            theirs.lock().expect("log").push(udid.to_owned());
+            Some("the device was deleted".to_owned())
+        };
+        let since = Instant::now();
+        let said = discard_made(&made, Some(since + Duration::from_secs(1)), one);
+        assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
+        assert!(said.starts_with("1 of the 2 clones it made were deleted; ") && said.contains("late-1 is still being deleted"), "{said}");
+        assert!(crate::undo::refuse(Platform::Ios, "late-1").is_err(), "nobody boots it meanwhile");
+        go_on.send(()).expect("it waits");
+        while crate::undo::refuse(Platform::Ios, "late-1").is_err() {
+            assert!(since.elapsed() < Duration::from_secs(30), "never given up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*log.lock().expect("log"), ["late-2", "late-1"]);
     }
 
     #[test]
