@@ -120,6 +120,46 @@
         }
     }
 
+    // MARK: Icon button
+
+    /// SwiftUI's round button in the style nearest to the variant; iOS has no outlined one, so that is
+    /// the gray one.
+    @MainActor
+    struct PrototypePlatformIconButtonView: View {
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.isEnabled) private var isEnabled
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let style: Style?
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            let color = colors.authored(style?.color)
+            Group {
+                switch node.variant {
+                case "filled": button(color ?? colors.onPrimary).buttonStyle(.borderedProminent)
+                case "tonal": button(color ?? colors.primary).buttonStyle(.bordered)
+                case "outlined": button(color ?? colors.content).buttonStyle(.bordered).tint(.gray)
+                default: button(color ?? colors.primary).buttonStyle(.borderless)
+                }
+            }
+            .buttonBorderShape(.circle)
+            .tint(colors.primary)
+            .frame(minWidth: 44, minHeight: 44)
+        }
+
+        private func button(_ color: Color) -> some View {
+            Button { model.activate(.node(node)) } label: {
+                ZStack {
+                    if let symbol = prototypeSymbol(node.icon) { PrototypeGlyph(symbol: symbol) }
+                }
+                .font(.title3)
+                .foregroundColor(isEnabled ? color : Color(UIColor.tertiaryLabel))
+                .frame(minWidth: 24, minHeight: 24)
+            }
+        }
+    }
+
     // MARK: Checkbox, radio group
 
     /// The circle that fills with a checkmark, alone or at the end of a list row.

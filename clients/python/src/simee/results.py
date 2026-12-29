@@ -1323,7 +1323,19 @@ class _CrashReportsResult(TypedDict):
 
 
 class CrashReportsResult(_CrashReportsResult, total=False):
+    details: List[Dict[str, Any]]
     pending_unknown: str
+
+
+class CrashReportsResultItem(TypedDict):
+    at: Optional[str]
+    kind: Literal["crash", "watchdog"]
+    package: Optional[str]
+    path: str
+    pid: Optional[float]
+    process: Optional[str]
+    summary: Optional[str]
+    tag: Optional[str]
 
 
 class CrashReportsResultUnreportedItem(TypedDict):
