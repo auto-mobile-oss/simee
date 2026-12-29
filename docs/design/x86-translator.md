@@ -517,7 +517,10 @@ longest pause, a short loop's median within 1 µs.
 Before misses looked, `pop rsp` waited up to 0.6 ms in the median and 3.8 ms at most, and `rep movsb` to the next byte 0.3 to 0.4 ms in the median.
 These longest waits are of 20,000 interrupts, not a bound. Of 2.4 million on two EPYC 9V74 (2026-12-28, run 52387222275), the page that is
 written each time had 11 waits over 0.3 ms, and 104 before a removed block's links were taken back with it (section 4). Five were over 1 ms, the
-longest 3.0 ms, as many as before, and none on the same page unwritten: those aren't explained.
+longest 3.0 ms, as many as before, and none on the same page unwritten. Those were the kernel making a large page of the code cache (section 4) in
+the vCPU's own call. In 40 rounds of 20,000 interrupts with an 8 MiB cache (EPYC 7763, 2026-12-29, run 52479714878), all 18 waits over 1 ms and 64
+of the 65 over 0.3 ms had such a call in them that took at least half of the wait. Without large pages there was none over 0.3 ms, and one with
+the next page made ahead by another thread, as it is now.
 
 With interrupts off, the interrupt request is put aside, and `sti`, `popf` and `iret` raise it again. `cli`, `sti`, `pushfq` and
 `popfq` run in generated code; an `sti` or `popfq` that would let a waiting interrupt in leaves for the interpreter instead.
@@ -534,8 +537,8 @@ entered by the jump cache when that has it.
 
 - **Two mappings** of one `memfd`: writable, and executable. No page is ever both. If `vm.memfd_noexec` forbids it, emu
   says so and names the setting.
-- **In large host pages** (#4840): the first store into each 2 MiB has the kernel make one page of them, in both mappings (`MADV_COLLAPSE`, Linux
-  6.1), whatever the host's settings for large pages say. A kernel that refuses leaves small ones. API 36 to completed on an EPYC 7763, ten
+- **In large host pages** (#4840): each 2 MiB are made one page by the kernel, in both mappings (`MADV_COLLAPSE`, Linux
+  6.1), by a thread of their own when the 2 MiB before them get their first block, since it takes about a millisecond, whatever the host's settings for large pages say. A kernel that refuses leaves small ones. API 36 to completed on an EPYC 7763, ten
   alternated rounds, `EMU_TIMEOUT_MULTIPLIER=10` (run 51874130590, 2026-12-26), median (range): 50.9 s (50.4 to 52.1) to 49.6 (48.5 to 50.6) with
   4 vCPUs, and 77.7 (75.8 to 80.0) to 75.0 (73.9 to 79.3) with one. Five rounds each before that gave 51.3 to 50.4 and 80.3 to 77.2 (run
   51867730812, EPYC 7763), and 51.9 to 50.4 with 4 vCPUs on top of another change (run 51863034736, EPYC 7763). On an EPYC 9V74 both took 39.3 with
