@@ -1,6 +1,7 @@
+load("//bazel/android:boundary.bzl", "dependency_boundary_test")
 load("//bazel/android:defs.bzl", "android_lib_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_lib_module(
     package = "dev.jasonpearson.automobile.prototype.saved",
     serialization = True,
@@ -26,5 +27,18 @@ android_lib_module(
         "@maven//:com_squareup_retrofit2_retrofit",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)
+
+# What the unprivileged ProtoViewer links never reaches CtrlProxy, the SDK or the host's transport (Ktor).
+dependency_boundary_test(
+    name = "dependency_boundary",
+    dep = ":prototype-saved",
+    forbidden_groups = [
+        "io.ktor",
+    ],
+    modules = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
     ],
 )

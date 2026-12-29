@@ -1,7 +1,6 @@
 """simee's version, read from Cargo.toml, as @simee_version//:version.bzl's SIMEE_VERSION.
 
-The on-device APKs' versionName is simee's own version, as scripts/ondevice-build.sh passes it to
-Gradle (-PVERSION_NAME), so a checkout's CtrlProxy APK passes `ctrlproxy_apk`'s version check
+The on-device APKs' versionName is simee's own version, so a checkout's CtrlProxy APK passes `ctrlproxy_apk`'s version check
 (#3332). The repository is fetched again whenever Cargo.toml changes.
 """
 

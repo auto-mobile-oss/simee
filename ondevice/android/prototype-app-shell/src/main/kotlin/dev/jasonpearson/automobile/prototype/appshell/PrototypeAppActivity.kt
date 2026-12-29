@@ -23,6 +23,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
 import dev.jasonpearson.automobile.ctrlproxy.prototype.LocalPrototypeRootBack
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink
+import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
 import dev.jasonpearson.automobile.prototype.AutoMobilePrototype
 import dev.jasonpearson.automobile.prototype.EmbeddedPrototypeHost
 import dev.jasonpearson.automobile.prototype.PrototypeAssets
@@ -70,15 +71,20 @@ class PrototypeAppActivity : ComponentActivity() {
       links.attach(runtime::openLink)
     }
     // Main.immediate queues the launch URL under the interaction lock before composition starts.
-    deliverLink(intent, savedInstanceState)
+    if (!openedBefore(intent)) deliverLink(intent, savedInstanceState)
     embeddedHost.nextSequence = { attachTarget.nextSequence() }
     embeddedHost.eventSink = PrototypeEventSink { process.agent.emit(it) }
     val source = ApkPrototypeSource(assets)
     val loader = AppShellLoader(source, PrototypeStorage.fileBacked(this))
-    val prototypeAssets = PrototypeAssets(image = source::readAsset, font = source::readAsset)
+    val media = AppShellMedia.of(this)
+    val prototypeAssets =
+      PrototypeAssets(
+        image = { if (PrototypeAssetContract.isMediaId(it)) media.image(it) else source.readAsset(it) },
+        font = source::readAsset,
+      )
     setContent {
       MaterialTheme {
-        AppContent(loader, prototypeAssets)
+        AppContent(loader, prototypeAssets, media)
       }
     }
   }
@@ -87,6 +93,17 @@ class PrototypeAppActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     deliverLink(intent, null)
+  }
+
+  /** Whether the version before followed the link that opened this task; else remembers it. */
+  private fun openedBefore(intent: Intent): Boolean {
+    val url = intent.dataString ?: return false
+    val kept = getSharedPreferences("app-shell-link", MODE_PRIVATE)
+    val installed = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+    val opened = AppShellOpenedLink(taskId, url, installed)
+    if (opened.repeats(AppShellOpenedLink.saved(kept))) return true
+    opened.save(kept)
+    return false
   }
 
   private fun deliverLink(intent: Intent?, savedInstanceState: Bundle?) {
@@ -128,6 +145,7 @@ class PrototypeAppActivity : ComponentActivity() {
   private fun AppContent(
     loader: AppShellLoader,
     prototypeAssets: PrototypeAssets,
+    media: AppShellMedia,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   ) {
     val state by
@@ -142,7 +160,7 @@ class PrototypeAppActivity : ComponentActivity() {
             }
           }
       }
-    val platform = remember(this) { appShellPlatform(this) }
+    val platform = remember(this) { appShellPlatform(this, media) }
     DisposableEffect(platform) {
       onDispose { platform.registry.modules.forEach { it.close() } }
     }
@@ -154,7 +172,11 @@ class PrototypeAppActivity : ComponentActivity() {
           key(generation.intValue) {
             ProvideEmbeddedPrototypeHost(embeddedHost) {
               DisposableEffect(generation.intValue) {
-                onDispose { flushRuntime() }
+                onDispose {
+                  flushRuntime()
+                  // Compose disposes the prototype below first, so its recorder is closed by now.
+                  media.clear()
+                }
               }
               AutoMobilePrototype(
                 platform = platform,

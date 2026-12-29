@@ -155,23 +155,21 @@ impl Live {
     }
 
     /// Presses or releases a hardware button. Callers schedule the release so the UI never sleeps.
-    pub fn button(&self, button: Button, direction: Direction) {
-        let Some(hid) = &self.hid else { return };
+    pub fn button(&self, button: Button, direction: Direction) -> Result<(), String> {
+        let Some(hid) = &self.hid else { return Ok(()) };
         crate::record::note_button(&self.udid, &format!("{button:?}").to_lowercase(), direction);
-        if let Err(e) = hid.button(button, direction) {
-            self.shared.fail(button.as_str(), e);
-        }
+        let sent = hid.button(button, direction).map_err(|e| e.to_string());
         self.kick();
+        sent
     }
 
     /// Turns an Apple Watch's Digital Crown by rotary ticks (negative turns back).
-    pub fn crown(&self, ticks: i32) {
-        let Some(hid) = &self.hid else { return };
+    pub fn crown(&self, ticks: i32) -> Result<(), String> {
+        let Some(hid) = &self.hid else { return Ok(()) };
         crate::record::note_rotary(&self.udid, ticks);
-        if let Err(e) = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK) {
-            dlog!("crown: {e}");
-        }
+        let sent = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK).map_err(|e| e.to_string());
         self.kick();
+        sent
     }
 
     /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
@@ -182,7 +180,7 @@ impl Live {
     /// blocking this one, the latest press only (a held ⌘→ sends two sweeps, not twenty). Any
     /// other device takes the orientation event directly: one message, milliseconds, what the
     /// API's `rotate` sends it too.
-    pub fn rotate(&mut self) {
+    pub fn rotate(&mut self) -> Result<(), String> {
         let now = Instant::now();
         let info = self.device.info();
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
@@ -195,23 +193,25 @@ impl Live {
                 self.shared.wake();
             }
             let (udid, shared) = (self.udid.clone(), self.shared.clone());
-            if !crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next) {
+            let pushed = crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next);
+            self.kick();
+            if !pushed {
                 self.shared.abandon_turn(press);
-                self.shared.fail("rotate", "no rotate thread");
+                return Err("no rotate thread".into());
             }
-        } else {
+            return Ok(());
+        }
+        let result = {
             let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
             let turn = crate::device::turn_at(&info.device_type_id, info.form_factor, raw, next, shown);
-            match self.device.set_orientation(next) {
-                Ok(()) => {
-                    if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
-                        self.shared.wake();
-                    }
+            self.device.set_orientation(next).map(|()| {
+                if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
+                    self.shared.wake();
                 }
-                Err(e) => self.shared.fail("rotate", e),
-            }
-        }
+            })
+        };
         self.kick();
+        result.map_err(|e| e.to_string())
     }
 
     /// The device's data directory on the host.
@@ -252,13 +252,12 @@ impl Live {
         self.kick();
     }
 
-    pub fn toggle_appearance(&mut self) {
+    pub fn toggle_appearance(&mut self) -> Result<(), String> {
         self.dark = !self.dark;
         let mode = if self.dark { Appearance::Dark } else { Appearance::Light };
-        if let Err(e) = self.device.set_appearance(mode) {
-            self.shared.fail("appearance", e);
-        }
+        let set = self.device.set_appearance(mode).map_err(|e| e.to_string());
         self.kick();
+        set
     }
 
     pub fn shutdown(&self) -> Result<(), String> {

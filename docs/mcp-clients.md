@@ -203,6 +203,12 @@ Notes from the sources:
 - Claude Code: tasks "require v2.1.304 or later" and only some tool calls become tasks; it answers
   `roots/list` with the launch directory plus extra working directories ([Claude Code MCP][cc]).
 - Codex reads the server's `instructions` at initialization ([Codex MCP][codex]).
+- A tool list changed during a session with `set_tool_enabled` ([mcp.md](mcp.md#turning-tools-on-during-a-session)),
+  tried over stdio on 2026-12-25:
+  - Codex CLI 0.180.0 doesn't pick it up. simee answered that `prefs` was on, and the agent had none of its tools,
+    in the same turn and in the thread's next one. Start the server with the toolsets you need.
+  - Gemini CLI 0.22.5 says at startup that it listens for simee's tool changes. Its agent wasn't tried (no sign-in there).
+  - Claude Code documents `list_changed`; not tried.
 - Gemini CLI names tools `mcp_{server}_{tool}`; keep the server name free of underscores
   ([Gemini CLI MCP][gemini]).
 - Windsurf's docs now sit under Devin's ([Windsurf MCP][windsurf], read 2026-11-30). Cascade's own

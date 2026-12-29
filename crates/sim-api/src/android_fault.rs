@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb, procs::ExecLimits};
-use sim_core::fault::{self, Argv, Fault, Flag, Kind, PackageRecord, Profile, Record, Target};
+use sim_core::fault::{self, Argv, Fault, Flag, Kind, PackageRecord, Record, Target};
+use sim_core::kill_profile::{self, Profile};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -29,6 +30,11 @@ pub(crate) trait Shell {
     /// why there is no root, as the end of a sentence.
     fn root_prefix(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+
+    /// Asks simee's guest agent, where the caller has one: its reply, or why there is none.
+    fn agent(&self, _request: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("no guest agent here".into())
     }
 }
 
@@ -45,19 +51,32 @@ impl Shell for Adb {
     }
 }
 
+/// Where a device's record of what simee changed is.
+pub(crate) fn record_path(d: &Device) -> Option<PathBuf> {
+    d.state_dir().map(|dir| dir.join(RECORD_FILE))
+}
+
 /// Dispatches `fault` and `fault_state`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
-    let record = d.state_dir().map(|dir| dir.join(RECORD_FILE));
+    let record = record_path(d);
     // Parameters are checked before adb is looked for: a bad call says so on a stopped device too.
     let plan = match method {
         "fault" => Some(parse(p)?),
         "fault_state" => None,
         other => return Err(format!("`{other}` isn't a fault method")),
     };
+    let profiles = opt_bool(p, "profiles")?.unwrap_or(false);
     let adb = d.adb(android)?;
     match plan {
         Some(plan) => apply(&adb, record.as_deref(), &plan),
-        None => state(&adb, record.as_deref()),
+        None => {
+            let mut out = state(&adb, record.as_deref())?;
+            if profiles {
+                out["profiles"] = crate::kill_profile::catalog();
+                out["not_reproduced"] = json!(kill_profile::NOT_REPRODUCED);
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -65,6 +84,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 #[derive(Debug, PartialEq)]
 pub(crate) enum Plan {
     Doze(bool),
+    LightDoze,
     StandbyBucket {
         package: String,
         bucket: Option<u32>,
@@ -116,7 +136,7 @@ pub(crate) enum Plan {
 impl Plan {
     fn kind(&self) -> Kind {
         match self {
-            Plan::Doze(_) => Kind::Doze,
+            Plan::Doze(_) | Plan::LightDoze => Kind::Doze,
             Plan::StandbyBucket { .. } => Kind::StandbyBucket,
             Plan::Inactive { .. } => Kind::Inactive,
             Plan::BatterySaver(_) => Kind::BatterySaver,
@@ -163,7 +183,11 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
         }
     };
     Ok(match kind {
-        Kind::Doze => Plan::Doze(on),
+        Kind::Doze => match (opt_bool(p, "light")?, on) {
+            (Some(_), false) => return Err("`fault` doze with on: false takes no `light`: it ends either".into()),
+            (Some(true), true) => Plan::LightDoze,
+            _ => Plan::Doze(on),
+        },
         Kind::StandbyBucket => {
             let bucket = when_on("bucket")?.map(fault::bucket).transpose()?;
             Plan::StandbyBucket { package: package()?, bucket }
@@ -210,10 +234,10 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
         }
         Kind::KillProfile => {
             let id = need_str(p, "profile").map_err(|_| {
-                let ids: Vec<&str> = fault::PROFILES.iter().map(|p| p.id).collect();
+                let ids: Vec<&str> = kill_profile::PROFILES.iter().map(|p| p.id).collect();
                 format!("`fault` kill_profile needs `profile` ({})", ids.join(", "))
             })?;
-            Plan::Profile { profile: fault::profile(id)?, package: package()?, on }
+            Plan::Profile { profile: kill_profile::profile(id)?, package: package()?, on }
         }
         Kind::TrimMemory | Kind::Kill | Kind::Reset if !on => {
             return Err(format!("`fault` {name} acts once: there is nothing to turn off (`reset` clears every fault)"));
@@ -238,7 +262,7 @@ pub(crate) fn parse(p: &Value) -> Result<Plan, String> {
 }
 
 /// Runs one command; output that exited non-zero or reads as a refusal is an error naming it.
-fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
+pub(crate) fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {
     let line = argv.join(" ");
     let (out, code) = sh.run(argv)?;
     ran.push(line.clone());
@@ -266,7 +290,7 @@ fn run_all(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), 
 
 /// The record, or an empty one; one that can't be read is an error, never taken for empty (a
 /// write would lose the buckets to put back).
-fn read_record(path: Option<&Path>) -> Result<Record, String> {
+pub(crate) fn read_record(path: Option<&Path>) -> Result<Record, String> {
     let Some(path) = path else { return Ok(Record::default()) };
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} can't be read: {e}; remove it to start over", path.display())),
@@ -276,7 +300,7 @@ fn read_record(path: Option<&Path>) -> Result<Record, String> {
 }
 
 /// Writes the record whole (a temporary file renamed over it); an empty one removes the file.
-fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
+pub(crate) fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
     let Some(path) = path else {
         return match record.is_empty() {
             true => Ok(()),
@@ -303,7 +327,7 @@ fn write_record(path: Option<&Path>, record: &Record) -> Result<(), String> {
 }
 
 /// What the device has now, for the apps in `record`.
-fn read_state(sh: &impl Shell, record: &Record) -> Result<fault::State, String> {
+pub(crate) fn read_state(sh: &impl Shell, record: &Record) -> Result<fault::State, String> {
     let script = fault::state_script(record);
     let (out, _) = sh.run(&["sh".to_owned(), "-c".to_owned(), script])?;
     Ok(fault::parse_state(&out, record))
@@ -317,7 +341,7 @@ pub(crate) fn state(sh: &impl Shell, record: Option<&Path>) -> Result<Value, Str
 
 /// The lock one device's record is read, changed and written under: two `fault` calls on one
 /// device at once take turns, so neither writes over the other's entry.
-fn record_lock(path: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn record_lock(path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: Mutex<Option<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     locks.get_or_insert_with(Default::default).entry(path.to_owned()).or_default().clone()
@@ -326,7 +350,7 @@ fn record_lock(path: &Path) -> Arc<Mutex<()>> {
 /// `fault`: the plan's commands, then the state they left.
 pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) -> Result<Value, String> {
     if let Plan::Profile { profile, package, on } = plan {
-        return apply_profile(sh, record_path, profile, package, *on);
+        return crate::kill_profile::run_profile(sh, record_path, profile, package, *on);
     }
     let lock = record_path.map(record_lock);
     let _held = lock.as_ref().map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
@@ -335,20 +359,22 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     let mut out = json!({"kind": plan.kind().name()});
     match plan {
         Plan::Reset => return reset(sh, record_path, record),
-        Plan::Doze(on) => unplugged(sh, &Fault::Doze(*on), &mut ran)?,
-        Plan::BatterySaver(on) => unplugged(sh, &Fault::BatterySaver(*on), &mut ran)?,
+        Plan::Doze(on) => unplugged(sh, &record, &Fault::Doze(*on), &mut ran)?,
+        Plan::LightDoze => unplugged(sh, &record, &Fault::LightDoze, &mut ran)?,
+        Plan::BatterySaver(on) => unplugged(sh, &record, &Fault::BatterySaver(*on), &mut ran)?,
         Plan::DataSaver(on) => run_all(sh, &Fault::DataSaver(*on), &mut ran)?,
         Plan::Thermal(status) => run_all(sh, &Fault::Thermal(*status), &mut ran)?,
         Plan::AlwaysFinish(on) => run_all(sh, &Fault::AlwaysFinishActivities(*on), &mut ran)?,
-        Plan::Trim { target, level } => run_all(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran)?,
+        Plan::Trim { target, level } => trim(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran, &mut out)?,
         Plan::Kill { package } => {
             run_all(sh, &Fault::Kill { package: package.clone() }, &mut ran)?;
             survivor(sh, package, &mut ran)?;
         }
         Plan::Inactive { package, on } => {
-            run_all(sh, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
+            unplugged(sh, &record, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
             record.note_inactive(package, *on);
             write_record(record_path, &record)?;
+            confirm_inactive(sh, package, *on, &mut out)?;
         }
         Plan::StandbyBucket { package, bucket: Some(bucket) } => {
             // The bucket it had, read only the first time: a later set keeps the first one to put back.
@@ -483,9 +509,9 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
         Plan::Profile { .. } => unreachable!("handled before the lock"),
     }
     let mut st = read_state(sh, &record)?;
-    // The device back on its own battery once neither Doze nor battery saver needs it unplugged.
-    if matches!(plan, Plan::Doze(false) | Plan::BatterySaver(false))
-        && let Some(argv) = fault::replug(&st)
+    // The device back on its own battery once neither Doze, battery saver nor an inactive app needs it unplugged.
+    if matches!(plan, Plan::Doze(false) | Plan::BatterySaver(false) | Plan::Inactive { on: false, .. })
+        && let Some(argv) = fault::replug(&st, &record)
     {
         run(sh, &argv, &mut ran)?;
         st = read_state(sh, &record)?;
@@ -530,7 +556,7 @@ fn restored(sh: &impl Shell, system: fault::System) -> Result<bool, String> {
     Ok(match system {
         fault::System::Selinux => fault::parse_selinux(&sh.run(&fault::getenforce())?.0).as_deref() == Some("enforcing"),
         fault::System::ReadonlyData => fault::parse_data_readonly(&sh.run(&fault::data_mount())?.0) == Some(false),
-        fault::System::MemoryPressure => false,
+        fault::System::MemoryPressure | fault::System::Unplugged | fault::System::ScreenOff => false,
     })
 }
 
@@ -562,7 +588,7 @@ fn package_flag(
             record.note_flag(package, flag, true);
             write_record(record_path, record)?;
         }
-        let done = run_all(sh, fault, ran).and_then(|()| confirm_flag(sh, package, on, what, get));
+        let done = run_flag(sh, fault, ran).and_then(|()| confirm_flag(sh, package, on, what, get));
         if let Err(e) = done {
             // A refused command (a missing package, an API without the service) changed nothing:
             // the record forgets it, or every later reset would fail on it.
@@ -578,6 +604,44 @@ fn package_flag(
         }
     }
     out["already"] = json!(already);
+    Ok(())
+}
+
+/// Runs an app flag's commands: `pm hide` and `unhide` as root where the device gives it, since
+/// Android keeps them from adb's shell user (MANAGE_USERS); without root they run as they are, and a
+/// refusal says what they need.
+fn run_flag(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+    if !matches!(fault, Fault::PackageHide { .. }) {
+        return run_all(sh, fault, ran);
+    }
+    match rooted(sh, fault) {
+        Ok(cmds) => run_root(sh, &cmds, ran),
+        Err(no_root) => run_all(sh, fault, ran).map_err(|e| format!("{e} ({no_root})")),
+    }
+}
+
+/// Whether the app is inactive after a set: `inactive` is what the device says, and a `note` says so
+/// when Android kept the app active (one with an exact alarm, a widget or a role it exempts). The set
+/// exited 0, so that is reported, not an error, as for a bucket.
+fn confirm_inactive(sh: &impl Shell, package: &str, want: bool, out: &mut Value) -> Result<(), String> {
+    let now = read_flag(sh, package, |s| s.inactive)?;
+    out["inactive"] = json!(now);
+    if want && now == Some(false) {
+        out["note"] = json!(format!("the command ran, but Android keeps `{package}` active: it exempts some apps from standby"));
+    }
+    Ok(())
+}
+
+/// `am send-trim-memory`; a process already at the level or past it refuses a repeat, and has what
+/// was asked: `already`.
+fn trim(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>, out: &mut Value) -> Result<(), String> {
+    match run_all(sh, fault, ran) {
+        Err(e) if sim_core::shell_error::trim_already_applied(&e) => out["already"] = json!(true),
+        done => {
+            done?;
+            out["already"] = json!(false);
+        }
+    }
     Ok(())
 }
 
@@ -650,44 +714,6 @@ fn confirm_flag(
     }
 }
 
-/// `fault {kind: kill_profile}`: each step of the profile as its own call (each takes the record
-/// lock in turn), stopping at the first that fails.
-fn apply_profile(sh: &impl Shell, record_path: Option<&Path>, profile: &Profile, package: &str, on: bool) -> Result<Value, String> {
-    let mut ran = Vec::new();
-    let mut steps = Vec::new();
-    let mut results = Vec::new();
-    for step in profile.steps_for(on) {
-        let plan = match step.kind {
-            Kind::Doze => Plan::Doze(on),
-            Kind::StandbyBucket => {
-                let bucket = step.value.filter(|_| on).map(fault::bucket).transpose()?;
-                Plan::StandbyBucket { package: package.to_owned(), bucket }
-            }
-            Kind::Hibernate => Plan::Hibernate { package: package.to_owned(), on },
-            Kind::Kill => Plan::Kill { package: package.to_owned() },
-            other => return Err(format!("profile `{}` names `{}`, which a profile can't run", profile.id, other.name())),
-        };
-        let done = apply(sh, record_path, &plan).map_err(|e| format!("kill profile `{}`, step {}: {e}", profile.id, step.kind.name()))?;
-        if plan_is_bucket(&plan) {
-            let keep = |k: &str| done.get(k).filter(|v| !v.is_null()).map(|v| (k.to_owned(), v.clone()));
-            results.push(json!(["bucket", "requested", "note"].into_iter().filter_map(keep).collect::<serde_json::Map<_, _>>()));
-        } else {
-            results.push(json!({}));
-        }
-        ran.extend(done["commands"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)));
-        steps.push(step.kind.name());
-    }
-    let record = read_record(record_path)?;
-    let state = serde_json::to_value(read_state(sh, &record)?).map_err(|e| e.to_string())?;
-    Ok(
-        json!({"kind": "kill_profile", "profile": profile.id, "on": on, "steps": steps, "results": results, "commands": ran, "state": state}),
-    )
-}
-
-fn plan_is_bucket(plan: &Plan) -> bool {
-    matches!(plan, Plan::StandbyBucket { bucket: Some(_), .. })
-}
-
 /// `am kill` ends only background processes and exits 0 for a foreground one: an app still running
 /// after it (given a moment to die) is an error that says why, not a success that did nothing.
 fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(), String> {
@@ -708,16 +734,16 @@ fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(),
     ))
 }
 
-/// Doze or battery saver: on, they unplug the battery first, so a later step that fails plugs it
-/// back in (when the other doesn't need it unplugged) rather than leave the device on battery with
+/// Doze, battery saver or an inactive app: on, they unplug the battery first, so a later step that fails plugs it
+/// back in (when nothing else needs it unplugged) rather than leave the device on battery with
 /// nothing on that `fault_state` would show.
-fn unplugged(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+fn unplugged(sh: &impl Shell, record: &Record, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
     let Err(e) = run_all(sh, fault, ran) else { return Ok(()) };
-    if !matches!(fault, Fault::Doze(true) | Fault::BatterySaver(true)) {
+    if !matches!(fault, Fault::Doze(true) | Fault::LightDoze | Fault::BatterySaver(true) | Fault::Inactive { on: true, .. }) {
         return Err(e);
     }
     match read_state(sh, &Record::default()) {
-        Ok(st) => match fault::replug(&st) {
+        Ok(st) => match fault::replug(&st, record) {
             Some(argv) => match run(sh, &argv, ran) {
                 Ok(_) => Err(e),
                 Err(r) => Err(format!("{e}; the battery may still be unplugged ({r}): `fault {{kind: reset}}` plugs it back in")),
@@ -751,6 +777,7 @@ fn reset(sh: &impl Shell, record_path: Option<&Path>, mut record: Record) -> Res
                     continue;
                 }
             },
+            None if step.root => as_root(sh, &step.argv).unwrap_or_else(|_| step.argv.clone()),
             None => step.argv.clone(),
         };
         let line = argv.join(" ");
@@ -805,6 +832,9 @@ mod tests {
         if line.starts_with("sh -c") {
             return ("@simee:doze\n  mForceIdle=false\n@simee:low_power\n0\n".into(), 0);
         }
+        if line.starts_with("dumpsys package ") {
+            return ("  Package [com.example.app] (1):\n".into(), 0);
+        }
         (String::new(), 0)
     }
 
@@ -823,6 +853,8 @@ mod tests {
     #[test]
     fn parameters_are_checked_per_kind() {
         assert_eq!(parse(&json!({"kind": "doze"})), Ok(Plan::Doze(true)));
+        assert_eq!(parse(&json!({"kind": "doze", "light": true})), Ok(Plan::LightDoze));
+        assert!(parse(&json!({"kind": "doze", "on": false, "light": true})).expect_err("off").contains("ends either"));
         assert_eq!(parse(&json!({"kind": "thermal", "status": "critical"})), Ok(Plan::Thermal(Some(4))));
         assert_eq!(parse(&json!({"kind": "thermal", "on": false})), Ok(Plan::Thermal(None)));
         assert_eq!(
@@ -1256,7 +1288,7 @@ esac"#;
                 ),
                 0,
             ),
-            _ => (String::new(), 0),
+            l => quiet(l),
         })
     }
 
@@ -1495,7 +1527,7 @@ esac"#;
         let out = apply(&sh, Some(&path), &hib).expect("on");
         assert_eq!(
             (out["kind"].clone(), out["profile"].clone(), out["steps"].clone()),
-            (json!("kill_profile"), json!("samsung-auto-disable"), json!(["hibernate"]))
+            (json!("kill_profile"), json!("samsung-auto-disable"), json!(["permissions_revoke", "hibernate"]))
         );
         assert!(read_record(Some(&path)).expect("record").packages[0].hibernated);
         let off = parse(&json!({"kind": "kill_profile", "profile": "samsung-auto-disable", "bundle_id": "com.example.app", "on": false}))
@@ -1640,6 +1672,99 @@ esac"#;
         // The fake stays enforcing, so the read-back fails: the command still ran behind `su 0`.
         let _ = apply(&su, Some(&temp("su")), &Plan::Selinux(true));
         assert!(su.0.log.borrow().contains(&"su 0 setenforce 0".to_owned()), "{:?}", su.0.log.borrow());
+    }
+
+    #[test]
+    fn hiding_and_unhiding_an_app_run_as_root_where_there_is_one() {
+        struct Su<F: Fn(&str) -> (String, i32)>(Fake<F>);
+        impl<F: Fn(&str) -> (String, i32)> Shell for Su<F> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                self.0.run(argv)
+            }
+            fn root_prefix(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["su".into(), "0".into()])
+            }
+        }
+        // API 36: `pm hide` as adb's own user is a SecurityException.
+        let hidden = std::cell::Cell::new(false);
+        let sh = Su(fake(move |line: &str| match line {
+            "su 0 pm hide --user 0 com.example.app" => {
+                hidden.set(true);
+                ("Package com.example.app new hidden state: true\n".into(), 0)
+            }
+            "su 0 pm unhide --user 0 com.example.app" => {
+                hidden.set(false);
+                ("Package com.example.app new hidden state: false\n".into(), 0)
+            }
+            l if l.starts_with("pm ") => {
+                ("java.lang.SecurityException: Access denied, requires: android.permission.MANAGE_USERS\n".into(), 255)
+            }
+            l if l.starts_with("sh -c") => {
+                (format!("@simee:pm:com.example.app\n    User 0: installed=true hidden={} enabled=0\n", hidden.get()), 0)
+            }
+            _ => (String::new(), 0),
+        }));
+        let path = temp("hideroot");
+        let on = apply(&sh, Some(&path), &Plan::PackageHide { package: "com.example.app".into(), on: true }).expect("hide");
+        assert_eq!(on["state"]["active"], json!(["package_hide"]));
+        let off = reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        assert!(off["commands"].as_array().expect("c").iter().any(|c| c == "su 0 pm unhide --user 0 com.example.app"), "{off}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn an_inactive_app_needs_the_battery_unplugged_and_says_when_android_keeps_it_active() {
+        // Android calls no app idle while the device charges; `exempt` never is.
+        fn guest(exempt: bool) -> Fake<impl Fn(&str) -> (String, i32)> {
+            let (plugged, idle) = (std::cell::Cell::new(true), std::cell::Cell::new(false));
+            fake(move |line| {
+                match line {
+                    "dumpsys battery unplug" => plugged.set(false),
+                    "dumpsys battery reset" => plugged.set(true),
+                    l if l.starts_with("am set-inactive") => idle.set(l.ends_with("true")),
+                    l if l.starts_with("sh -c") => {
+                        let now = idle.get() && !plugged.get() && !exempt;
+                        return (
+                            format!("@simee:doze\n  mForceIdle=false\n@simee:low_power\n0\n@simee:inactive:com.example.app\nIdle={now}\n"),
+                            0,
+                        );
+                    }
+                    _ => {}
+                }
+                (String::new(), 0)
+            })
+        }
+        let path = temp("inactive");
+        let plan = |on| Plan::Inactive { package: "com.example.app".into(), on };
+        let sh = guest(false);
+        let on = apply(&sh, Some(&path), &plan(true)).expect("on");
+        assert_eq!((on["inactive"].clone(), on["note"].clone()), (json!(true), Value::Null));
+        // Doze's off leaves the device on battery: the app still needs it.
+        let doze = apply(&sh, Some(&path), &Plan::Doze(false)).expect("doze off");
+        assert!(!doze["commands"].to_string().contains("battery reset"), "{doze}");
+        let off = apply(&sh, Some(&path), &plan(false)).expect("off");
+        assert_eq!(off["commands"], json!(["am set-inactive com.example.app false", "dumpsys battery reset"]));
+        let kept = apply(&guest(true), Some(&path), &plan(true)).expect("ran");
+        assert_eq!(kept["inactive"], json!(false));
+        assert!(kept["note"].as_str().is_some_and(|n| n.contains("com.example.app")), "{kept}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_repeated_trim_is_already_applied_and_another_refusal_an_error() {
+        let plan = Plan::Trim { target: fault::Target::Package("com.example.app".into()), level: "COMPLETE" };
+        let why = |cause: &'static str| {
+            fake(move |line: &str| match line {
+                l if l.starts_with("am send-trim") => {
+                    (format!("Exception occurred while executing 'send-trim-memory':\njava.lang.IllegalArgumentException: {cause}\n"), 255)
+                }
+                l => quiet(l),
+            })
+        };
+        let again = apply(&why("Unable to set a higher trim level than current level"), None, &plan).expect("has it");
+        assert_eq!(again["already"], json!(true));
+        assert_eq!(apply(&fake(quiet), None, &plan).expect("first")["already"], json!(false));
+        assert!(apply(&why("Unknown process: com.example.app"), None, &plan).expect_err("none").contains("Unknown process"));
     }
 
     #[test]

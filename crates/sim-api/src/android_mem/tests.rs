@@ -723,9 +723,12 @@ fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
     let path = PathBuf::from(run(&mut s, "mem_heap", json!({"record": id})).expect("kept")["record"]["path"].as_str().expect("path"));
     std::fs::remove_file(&path).expect("rm");
     assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("is gone")));
-    // A record of another kind or platform is not an Android hprof.
-    let records = super::store().expect("store").records();
-    let foreign = sim_core::perf::record::Records::new_id("memgraph", 5);
+    // A record of another kind or platform is not an Android hprof. It is dated now: the tests of one
+    // process share the store, and each record they add prunes the ones past their retention (#5038).
+    let store = super::store().expect("store");
+    let records = store.records();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_millis() as i64;
+    let foreign = sim_core::perf::record::Records::new_id("memgraph", now);
     std::fs::write(records.create_dir(&device(), &foreign).expect("dir").join("x.memgraph"), b"graph").expect("write");
     let manifest = sim_core::perf::record::Manifest {
         id: foreign.clone(),
@@ -733,8 +736,8 @@ fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
         device: device(),
         platform: sim_core::platform::Platform::Ios,
         app: None,
-        t0: 5,
-        t1: 6,
+        t0: now,
+        t1: now + 1,
         tool: "leaks".into(),
         tool_version: None,
         format: "memgraph".into(),
@@ -744,9 +747,9 @@ fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
         summary: json!({}),
     };
     records.commit(manifest).expect("commit");
-    assert!(
-        run(&mut s, "mem_heap", json!({"record": foreign})).is_err_and(|e| e.contains("memgraph") && e.contains("not an Android hprof"))
-    );
+    store.prune_records(now).expect("what another test's record does");
+    let e = run(&mut s, "mem_heap", json!({"record": foreign})).expect_err("a memgraph");
+    assert!(e.contains("memgraph") && e.contains("not an Android hprof"), "{e}");
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

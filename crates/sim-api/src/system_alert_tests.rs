@@ -66,11 +66,11 @@ impl Reader for Fake {
     }
     fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.sent.push(format!("act {} {} {}", act.window, act.key, act.action));
-        Ok(Acted { accepted: true, offered: Some(true) })
+        Ok(Acted { accepted: true, offered: Some(true), held: None })
     }
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.sent.push(format!("tap {} {} {}", act.window, act.key, act.action));
-        Ok(Acted { accepted: true, offered: Some(false) })
+        Ok(Acted { accepted: true, offered: Some(false), held: None })
     }
 }
 
@@ -187,10 +187,10 @@ fn press_must_be_a_non_empty_string() {
 }
 
 #[test]
-fn the_method_table_names_android_and_both_backends() {
+fn the_method_table_names_the_platforms_and_their_backends() {
     let row = crate::METHODS.iter().find(|(n, ..)| *n == "system_alert").expect("system_alert is a method");
     assert!(row.1.contains("press?"), "{}", row.1);
-    assert_eq!(crate::platforms("system_alert"), [Platform::Android]);
+    assert_eq!(crate::platforms("system_alert"), [Platform::Android, Platform::Ios]);
     let d = crate::backend::declared("system_alert", Platform::Android).expect("declared");
     assert!(d.mutating, "a call with press changes the device");
 }
@@ -221,4 +221,20 @@ fn recorded_native_and_stock_reads_of_one_prompt_agree() {
         let diffs = sim_core::backend::parity_diff(&answers[0], &answers[1], crate::backend::parity_ignored("system_alert"));
         assert!(diffs.is_empty(), "{press:?}: {diffs:?}\nnative {}\nstock {}", answers[0], answers[1]);
     }
+}
+
+#[test]
+fn a_chooser_s_app_is_tapped_on_the_native_path_and_its_button_clicked() {
+    let frame: Value = serde_json::from_str(include_str!("../../sim-core/testdata/observe-resolver-api36.json")).expect("json");
+    let mut f = Fake::new(frame);
+    let r = call(&mut f, json!({"device": "pixel", "press": "chrome", "backend": "native"})).expect("an app");
+    assert_eq!(
+        (r["alert"]["kind"].as_str(), r["via"].as_str(), r["pressed"]["label"].as_str()),
+        (Some("chooser"), Some("tap"), Some("Chrome"))
+    );
+    assert!(sent(&f).is_empty(), "the caller taps it: {:?}", f.sent);
+    let r = call(&mut f, json!({"device": "pixel", "press": "chrome", "backend": "stock"})).expect("stock");
+    assert_eq!((r["via"].as_str(), sent(&f).len()), (Some("input tap"), 1), "{:?}", f.sent);
+    let e = call(&mut f, json!({"device": "pixel", "press": "accept", "backend": "native"})).expect_err("no app chosen yet");
+    assert!(e.contains("Chrome"), "{e}");
 }

@@ -1,0 +1,12 @@
+Found by: reclaim no_store_is_lost_when_memory_is_reclaimed
+
+--- a/crates/emu-x86soft/src/mmu.rs
++++ b/crates/emu-x86soft/src/mmu.rs
+@@ -345,6 +345,7 @@ impl<'a> Bus<'a> {
+         if len <= room {
+             return Ok((first, len, 0));
+         }
++        let access = Access { kind: Operation::Read, ..access };
+         Ok((first, room, self.translate(s, va.wrapping_add(room as u64), access)?))
+     }
+ 

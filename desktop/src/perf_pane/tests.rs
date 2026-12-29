@@ -48,6 +48,38 @@ fn the_line_judges_a_never_check_as_fail_on_error_would() {
     assert!(l.help.contains("cpu.pct mean <= 80 warning: no samples of cpu.pct"), "the reason is in the tooltip: {}", l.help);
 }
 
+/// #5024: a screen where nothing moves isn't a failed frame rate, and the line says why.
+#[test]
+fn a_still_screen_is_said_not_failed() {
+    let rest = json!({"rule": "frames.fps p50 >= 55 error", "metric": "frames.fps", "verdict": "not_evaluated",
+        "reason": format!("{STILL_REASON} in 60 of 60 `frames.fps` samples: too little moved to judge a frame rate")});
+    let v = Ok(json!({"results": [rest, outcome("frames.long per_min <= 3 warning", "pass", 0.0, 3.0),
+        {"rule": "cpu.pct mean <= 80 warning", "verdict": "not_evaluated", "reason": "nothing recorded it"}]}));
+    let l = line(&v);
+    assert_eq!(l.verdict, Verdict::Pass);
+    assert_eq!(l.text, "Pass · 1 of 3 rules · still screen, frame rate not judged · 1 not evaluated");
+    assert_eq!(unreadable(&v, "frames.fps", true), None, "its chart is not unreadable");
+}
+
+#[test]
+fn a_still_minute_has_no_breach_bands_and_a_janky_one_does() {
+    let bands = |still: f64| {
+        let pts = |v: f64| {
+            (0..=120)
+                .map(|i| json!({"t": NOW - 120_000 + i * 1000, "min": v, "max": v, "mean": v, "p95": v, "count": 1}))
+                .collect::<Vec<_>>()
+        };
+        let series = json!({"device": "fixture", "from": NOW - 120_000, "to": NOW, "records": [], "series": [
+            {"metric": "frames.fps", "unit": "frames/s", "points": pts(10.0)},
+            {"metric": "frames.still", "unit": "", "points": pts(still)},
+        ]});
+        let snap = build(Platform::Ios, Range::DEFAULT, &Answers::new(check_ok(), Ok(series)));
+        assert_eq!(snap.charts.len(), 3, "the still series is not a chart");
+        snap.charts[0].bands.len()
+    };
+    assert_eq!((bands(1.0), bands(0.0)), (0, 1));
+}
+
 #[test]
 fn a_rule_the_platform_cant_judge_is_never_a_silent_pass() {
     let none = json!({"results": [
@@ -266,7 +298,7 @@ fn a_check_asks_never_to_record_and_reads_the_budgets_metrics() {
                 Ok(json!({"results": []}))
             }
             "perf_series" => {
-                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
+                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct", "frames.still"]));
                 assert_eq!(
                     (p["last_s"].as_i64(), p["step_s"].as_i64()),
                     (Some(SPAN_S + WINDOW_S), Some(1)),
@@ -400,7 +432,7 @@ fn the_range_changes_what_perf_series_is_asked() {
         match method {
             "perf_check" => Ok(json!({"results": []})),
             "perf_series" => {
-                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
+                assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct", "frames.still"]));
                 ASKED.with(|a| a.borrow_mut().push((p["last_s"].as_i64().unwrap_or(-1), p["step_s"].as_i64().unwrap_or(-1))));
                 Ok(fixture(NOW, 0, 0))
             }

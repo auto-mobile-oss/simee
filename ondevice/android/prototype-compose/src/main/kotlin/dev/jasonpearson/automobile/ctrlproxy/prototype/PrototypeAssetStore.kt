@@ -17,6 +17,13 @@ interface PrototypeAssetFiles {
 
   @Throws(IOException::class) fun read(name: String): ByteArray?
 
+  /** Moves [source] in under [name]. A directory renames it, so a video never crosses the heap. */
+  @Throws(IOException::class)
+  fun adopt(name: String, source: File) {
+    write(name, source.readBytes())
+    source.delete()
+  }
+
   fun delete(name: String)
 
   fun deleteAll()
@@ -128,6 +135,11 @@ sealed interface PrototypeAssetPutResult {
  * such a session change) discards its file and is rejected instead of resurrecting an asset the
  * session no longer owns.
  *
+ * A dismissal drops in two steps, because its windows read their files until they have left the
+ * screen: [retire] marks what is stored or being written now, and [dropRetired] deletes it later. A
+ * retired asset stays readable but no longer counts against the caps, so an upload for the next
+ * prototype is never refused for files that are about to go.
+ *
  * Every change (put, remove, [clear], and a session-driven drop) is reported to the change listener
  * after the monitor and put lock are released, so a listener that reads the store cannot deadlock.
  * The lock order is therefore store monitor, never listener; the listener's own locks (the image
@@ -141,7 +153,8 @@ class PrototypeAssetStore(
   private val fileWorker: Executor = Executor { it.run() },
   private val shaderCompiler: PrototypeShaderCompiler = AndroidPrototypeShaderCompiler(),
 ) : PrototypeAssetSource {
-  private class Entry(val info: PrototypeAssetInfo, val fileName: String)
+  /** [generation] is when its upload started; one below the store's is retired. */
+  private class Entry(val info: PrototypeAssetInfo, val fileName: String, val generation: Long)
 
   /** Either a slot to write into or the rejection that explains why there is none. */
   private class Reservation(
@@ -155,8 +168,11 @@ class PrototypeAssetStore(
   private var totalBytes = 0L
   private var nextFile = 0L
 
-  // Bumped by every clear so an in-flight put can tell its reservation was cancelled.
+  // Bumped by every retire and clear: what an earlier generation uploaded is retired.
   private var generation = 0L
+
+  // The newest generation already dropped, so an in-flight put can tell its reservation is gone.
+  private var droppedGeneration = -1L
   private var ownerSession = session()
 
   // Serializes puts and the one-time orphan purge; never taken by clear, lookup or read.
@@ -248,14 +264,15 @@ class PrototypeAssetStore(
   }
 
   private fun limitRejection(id: String, size: Int): PrototypeAssetPutResult.Rejected? {
-    val replacedBytes = entries[id]?.info?.byteCount ?: 0
+    // The entry this put replaces and the retired ones waiting for their windows don't count.
+    val others = entries.values.filter { it.generation == generation && it.info.id != id }
     return when {
-      entries[id] == null && entries.size >= limits.maxCount ->
+      others.size >= limits.maxCount ->
         rejected(
           PrototypeAssetRejection.COUNT_LIMIT,
           "Prototype asset limit reached (${limits.maxCount} assets); remove one first.",
         )
-      totalBytes - replacedBytes + size > limits.maxTotalBytes ->
+      others.sumOf { it.info.byteCount.toLong() } + size > limits.maxTotalBytes ->
         rejected(
           PrototypeAssetRejection.TOTAL_LIMIT,
           "Prototype asset storage full (${limits.maxTotalBytes} bytes in total); remove an asset first.",
@@ -283,7 +300,7 @@ class PrototypeAssetStore(
 
   private fun commit(reservation: Reservation, changes: Changes): PrototypeAssetPutResult {
     dropStaleSessionLocked(changes)
-    if (reservation.generation != generation) {
+    if (reservation.generation <= droppedGeneration) {
       return rejected(
         PrototypeAssetRejection.SESSION_ENDED,
         "Prototype asset session ended before the upload finished; upload it again.",
@@ -292,7 +309,7 @@ class PrototypeAssetStore(
     val info = reservation.info
     // Re-read: a remove during the write only loosens the caps that were checked at reservation.
     val replaced = entries[info.id]
-    entries[info.id] = Entry(info, reservation.fileName)
+    entries[info.id] = Entry(info, reservation.fileName, reservation.generation)
     totalBytes += info.byteCount - (replaced?.info?.byteCount ?: 0)
     replaced?.let { discardFile(it.fileName) }
     // Also for a new id: a placeholder drawn while it was missing must now pick it up.
@@ -324,6 +341,35 @@ class PrototypeAssetStore(
   }
 
   /**
+   * Marks every stored asset, and any put still writing, for the [dropRetired] that takes the
+   * returned ticket. Nothing is deleted yet, and what is put from now on is not marked, whatever its
+   * id.
+   */
+  fun retire(): Long = synchronized(this) { generation++ }
+
+  /**
+   * Drops what was stored or being written when [retire] returned [ticket], except the ids in
+   * [inUse], which stay as if they had just been put.
+   */
+  fun dropRetired(ticket: Long, inUse: Set<String> = emptySet()) {
+    locked { changes ->
+      dropStaleSessionLocked(changes)
+      droppedGeneration = maxOf(droppedGeneration, ticket)
+      for (entry in entries.values.filter { it.generation <= ticket }) {
+        val id = entry.info.id
+        if (id in inUse) {
+          entries[id] = Entry(entry.info, entry.fileName, generation)
+        } else {
+          entries.remove(id)
+          totalBytes -= entry.info.byteCount
+          discardFile(entry.fileName)
+          changes.add(id)
+        }
+      }
+    }
+  }
+
+  /**
    * Service start: schedules removal of files a previous process left behind. It runs before the
    * first put writes anything, so it can only ever see orphans.
    */
@@ -342,7 +388,7 @@ class PrototypeAssetStore(
   }
 
   private fun dropAllLocked(changes: Changes) {
-    generation++
+    droppedGeneration = generation++
     val names = entries.values.map { it.fileName }
     entries.clear()
     totalBytes = 0

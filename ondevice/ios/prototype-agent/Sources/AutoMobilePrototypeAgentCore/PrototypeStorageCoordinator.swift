@@ -171,7 +171,7 @@ final class PrototypeStorageCoordinator {
             } catch {
                 // Restored data can break a limit the rebuilt tree enforces (repeat cells, text size):
                 // that is a value that no longer fits, so restore again without the data entries.
-                log("stored data for \(spec.id) does not fit the spec: \(error)")
+                log("stored data for \(spec.id) does not fit the spec: \(Self.logged(error))")
                 let first = restored
                 let stateOnly = stored.map {
                     PrototypeStoredValues(
@@ -271,7 +271,7 @@ final class PrototypeStorageCoordinator {
                 try store.save(PrototypeStoredValues(version: block.version, values: kept), id: id)
             }
         } catch {
-            log("could not update stored values for \(id): \(error)")
+            log("could not update stored values for \(id): \(Self.logged(error))")
         }
     }
 
@@ -281,11 +281,11 @@ final class PrototypeStorageCoordinator {
         } catch {
             // A corrupt or unreadable record is not an error to the show: start from the spec's values
             // and replace the record on the next write.
-            log("ignoring unreadable stored values for \(id): \(error)")
+            log("ignoring unreadable stored values for \(id): \(Self.logged(error))")
             do {
                 try store.delete(id: id)
             } catch {
-                log("could not remove unreadable stored values for \(id): \(error)")
+                log("could not remove unreadable stored values for \(id): \(Self.logged(error))")
             }
             return nil
         }
@@ -379,7 +379,7 @@ final class PrototypeStorageCoordinator {
                 }
             } catch {
                 // The values stay dirty, so the next change, dismiss or flush retries the write.
-                log("could not store values for \(current.id): \(error)")
+                log("could not store values for \(current.id): \(Self.logged(error))")
                 return
             }
         }
@@ -404,7 +404,7 @@ final class PrototypeStorageCoordinator {
             count = try store.load(id: id)?.values.count ?? 0
         } catch {
             // An unreadable record holds no usable keys; it is deleted below all the same.
-            log("clearing unreadable stored values for \(id): \(error)")
+            log("clearing unreadable stored values for \(id): \(Self.logged(error))")
         }
         try store.delete(id: id)
         // Each store's tracking follows its own delete, so a failed secure clear below cannot leave
@@ -448,6 +448,13 @@ final class PrototypeStorageCoordinator {
     }
 
     // MARK: Helpers
+
+    /// An error as it may be logged: its domain and code. Its description can quote a stored value,
+    /// secure ones included ("Duplicate repeat key ...", a decoding error's context).
+    private static func logged(_ error: any Error) -> String {
+        let error = error as NSError
+        return "\(error.domain) \(error.code)"
+    }
 
     /// The listed keys that parse, each once, in the spec's order.
     private static func entryKeys(_ block: PrototypeStorageBlock) -> [EntryKey] {

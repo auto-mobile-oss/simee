@@ -25,8 +25,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::hidden_regions::{self, HiddenRegion};
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
-use super::{A11yNode, Bounds, Role};
+use super::screen::{self, ScreenIdentity};
+use super::{A11yNode, Bounds, Layer, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -150,6 +152,20 @@ impl Request {
     }
 }
 
+/// The request that asks whether the frame `epoch`/`seq` is still the screen (#4470), as a frame.
+pub fn frame_request(epoch: &str, seq: u64) -> Result<Vec<u8>, String> {
+    encode_frame(json!({ "op": "frame", "epoch": epoch, "seq": seq }).to_string().as_bytes())
+}
+
+/// The reader's answer to `frame`: whether the frame asked about is current (the reader's own, and no
+/// content change seen since its read began), with the reader's epoch and its newest `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FrameAnswer {
+    pub current: bool,
+    pub epoch: String,
+    pub seq: u64,
+}
+
 /// One frame from the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -167,6 +183,8 @@ pub enum Message {
     Pong {
         up: u64,
     },
+    /// The answer to a `frame` request ([`frame_request`]).
+    Frame(FrameAnswer),
     Unwatched,
     Released,
     /// The answer to an `act` or a `global` request ([`super::act`]).
@@ -181,9 +199,10 @@ pub enum Message {
 enum Reply {
     Error { code: String, msg: String },
     Pong { up: u64 },
+    Frame { current: bool, epoch: String, seq: u64 },
     Unwatched,
     Released,
-    Acted { accepted: bool, offered: Option<bool> },
+    Acted { accepted: bool, offered: Option<bool>, held: Option<super::act::Held> },
 }
 
 /// The deepest JSON nesting a frame body or an API answer carrying a tree may have: a tree `MAX_TREE_DEPTH` levels down is a node
@@ -250,9 +269,10 @@ impl Message {
         Ok(match serde_json::from_value(value).map_err(|e| bad(&e))? {
             Reply::Error { code, msg } => Message::Error { code, msg },
             Reply::Pong { up } => Message::Pong { up },
+            Reply::Frame { current, epoch, seq } => Message::Frame(FrameAnswer { current, epoch, seq }),
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
-            Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
+            Reply::Acted { accepted, offered, held } => Message::Acted(super::act::Acted { accepted, offered, held }),
         })
     }
 }
@@ -263,13 +283,94 @@ impl Message {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Display {
     pub id: i64,
+    /// Android: the name `tap`, `swipe` and `screenshot` take for an overlay display or one an app
+    /// created (`overlay:1`, `virtual:<package>:<name>`, #4101); absent for a built-in display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Size in pixels as the display is turned.
     pub width: i32,
     pub height: i32,
     /// Pixels per point: Android's density in dpi over 160.
     pub scale: f64,
-    /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3.
-    pub rotation: u8,
+    /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3. Absent
+    /// (null) when the display changed during the read (iOS: during each of three), so the rotation
+    /// can't be vouched for (#4473, AutoMobile's `RotationProvenanceTracker`; #4455).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u8>,
+    /// Android, API 30+: the system bars, cutout and gesture areas (#4464); absent where the window
+    /// manager couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insets: Option<DisplayInsets>,
+    /// iOS: what a full-screen app keeps clear of on each edge (#4454); absent for a device type
+    /// whose insets aren't measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_area: Option<DisplaySafeArea>,
+}
+
+/// An iOS display's safe area as it is turned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySafeArea {
+    /// `measured`: what iOS reported for this device type and orientation on a booted simulator,
+    /// not a read of this device now.
+    pub source: String,
+    /// In the display's pixels.
+    pub insets: EdgeInsets,
+    /// The sensor housing's box in the display's pixels, on a device with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<Bounds>,
+}
+
+/// The four edges of a display an inset takes, in the display's pixels as it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeInsets {
+    pub top: i32,
+    pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
+}
+
+/// The system bars: where they are now (`visible`: a hidden bar takes nothing) and where they could
+/// be (`stable`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemBarsInsets {
+    pub visible: EdgeInsets,
+    pub stable: EdgeInsets,
+}
+
+/// The physical cutout: `none`, `notch`, `hole_punch` or `unknown`, and its boxes when Android gives
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutoutInfo {
+    pub classification: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Vec<Bounds>>,
+}
+
+/// Which bars are showing: `visibility` is `visible`, `hidden` or `partial`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemChrome {
+    pub visibility: String,
+    pub status_bar: String,
+    pub navigation_bar: String,
+}
+
+/// A display's insets, AutoMobile's `ObservationInsetsInfo` in simee's names (#4464).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DisplayInsets {
+    /// Where they were read from: `window-manager-dump`.
+    pub source: String,
+    /// `physical-pixels`, the display's own.
+    pub units: String,
+    pub system_bars: SystemBarsInsets,
+    /// The cutout's edges.
+    pub display_cutout: EdgeInsets,
+    pub display_cutout_info: CutoutInfo,
+    pub system_gestures: EdgeInsets,
+    pub mandatory_system_gestures: EdgeInsets,
+    /// The part of the bars that takes touches: the bar's height on three-button navigation, 0 at
+    /// the bottom on gesture navigation.
+    pub tappable_element: EdgeInsets,
+    pub system_chrome: SystemChrome,
 }
 
 /// A read that failed (iOS: an app or SpringBoard whose accessibility server didn't answer, or the
@@ -316,7 +417,8 @@ pub struct WindowState {
 /// ([`super::observe_view`]). Left out of a frame as the reader read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewSpec {
-    /// `automobile`.
+    /// `automobile`, or `raw` for the reader's frame cut to one display (`observe`'s `display`,
+    /// [`super::observe_view::on_display`]).
     pub name: String,
     /// The display the view reads (`displays`' `id`).
     pub display: i64,
@@ -360,9 +462,19 @@ pub struct Node {
     pub actions: Vec<String>,
     #[serde(default)]
     pub order: u32,
+    /// [`A11yNode::visible`]: only `false` is sent (#4264). Not hashed, as a field added after v1.
+    #[serde(default = "super::shown", skip_serializing_if = "super::is_shown")]
+    pub visible: bool,
     /// Platform-only fields: Android's `flags`, `text`, `desc`, `class`... (`docs/observe.md`).
     #[serde(default)]
     pub native: BTreeMap<String, Value>,
+    /// iOS, `view: automobile`: AutoMobile's attributes of the node, as its `ViewHierarchyResult` has
+    /// them ([`super::ios_automobile`]). Not hashed, as a field added after v1.
+    #[serde(rename = "$", default, skip_serializing_if = "Map::is_empty")]
+    pub automobile: Map<String, Value>,
+    /// `$`'s sibling in that shape: what AutoMobile keeps beside the attributes. Not hashed.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extras: Map<String, Value>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -397,13 +509,19 @@ pub struct Window {
     #[serde(default)]
     pub title: Option<String>,
     pub pip: bool,
+    /// An `alert` window's kind before the reader saw a dialog in it (`app` or `system`: a
+    /// `TYPE_SYSTEM` window); absent on any other window. Sent, not hashed: it never changes while
+    /// the window lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
-    /// `max_children`, `root_timeout`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
+    /// `max_children`, `root_timeout`, `read_busy`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     pub hash: String,
     /// Why `root` is null (`null_root`: the framework gave no root, as for a window whose app
-    /// blocks accessibility or that is closing; `read_failed`: reading it threw). Absent when the
+    /// blocks accessibility or that is closing; `read_failed`: reading it threw; `root_timeout` or
+    /// `read_busy`: the read timed out or never started, also in `truncation`). Absent when the
     /// window has a root. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
@@ -452,6 +570,14 @@ pub struct ObserveFrame {
     /// Android: `<package>/<class>` of the activity in front (`automobile::foreground_activity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activity: Option<String>,
+    /// AutoMobile's `screenIdentity`: Android's `[package, paneTitle]` of the foreground app window
+    /// (`screen::identity_frame`), iOS's signals (`ios_identity`); `null` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_identity: Option<ScreenIdentity>,
+    /// Android: the parts of a Compose screen whose content the tree likely lacks
+    /// ([`super::hidden_regions`]); left out when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_regions: Vec<HiddenRegion>,
     /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewSpec>,
@@ -463,9 +589,15 @@ pub struct ObserveFrame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     /// A view's subtrees dropped for being covered by another window's nodes: `{window, node, label,
-    /// bounds, by: {window, node, label}}` each, so a call that names one can say what covers it.
+    /// bounds, by: {window, node, label}, nodes}` each, so a call that names one can say what covers
+    /// it. `nodes` are the subtree's named nodes (those with a text, description, id or tag), each as
+    /// a window's node is written without its children, at most `MAX_COVERED_NODES` of one subtree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covered: Vec<Value>,
+    /// How many covered subtrees `covered` leaves out past its cap ([`super::observe_view::MAX_COVERED`]);
+    /// absent when it holds them all.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub covered_omitted: usize,
     /// Where the tree came from when more than one reader gave it: `uiautomation`, then `uiautomator`
     /// for the nodes `supplement` merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -505,12 +637,18 @@ impl ObserveFrame {
     /// it has none, its window's app as `package`. Ids and reading order are numbered anew
     /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
+        self.a11y_layers(display, api).0
+    }
+
+    /// [`ObserveFrame::a11y_tree`] with every window of the display, those it has no elements of too.
+    pub fn a11y_layers(&self, display: i64, api: Option<u32>) -> (A11yNode, Vec<Layer>) {
         use super::automobile::{self as am, Captured, Rules};
         let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
         let shown = self.displays.iter().find(|d| d.id == display);
-        if let Some(d) = shown {
-            root.native.insert("rotation".into(), json!(d.rotation.to_string()));
+        // A rotation the read couldn't vouch for is left out, as AutoMobile's null is (#4473).
+        if let Some(r) = shown.and_then(|d| d.rotation) {
+            root.native.insert("rotation".into(), json!(r.to_string()));
         }
         let screen = shown.map(|d| (d.width, d.height));
         let (on, meta) = self.display_windows(display);
@@ -544,6 +682,10 @@ impl ObserveFrame {
         let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
         let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
         captured.sort_by_key(|c| (c.layer, c.id));
+        let mut stack: Vec<&&Window> = on.iter().collect();
+        stack.sort_by_key(|w| (w.layer, w.id));
+        let layer = |w: &&Window| Layer { kind: w.kind.clone(), bounds: w.bounds, child: captured.iter().position(|c| c.id == w.id) };
+        let layers = stack.into_iter().map(layer).collect();
         root.children = captured.into_iter().map(|c| c.tree).collect();
         root.bounds = super::uiautomator::union(&root.children);
         if let Some(package) = package {
@@ -557,13 +699,39 @@ impl ObserveFrame {
             root.native.insert("truncation".into(), json!(reasons));
         }
         super::finish_windows(&mut root);
-        root
+        (root, layers)
     }
 }
 
 impl ObserveFrame {
-    /// The windows [`super::automobile::windows_for_display`] reads for `display`, in frame order, with
-    /// each one's `pickPrimaryAppWindowId` metadata.
+    /// Why this read can't say what is not on the screen (#5111): an app's window, or the window in
+    /// front, came back without its elements, or no window has any. `None` when they were read. A
+    /// wait for an element to go, or for a screen to hold still, takes such a frame for no answer.
+    pub fn unread(&self) -> Option<String> {
+        if self.windows.iter().all(|w| w.root.is_none()) {
+            return Some("the read held no window's elements".to_owned());
+        }
+        let primary = self.primary_window.as_ref().map(|p| p.window);
+        let short = |w: &&Window| w.root.is_none() && (w.active || Some(w.id) == primary || !w.pip && w.as_ref().meta().app);
+        if let Some(w) = self.windows.iter().find(short) {
+            let whose = w.app.as_deref().map(|a| format!(" of {a}")).unwrap_or_default();
+            let why = w.incomplete.as_deref().map(|i| format!(" ({i})")).unwrap_or_default();
+            return Some(format!("the {} window {}{whose} came back without its elements{why}", w.kind, w.id));
+        }
+        // iOS leaves out the windows of an app that didn't answer.
+        let failed = self.errors.iter().find(|e| e.pid.is_some())?;
+        let read = |w: &Window| w.root.is_some() && matches!(w.kind.as_str(), "app" | "alert");
+        (self.platform == "ios" && !self.windows.iter().any(read)).then(|| {
+            let whose = failed.app.as_deref().unwrap_or("the app");
+            format!("{whose} couldn't be read: {}", failed.error)
+        })
+    }
+}
+
+impl ObserveFrame {
+    /// The windows [`super::automobile::windows_for_display`] reads for `display`, in its order (the
+    /// display's own windows in the order the frame has them, then, on display 0, the keyboard and
+    /// SystemUI windows of the others), with each one's `pickPrimaryAppWindowId` metadata.
     pub fn display_windows(&self, display: i64) -> (Vec<&Window>, Vec<super::automobile::WindowMeta>) {
         let refs: Vec<super::automobile::WindowRef<'_>> = self.windows.iter().map(Window::as_ref).collect();
         let on: Vec<&Window> = super::automobile::windows_for_display(display, &refs).into_iter().map(|i| &self.windows[i]).collect();
@@ -613,6 +781,7 @@ impl Node {
         n.checked = self.checked;
         n.heading = self.heading;
         n.actions = self.actions.clone();
+        n.visible = self.visible;
         n.native = self.native.clone();
         n
     }
@@ -642,7 +811,10 @@ impl Node {
                 heading: n.heading,
                 actions: n.actions.clone(),
                 order: at,
+                visible: n.visible,
                 native: n.native.clone(),
+                automobile: Map::new(),
+                extras: Map::new(),
                 children,
             }
         }
@@ -746,6 +918,11 @@ pub struct DiffFrame {
     pub window_state: Option<Option<WindowState>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub foreground_activity: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub screen_identity: Option<Option<ScreenIdentity>>,
+    /// The frame's `hidden_regions`, when they changed (empty: none now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_regions: Option<Vec<HiddenRegion>>,
     /// A view frame's `incomplete`, when it changed (null: nothing is short now).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub incomplete: Option<Option<String>>,
@@ -755,6 +932,9 @@ pub struct DiffFrame {
     /// A view frame's `covered`, when it changed (empty: nothing is dropped as covered now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<Vec<Value>>,
+    /// A view frame's `covered_omitted`, when it changed (0: `covered` holds them all now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_omitted: Option<usize>,
 }
 
 /// AutoMobile's primary window among `windows` as read for `display`: `pickPrimaryAppWindowId`'s,
@@ -774,6 +954,8 @@ pub struct Derived {
     pub primary_window: Option<Option<PrimaryWindow>>,
     pub a11y_focus: Option<Option<Focus>>,
     pub foreground_activity: Option<Option<String>>,
+    pub screen_identity: Option<Option<ScreenIdentity>>,
+    pub hidden_regions: Option<Vec<HiddenRegion>>,
 }
 
 impl Derived {
@@ -782,6 +964,8 @@ impl Derived {
         diff.primary_window = self.primary_window;
         diff.a11y_focus = self.a11y_focus;
         diff.foreground_activity = self.foreground_activity;
+        diff.screen_identity = self.screen_identity;
+        diff.hidden_regions = self.hidden_regions;
     }
 }
 
@@ -794,22 +978,7 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
     }
     let windows = observe.get("windows").and_then(Value::as_array).ok_or("an observe frame has no windows")?;
     let display = observe.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64).unwrap_or(0);
-    let refs: Vec<super::automobile::WindowRef<'_>> = windows
-        .iter()
-        .map(|w| {
-            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
-            super::automobile::WindowRef {
-                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
-                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
-                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
-                app: w.get("app").and_then(Value::as_str),
-                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
-                focused: flag("focused"),
-                active: flag("active"),
-                has_root: w.get("root").is_some_and(|r| !r.is_null()),
-            }
-        })
-        .collect();
+    let refs = json_window_refs(windows);
     let primary = primary_of(display, &refs);
     let state = observe.get("window_state").and_then(|s| WindowState::deserialize(s).ok());
     let activity = primary.as_ref().and_then(|p| {
@@ -840,7 +1009,77 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
         members.insert("a11y_focus".into(), json!(focus));
         members.insert("foreground_activity".into(), json!(activity));
     }
+    stamp_screen_identity(observe);
+    // AutoMobile's view has pruned what the regions are read from: its own are `observe_view`'s.
+    if !is_pruned(observe.get("view")) {
+        let regions = hidden_regions::of_frame(observe);
+        if let Some(members) = observe.as_object_mut() {
+            hidden_regions::put(members, &regions);
+        }
+    }
     Ok(())
+}
+
+/// Whether a frame's `view` is AutoMobile's tree, not the nodes as the reader read them.
+fn is_pruned(view: Option<&Value>) -> bool {
+    view.and_then(|v| v.get("name")).and_then(Value::as_str) == Some(super::observe_view::AUTOMOBILE)
+}
+
+/// The windows of an observe frame's JSON as AutoMobile's selection rules see them.
+fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
+    windows
+        .iter()
+        .map(|w| {
+            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
+            super::automobile::WindowRef {
+                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
+                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
+                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                app: w.get("app").and_then(Value::as_str),
+                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
+                focused: flag("focused"),
+                active: flag("active"),
+                has_root: w.get("root").is_some_and(|r| !r.is_null()),
+            }
+        })
+        .collect()
+}
+
+/// Puts `screen_identity` in an observe frame's JSON. iOS: AutoMobile's `deriveIosScreenIdentity`
+/// ([`super::ios_identity`]). Android: from the frame's own `primary_window`
+/// and windows (so a view that overrides the primary window stamps it again after): AutoMobile's
+/// `[package, paneTitle]` ([`screen::pane_title_identity`]), `null` when there is none. Read from
+/// the nodes the frame already has, in one pre-order walk of one window.
+pub fn stamp_screen_identity(observe: &mut Value) {
+    if observe.get("platform").and_then(Value::as_str) == Some("ios") {
+        let identity = super::ios_identity::identity(observe);
+        if let Some(members) = observe.as_object_mut() {
+            members.insert("screen_identity".into(), json!(identity));
+        }
+        return;
+    }
+    if observe.get("platform").and_then(Value::as_str) != Some("android") {
+        return;
+    }
+    fn first_pane_title(node: &Value) -> Option<&str> {
+        let own = node.get("native").and_then(|n| n.get("pane_title")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        own.or_else(|| node.get("children").and_then(Value::as_array)?.iter().find_map(first_pane_title))
+    }
+    let identity = (|| {
+        let windows = observe.get("windows")?.as_array()?;
+        let primary = observe.get("primary_window").and_then(|p| PrimaryWindow::deserialize(p).ok());
+        let foreground = screen::foreground_app(primary.as_ref(), &json_window_refs(windows))?;
+        let package = screen::identity_package(primary.as_ref(), windows[foreground].get("app").and_then(Value::as_str))?;
+        let title = first_pane_title(windows[foreground].get("root")?)?;
+        Some(screen::pane_title_identity(package, title))
+    })();
+    if let Some(members) = observe.as_object_mut() {
+        members.insert("screen_identity".into(), json!(identity));
+    }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A member that is there, null included, is `Some`; an absent one is the `default` `None`.
@@ -864,9 +1103,12 @@ impl DiffFrame {
             && self.primary_window.is_none()
             && self.window_state.is_none()
             && self.foreground_activity.is_none()
+            && self.screen_identity.is_none()
+            && self.hidden_regions.is_none()
             && self.incomplete.is_none()
             && self.truncation.is_none()
             && self.covered.is_none()
+            && self.covered_omitted.is_none()
     }
 }
 
@@ -1180,6 +1422,23 @@ impl Held {
     }
 }
 
+/// A held node with the window its children are in.
+#[derive(Clone, Copy)]
+struct HeldElem<'a> {
+    window: &'a Held,
+    node: &'a HeldNode,
+}
+
+impl<'a> hidden_regions::Elem<'a> for HeldElem<'a> {
+    fn fields(self) -> &'a Map<String, Value> {
+        &self.node.fields
+    }
+
+    fn kids(self) -> impl Iterator<Item = Self> {
+        self.node.child_keys.iter().filter_map(move |k| Some(HeldElem { node: self.window.nodes.get(k)?, ..self }))
+    }
+}
+
 /// A member of a hashed object as [`Held::computed_hash`] writes it.
 enum Part<'a> {
     Value(&'a Value),
@@ -1406,6 +1665,7 @@ impl Frame {
             ("primary_window", diff.primary_window.as_ref().map(serde_json::to_value)),
             ("window_state", diff.window_state.as_ref().map(serde_json::to_value)),
             ("foreground_activity", diff.foreground_activity.as_ref().map(serde_json::to_value)),
+            ("screen_identity", diff.screen_identity.as_ref().map(serde_json::to_value)),
             ("incomplete", diff.incomplete.as_ref().map(serde_json::to_value)),
         ];
         for (name, value) in derived {
@@ -1419,11 +1679,21 @@ impl Frame {
                 }
             }
         }
+        if let Some(regions) = &diff.hidden_regions {
+            hidden_regions::put(&mut next.head, regions);
+        }
         if let Some(covered) = &diff.covered {
             if covered.is_empty() {
                 next.head.remove("covered");
             } else {
                 next.head.insert("covered".into(), json!(covered));
+            }
+        }
+        if let Some(omitted) = diff.covered_omitted {
+            if omitted == 0 {
+                next.head.remove("covered_omitted");
+            } else {
+                next.head.insert("covered_omitted".into(), json!(omitted));
             }
         }
         if let Some(truncation) = &diff.truncation {
@@ -1551,9 +1821,12 @@ impl Frame {
             primary_window: changed("primary_window").map(|p| serde_json::from_value(p).unwrap_or_default()),
             window_state: changed("window_state").map(|w| serde_json::from_value(w).unwrap_or_default()),
             foreground_activity: changed("foreground_activity").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            screen_identity: changed("screen_identity").map(|i| serde_json::from_value(i).unwrap_or_default()),
+            hidden_regions: changed("hidden_regions").map(|r| serde_json::from_value(r).unwrap_or_default()),
             incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
             truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
             covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
+            covered_omitted: changed("covered_omitted").map(|n| serde_json::from_value(n).unwrap_or_default()),
         }
     }
 
@@ -1571,6 +1844,11 @@ impl Frame {
             Some(&self.windows.get(&focus.window)?.nodes.get(&focus.node)?.fields)
         });
         keyboard::state(&View { platform, keyboard, focused })
+    }
+
+    /// The display a view frame was cut to (`view.display`); `None` for the reader's frame as it is.
+    pub fn view_display(&self) -> Option<i64> {
+        self.head.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64)
     }
 
     /// The display a view reads (the frame's `view.display`), else the default display's.
@@ -1635,9 +1913,38 @@ impl Frame {
         )
     }
 
-    /// Puts `primary_window`, `a11y_focus` and `foreground_activity` in the envelope (Android's reader
+    /// AutoMobile's screen identity of the held windows ([`screen::pane_title_identity`] of the
+    /// primary window's package and the first pane title, in document order, of the foreground app
+    /// window): `None` without a package, an app window or a pane title. Reads the one window's nodes,
+    /// not the screen again.
+    pub fn screen_identity(&self) -> Option<ScreenIdentity> {
+        let refs = self.window_refs();
+        let primary = self.primary_window();
+        let foreground = &refs[screen::foreground_app(primary.as_ref(), &refs)?];
+        let package = screen::identity_package(primary.as_ref(), foreground.app)?;
+        let id = foreground.id;
+        let w = &self.windows[&id];
+        let title = w.walk(id).ok()?.iter().find_map(|k| {
+            let native = w.nodes.get(k)?.fields.get("native")?;
+            native.get("pane_title")?.as_str().map(str::trim).filter(|t| !t.is_empty())
+        })?;
+        Some(screen::pane_title_identity(package, title))
+    }
+
+    /// The parts of the held Compose windows whose content the tree likely lacks
+    /// ([`super::hidden_regions`]).
+    pub fn hidden_regions(&self) -> Vec<HiddenRegion> {
+        let windows = self.order.iter().filter_map(|id| {
+            let w = self.windows[id].as_ref();
+            Some((*id, &w.fields, HeldElem { window: w, node: w.nodes.get(w.root.as_deref()?)? }))
+        });
+        hidden_regions::find(self.head.get("displays"), windows)
+    }
+
+    /// Puts `primary_window`, `a11y_focus`, `foreground_activity`, `screen_identity` and `hidden_regions` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
-    /// for the diff that led here. An iOS frame has none of them.
+    /// for the diff that led here. An iOS frame has none of them: its reader sends `screen_identity`
+    /// (`ios_wire::observe_frame`) and the frames' own diff carries it.
     pub fn refresh_derived(&mut self) -> Derived {
         if self.head.get("platform").and_then(Value::as_str) != Some("android") {
             return Derived::default();
@@ -1663,6 +1970,18 @@ impl Frame {
         let activity = self.foreground_activity();
         if set(&mut self.head, "foreground_activity", json!(activity)) {
             changed.foreground_activity = Some(activity);
+        }
+        let identity = self.screen_identity();
+        if set(&mut self.head, "screen_identity", json!(identity)) {
+            changed.screen_identity = Some(identity);
+        }
+        if !is_pruned(self.head.get("view")) {
+            let regions = self.hidden_regions();
+            let held = self.head.get("hidden_regions").and_then(|r| Vec::deserialize(r).ok()).unwrap_or_default();
+            if regions != held {
+                hidden_regions::put(&mut self.head, &regions);
+                changed.hidden_regions = Some(regions);
+            }
         }
         changed
     }

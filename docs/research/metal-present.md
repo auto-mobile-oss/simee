@@ -281,8 +281,8 @@ would be needed only if posts stopped waiting for composition.
 - The present order is: look the memory up, alias it once, take a free surface, copy. A held pool
   copies nothing. A handle whose memory changed is aliased again and the old heap let go. The
   cache is bounded, least recently used out. A failed copy hands nothing out. *(fakes)*
-- A placement heap made like gfxstream's comes out of `MetalGpu` byte for byte into a BGRA
-  IOSurface, and again after the test drops its own reference to the heap. *(Metal, no renderer)*
+- A placement heap made like gfxstream's comes out of `MetalGpu` into an opaque BGRA
+  IOSurface with its colors unchanged, and again after the test drops its own reference to the heap. *(Metal, no renderer)*
 - `MachSender` (emu) to `SurfaceInbox` (simee): the same IOSurface arrives, by its system-wide
   ID. A dead port fails at once and frees the right. A full queue refuses instead of blocking.
 - The display server sends a surface client each frame through its port, holds it until

@@ -1,0 +1,37 @@
+{
+  "spec": {
+    "id": "context-menu",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "state": {},
+    "root": {
+      "type": "contextMenu",
+      "testTag": "photo",
+      "items": [
+        {
+          "label": "Share",
+          "icon": "share",
+          "trailingText": "Send",
+          "onTap": [
+            {
+              "type": "emit",
+              "name": "share"
+            }
+          ]
+        },
+        {
+          "type": "divider"
+        },
+        {
+          "label": "Delete",
+          "icon": "delete",
+          "enabled": false
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.child"
+}

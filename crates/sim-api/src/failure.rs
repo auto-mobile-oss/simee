@@ -30,12 +30,58 @@ type Rule = fn(&Value, &Value) -> Option<String>;
 const RULES: &[(&str, Rule)] = &[
     ("wait_idle", wait_idle),
     ("wait_for_app_state", wait_for_app_state),
+    ("wait_for", wait_for),
+    ("media_session", media_session),
+    ("set_ui_state", set_ui_state),
+    ("navigate_to", navigate_to),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
     ("plan_run", plan_run),
     ("screenshot_compare", compare),
     ("screen_compare", compare),
+    ("host_app", host_app),
+    ("host_test", host_test),
+    ("build_app", build_app),
+    ("apk_check", apk_check),
 ];
+
+/// `apk_check` found something that stops the app. What only may fail is an answer.
+fn apk_check(_: &Value, r: &Value) -> Option<String> {
+    let stops = r["findings"].as_array()?.iter().find(|f| f["severity"] == json!("will_fail"))?;
+    Some(format!("{}: {} ({})", text(&stops["file"]), text(&stops["message"]), text(&stops["code"])))
+}
+
+/// `build_app`'s build left no app: its first error, or that it ran out of time.
+fn build_app(_: &Value, r: &Value) -> Option<String> {
+    let first = r["errors"][0].as_str().unwrap_or("it printed nothing").trim();
+    match r["status"].as_str()? {
+        "built" => None,
+        "no_artifact" => Some(first.to_owned()),
+        "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
+        _ => Some(format!("the build failed: {first}")),
+    }
+}
+
+/// `host_app`'s run didn't do all its steps: which one, or how it ended.
+fn host_app(_: &Value, r: &Value) -> Option<String> {
+    (r["ok"] == json!(false)).then(|| r["error"].as_str().unwrap_or("the run didn't finish").to_owned())
+}
+
+/// `host_test`'s run didn't pass: the tests that failed, or how the process ended.
+fn host_test(_: &Value, r: &Value) -> Option<String> {
+    if r["passed"] != json!(false) {
+        return None;
+    }
+    let count = |k: &str| r[k].as_u64().unwrap_or(0);
+    Some(match r["status"].as_str().unwrap_or("failed") {
+        "failed" => format!("{} test(s) failed and {} errored of {} run", count("failures"), count("errors"), count("tests")),
+        "no_tests" => "no test ran: nothing in the files matched, or the filter matched none".to_owned(),
+        how => {
+            let during = r["ending"]["during"]["test"].as_str().map(|t| format!(" in `{t}`")).unwrap_or_default();
+            format!("the test run ended with {how}{during} instead of finishing")
+        }
+    })
+}
 
 /// The screen went still, but the input it waited to see drawn never produced a frame.
 fn wait_idle(_: &Value, r: &Value) -> Option<String> {
@@ -43,10 +89,35 @@ fn wait_idle(_: &Value, r: &Value) -> Option<String> {
         .then(|| "the screen went still, but the input's first frame never came within the cap".to_owned())
 }
 
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("?")
+}
+
 fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| {
-        let text = |v: &Value| v.as_str().unwrap_or("?").to_owned();
         format!("{} wasn't {} within {} ms (it is {})", text(&p["bundle_id"]), text(&p["state"]), r["waited_ms"], text(&r["state"]))
+    })
+}
+
+fn media_session(p: &Value, r: &Value) -> Option<String> {
+    (r["matched"] == json!(false)).then(|| format!("no media session was {} within {} ms", text(&p["state"]), r["waited_ms"]))
+}
+
+fn wait_for(_: &Value, r: &Value) -> Option<String> {
+    (r["matched"] == json!(false)).then(|| format!("{} didn't come within {} ms: {}", text(&r["for"]), r["waited_ms"], text(&r["reason"])))
+}
+
+fn navigate_to(_: &Value, r: &Value) -> Option<String> {
+    (r["reached"] == json!(false)).then(|| format!("`{}` wasn't reached: {}", text(&r["screen"]), text(&r["error"])))
+}
+
+fn set_ui_state(_: &Value, r: &Value) -> Option<String> {
+    let bad = r["fields"].as_array().into_iter().flatten().find(|f| f["ok"] == json!(false) && f["not_attempted"] != json!(true));
+    let bad = bad.or_else(|| r["fields"].as_array().into_iter().flatten().find(|f| f["ok"] == json!(false)));
+    (r["set"] == json!(false)).then(|| {
+        let none = Value::Null;
+        let f = bad.unwrap_or(&none);
+        format!("the form isn't as asked: {}: {}", f["selector"], text(&f["error"]))
     })
 }
 
@@ -144,6 +215,10 @@ mod tests {
         let missed = failure("wait_for_app_state", p.clone(), json!({"state": "background", "matched": false, "waited_ms": 350}));
         assert_eq!(missed.as_deref(), Some("com.example wasn't foreground within 350 ms (it is background)"));
         assert_eq!(failure("wait_for_app_state", p, json!({"state": "foreground", "matched": true, "waited_ms": 90})), None);
+        let missed =
+            failure("wait_for", json!({}), json!({"for": "appear", "matched": false, "waited_ms": 400, "reason": "no element matches"}));
+        assert_eq!(missed.as_deref(), Some("appear didn't come within 400 ms: no element matches"));
+        assert_eq!(failure("wait_for", json!({}), json!({"for": "appear", "matched": true, "waited_ms": 4})), None);
         assert!(failure("audio_wait", json!({}), json!({"matched": false, "until": "tone", "waited_ms": 500})).is_some());
         assert_eq!(failure("audio_wait", json!({}), json!({"matched": true, "until": "tone", "waited_ms": 5})), None);
         assert!(failure("prototype", json!({}), json!({"id": "a", "event": null, "timed_out": true, "waited_ms": 9})).is_some());

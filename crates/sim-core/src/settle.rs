@@ -115,7 +115,7 @@ impl Default for Rule {
     }
 }
 
-/// The CPU threshold of an Android guest in software mode (TCG), percent of one core. The guest's
+/// The CPU threshold of an Android guest in software mode (an emulated CPU), percent of one core. The guest's
 /// own CPU time is what the rule reads, and a guest whose CPU the host emulates takes several
 /// times longer for the same work, so a booted, idle guest reads far above the 10 % that an
 /// accelerated one idles under (#4389: 44 % of a core with the guest idle for 600 s).

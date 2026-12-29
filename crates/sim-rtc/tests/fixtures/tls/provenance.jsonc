@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "A certificate authority of the tests' own (ca.pem), and a certificate of it with its key (server.pem, server.key) for localhost and 127.0.0.1, valid to 2126. The authority's key was not kept, so nothing else can be signed with it",
+  "source": "openssl 4.1.1 (ecparam prime256v1, req -x509, x509 -req)",
+  "reason": "authored for crates/sim-rtc/tests/https.rs (#5562): a WHIP server over TLS that only a client told of ca.pem trusts"
+}

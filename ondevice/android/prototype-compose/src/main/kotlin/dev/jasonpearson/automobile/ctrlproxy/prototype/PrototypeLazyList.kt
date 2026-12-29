@@ -265,6 +265,8 @@ private fun restorePrototypeListSingleChild(
     is PrototypeBottomSheetNode -> decoded.copy(child = (node as PrototypeBottomSheetNode).child)
     is PrototypeDrawerNode -> decoded.copy(child = (node as PrototypeDrawerNode).child)
     is PrototypeDialogNode -> decoded.copy(child = (node as PrototypeDialogNode).child)
+    is PrototypeContextMenuNode -> decoded.copy(child = (node as PrototypeContextMenuNode).child)
+    is PrototypePopoverNode -> decoded.copy(child = (node as PrototypePopoverNode).child)
     is PrototypeSearchBarNode -> decoded.copy(child = (node as PrototypeSearchBarNode).child)
     else -> restorePrototypeListOtherChildren(node, decoded)
   }

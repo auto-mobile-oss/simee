@@ -18,6 +18,13 @@ pub const PORT_ENV: &str = "AUTOMOBILE_PROTOTYPE_PORT";
 pub const TOKEN_ENV: &str = "AUTOMOBILE_PROTOTYPE_TOKEN";
 /// Names the agent dylib to insert instead of the one found beside simee.
 pub const PATH_ENV: &str = "SIMEE_PROTOTYPE_AGENT";
+/// The capability of an agent that takes a media file by its name in [`MEDIA_DIR`]
+/// (`PrototypeAgentProtocol.mediaCommitFileCapability`), so its bytes don't cross the socket (#4053).
+pub const COMMIT_FILE: &str = "prototype_media_commit_file_v1";
+/// Where in the app's data container the agent keeps media, and where such a file is left for it.
+pub const MEDIA_DIR: &str = "Library/Caches/automobile-prototype-media";
+/// What the name of a file left for the agent ends with.
+pub const LEFT_FILE: &str = ".incoming";
 /// The built library's file name.
 pub const DYLIB: &str = "AutoMobilePrototypeAgent.dylib";
 /// The handshake's protocol version this host speaks (`PrototypeAgentProtocol.protocolVersion`):

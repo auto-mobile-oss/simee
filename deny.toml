@@ -8,9 +8,4 @@
 unmaintained = "all"
 # Each ignore carries a reason and what pulls the crate in. Drop an entry when the crate leaves the
 # lockfiles (cargo-deny only warns about an ignore nothing matches).
-ignore = [
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, no fix. desktop/ and website/ only: rune -> winit -> sctk-adwaita -> ab_glyph -> owned_ttf_parser. Moves with the Rune rev." },
-  { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, merged into zbus 6. desktop/ and website/ only: rune -> accesskit_unix -> zbus and atspi. Moves with the Rune rev." },
-  { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, merged into zbus 6. desktop/ and website/ only: rune -> accesskit_unix -> atspi-common. Moves with the Rune rev." },
-  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, merged into zbus 6. desktop/ and website/ only: rune -> accesskit_unix -> zvariant. Moves with the Rune rev." },
-]
+ignore = []

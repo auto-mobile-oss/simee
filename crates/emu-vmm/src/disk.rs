@@ -14,6 +14,8 @@ use std::collections::btree_map::Entry;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use emu_hvf::GuestRam;
 
@@ -35,6 +37,8 @@ pub enum DiskMode {
 pub struct DiskSpec {
     pub slot: u32,
     pub path: PathBuf,
+    /// The file to open while the disk doesn't have its own name yet: a device's first boot (#3273).
+    pub made_at: Option<PathBuf>,
     pub mode: DiskMode,
     pub serial: String,
     /// Bytes laid over the disk before the guest boots, as (offset, data): emu's system CA (#713)
@@ -43,12 +47,19 @@ pub struct DiskSpec {
     pub patch: Option<std::sync::Arc<DiskPatch>>,
 }
 
+impl DiskSpec {
+    /// The file to open. `path` stays what the disk is known by (its messages, the Bluetooth address).
+    pub fn file(&self) -> &Path {
+        self.made_at.as_deref().unwrap_or(&self.path)
+    }
+}
+
 /// Writes at byte offsets, laid over an ephemeral disk's base ([`Disk::preload`]).
 pub type DiskPatch = Vec<(u64, Vec<u8>)>;
 
 pub struct Disk {
-    /// fsync on guest FLUSH (see `set_fsync`).
-    fsync: bool,
+    /// Whether a guest FLUSH reaches the drive (see `set_fsync`).
+    fsync: Arc<AtomicBool>,
     file: File,
     size: u64,
     /// Granularity `F_PUNCHHOLE` accepts: the host filesystem's block size.
@@ -61,6 +72,8 @@ pub struct Disk {
     shadowed: bool,
     /// Syncs [`Disk::sync`] made (the stop's; a guest FLUSH under `-disk-cache fsync` isn't one).
     syncs: u32,
+    #[cfg(test)]
+    full: Option<io::ErrorKind>,
 }
 
 /// An ephemeral disk's in-memory changes on top of its read-only base.
@@ -141,13 +154,35 @@ impl Disk {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let size = file.metadata()?.len();
         let block = fs_block_size(&file).filter(|b| b.is_power_of_two() && *b >= 512).unwrap_or(CHUNK);
-        Ok(Disk { file, size, block, punch: true, overlay: None, shadowed: false, fsync: false, syncs: 0 })
+        Ok(Disk {
+            file,
+            size,
+            block,
+            punch: true,
+            overlay: None,
+            shadowed: false,
+            fsync: Arc::default(),
+            syncs: 0,
+            #[cfg(test)]
+            full: None,
+        })
     }
 
     pub fn ephemeral(path: &Path) -> io::Result<Disk> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        Ok(Disk { file, size, block: CHUNK, punch: false, overlay: Some(Overlay::default()), shadowed: false, fsync: false, syncs: 0 })
+        Ok(Disk {
+            file,
+            size,
+            block: CHUNK,
+            punch: false,
+            overlay: Some(Overlay::default()),
+            shadowed: false,
+            fsync: Arc::default(),
+            syncs: 0,
+            #[cfg(test)]
+            full: None,
+        })
     }
 
     pub fn size(&self) -> u64 {
@@ -262,12 +297,22 @@ impl Disk {
         self.write_vectored_from_guest(mem, offset, &[(gpa, len as usize)])
     }
 
+    /// Tests: whether the host has no space left.
+    #[cfg(test)]
+    pub fn fill(&mut self, full: Option<io::ErrorKind>) {
+        self.full = full;
+    }
+
     /// Writes the guest ranges `segs` (`(gpa, len)`, back to back) to the disk from `offset`:
     /// one `pwritev` for a persistent image; an ephemeral disk copies them into its chunks,
     /// reading a chunk's base only when the write leaves part of it as it was.
     pub fn write_vectored_from_guest(&mut self, mem: &GuestRam, offset: u64, segs: &[(u64, usize)]) -> io::Result<()> {
         let total: u64 = segs.iter().map(|&(_, len)| len as u64).sum();
         self.check(offset, total)?;
+        #[cfg(test)]
+        if let Some(kind) = self.full {
+            return Err(kind.into());
+        }
         if self.shadowed {
             mem.write_vectored_to_file(segs, &self.file, offset)?;
             return self.overlay.as_mut().map_or(Ok(()), |ov| update_shadow(ov, mem, offset, segs));
@@ -346,18 +391,18 @@ impl Disk {
         }
     }
 
-    /// Whether guest flushes reach the drive (`-disk-cache fsync`). Off by default: writes are
-    /// already in the host page cache, which survives an emulator crash; only a host crash or
-    /// power loss while the guest runs can lose them ([`Disk::sync`] runs when it stops).
-    pub fn set_fsync(&mut self, on: bool) {
+    /// Whether guest flushes reach the drive (`-disk-cache`), asked at each one, so that it can
+    /// change while the guest runs. Without them its writes are only in the host page cache, which
+    /// survives an emulator crash but not a host's or a power loss ([`Disk::sync`] runs when it stops).
+    pub fn set_fsync(&mut self, on: Arc<AtomicBool>) {
         self.fsync = on;
     }
 
     pub fn flush(&self) -> io::Result<()> {
-        if !self.fsync {
+        if !self.fsync.load(Ordering::Acquire) || !self.writes_file() {
             return Ok(());
         }
-        self.fsync_file()
+        emu_hvf::host::ordered_sync(&self.file)
     }
 
     /// Hands a persistent disk's writes to the drive once, whatever `-disk-cache` says: the

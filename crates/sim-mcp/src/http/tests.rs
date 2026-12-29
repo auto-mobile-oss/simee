@@ -22,7 +22,11 @@ fn limits() -> Limits {
 }
 
 fn timing() -> Timing {
-    Timing { watch: crate::watch::Pace::uniform(Duration::from_millis(20)), heartbeat: Duration::from_millis(40) }
+    Timing {
+        watch: crate::watch::Pace::uniform(Duration::from_millis(20)),
+        heartbeat: Duration::from_millis(40),
+        session: Duration::from_millis(20),
+    }
 }
 
 /// A scratch directory, removed on drop.
@@ -294,6 +298,11 @@ impl Client {
 
     fn read_reply(&mut self) -> Reply {
         let (status, headers) = self.read_head();
+        self.read_rest_of(status, headers)
+    }
+
+    /// The reply whose head `read_head` has read.
+    fn read_rest_of(&mut self, status: u16, headers: Vec<(String, String)>) -> Reply {
         let find = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
         let body = if status == 204 {
             String::new()
@@ -542,7 +551,7 @@ fn subscriptions_listen_streams_on_its_post_until_the_client_closes_it() {
 #[test]
 fn ending_a_session_stops_what_it_watches() {
     let rig = Rig::new();
-    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+    rig.fake.answer("screenshot", Ok(json!({"png": "AAAA", "hash": "AAAA"})));
     let mut client = rig.client();
     client.initialize("2025-11-25");
     assert_eq!(client.call("resources/subscribe", json!({"uri": "simee://devices/phone/screen"}))["result"], json!({}));
@@ -794,6 +803,98 @@ fn a_session_belongs_to_the_token_that_opened_it() {
     alice.write_request("DELETE", &[], b"");
     assert_eq!(alice.read_reply().status, 204);
     assert_eq!(rig.running.sessions(), 0);
+}
+
+/// #4774: what a result names on the host, a client on another machine reads over the protocol.
+#[test]
+fn a_big_result_a_crash_report_and_a_recording_are_read_over_http_by_who_made_the_call() {
+    let scratch = Scratch::new("outputs");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+    });
+    let rows: Vec<Value> = (0..3_000).map(|i| json!({"pid": i, "name": format!("process number {i}")})).collect();
+    let (report, movie) = (scratch.0.join("App.ips"), scratch.0.join("take.mp4"));
+    std::fs::write(&report, "{\"app\": \"Form\"}").expect("report");
+    std::fs::write(&movie, vec![0xffu8; 3_000]).expect("movie");
+    rig.fake.answer("processes", Ok(json!(rows)));
+    rig.fake.answer("crash_reports", Ok(json!([report])));
+    rig.fake.answer("recording_export", Ok(json!({"path": movie, "bytes": 3_000})));
+
+    let mut alice = rig.client();
+    alice.token = Some(a);
+    alice.initialize("2025-11-25");
+    let mut link = |tool: &str, args: Value| {
+        let r = alice.call("tools/call", json!({"name": tool, "arguments": args}));
+        let blocks = r["result"]["content"].as_array().cloned().unwrap_or_default();
+        let links: Vec<_> = blocks.iter().filter(|b| b["type"] == "resource_link").map(|b| b["uri"].clone()).collect();
+        assert_eq!(links.len(), 1, "{tool}: {r}");
+        assert!(r.to_string().len() < 4_000, "{tool} sends the rest by its link");
+        links[0].as_str().expect("uri").to_owned()
+    };
+    let big = link("processes", json!({"device": "phone"}));
+    let crash = link("crash_reports", json!({"device": "phone"}));
+    let export = link("recording_export", json!({"id": "rec-1", "path": movie, "format": "mp4"}));
+
+    let mut read = |uri: &str| alice.call("resources/read", json!({"uri": uri}));
+    let whole = read(&big);
+    let text = whole["result"]["contents"][0]["text"].as_str().expect("text").to_owned();
+    // This revision wraps a list.
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("json"), json!({"result": rows}));
+    assert_eq!(read(&crash)["result"]["contents"][0]["text"], "{\"app\": \"Form\"}");
+    let part = read(&format!("{export}?offset=2997&length=100"));
+    let part = &part["result"]["contents"][0];
+    assert_eq!((&part["blob"], &part["_meta"]["simee/range"]["size"]), (&json!("////"), &json!(3_000)), "{part}");
+
+    // Another client's id is nobody's, and a file that has gone says so.
+    let mut bob = rig.client();
+    bob.token = Some(b);
+    bob.initialize("2025-11-25");
+    let refused = |r: &Value| r["error"]["message"].as_str().is_some_and(|m| m.contains("expired"));
+    let stolen = bob.call("resources/read", json!({"uri": big}));
+    assert!(refused(&stolen), "{stolen}");
+    std::fs::remove_file(&movie).expect("remove");
+    let gone = read(&export);
+    assert!(refused(&gone), "{gone}");
+}
+
+/// Two tokens and one name: each token's choice of tools is its own, and only its stream hears of it.
+#[test]
+fn two_tokens_under_one_name_choose_their_tools_apart() {
+    let scratch = Scratch::new("choices");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+        c.toolsets = Toolsets::default();
+    });
+    let named = |params: Value| {
+        let mut params = modern(params, false);
+        params["_meta"][crate::rpc::META_CLIENT_INFO] = json!({"name": "same", "version": "1"});
+        params
+    };
+    let client = |token: &str| {
+        let mut c = rig.client();
+        c.token = Some(token.to_owned());
+        c
+    };
+    let has_exec = |c: &mut Client| {
+        let listed = c.call("tools/list", named(json!({})));
+        listed["result"]["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "exec")
+    };
+    let (mut alice, mut bob, mut hears) = (client(&a), client(&b), client(&a));
+    let params = named(json!({"notifications": {"toolsListChanged": true}}));
+    let listen = json!({"jsonrpc": "2.0", "id": "sub", "method": "subscriptions/listen", "params": params});
+    let headers = mirrored_headers(&listen);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    hears.write_request("POST", &headers, listen.to_string().as_bytes());
+    assert_eq!(hears.read_head().0, 200);
+    hears.event("notifications/subscriptions/acknowledged");
+    let set = alice.call("tools/call", named(json!({"name": "set_tool_enabled", "arguments": {"tools": ["exec"]}})));
+    assert_eq!(set["result"]["structuredContent"]["added"], json!(["exec"]), "{set}");
+    assert_eq!(hears.event("notifications/tools/list_changed")["params"]["_meta"][META_SUBSCRIPTION], "sub");
+    assert!(has_exec(&mut alice) && !has_exec(&mut bob));
 }
 
 #[test]
@@ -1760,6 +1861,7 @@ fn pid_file_names_the_port_a_range_bound_not_the_first_one_asked_for() {
         let file = crate::daemon::PidFile::write(&path, &crate::daemon::Record::of(&running), |_| false).expect("written");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("JSON");
         assert_eq!(v["addr"], format!("127.0.0.1:{last}"));
+        assert_eq!(v["url"], format!("http://127.0.0.1:{last}/mcp"), "the port bound, as the stderr line has it");
         assert_eq!(v["pid"], std::process::id());
         assert_eq!(v["token_file"], Value::Null, "no token file with --no-auth");
         assert_eq!(running.sessions(), (running.session_counter())());
@@ -1791,4 +1893,31 @@ fn orphan_watchdog_fires_after_the_idle_bound_when_a_harness_dies_with_a_session
     clock.advance(IDLE);
     assert_eq!(look(IDLE), None, "expired: the idle window starts now");
     assert_eq!(look(IDLE + WINDOW), Some(crate::daemon::Reason::Orphaned));
+}
+
+#[test]
+fn readyz_needs_no_token_and_says_no_more_than_the_method() {
+    let scratch = Scratch::new("readyz");
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(scratch.0.join("t"));
+    });
+    let ask = |head: &str| raw_exchange(rig.running.addr(), format!("{head}\r\nConnection: close\r\n\r\n").as_bytes(), WAIT);
+    let get = || ask("GET /readyz HTTP/1.1\r\nHost: localhost");
+
+    let ready = json!({"ready": true, "reasons": [], "capacity": {}});
+    rig.fake.answer("ready", Ok(ready.clone()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 200 ") && r.ends_with(&ready.to_string()), "{r}");
+    rig.fake.answer("ready", Ok(json!({"ready": false, "reasons": ["golden `x` is missing or stale"]})));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("golden `x`"), "{r}");
+    // An error may name a path: it stays here.
+    rig.fake.answer("ready", Err("can't read /Users/ann/x".into()));
+    let r = get();
+    assert!(r.starts_with("HTTP/1.1 503 ") && r.contains("\"ready\":false") && !r.contains("ann"), "{r}");
+
+    assert!(ask("DELETE /readyz HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 405 "));
+    assert!(ask("GET /readyz HTTP/1.1\r\nHost: evil.example").starts_with("HTTP/1.1 403 "), "DNS rebinding");
+    assert!(ask("GET /mcp HTTP/1.1\r\nHost: localhost").starts_with("HTTP/1.1 401 "), "the endpoint still asks for the token");
 }

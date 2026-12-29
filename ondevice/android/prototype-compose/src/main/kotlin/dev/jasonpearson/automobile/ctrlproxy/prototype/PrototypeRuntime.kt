@@ -18,7 +18,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -62,6 +65,7 @@ sealed interface PrototypeInteraction {
   /** Device observation and restored pager positions do not extend the host's idle expiry. */
   fun countsAsUserActivity(pages: Map<String, Int>): Boolean =
     this !is DeviceState &&
+      this !is MediaPosition &&
       this !is WebNavigation &&
       (this !is PagerMotion || scrolling || pages[pager] != page)
 
@@ -80,6 +84,9 @@ sealed interface PrototypeInteraction {
     val writes: Map<String, PrototypeScalar>,
     val actions: List<PrototypeAction>,
   ) : PrototypeInteraction
+
+  /** A playing `videoPlayer`'s position, mirrored into its `positionKey`. */
+  data class MediaPosition(val key: String, val value: Double) : PrototypeInteraction
 
   data class DeviceState(val snapshot: JsonObject) : PrototypeInteraction
 
@@ -325,17 +332,27 @@ class PrototypeRuntime(
     timerEngine.pause()
     platformForeground = false
     stopPlatformUpdates()
+    tellForeground()
   }
 
   fun resumeTimers() {
     timerEngine.resume()
     platformForeground = true
     startPlatformUpdates()
+    tellForeground()
+  }
+
+  private fun tellForeground() {
+    platformRegistry.modules.filterIsInstance<PrototypeForegroundAwareModule>().forEach {
+      it.onForeground(platformForeground)
+    }
   }
 
   fun timerReports(): List<PrototypeTimerReport> = timerEngine.reports()
 
-  suspend fun advanceClock(ms: Int): Int = timerEngine.advance(ms)
+  /** Steps the timers, then the ends of the fake store's subscriptions (#4094). */
+  suspend fun advanceClock(ms: Int): Int =
+    timerEngine.advance(ms).also { commerceModule?.advance(ms.toLong()) }
 
   /** Host-only outcome queue, scoped to this shown runtime. */
   fun queueCallOutcome(call: String, outcome: JsonObject) {
@@ -387,12 +404,22 @@ class PrototypeRuntime(
     data: JsonObject,
     simulated: Boolean = false,
   ) {
+    // A permission dialog only pauses the Activity, so no foreground event restarts the updates.
+    if (name == "permissions.changed") locationModules().forEach { it.resubscribeOnGrantChange() }
     if (!current.active || name.substringBefore('.') !in current.spec.requires?.platform.orEmpty())
       return
     val previousEvent = eventData
     eventData = data
     try {
-      handle(PrototypeInteraction.Tap(current.spec.platform?.on?.get(name).orEmpty()))
+      val handlers = current.spec.platform?.on?.get(name).orEmpty()
+      // A marker tap fills `markerId` the way a real tap does, so a simulated one reads the same.
+      val markerId =
+        if (name == PrototypeMap.MARKER_TAP_EVENT) PrototypeMapModule.markerId(data) else null
+      handle(
+        PrototypeInteraction.Tap(
+          if (markerId != null) PrototypeMapTap.stamp(handlers, markerId) else handlers,
+        ),
+      )
     } finally {
       eventData = previousEvent
     }
@@ -470,6 +497,7 @@ class PrototypeRuntime(
         is PrototypeLocationModule -> it.session(requestScope)
         is PrototypeSensorsModule -> it.session(requestScope)
         is PrototypeWebViewModule -> it.session()
+        is PrototypeMapModule -> it.session()
         is PrototypePerRuntimeModule -> it.session(requestScope)
         else -> it
       }
@@ -533,6 +561,7 @@ class PrototypeRuntime(
       newRequestId,
       clock,
       ::finishPlatformCall,
+      ::supersedePlatformCall,
       ::deliverPlatformEvent,
       ::publishModuleState,
       ::warn,
@@ -579,17 +608,61 @@ class PrototypeRuntime(
     }
   }
 
+  private var ownSheetWatch: Job? = null
+
+  private val authModule: PrototypeAuthModule?
+    get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeAuthModule }
+
+  /** The account chooser `auth.signIn` waits on, when the spec signs in; drawn by the content. */
+  internal val signInChooser: StateFlow<PrototypeSignInChooser?>?
+    get() = authModule?.chooser
+
+  private val commerceModule: PrototypeCommerceModule?
+    get() = platformRegistry.modules.firstNotNullOfOrNull { it as? PrototypeCommerceModule }
+
+  /** The sheet `commerce.purchase` waits on, when the spec sells something; drawn over all else. */
+  internal val purchaseOffer: StateFlow<PrototypePurchaseOffer?>?
+    get() = commerceModule?.offer
+
+  private val ownSheetOpen: Boolean
+    get() = purchaseOffer?.value != null || signInChooser?.value != null
+
+  /** Cancels the runtime's own topmost sheet; false when none is open. */
+  private fun closeOwnSheet(): Boolean {
+    val offer = purchaseOffer?.value
+    if (offer != null) offer.cancel() else signInChooser?.value?.cancel() ?: return false
+    return true
+  }
+
   /** Start streams only after the host has installed this runtime in its surface table. */
   fun startPlatformModules() {
+    platformRegistry.modules.filterIsInstance<PrototypeAssetAwareModule>().forEach {
+      it.useAssets(uploadAssets)
+    }
     configureSpecModules()
+    // A restored sign-in or purchase is in the first frame, not a frame after its absence (#4094).
+    listOfNotNull(authModule, commerceModule).forEach {
+      publishModuleState(it.name, it.state.value)
+    }
     platformDispatcher.subscribe()
     platformModulesStarted = true
     startPlatformUpdates()
+    watchOwnSheets()
+  }
+
+  /** Has the host look again at what Back does whenever the runtime's own sheet opens or closes. */
+  private fun watchOwnSheets() {
+    ownSheetWatch?.cancel()
+    val sheets = listOfNotNull(signInChooser?.drop(1), purchaseOffer?.drop(1))
+    ownSheetWatch =
+      if (sheets.isEmpty()) null
+      else requestScope.launch { sheets.merge().collect { exclusively {} } }
   }
 
   /** Hosts call this under their lock before replacement, reset or dismissal. */
   suspend fun cancelPlatformCalls() {
     platformModulesStarted = false
+    ownSheetWatch?.cancel()
     stopPlatformUpdates()
     platformDispatcher.cancel()
   }
@@ -739,6 +812,7 @@ class PrototypeRuntime(
         revision = revision,
         stateRevisions = before.stateRevisions + changed.associateWith { revision },
       )
+    if (platformModulesStarted) configureSpecModules()
     startPlatformUpdates()
     updateRealtime()
     // The commit is authoritative even if an ancillary event sink fails. Cancellation propagates.
@@ -757,10 +831,12 @@ class PrototypeRuntime(
   private fun allocateRevision(): Long = nextRevision?.invoke() ?: (current.revision + 1L)
 
   fun close() {
+    ownSheetWatch?.cancel()
     platformRegistry.modules.filterIsInstance<PrototypePermissionsModule>().forEach { it.detach() }
     locationModules().forEach { it.detach() }
     sensorsModules().forEach { it.detach() }
     platformRegistry.modules.filterIsInstance<PrototypeWebViewModule>().forEach { it.close() }
+    platformRegistry.modules.filterIsInstance<PrototypePerRuntimeModule>().forEach { it.detach() }
     platformDispatcher.close()
     realtimeModule?.close()
     platformState.close()
@@ -854,6 +930,14 @@ class PrototypeRuntime(
       )
   }
 
+  /** The player's clock, not a person: the key changes and no `change` event is sent. */
+  private fun mirrorPosition(position: PrototypeInteraction.MediaPosition) {
+    val stored = current.state[position.key] as? PrototypeScalar.Numeric ?: return
+    if (stored.value == position.value) return
+    val state = current.state + (position.key to PrototypeScalar.Numeric(position.value))
+    writeInteractionSpec(current.spec.copy(state = state))
+  }
+
   private fun updateDeviceState(snapshot: JsonObject) {
     if (platformState.update(snapshot)) {
       deviceModule.update(platformState.snapshot.getValue("device").jsonObject)
@@ -864,6 +948,7 @@ class PrototypeRuntime(
   private suspend fun handleInteraction(interaction: PrototypeInteraction) {
     when (interaction) {
       is PrototypeInteraction.DeviceState -> updateDeviceState(interaction.snapshot)
+      is PrototypeInteraction.MediaPosition -> mirrorPosition(interaction)
       is PrototypeInteraction.Guarded -> {
         fun find(node: PrototypeRenderNode): PrototypeRenderNode? =
           if (node.identity == interaction.identity) node
@@ -883,7 +968,9 @@ class PrototypeRuntime(
       PrototypeInteraction.HostDismiss -> dismiss()
       // Hidden screens retain their paths but cannot take stack Back focus. If none is visible and
       // eligible, preserve the existing Back dismissal rather than changing a hidden screen.
-      PrototypeInteraction.Back -> if (!popTopmostStack()) dismiss()
+      PrototypeInteraction.Back -> {
+        if (!popTopmostStack()) dismiss()
+      }
       is PrototypeInteraction.Tap -> control(emptyMap(), interaction.actions)
       is PrototypeInteraction.WebNavigation -> control(interaction.writes, interaction.actions)
       is PrototypeInteraction.TimerFire -> fireTimer(interaction.actions)
@@ -1185,6 +1272,8 @@ class PrototypeRuntime(
   /** Framework-free Back policy; the controller serializes this with other interactions. */
   suspend fun popTopmostStack(): Boolean {
     if (!current.active) return false
+    // The runtime's own sheet covers the page, so it is what Back closes (#4094).
+    if (closeOwnSheet()) return true
     val root = renderModel().root
     val drawer = modalPrototypeSheets(root).lastOrNull { it.role == "drawer" }
     if (drawer != null) {
@@ -1205,7 +1294,8 @@ class PrototypeRuntime(
   /** Focus and Back dispatch use exactly the same visible target selection. */
   fun hasPoppableStack(model: PrototypeRenderModel = renderModel()): Boolean =
     current.active &&
-      (runtimeAdaptiveBack(model.root) != null ||
+      (ownSheetOpen ||
+        runtimeAdaptiveBack(model.root) != null ||
         modalPrototypeSheets(model.root).any { it.role == "drawer" } ||
         stackPopTarget(model.root, current.stacks) != null)
 
@@ -1219,6 +1309,7 @@ class PrototypeRuntime(
   }
 
   internal fun backPreview(): PrototypeRuntimeSnapshot? {
+    if (ownSheetOpen) return null
     if (runtimeAdaptiveBack(renderModel().root) != null) return null
     if (modalPrototypeSheets(renderModel().root).any { it.role == "drawer" }) return null
     val id = stackPopTarget(renderModel().root, current.stacks) ?: return null
@@ -1546,8 +1637,21 @@ class PrototypeRuntime(
       name = write.path,
       payload = prototypeDataWritePayload(write, revision),
     )
+    if (platformModulesStarted) {
+      if (spec.queuesMedia()) configureSpecModules()
+      else mediaSessions.forEach { it.useData(spec.data) }
+    }
     return null
   }
+
+  private val mediaSessions: List<PrototypeMediaSession>
+    get() = platformRegistry.modules.filterIsInstance<PrototypeMediaSession>()
+
+  /** Whether a media player's queue is in `/data`, where a data action can edit it. */
+  private fun PrototypeSpec.queuesMedia(): Boolean =
+    (media?.get("players") as? JsonObject).orEmpty().values.any {
+      (it as? JsonObject)?.containsKey("queue") == true
+    }
 
   private sealed interface StagedWrite {
     class Accepted(val spec: PrototypeSpec) : StagedWrite
@@ -1709,7 +1813,27 @@ class PrototypeRuntime(
         is PrototypeDataValue.Failure -> return resolved
       }
     }
+    if (action.call == "share.open") {
+      val inputs = shareInputs()
+      args.entries.forEach { it.setValue(PrototypeShare.bindArgument(it.key, it.value, inputs)) }
+    }
     return PrototypeDataValue.Resolved(JsonObject(args))
+  }
+
+  /** What the placeholders in shared text read. A secure key is left out, so its name stays. */
+  private fun shareInputs(): JsonObject {
+    val secure = current.spec.storage?.secure.orEmpty()
+    return buildJsonObject {
+      put(
+        "state",
+        JsonObject(
+          current.state
+            .filterKeys { "state:$it" !in secure }
+            .mapValues { EmitContextResolver.scalar(it.value) },
+        ),
+      )
+      current.spec.data?.let { put("data", it) }
+    }
   }
 
   private fun platformCallPayload(
@@ -1725,6 +1849,7 @@ class PrototypeRuntime(
     put("call", call.action.call)
     put("outcome", if (error == null) "success" else "error")
     put("durationMs", durationMs)
+    if (call.simulated) put("simulated", true)
     error?.let { failure ->
       put(
         "error",
@@ -1752,6 +1877,7 @@ class PrototypeRuntime(
     if (call.action.call != "location.request") return JsonObject(payload - "callId" - "call")
     return buildJsonObject {
       put("durationMs", duration)
+      if (call.simulated) put("simulated", true)
       if (error != null) {
         val reported = payload.getValue("error").jsonObject
         val code =
@@ -1786,6 +1912,8 @@ class PrototypeRuntime(
     error: PlatformError?,
     duration: Long,
   ): PlatformError? {
+    val staged = stagedModule(call.action.call)
+    if (staged != null) return writeStagedResult(call, result, error, duration, staged)
     val into = call.action.into ?: return error
     val writes = mutableListOf<PrototypeDataWrite>()
     if (result is PlatformCallResult.Success) writes += PrototypeDataWrite.Set(into, result.value)
@@ -1810,11 +1938,58 @@ class PrototypeRuntime(
     return reported
   }
 
+  private fun stagedModule(call: String): PrototypeStagedCallModule? =
+    platformRegistry.modules.firstOrNull { it.name == call.substringBefore('.') }
+      as? PrototypeStagedCallModule
+
+  /**
+   * Like [writePlatformResult] for a module whose change waits for the write (#4094): a result
+   * `/data` can't hold signs nobody in, and a session the store refuses leaves `/data` alone. A
+   * sign-out never depends on `/data`: it removes what `into` holds, when that is allowed.
+   */
+  private suspend fun writeStagedResult(
+    call: PrototypePlatformDispatcher.Pending,
+    result: PlatformCallResult,
+    error: PlatformError?,
+    duration: Long,
+    module: PrototypeStagedCallModule,
+  ): PlatformError? {
+    val into = call.action.into ?: module.defaultInto(call.action.call)
+    if (into == null) {
+      val refused = if (error == null) module.commit(call.id) else error
+      publishModuleState(module.name, module.state.value)
+      return refused
+    }
+    val removes = module.removesInto(call.action.call)
+    fun meta(reported: PlatformError?) =
+      PrototypeDataWrite.Set(
+        PrototypeRequests.metaPath(into),
+        platformResultMeta(call, result, reported, duration),
+      )
+    var reported = error
+    if (error == null && result is PlatformCallResult.Success) {
+      val value =
+        if (removes) PrototypeDataWrite.Remove(into) else PrototypeDataWrite.Set(into, result.value)
+      val refused = trialDataWrites(if (removes) listOf(value) else listOf(value, meta(null)))
+      if (refused != null && !removes) {
+        module.discard(call.id)
+        reported = PlatformError(PlatformErrorCode.PLATFORM_ERROR, refused.message.take(512))
+      } else {
+        reported = module.commit(call.id)
+        if (reported == null && refused == null) applyDataWrite(value)
+      }
+      publishModuleState(module.name, module.state.value)
+    }
+    applyDataWrite(meta(reported))
+    return reported
+  }
+
   private suspend fun runPlatformFollowUp(
     call: PrototypePlatformDispatcher.Pending,
     error: PlatformError?,
   ) {
-    if (error?.code == PlatformErrorCode.CANCELLED) return
+    // A user's cancel runs onError like any failure; a call the runtime ended runs nothing.
+    if (call.ended) return
     val action = call.action
     val actions = (if (error == null) action.onSuccess else action.onError).orEmpty()
     if (actions.isEmpty() || !current.active || !requireValid(actions)) return
@@ -1829,6 +2004,60 @@ class PrototypeRuntime(
     }
   }
 
+  /** Events held back while a platform call's follow-ups run, and which of them need `inFlight`. */
+  private class HeldEvents {
+    val events = mutableListOf<PrototypeEvent>()
+    val inFlightOf = mutableMapOf<Int, String>()
+  }
+
+  private var held: HeldEvents? = null
+
+  private fun markHeldInFlight(call: String) {
+    held?.let { it.inFlightOf[it.events.lastIndex] = call }
+  }
+
+  /**
+   * Runs [block] with every event it emits held, then sends them in order with the `inFlight` of
+   * the marked ones read now. A nested call's block joins the outer one. The events are sent even
+   * when [block] throws or is cancelled.
+   */
+  private suspend fun holdingEvents(block: suspend () -> Unit) {
+    if (held != null) return block()
+    val mine = HeldEvents()
+    held = mine
+    try {
+      block()
+    } finally {
+      held = null
+      withContext(NonCancellable) {
+        mine.events.forEachIndexed { index, event ->
+          val module = mine.inFlightOf[index]
+          val payload = event.payload as? JsonObject
+          val inFlight = module?.let { platformReporting.outcomeMetadata(it)["inFlight"] }
+          sink.send(
+            if (payload != null && inFlight != null) {
+              event.copy(payload = JsonObject(payload + ("inFlight" to inFlight)))
+            } else event,
+          )
+        }
+      }
+    }
+  }
+
+  /** Reports a call a newer one to the same place ended: its event, and no write or follow-up. */
+  private suspend fun supersedePlatformCall(
+    call: PrototypePlatformDispatcher.Pending,
+    error: PlatformError,
+  ) {
+    stagedModule(call.action.call)?.discard(call.id)
+    val duration = (clock() - call.startedAt).coerceAtLeast(0)
+    emit(
+      PrototypeEventKind.EMIT,
+      PrototypePlatform.CALL_EVENT_NAME,
+      platformOutcomePayload(call, error, duration),
+    )
+  }
+
   private suspend fun finishPlatformCall(
     call: PrototypePlatformDispatcher.Pending,
     result: PlatformCallResult,
@@ -1837,6 +2066,7 @@ class PrototypeRuntime(
       val initial = (result as? PlatformCallResult.Failure)?.error
       val duration = (clock() - call.startedAt).coerceAtLeast(0)
       if (!current.active) {
+        stagedModule(call.action.call)?.discard(call.id)
         if (initial?.code == PlatformErrorCode.CANCELLED) {
           val closed = PlatformError(PlatformErrorCode.CANCELLED, "Prototype closed")
           emit(
@@ -1855,12 +2085,17 @@ class PrototypeRuntime(
       call.action.statusKey?.let {
         if (writeStatus(it, if (error == null) "success" else "error")) emitStateChange(listOf(it))
       }
-      emit(
-        PrototypeEventKind.EMIT,
-        PrototypePlatform.CALL_EVENT_NAME,
-        platformOutcomePayload(call, error, duration),
-      )
-      runPlatformFollowUp(call, error)
+      // The completion event keeps its place before the follow-ups' own events, but its `inFlight`
+      // counts the calls they start, so the events are held until the follow-ups have run (#4980).
+      holdingEvents {
+        emit(
+          PrototypeEventKind.EMIT,
+          PrototypePlatform.CALL_EVENT_NAME,
+          platformOutcomePayload(call, error, duration),
+        )
+        markHeldInFlight(call.action.call)
+        runPlatformFollowUp(call, error)
+      }
     } finally {
       interactionRevision = null
       if (current.active) storage?.record(current.spec, current.stacks)
@@ -2349,7 +2584,7 @@ class PrototypeRuntime(
     resolved: ResolvedEmitContext? = null,
     keys: List<String>? = null,
   ) {
-    sink.send(
+    val event =
       PrototypeEvent(
         timestamp = clock(),
         id = current.spec.id,
@@ -2367,8 +2602,12 @@ class PrototypeRuntime(
             validity().takeIf { it.isNotEmpty() }
           else null,
         keys = keys,
-      ),
-    )
+      )
+    held?.let {
+      it.events += event
+      return
+    }
+    sink.send(event)
   }
 
   private val checkedNodeCache =
@@ -2590,6 +2829,8 @@ internal fun prototypeDescendants(node: PrototypeNode): List<PrototypeNode> =
     is PrototypeBottomSheetNode -> listOf(node.child)
     is PrototypeDrawerNode -> listOf(node.child)
     is PrototypeDialogNode -> listOfNotNull(node.child)
+    is PrototypeContextMenuNode -> listOf(node.child)
+    is PrototypePopoverNode -> listOf(node.child)
     is PrototypeSearchBarNode -> listOfNotNull(node.child)
     else -> emptyList()
   }

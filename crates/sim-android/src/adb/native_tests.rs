@@ -18,6 +18,32 @@ use super::*;
 const PEM: &str = include_str!("../../testdata/adb-testkey.pem");
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// A loopback port that refuses every connection for as long as the returned sockets live: its
+/// listener is gone and a connection that used it stays open. No socket listens on it, so a connect
+/// is reset on every OS, and while the connection holds the number a `bind(0)` in another test or
+/// process is never given it (a port freed by dropping a listener could be, #4534). Hold the sockets
+/// to the end of the test. It returns once a connect to the port has been refused. (A socket bound and never listening isn't one: macOS drops the SYN, so
+/// a connect times out.)
+fn refusing_port() -> ((TcpStream, TcpStream), u16) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    drop(listener);
+    // Tests that are threads of one process fork children (a fake adb binary, say), and a child holds
+    // a copy of the listener until it execs: a connect in that gap succeeds. Wait for a refusal.
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tried = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3));
+        match tried {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+            other => assert!(Instant::now() < give_up, "port {port} wasn't refused 10 s after its listener was dropped: {other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ((client, server), port)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Opts {
     /// Payloads the fake takes, which the client must split its writes to.
@@ -45,6 +71,13 @@ struct Opts {
     no_cmd: bool,
     /// Lists `abb_exec` (Android 11 and later): `cmd package` without starting `cmd`.
     abb_exec: bool,
+    /// Hangs up the whole connection after taking the first guest-socket request, as adbd does
+    /// when a write to its transport fails (#4276); later ones are answered.
+    drop_first_abstract: bool,
+    /// Opens a live logcat, then says nothing more, the host's close included.
+    hang_logcat: bool,
+    /// Takes one write to a guest socket or a kept shell and never acknowledges it: a guest that hung there.
+    hang_write: bool,
 }
 
 #[derive(Default)]
@@ -55,6 +88,10 @@ struct State {
     offered_key: bool,
     /// The APKs streamed into `cmd package install` and accepted.
     installed: Vec<Vec<u8>>,
+    /// The payload each connection's `CNXN` offered.
+    offered: Vec<u32>,
+    /// Guest-socket requests taken, answered or not.
+    abstract_requests: usize,
 }
 
 struct FakeAdbd {
@@ -75,7 +112,7 @@ impl FakeAdbd {
                 st.lock().expect("state").connections += 1;
                 let (st, public) = (st.clone(), public.clone());
                 std::thread::spawn(move || {
-                    let _ = Dev { tcp, dec: Decoder::default(), opts, st, next: 100 }.serve(&public);
+                    let _ = Dev { tcp, dec: Decoder::default(), opts, st, next: 100, host_max: wire::MAX_PAYLOAD }.serve(&public);
                 });
             }
         });
@@ -97,6 +134,8 @@ struct Dev {
     opts: Opts,
     st: Arc<Mutex<State>>,
     next: u32,
+    /// The payload the host's `CNXN` offered, which adbd never sends or takes more than.
+    host_max: u32,
 }
 
 type Io<T> = Result<T, String>;
@@ -106,6 +145,10 @@ impl Dev {
         let mut buf = [0u8; 8192];
         loop {
             if let Some(m) = self.dec.message().map_err(|e| e.to_string())? {
+                // adbd hangs up on a payload over the smaller of the two `CNXN`s'.
+                if m.command == wire::A_WRTE && m.payload.len() > self.max() {
+                    return Err(format!("a payload of {} bytes, over {}", m.payload.len(), self.max()));
+                }
                 return Ok(m);
             }
             let n = self.tcp.read(&mut buf).map_err(|e| e.to_string())?;
@@ -121,12 +164,15 @@ impl Dev {
     }
 
     fn max(&self) -> usize {
-        if self.opts.max_payload == 0 { wire::MAX_PAYLOAD as usize } else { self.opts.max_payload as usize }
+        let own = if self.opts.max_payload == 0 { wire::MAX_PAYLOAD } else { self.opts.max_payload };
+        own.min(self.host_max) as usize
     }
 
     fn serve(mut self, public: &rsa::PublicKey) -> Io<()> {
         let cnxn = self.recv()?;
         assert_eq!(cnxn.command, wire::A_CNXN);
+        self.host_max = cnxn.arg1;
+        self.st.lock().expect("state").offered.push(cnxn.arg1);
         let token: Vec<u8> = (0..wire::TOKEN_SIZE as u8).map(|b| b.wrapping_mul(7)).collect();
         if !self.opts.no_auth {
             self.send(Message::new(wire::A_AUTH, wire::AUTH_TOKEN, 0, token.clone()))?;
@@ -175,7 +221,16 @@ impl Dev {
             }
             self.send(Message::new(wire::A_OKAY, local, remote, Vec::new()))?;
             let mut s = Svc { dev: &mut self, local, remote, inbox: Vec::new(), host_closed: false };
-            if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
+            if s.dev.opts.hang_logcat && service.starts_with("exec:'logcat'") {
+                // A guest that stopped (paused, or hung): it neither answers nor hangs up.
+                std::thread::sleep(Duration::from_secs(60));
+                return Ok(());
+            } else if s.dev.opts.hang_write && (service == "exec:sh" || service.starts_with("localabstract:")) {
+                assert_eq!(s.dev.recv()?.command, wire::A_WRTE);
+                // Still connected; the host is the one to hang up.
+                while s.dev.recv().is_ok() {}
+                return Ok(());
+            } else if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
             } else if let Some(cmd) = service.strip_prefix("shell:") {
                 let (out, _, _) = s.dev.run(cmd);
@@ -184,15 +239,45 @@ impl Dev {
                 s.package(args.split(' ').collect())?;
             } else if let Some(args) = service.strip_prefix("abb_exec:package\0") {
                 s.package(args.split('\0').collect())?;
+            } else if service == "exec:sh" {
+                s.shell_loop()?;
+            } else if let Some(path) = service.strip_prefix("exec:cat > ") {
+                // What `exec-in` runs: its input until the host closes.
+                while s.need(s.inbox.len() + 1)? {}
+                let bytes = std::mem::take(&mut s.inbox);
+                s.dev.st.lock().expect("state").files.insert(path.to_owned(), (0o600, bytes));
+                // As adbd does for a stream the host closed.
+                self.send(Message::new(wire::A_CLSE, 0, remote, Vec::new()))?;
+                continue;
             } else if let Some(cmd) = service.strip_prefix("exec:") {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
             } else if service == "sync:" {
                 s.sync()?;
+            } else if service == "localabstract:simee-ui" {
+                // The UI server: every request frame is answered with a `pong`, until the host closes.
+                // A request may come before the ack of the last answer: `write` then took it already (#5022).
+                while !s.inbox.is_empty() || s.need(1)? {
+                    s.inbox.clear();
+                    s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
+                }
             } else if service.starts_with("localabstract:") {
                 // A one-line agent: it reads a line and answers it upper-cased.
                 while !s.inbox.contains(&b'\n') && s.need(s.inbox.len() + 1)? {}
-                let answer = String::from_utf8_lossy(&s.inbox).to_uppercase();
+                let first = {
+                    let mut st = s.dev.st.lock().expect("state");
+                    st.abstract_requests += 1;
+                    st.abstract_requests == 1
+                };
+                if s.dev.opts.drop_first_abstract && first {
+                    return Err("hung up".into());
+                }
+                // `@json-agent` answers as the settings agent does: one line of its JSON.
+                let answer = if service == "localabstract:json-agent" {
+                    "{\"ok\":true,\"value\":\"1\"}\n".to_owned()
+                } else {
+                    String::from_utf8_lossy(&s.inbox).to_uppercase()
+                };
                 s.write(answer.as_bytes())?;
             }
             if !s.host_closed {
@@ -243,6 +328,21 @@ struct Svc<'a> {
 }
 
 impl Svc<'_> {
+    /// `sh` reading its input: each line run by the host's shell, until the host closes.
+    fn shell_loop(&mut self) -> Io<()> {
+        loop {
+            while !self.inbox.contains(&b'\n') {
+                if !self.need(self.inbox.len() + 1)? {
+                    return Ok(());
+                }
+            }
+            let end = self.inbox.iter().position(|b| *b == b'\n').unwrap_or_default();
+            let line: Vec<u8> = self.inbox.drain(..=end).collect();
+            let (out, _, _) = self.dev.run(String::from_utf8_lossy(&line).trim());
+            self.write(&out)?;
+        }
+    }
+
     /// Device bytes in the payload size, each after the host's `OKAY` for the last.
     fn write(&mut self, bytes: &[u8]) -> Io<()> {
         for chunk in bytes.chunks(self.dev.max()) {
@@ -602,7 +702,7 @@ fn a_session_streams_through_the_client() {
 /// Handshaken connections to `adbd` that are dead on our side, put in the pool.
 fn pool_dead(adb: &NativeAdb, n: usize) {
     for _ in 0..n {
-        let conn = adb.connect(Instant::now() + LIMIT).expect("connect");
+        let conn = adb.connect(Kind::Calls, Instant::now() + LIMIT).expect("connect");
         let _ = conn.tcp.shutdown(Shutdown::Both);
         adb.give_back(conn);
     }
@@ -616,7 +716,7 @@ fn the_retry_after_a_dead_kept_connection_is_on_a_new_one() {
     assert_eq!(adb.shell("echo fresh", LIMIT).map(|r| r.text), Ok("fresh\n".into()));
     assert_eq!(adbd.state().services.len(), 1, "ran once");
     assert_eq!(adbd.state().connections, 3, "two dead ones and a new one");
-    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&adb.addr).map(Vec::len)).unwrap_or(0);
+    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&(adb.addr, Kind::Calls)).map(Vec::len)).unwrap_or(0);
     assert_eq!(kept, 1, "the dead ones are gone, the new one kept");
 }
 
@@ -628,12 +728,17 @@ fn a_write_to_a_peer_that_stopped_reading_times_out_at_the_deadline() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let tcp = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
     let (_peer, _) = listener.accept().expect("accept");
-    let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
-    let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 64 << 20]);
+    let mut conn = Conn { tcp, kind: Kind::Calls, dec: Decoder::default(), device: placeholder() };
+    // More than the kernel's buffers hold, and no more: an unoptimized build with coverage takes seconds
+    // to encode 64 MiB, so the deadline had passed before the first write.
+    let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 16 << 20]);
     let t = Instant::now();
-    let err = conn.send(&msg, Instant::now() + Duration::from_millis(300)).expect_err("stalled");
+    assert!(msg.encode().len() > 16 << 20);
+    let encode = t.elapsed() * 2;
+    let t = Instant::now();
+    let err = conn.send(&msg, t + encode + Duration::from_millis(300)).expect_err("stalled");
     assert!(matches!(err, IoStop::Timeout), "{}", err.text());
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(t.elapsed() < encode + Duration::from_secs(5), "{:?}, {encode:?} of it to encode twice", t.elapsed());
 }
 
 #[test]
@@ -670,7 +775,7 @@ fn a_device_that_asks_for_no_signature_never_reads_or_makes_the_host_key() {
     assert_eq!(adb.shell_output("echo hi", LIMIT).expect("shell").stdout, b"hi\n");
     assert!(!android.exists(), "no key read or made");
 
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+    let (_held, port) = refusing_port();
     let nobody = NativeAdb { key_dir: Some(android.clone()), ..NativeAdb::new(port, "emulator-x", true) };
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
     assert!(!android.exists(), "a refused connect touches no key either");
@@ -690,14 +795,33 @@ fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused at
+/// once (not dropped until a timeout, as a bound socket that never listens is on macOS), and no
+/// `bind(0)` listener is given the held number.
+#[test]
+fn a_refusing_port_refuses_at_once_and_is_never_handed_out() {
+    let (_held, port) = refusing_port();
+    let started = Instant::now();
+    let refused = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).expect_err("refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
+    // Windows retries a refused connect for about two seconds.
+    let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(500) };
+    assert!(started.elapsed() < bound, "refused after {:?}", started.elapsed());
+    // One at a time: a held listener is a descriptor, and a default macOS shell allows 256.
+    for _ in 0..2000 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        assert_ne!(listener.local_addr().expect("addr").port(), port, "handed the held port");
+    }
+}
+
 #[test]
 fn nothing_listening_is_not_run_and_a_refused_service_too() {
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+    let (_held, port) = refusing_port();
     let nobody = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-x", true) };
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
 
     let adbd = FakeAdbd::start(Opts::default());
-    let refused = adbd.client().open(&|_: &Device| "nosuch:".into(), Instant::now() + LIMIT, "nosuch");
+    let refused = adbd.client().open(Kind::Calls, &|_: &Device| "nosuch:".into(), Instant::now() + LIMIT, "nosuch");
     assert!(matches!(refused, Err(OpError::NotRun(_))));
 }
 
@@ -710,6 +834,192 @@ fn an_exchange_writes_the_request_and_reads_to_the_close_and_nobody_listening_is
     assert_eq!(adb.exchange("nosuch:simee-settings", b"x\n", LIMIT).expect("refused"), None, "nothing listens");
     assert_eq!(adbd.state().services, ["localabstract:simee-settings", "nosuch:simee-settings"]);
     assert_eq!(adb.exchange("localabstract:again", b"y\n", LIMIT).expect("again").as_deref(), Some(&b"Y\n"[..]), "the connection was kept");
+}
+
+/// #4749: the UI server is reached over simee's own client, with no adb binary at all, and stays
+/// connected from one request to the next.
+#[test]
+fn the_ui_server_is_reached_without_the_adb_binary() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let mut ui = adb.ui_connect().expect("connected");
+    assert_eq!(ui.device, "emulator-test");
+    assert_eq!(ui.ping(), Ok(7));
+    assert_eq!(ui.ping(), Ok(7), "one connection, kept");
+    assert_eq!(adbd.state().services, ["localabstract:simee-ui"]);
+}
+
+/// #4749: so is a screen's dump, whose `exec-out` went to the binary however the device was reached.
+#[test]
+fn an_exec_out_read_needs_no_adb_binary() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    assert_eq!(adb.run(&["exec-out", "echo hi"], LIMIT), Ok((true, "hi\n".to_owned())));
+    assert_eq!(adbd.state().services, ["exec:echo hi"]);
+}
+
+/// #2511: a file written into an app's container went through `adb exec-in`. The device gets every
+/// byte, split to its payload size, and the connection is kept for the next command.
+#[test]
+fn an_exec_in_write_needs_no_adb_binary_and_keeps_its_connection() {
+    let adbd = FakeAdbd::start(Opts { max_payload: 4096, ..Opts::default() });
+    let native = adbd.client();
+    for bytes in [(0..10_000u32).map(|i| i as u8).collect::<Vec<_>>(), Vec::new()] {
+        native.exec_in("cat > /data/f", &bytes, LIMIT).expect("exec-in");
+        assert_eq!(adbd.state().files["/data/f"].1, bytes);
+    }
+    assert_eq!(native.exec_out("echo hi", 64, LIMIT).expect("exec"), b"hi\n");
+    assert_eq!(adbd.state().connections, 1);
+    let ((_, _), port) = refusing_port();
+    assert!(matches!(NativeAdb::new(port, "emulator-test", true).exec_in("cat > /x", b"x", LIMIT), Err(OpError::NotRun(_))));
+}
+
+/// #4749: a recording's log tap and its clock reads ran `adb logcat` and `adb shell`. Over simee's
+/// own client the guest runs them, and stopping one ends its stream.
+#[cfg(unix)] // the fake runs commands in the host's `/bin/sh`
+#[test]
+fn a_live_logcat_and_a_kept_shell_need_no_adb_binary() {
+    use crate::guest_clock::{PersistentShell, ShellRunner};
+    let adbd = FakeAdbd::start(Opts { host_shell: true, ..Opts::default() });
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let mut logcat = adb.logcat_stream().expect("logcat");
+    logcat.handle.stop();
+    logcat.reader.read_to_end(&mut Vec::new()).expect("stopped");
+    let mut shell = PersistentShell::start(&adb).expect("shell");
+    assert_eq!(shell.run("echo one; echo two"), Ok("one\ntwo\n".to_owned()));
+    assert_eq!(shell.run("echo three"), Ok("three\n".to_owned()), "the same shell");
+    let services = adbd.state().services.clone();
+    assert_eq!(services, ["exec:'logcat' '-v' 'threadtime' '-T' '500' '*:I'", "exec:sh"]);
+}
+
+/// Stopping a live logcat ends its reader at once, whether or not the guest answers the close (#5045).
+#[test]
+fn stopping_a_logcat_ends_its_reader_when_the_guest_hangs() {
+    let adbd = FakeAdbd::start(Opts { hang_logcat: true, ..Opts::default() });
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let crate::logcat::LogcatStream { mut reader, handle } = adb.logcat_stream().expect("logcat");
+    let reading = std::thread::spawn(move || reader.read_to_end(&mut Vec::new()).map_err(|e| e.to_string()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!reading.is_finished(), "the logcat runs until it is stopped");
+    handle.stop();
+    let stopped = Instant::now();
+    while !reading.is_finished() {
+        assert!(stopped.elapsed() < Duration::from_secs(5), "the reader outlives the logcat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether every thread of a tunnel ends within `limit`: which of [in, out] did.
+fn ended(threads: &[std::thread::JoinHandle<()>; 2], limit: Duration) -> [bool; 2] {
+    let until = Instant::now() + limit;
+    loop {
+        let now = threads.each_ref().map(std::thread::JoinHandle::is_finished);
+        if now == [true, true] || Instant::now() >= until {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A guest that hangs with a write unacknowledged keeps the tunnel's threads only for the time a
+/// write may take, though the caller left bytes behind when it dropped its end (#5061).
+#[test]
+fn a_tunnel_whose_guest_hangs_on_a_write_ends() {
+    let adbd = FakeAdbd::start(Opts { hang_write: true, ..Opts::default() });
+    let taken = Duration::from_secs(3);
+    let (mut stream, threads) = adbd.client().tunnel_threads("exec:sh", LIMIT, taken).expect("tunnel").expect("listening");
+    stream.write_all(b"true").expect("the write the guest hangs on");
+    std::thread::sleep(Duration::from_millis(100));
+    stream.write_all(b"\necho end\n").expect("the write that waits for it");
+    assert_eq!(ended(&threads, Duration::from_millis(100)), [false, false], "a slow guest keeps its tunnel");
+    drop(stream);
+    assert_eq!(ended(&threads, taken + Duration::from_secs(7)), [true, true], "[in, out] outlive the caller");
+}
+
+/// Both threads end when the guest closes first, though the caller still holds its end (#5061).
+#[test]
+fn a_tunnel_the_guest_closed_ends_while_the_caller_keeps_its_end() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let (mut stream, threads) = adbd.client().tunnel_threads("localabstract:echo", LIMIT, LIMIT).expect("tunnel").expect("listening");
+    stream.write_all(b"hi\n").expect("write");
+    let mut back = String::new();
+    stream.read_to_string(&mut back).expect("the guest's close ends the read");
+    assert_eq!(back, "HI\n");
+    assert_eq!(ended(&threads, Duration::from_secs(5)), [true, true], "[in, out] outlive the guest's close");
+    drop(stream);
+}
+
+#[test]
+fn a_tunnel_carries_both_ways_ends_with_the_guest_and_is_none_when_nobody_listens() {
+    let adbd = FakeAdbd::start(Opts { max_payload: wire::MAX_PAYLOAD_V1, ..Opts::default() });
+    let adb = adbd.client();
+    let mut stream = adb.tunnel("localabstract:echo", LIMIT).expect("tunnel").expect("listening");
+    let long = format!("{}\n", "x".repeat(100_000));
+    stream.write_all(long.as_bytes()).expect("write");
+    let mut back = String::new();
+    stream.read_to_string(&mut back).expect("the guest's close ends the read");
+    assert_eq!(back, long.to_uppercase(), "split to the device's payload, not cut");
+    assert!(adb.tunnel("nosuch:echo", LIMIT).expect("refused").is_none());
+}
+
+/// #4276: a guest short of memory fails adbd's large writes, and adbd hangs up the connection.
+/// Commands and guest sockets run on connections whose payloads stay small; files keep the large
+/// ones, on connections of their own.
+#[test]
+fn commands_and_guest_sockets_offer_small_payloads_and_files_large_ones() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    let long = "x".repeat(100_000);
+    let request = format!("{long}\n");
+    let reply = adb.exchange("localabstract:simee-settings", request.as_bytes(), LIMIT).expect("answered").expect("listening");
+    assert_eq!(reply.len(), request.len(), "a request and a reply over the payload are split, not cut");
+    assert_eq!(adb.shell("echo hi", LIMIT).map(|r| r.text), Ok("hi\n".into()));
+    assert_eq!(adbd.state().offered, [wire::SMALL_PAYLOAD], "one connection, kept for both");
+    let dir = scratch("payloads");
+    std::fs::write(dir.join("f"), long).expect("write");
+    assert!(adb.push(&dir.join("f"), "/data/local/tmp/f", LIMIT).expect("push").ok);
+    assert_eq!(adbd.state().offered, [wire::SMALL_PAYLOAD, wire::MAX_PAYLOAD]);
+}
+
+/// #4276: adbd hangs up the whole connection after the agent took the request. The client says
+/// the connection dropped (not a timeout, and not that nothing ran); the settings agent's client
+/// sends a request that is safe to run twice once more, on a new connection, and gets its answer,
+/// and never sends one that isn't (a notification post) again.
+#[test]
+fn a_connection_dropped_after_the_agent_took_the_request_is_retried_only_when_repeatable() {
+    use crate::settings_agent::exchange;
+    let read = sim_core::app_ops::Command::DumpNotification.agent_request();
+    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into(), picture: None }.agent_request();
+    for (request, repeatable) in [(read, true), (post, false)] {
+        assert_eq!(sim_core::settings_provider::agent_repeatable(&request), repeatable, "{request}");
+        let adbd = FakeAdbd::start(Opts { drop_first_abstract: true, ..Opts::default() });
+        let adb = crate::apps::Adb { native: Some(adbd.client()), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+        let line = format!("{request}\n");
+        let mut sends = 0;
+        let out = exchange(
+            &mut || {
+                sends += 1;
+                adb.abstract_exchange("json-agent", line.as_bytes(), LIMIT)
+            },
+            &mut || panic!("the agent serves: no start"),
+            &mut || panic!("the agent serves: no stop"),
+            repeatable,
+        );
+        assert_eq!(adbd.state().abstract_requests, sends, "every send reached the agent");
+        if repeatable {
+            assert_eq!(out.expect("answered on the second connection")["value"], "1");
+            assert_eq!((sends, adbd.state().connections), (2, 2), "once more, on a new connection");
+        } else {
+            let e = out.expect_err("a post is not sent again");
+            assert!(e.contains(DROPPED) && e.contains("localabstract:json-agent"), "{e}");
+            assert!(!crate::settings_agent::nothing_ran(&e), "it may have run: stock must not run it either");
+            assert_eq!(sends, 1);
+        }
+    }
 }
 
 #[test]
@@ -763,7 +1073,7 @@ mod via {
         let native = Adb { native: Some(adbd.client()), ..Adb::bound(fake_binary(&dir), "emulator-test".into()) };
         assert_eq!(native.run(&["shell", "echo native"], LIMIT), Ok((true, "native\n".into())));
 
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let fallback = Adb { native: Some(dead.clone()), ..Adb::bound(fake_binary(&dir), "emulator-test".into()) };
         assert_eq!(fallback.run(&["shell", "echo x"], LIMIT), Ok((true, "binary: echo x\n".into())));
@@ -801,7 +1111,7 @@ mod via {
         assert!(!calls.exists(), "no binary after the read started");
 
         // Nothing listening: the command never ran, so the binary does.
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let fallback = Adb { native: Some(dead.clone()), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
         assert_eq!(fallback.exec_out("cat x", 64), Ok(b"binary: cat x\n".to_vec()));
@@ -840,7 +1150,7 @@ mod via {
     fn exec_with_the_native_client_unreachable_runs_the_binary_only_when_it_may_fall_back() {
         let dir = scratch("execbin");
         let calls = dir.join("calls");
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let limits = crate::procs::ExecLimits::default();
         let alone = Adb {
@@ -897,7 +1207,7 @@ fn kept_connections_are_capped_per_port() {
         }
     });
     assert_eq!(ran.load(Ordering::Relaxed), 8);
-    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&adb.addr).map(Vec::len)).unwrap_or(0);
+    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&(adb.addr, Kind::Calls)).map(Vec::len)).unwrap_or(0);
     assert!(kept <= POOLED, "{kept} kept");
 }
 
@@ -949,7 +1259,7 @@ fn device() {
     };
     let kept = time(&|| assert!(adb.shell("echo x", LIMIT).expect("shell").ok));
     let fresh = time(&|| {
-        POOL.lock().expect("pool").as_mut().map(|p| p.remove(&adb.addr));
+        POOL.lock().expect("pool").as_mut().map(|p| p.remove(&(adb.addr, Kind::Calls)));
         assert!(adb.shell("echo x", LIMIT).expect("shell").ok);
     });
     println!("native shell echo: kept connection {kept:.2} ms, new connection {fresh:.2} ms (median of 20)");

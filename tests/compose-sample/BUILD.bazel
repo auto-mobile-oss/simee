@@ -1,0 +1,58 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+
+# The app `ui_updates` is checked against on a device (docs/research/compose-inspector.md). CI
+# doesn't build it:
+#
+#   bazel build --config=android //tests/compose-sample:debug //tests/compose-sample:release
+#
+# `:release` also writes R8's mapping file, `release_proguard.map`, which `ui_updates` takes as
+# `mapping`.
+
+_NAMESPACE = "dev.simee.composesample"
+
+kt_android_library(
+    name = "lib",
+    srcs = glob(["app/src/main/kotlin/**/*.kt"]),
+    custom_package = _NAMESPACE,
+    manifest = "LibManifest.xml",
+    plugins = ["//bazel/android/kotlin:compose"],
+    tags = ["manual"],
+    deps = [
+        "@maven//:androidx_activity_activity",
+        "@maven//:androidx_activity_activity_compose",
+        "@maven//:androidx_compose_animation_animation",
+        "@maven//:androidx_compose_animation_animation_core",
+        "@maven//:androidx_compose_foundation_foundation",
+        "@maven//:androidx_compose_foundation_foundation_layout",
+        "@maven//:androidx_compose_runtime_runtime",
+        "@maven//:androidx_compose_ui_ui",
+        "@maven//:androidx_compose_ui_ui_graphics",
+        "@maven//:androidx_compose_ui_ui_text",
+        "@maven//:androidx_compose_ui_ui_unit",
+    ],
+)
+
+[
+    android_binary(
+        name = build_type,
+        custom_package = _NAMESPACE,
+        manifest = "app/src/main/AndroidManifest.xml",
+        manifest_values = {
+            "applicationId": _NAMESPACE + "." + build_type,
+            "debuggable": "true" if build_type == "debug" else "false",
+            "minSdkVersion": "29",
+            "targetSdkVersion": "36",
+            "versionCode": "1",
+            "versionName": "1",
+        },
+        # Naming a rules file is what makes the rules run R8.
+        proguard_specs = ["release.pro"] if build_type == "release" else [],
+        tags = ["manual"],
+        deps = [":lib"],
+    )
+    for build_type in [
+        "debug",
+        "release",
+    ]
+]

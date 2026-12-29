@@ -29,7 +29,10 @@ pub(crate) const METHODS: &[&str] = &["battery", "cellular", "phone_call", "sms"
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "battery" => d.battery(&battery_change(p)?).map(|b| battery_json(&b)),
-        "cellular" => d.cellular(&cellular_change(p)?).map(|c| cellular_json(&c)),
+        "cellular" => {
+            let change = cellular_change(p)?;
+            d.cellular(&change).map(|c| cellular_json(&c, change.rssi))
+        }
         "phone_call" => {
             let action = match str_param(p, "action").unwrap_or("list") {
                 "list" if p.get("number").is_some_and(|n| !n.is_null()) => {
@@ -41,6 +44,14 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             d.phone_call(action).map(|calls| Value::Array(calls.iter().map(call_json).collect()))
         }
         "sms" => d.sms(android, need_str(p, "from")?, need_str(p, "text")?).map(|s| sms_json(&s)),
+        "sensor" if opt_bool(p, "reset")? == Some(true) => {
+            if values(p)?.is_some() {
+                return Err("`sensor` takes `values` or `reset`, not both".into());
+            }
+            let name = str_param(p, "name").ok_or("give the `name` of the sensor to reset")?;
+            // An unknown name has no value: `Device::sensor` refuses it with the names there are.
+            d.sensor(name, sim_android::controls::sensor_default(name)).map(|values| json!({"name": name, "values": values}))
+        }
         "sensor" => match (str_param(p, "name"), values(p)?) {
             (None, None) => d.sensors().map(|names| json!({"sensors": names})),
             (None, Some(_)) => Err("give the sensor's `name` to set its `values`".into()),
@@ -453,8 +464,13 @@ fn cellular_change(p: &Value) -> Result<CellularChange, String> {
     Ok(CellularChange { rssi, voice: state("voice")?, data: state("data")? })
 }
 
-fn cellular_json(c: &Cellular) -> Value {
-    json!({"voice": c.voice.map(Registration::name), "data": c.data.map(Registration::name)})
+/// `rssi`: the signal this call set. The console sets it and can't read it back.
+fn cellular_json(c: &Cellular, rssi: Option<u8>) -> Value {
+    let mut out = json!({"voice": c.voice.map(Registration::name), "data": c.data.map(Registration::name)});
+    if let Some(rssi) = rssi {
+        out["rssi"] = json!(rssi);
+    }
+    out
 }
 
 fn call_json(c: &Call) -> Value {
@@ -549,8 +565,8 @@ mod tests {
         let mut f = fixture("batteryparams");
         for (p, says) in [
             (json!({"level": 101}), "level must be a whole percent, 0 to 100"),
-            (json!({"level": -1}), "level must be a whole percent"),
-            (json!({"level": "50"}), "level must be a whole percent"),
+            (json!({"level": -1}), "level must be a whole percent, 0 to 100"),
+            (json!({"level": "50"}), "`level` must be a whole number"),
             (json!({"charging": true, "ac": false}), "give `charging` or `ac`, not both"),
             (json!({"charging": true, "status": "full"}), "give `charging` or `status`, not both"),
             (json!({"charging": "yes"}), "`charging` must be true or false"),
@@ -569,13 +585,13 @@ mod tests {
         let mut f = fixture("cellular");
         assert_eq!(run(&mut f, "cellular", json!({})).expect("read"), json!({"voice": "home", "data": "home"}));
         let out = run(&mut f, "cellular", json!({"rssi": 4, "voice": "roaming", "data": "unregistered"})).expect("set");
-        assert_eq!(out, json!({"voice": "roaming", "data": "unregistered"}));
+        assert_eq!(out, json!({"voice": "roaming", "data": "unregistered", "rssi": 4}));
         assert_eq!(console(&f), ["gsm status", "gsm voice roaming", "gsm data unregistered", "gsm signal 4", "gsm status"]);
         for (p, says) in [
             (json!({"rssi": 32}), "rssi must be a whole number, 0 (no signal) to 31"),
-            (json!({"rssi": 2.5}), "rssi must be a whole number"),
+            (json!({"rssi": 2.5}), "`rssi` must be a whole number"),
             (json!({"data": "gone"}), "unknown registration `gone`"),
-            (json!({"voice": true}), "`voice` must be a registration state"),
+            (json!({"voice": true}), "`voice` must be a string"),
         ] {
             let err = run(&mut f, "cellular", p.clone()).expect_err(&p.to_string());
             assert!(err.contains(says), "{p}: {err}");
@@ -605,8 +621,8 @@ mod tests {
         console(&f);
         for (p, says) in [
             (json!({"target_mib": -1}), "target_mib must be a whole number of MiB"),
-            (json!({"target_mib": 1.5}), "target_mib must be a whole number of MiB"),
-            (json!({"target_mib": "256"}), "target_mib must be a whole number of MiB"),
+            (json!({"target_mib": 1.5}), "`target_mib` must be a whole number"),
+            (json!({"target_mib": "256"}), "`target_mib` must be a whole number"),
             (json!({"target_mib": 17_000_000}), "past the 16 TiB"),
         ] {
             let err = run(&mut f, "memory", p.clone()).expect_err(&p.to_string());
@@ -756,15 +772,22 @@ mod tests {
         assert_eq!(console(&f), ["sensor status", "sensor get light", "sensor set acceleration 1:2.5:3", "sensor get acceleration"]);
         for (p, says) in [
             (json!({"values": [1]}), "give the sensor's `name`"),
+            (json!({"reset": true}), "`name` of the sensor to reset"),
+            (json!({"name": "smell", "reset": true}), "unknown sensor `smell`"),
+            (json!({"name": "light", "values": [1], "reset": true}), "not both"),
             (json!({"name": "smell"}), "unknown sensor `smell`"),
             (json!({"name": "light", "values": [1, 2]}), "takes 1 value, not 2"),
-            (json!({"name": "light", "values": ["a"]}), "isn't a number"),
-            (json!({"name": "light", "values": "1"}), "`values` must be an array of numbers"),
+            (json!({"name": "light", "values": ["a"]}), "`values` must be a list of numbers"),
+            (json!({"name": "light", "values": "1"}), "`values` must be a list of numbers"),
         ] {
             let err = run(&mut f, "sensor", p.clone()).expect_err(&p.to_string());
             assert!(err.contains(says), "{p}: {err}");
         }
         assert!(console(&f).is_empty());
+        // #4750: back to what it read at boot, whatever it was set to.
+        let reset = run(&mut f, "sensor", json!({"name": "acceleration", "reset": true})).expect("reset");
+        assert_eq!(reset, json!({"name": "acceleration", "values": [0.0, 9.80665, 0.0]}));
+        assert_eq!(console(&f), ["sensor set acceleration 0:9.80665:0", "sensor get acceleration"]);
     }
 
     #[test]
@@ -786,7 +809,7 @@ mod tests {
         );
         for (p, says) in [
             (json!({"intensity": 0}), "shake intensity 0 must be above 0"),
-            (json!({"intensity": "hard"}), "intensity must be a number"),
+            (json!({"intensity": "hard"}), "`intensity` must be a number"),
             (json!({"duration_ms": 60001}), "at most 60 s"),
             (json!({"duration_ms": -1}), "duration_ms must be a whole number"),
             // `backend` is iOS's (#2486): Android's shake has one path.
@@ -891,7 +914,7 @@ mod tests {
             (json!({"action": "record", "interval_ms": 5}), "interval_ms must be a whole number from 10 to 1000"),
             (json!({"action": "record", "sensors": ["smell"]}), "unknown sensor `smell`"),
             (json!({"action": "record", "sensors": []}), "`sensors` is empty"),
-            (json!({"action": "record", "sensors": "acceleration"}), "must be an array"),
+            (json!({"action": "record", "sensors": "acceleration"}), "`sensors` must be a list"),
             (json!({"action": "record", "trace": one}), "`record` takes no `trace`"),
             (json!({"action": "replay"}), "needs a `trace`"),
             (json!({"action": "replay", "trace": one, "csv": "0,light,1"}), "not both"),

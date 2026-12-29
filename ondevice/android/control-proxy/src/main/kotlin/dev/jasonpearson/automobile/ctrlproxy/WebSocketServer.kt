@@ -105,6 +105,8 @@ class WebSocketServer(
         "put_prototype_asset_chunk",
         "put_prototype_asset_commit",
         "put_prototype_asset_abort",
+        // No bytes, but the user's file name.
+        "put_prototype_media_item",
       )
 
     /**
@@ -142,6 +144,9 @@ class WebSocketServer(
         "advance_prototype_clock",
         "simulate_prototype_platform",
         "queue_prototype_call_outcome",
+        "list_prototype_media",
+        "read_prototype_media",
+        "remove_prototype_media",
       ) + prototypeAssetRequestTypes
 
     /** Requests whose payload is typed user input, which may be a password. */
@@ -288,14 +293,6 @@ class WebSocketServer(
     addAll(registeredRequestTypes)
     addInputAndGestureFlags()
     addPrototypeSpecFlags()
-    addPrototypeRuntimeFlags()
-    addPrototypeWindowFlags()
-    add("prototype_menus_v1")
-    add("prototype_tooltip_v1")
-    // M3 Expressive components drawn from stable Compose primitives (#15258).
-    add("prototype_m3_expressive_v1")
-    add("prototype_adaptive_v1")
-    add("prototype_drawer_v1")
     // request_action honours the semantic actions (expand, collapse, dismiss, select, scroll and
     // page directions, press_and_hold, set_progress with progress, custom with customAction) and
     // lists the node's available actions in a refusal (#14077). Older APKs refuse them as
@@ -354,164 +351,20 @@ class WebSocketServer(
     }
   }
 
-  /** Prototype spec feature flags: layout, data, text, motion and charts. */
+  /**
+   * Prototype flags: the list every renderer's share comes from
+   * (`crates/sim-prototype/contract/prototype-capabilities.json`), then what this device's API
+   * level and the registered platform modules add.
+   */
   private fun MutableList<String>.addPrototypeSpecFlags() {
-    // ORCHESTRATOR-CHOSEN: to be folded into the PROTOTYPE_SPEC_CAPABILITY_GATES registry.
-    // show_prototype honours replaceOthers=false and addresses up to four independent surfaces.
-    add("prototype_multi_surface_v1")
+    addAll(PrototypeCapabilityLists.CTRLPROXY)
     // AGSL needs RuntimeShader (API 33); the compiler's own helper gates the same flag (#15131).
     if (options.sdkInt() >= PROTOTYPE_SHADER_MIN_SDK) add("prototype_custom_shaders_v1")
-    // Prototype specs honour window.layer and window.persistence. The request decoder ignores
-    // unknown
-    // spec fields, so an older device would silently show a session-scoped system-layer prototype.
-    add("prototype_window_options_v1")
-    // Fullscreen specs honour window.chrome, with host-owned touch and accessibility escapes.
-    add("prototype_window_chrome_v1")
-    add("prototype_dead_tap_v1")
-    // Prototype specs honour {light, dark} colour and image pairs, role names in gradient stops and
-    // scrims, and theme.colors.light / theme.colors.dark. An older APK cannot decode a pair where
-    // it expects a string and fails the whole show, and draws a role-named stop transparent, so
-    // hosts refuse such a spec for a device lacking this flag.
-    add("prototype_theme_modes_v1")
-    add("prototype_glass_v1")
-    add("prototype_flow_grid_v1")
-    // Prototype specs honour pager axis, spacing, peek padding and fixed page sizes. Hosts refuse
-    // these options on older APKs, which otherwise silently render a horizontal full-page pager.
-    add("prototype_pager_options_v1")
-    add("prototype_bar_scroll_v1")
-    // Prototype specs resolve read-only data, path repeat items, and data text/conditions. Older
-    // APKs reject data, {path} items, repeat.key and data conditions as unknown, and draw
-    // {data:/x} text literally, so hosts refuse such a spec for a device lacking this flag.
-    add("prototype_data_model_v1")
-    add("prototype_design_platform_v1")
-    // setData, appendData, prependData and removeData change /data on the device and report each
-    // write as a
-    // change event. Older APKs reject the actions as unknown, so hosts refuse a spec using one
-    // for a device lacking this flag. Advertised only together with prototype_data_model_v1.
-    add("prototype_data_actions_v1")
-    add("prototype_data_actions_v2")
-    // `{object}` data-action values built from member bindings (#18826).
-    add("prototype_data_actions_v3")
-    // The request action (#12528): an HTTP call from a tap, run by the host (via "host") or by the
-    // device itself (via "device"), that writes /data and moves a status key. Older APKs reject the
-    // action as unknown. Advertised only together with prototype_data_model_v1, since the
-    // response is written with the data-action semantics.
-    add("prototype_network_v1")
-    // The device runs a via "device" request with its own HTTP stack (Retrofit over OkHttp), to any
-    // http or https host. Without it a host refuses a spec that asks for via "device".
-    add("prototype_network_device_v1")
-    add("prototype_network_upload_v1")
-    add("prototype_remote_image_v1")
-    add("prototype_platform_clipboard_v1")
-    add("prototype_platform_device_v1")
-    add("prototype_platform_v1")
     addAll(platform.registry.capabilities)
     addAll(options.realtimeCapabilities)
-    addPrototypeTextAndMotionFlags()
-  }
-
-  /** Prototype text, motion, effects and collection feature flags. */
-  private fun MutableList<String>.addPrototypeTextAndMotionFlags() {
-    // Prototype text fields honour labels, variants, keyboard/security, line limits and maxLength.
-    // Older APKs reject these fields as unknown, so hosts require this flag before sending them.
-    add("prototype_text_field_options_v1")
-    addAll(listOf("prototype_gestures_v1", "prototype_swipe_actions_v1"))
-    addAll(listOf("prototype_text_field_actions_v1", "prototype_carousel_v1"))
-    add("prototype_scroll_motion_v1")
-    add("prototype_text_field_leading_icon_v1")
-    add("prototype_refresh_v1")
-    // In-tree search fields support query edits, search actions and active-key result subtrees.
-    add("prototype_search_bar_v1")
-    add("prototype_rich_text_v1")
-    add("prototype_keyframes_v1")
-    add("prototype_loops_v1")
-    add("prototype_motion_tokens_v1")
-    // {data, empty} conditions and style shimmer for loading placeholders (#14207).
-    addAll(listOf("prototype_loading_states_v1", "prototype_style_polish_v2"))
-    add("prototype_strings_v1")
-    add("prototype_semantics_v1")
-    add("prototype_string_conditions_v1")
-    // Node animate, style scale/rotation, slideStart/slideEnd/scale transitions, zoomable images.
-    add("prototype_motion_v2")
-    add("prototype_motion_v3")
-    add("prototype_window_motion_v1")
-    // style.effects (#15129): noise, gradientMesh, shimmer, glow, vignette, blur, pixelate,
-    // chromaticAberration, wave and ripple. Every effect renders on its API floor or is omitted and
-    // reported in degradedEffects, so a host may send the list to any APK that advertises this.
-    add("prototype_effects_v1")
-    // Transition delayMs, container stagger and the blurReplace transition (#15247).
-    add("prototype_choreography_v1")
-    add("prototype_content_transition_v1")
-    add("prototype_icon_effects_v1")
-    add("prototype_stack_transitions_v1")
-    addAll(
-      listOf(
-        "prototype_stack_patterns_v1",
-        "prototype_platform_namespace_v1",
-        "prototype_zoom_transition_v1",
-      ),
-    )
-    add("prototype_reduced_motion_v1")
-    add("prototype_shared_element_v1")
-    add("prototype_shared_element_v2")
-    addPrototypeContentFlags()
-  }
-
-  /** Prototype runtime flags: checks, appearance, persistence, storage and timers. */
-  private fun MutableList<String>.addPrototypeRuntimeFlags() {
-    // ORCHESTRATOR-CHOSEN gate; fold into PROTOTYPE_SPEC_CAPABILITY_GATES when it lands.
-    add("prototype_emit_context_v1")
-    // Prototype checks expose validity and guard actions; older APKs ignore these spec fields.
-    add("prototype_checks_v1")
-    // show_prototype honours appearance (device, light or dark as the system setting); a shown
-    // prototype re-themes when the device setting or palette changes and says so with an
-    // appearance_changed prototype_event; the show result and each inspect entry carry the resolved
-    // appearance, as does the prototype's hierarchy window entry (prototypeAppearance). An older
-    // APK ignores the request field and follows the device silently, so a
-    // host sends it, and expects the report, only when this flag is present.
-    add("prototype_appearance_v1")
-    // show_prototype honours window.backdrop (#15126) and reports the applied blur or tonal fill.
-    add("prototype_backdrop_v1")
-    add("prototype_platform_window_controls_v1")
-    add("prototype_hide_keyboard_v1")
-    // A device-persistent prototype buffers its events while no host is connected and replays them,
-    // and inspect_prototypes reports what it is showing. Older hosts never send inspect_prototypes.
-    add("prototype_persistence_replay_v1")
-    // Gates save_prototype, list_saved_prototypes and delete_saved_prototype.
-    add("prototype_saved_v1")
-    // A spec's storage block is kept across shows, inspect reports the stored keys and
-    // clear_prototype_storage wipes them (#12522). Hosts refuse storage without this flag.
-    add("prototype_storage_v1")
-    add("prototype_pager_state_key_v1")
-    add("prototype_timers_v1")
-    add("prototype_platform_simulation_v1")
-    add("prototype_platform_outcomes_v1")
-  }
-
-  /** Prototype window, patch, anchor and screenshot flags. */
-  private fun MutableList<String>.addPrototypeWindowFlags() {
-    // show_prototype replaces a same-id prototype in place (display and pager pages kept) unless
-    // reset
-    // is set. Older APKs ignore reset and re-show fresh; hosts warn that pages restarted (#10642).
-    add("prototype_show_in_place_v1")
-    // Atomic in-place data, state and node patches report revisions and state conflicts (#11675).
-    add("prototype_patch_v1")
-    add("prototype_stack_v1")
-    // Route params, onEnter/onBack, setStack params and the stack:<id> stored path (#14188).
-    add("prototype_routes_v1")
-    // Prototype nodes with a bounds anchor are laid out at those screen dp bounds, relative to the
-    // window's own origin. Older APKs decode anchors and ignore them, so hosts refuse anchors
-    // there.
-    add("prototype_anchor_v1")
-    // Window entries for CtrlProxy's own prototype carry prototypePlacement and
-    // prototypeOpaque, so the host can tell how much of the app the prototype hides. Older APKs
-    // never
-    // send them and the host falls back to bounds.
-    add("prototype_window_metadata_v1")
     // request_screenshot honours hidePrototypes: the prototype is hidden, a frame confirms
     // it, the capture runs and the prototype is restored, all in that one request (#9305). Older
-    // APKs
-    // ignore the field, so hosts keep reporting that an app-layer screenshot includes the
+    // APKs ignore the field, so hosts keep reporting that an app-layer screenshot includes the
     // prototype.
     add("screenshot_hide_prototype_v1")
   }
@@ -1468,18 +1321,4 @@ class WebSocketServer(
       )
     }
   }
-}
-
-/** Prototype charts, lists and text content flags, in their wire order. */
-private fun MutableList<String>.addPrototypeContentFlags() {
-  // Line, area, bar and ring charts over /data arrays (#14209).
-  add("prototype_chart_v1")
-  add("prototype_lazy_list_v1")
-  // Text nodes linkify mentions, hashtags and URLs into links running linkify.onTap (#14233).
-  add("prototype_linkify_v1")
-  add("prototype_format_v1")
-  add("prototype_derive_v1")
-  add("prototype_nested_repeat_v1")
-  // Chat-list scrolls: reverse, stickToEnd, atEndKey, onStartReached and scrollTo (#14232).
-  add("prototype_chat_scroll_v1")
 }

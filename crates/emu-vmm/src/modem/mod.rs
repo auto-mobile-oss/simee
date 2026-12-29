@@ -47,7 +47,8 @@
 //! +COPS?`, answered as `+COPS: 0,0,<long>\r+COPS: 0,1,<short>\r+COPS: 0,2,<numeric>\rOK\r`
 //! with unquoted names (the HAL keeps quotes verbatim and slices MCC/MNC out of the numeric).
 //! A standalone `AT+COPS?` only parses as `<mode>,2,<numeric>` or `<mode>,0,0`, so the name
-//! format defaults to numeric. `AT+CTEC?` answers `<current>,<preferred hex>` where `<current>`
+//! format defaults to numeric, and a command line that fails leaves it as it was (#4908).
+//! `AT+CTEC?` answers `<current>,<preferred hex>` where `<current>`
 //! is a bit mask (`1 << tech`, LTE = 32); `AT+CTEC=?` lists technology indices (GSM 0,
 //! WCDMA 1, CDMA 2, EVDO 3, TD-SCDMA 4, LTE 5, NR 6).
 //!
@@ -88,6 +89,8 @@
 //!   `+CTEC: DONE` (or `+CTEC: <index>` when it changes): indices, not bit masks. That is
 //!   stock's format; the values are emu's own (`+CTEC: 5,23`, `=?` lists `0,1,5`, where stock's
 //!   GSM-only modem answers `0,f` and `0,1,2,3`), and the RIL accepts them.
+//! - `AT+CRSM=192,...` (a SIM file's description) -> the GSM 11.11 header. Every radio on the
+//!   console port, API 31-35's reference RIL included, gets an FCP template ([`sim`], #5409).
 //! - Data (the reference RIL of the API 31-35 images too): `AT+CGDCONT=<cid>,...`, then
 //!   `ATD*99***1#`, which must answer `OK`: a failed dial fails the call and leaves its cid busy
 //!   in the RIL, so eleven retries end in `ACTIVE_PDP_CONTEXT_MAX_NUMBER_REACHED` and no data
@@ -193,6 +196,8 @@ pub struct SentSms {
 // TS 27.007 +CME ERROR codes.
 const CME_NOT_ALLOWED: u16 = 3;
 const CME_NOT_SUPPORTED: u16 = 4;
+/// SIM not inserted.
+const CME_NO_SIM: u16 = 10;
 const CME_INVALID_INDEX: u16 = 21;
 const CME_NOT_FOUND: u16 = 22;
 const CME_NO_NETWORK: u16 = 30;
@@ -321,6 +326,8 @@ pub struct Modem {
 
     /// The guest is the legacy reference RIL (see the module docs), not the radio HAL.
     reference_ril: bool,
+    /// Whether the slot holds a SIM card ([`Modem::remove_sim`]).
+    sim_present: bool,
 }
 
 fn system_clock() -> u64 {
@@ -387,7 +394,18 @@ impl Modem {
             tz_name: String::new(),
             clock: system_clock,
             reference_ril: false,
+            sim_present: true,
         }
+    }
+
+    /// A phone with no SIM card (`-no-sim`): its status and whatever is read from it answer
+    /// TS 27.007's "SIM not inserted" (`+CME ERROR: 10`), which the radio HAL takes as an absent
+    /// card; the reference RIL gets the stock modem's `+CPIN: ABSENT`. No network takes the
+    /// phone, voice or data.
+    pub fn remove_sim(&mut self) {
+        self.sim_present = false;
+        self.voice = RegState::Unregistered;
+        self.data = RegState::Unregistered;
     }
 
     /// Bytes from the guest; returns bytes for the guest (responses, and unsolicited codes the
@@ -546,32 +564,48 @@ impl Modem {
         self.data
     }
 
-    /// Sets the voice registration state; returns the `+CREG` update. Roaming switches the
+    /// The registration `+CREG` (`own` is voice's) or `+CGREG`/`+CEREG` (data's) reports. Stock keeps
+    /// one state for a radio on the console port (API 31+; captured from 37.2.13's radio log, API 35
+    /// and 36, #160): `gsm data unregistered` alone answers 0 to `AT+CREG?` as well, so the guest is
+    /// out of service for voice and data, its mobile network is suspended, and calls still ring.
+    /// There the last `gsm` command wins; here the state that is off does, whichever came last, as
+    /// `gsm status` and the data gate still have it off. API 30's radio on the pipe hears each
+    /// state on its own, on stock too.
+    fn reported(&self, own: RegState) -> RegState {
+        if self.reference_ril {
+            return own;
+        }
+        match (self.voice, self.data) {
+            (v, _) if !v.registered() => v,
+            (RegState::Roaming, d) if d.registered() => RegState::Roaming,
+            (_, d) => d,
+        }
+    }
+
+    /// Sets the voice registration state; returns the registration updates. Roaming switches the
     /// operator to the stock roaming network ("TelKila", 310295).
     pub fn set_voice_state(&mut self, state: RegState) -> Vec<u8> {
         self.voice = state;
-        let mut out = Vec::new();
-        if self.radio_on && self.creg_n > 0 {
-            push_line(&mut out, &self.reg_line("CREG", self.creg_n, self.voice, false));
-        }
-        out
+        let changed: &[&str] = if self.reference_ril { &["CREG"] } else { &["CREG", "CGREG", "CEREG"] };
+        if self.radio_on { self.registration(changed) } else { Vec::new() }
     }
 
-    /// Sets the data registration state; returns the `+CGREG`/`+CEREG` updates. While data is
-    /// not registered, `AT+CGCONTRDP` fails, so data calls cannot come up. The AIDL radio HAL
-    /// (API 31+) derives the data registration it reports from `+CREG` alone and only stores
-    /// `+CGREG`, so these updates reach the reference RIL (API 30 and older) only; what turns
-    /// data off on every image is [`crate::telephony::Telephony`]'s data gate, which the
-    /// cellular NAT reads, as stock's `gsm data` sets `android_net_disable`.
+    /// Sets the data registration state; returns the registration updates. While data is not
+    /// registered, `AT+CGCONTRDP` fails, so data calls cannot come up. What stops the traffic is
+    /// [`crate::telephony::Telephony`]'s data gate, which the cellular NAT reads: Android only
+    /// marks the network suspended.
     pub fn set_data_state(&mut self, state: RegState) -> Vec<u8> {
         self.data = state;
+        let changed: &[&str] = if self.reference_ril { &["CGREG", "CEREG"] } else { &["CREG", "CGREG", "CEREG"] };
+        if self.radio_on { self.registration(changed) } else { Vec::new() }
+    }
+
+    /// The unsolicited lines for `names`, those the guest asked for (`AT+CREG=<n>`).
+    fn registration(&self, names: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.radio_on {
-            if self.cgreg_n > 0 {
-                push_line(&mut out, &self.reg_line("CGREG", self.cgreg_n, self.data, false));
-            }
-            if self.cereg_n > 0 {
-                push_line(&mut out, &self.reg_line("CEREG", self.cereg_n, self.data, false));
+        for (name, n, own) in [("CREG", self.creg_n, self.voice), ("CGREG", self.cgreg_n, self.data), ("CEREG", self.cereg_n, self.data)] {
+            if n > 0 && names.contains(&name) {
+                push_line(&mut out, &self.reg_line(name, n, self.reported(own), false));
             }
         }
         out
@@ -621,13 +655,7 @@ impl Modem {
     /// The full registration and signal state as unsolicited codes, e.g. to resynchronize a
     /// guest that reopened the port.
     pub fn network_status(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, n, state) in [("CREG", self.creg_n, self.voice), ("CGREG", self.cgreg_n, self.data), ("CEREG", self.cereg_n, self.data)]
-        {
-            if n > 0 {
-                push_line(&mut out, &self.reg_line(name, n, state, false));
-            }
-        }
+        let mut out = self.registration(&["CREG", "CGREG", "CEREG"]);
         push_line(&mut out, &self.csq_line());
         out
     }
@@ -656,6 +684,9 @@ impl Modem {
         let stat = if self.radio_on { state as u8 } else { 0 };
         let loc = format!("\"{:04X}\",\"{:08X}\",{}", self.lac, self.cell_id, self.act());
         match (query, n) {
+            // As stock: API 31-35's reference RIL sets `AT+CGREG=1`, asks once, and has the data
+            // technology from this answer only (`gsm.network.type` read Unknown without it).
+            (true, 1) if name != "CREG" => format!("+{name}: {n},{stat},{loc}"),
             (true, 0 | 1) => format!("+{name}: {n},{stat}"),
             (true, _) => format!("+{name}: {n},{stat},{loc}"),
             (false, 1) => format!("+{name}: {stat}"),
@@ -727,6 +758,7 @@ impl Modem {
         let mut lines = Vec::new();
         let mut result = Ok(());
         let mut prompt = None;
+        let cops_format = self.cops_format;
         match split_commands(&text[2..]) {
             Some(cmds) => {
                 for cmd in cmds {
@@ -744,6 +776,11 @@ impl Modem {
                 }
             }
             None => result = Err(Fail::Error),
+        }
+        // The compound that asks for the operator sets each format before its query, the last one the
+        // default. One that fails half way must not leave a format the HAL can't parse on its own.
+        if result.is_err() {
+            self.cops_format = cops_format;
         }
         for l in &lines {
             push_line(&mut out, l);
@@ -820,6 +857,7 @@ impl Modem {
                 }
                 if query {
                     let n = *n;
+                    let state = self.reported(state);
                     if self.reference_ril {
                         return line(self.ril_reg_line(short, n, state));
                     }
@@ -847,6 +885,13 @@ impl Modem {
             "+COPS" => self.cops(query, test, args),
             "+CSQ" => line(self.csq_line()),
 
+            // The stock modem's own answer, which the reference RIL reads (API 30's radio log).
+            "+CPIN" if !self.sim_present && self.reference_ril => line("+CPIN: ABSENT"),
+            "+CPIN" | "+CPINR" | "+CICCID" | "+CIMI" | "+CRSM" | "+CSIM" | "^MBAU" | "+CCHO" | "+CCHC" | "+CGLA" | "+CLCK"
+                if !self.sim_present =>
+            {
+                Err(Fail::Cme(CME_NO_SIM))
+            }
             "+CPIN" => {
                 if query {
                     line("+CPIN: READY")
@@ -869,7 +914,7 @@ impl Modem {
             "+CGMI" => line("Android"),
             "+CGMM" => line("Emulator"),
             "+CGMR" => line("1.0"),
-            "+CRSM" => match args.and_then(|a| self.sim.crsm(a)) {
+            "+CRSM" => match args.and_then(|a| self.sim.crsm(a, self.reference_ril)) {
                 Some(l) => line(l),
                 None => Err(Fail::Cme(CME_BAD_PARAMS)),
             },

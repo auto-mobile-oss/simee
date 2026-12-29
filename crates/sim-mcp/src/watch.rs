@@ -17,6 +17,12 @@
 //! and runs the query only when the app committed since; the query's rows, not the token, decide
 //! whether it is announced, so a commit to another table says nothing.
 //!
+//! A device's failures and performance (`simee://devices/{device}/failures`, `…/perf`) and an app's
+//! SDK events are followed by the cursor of their own feed (`failures_watch`, `perf_watch`,
+//! `sdk_events`), as the broker's sessions are (`session_watch`), never waiting, so nothing between two polls is missed. The first two keep their
+//! cursor through a poll that fails: what happened while the device couldn't be read is announced
+//! when it can.
+//!
 //! A watcher runs only while something is subscribed (a connection with no subscriptions has no
 //! thread and makes no reads), sleeps until its next read is due, and stops when dropped.
 
@@ -44,7 +50,8 @@ pub struct Pace {
     pub logs: Duration,
     /// The device list, and so `list_changed`.
     pub state: Duration,
-    /// Everything else: a device's info, apps, processes, and preferences whose feed can't be had.
+    /// Everything else: a device's info, apps, processes, failures (a poll of Android's reads the
+    /// guest several times), and preferences whose feed can't be had.
     /// (Preferences with a feed are polled at the `logs` pace: a poll reads no device.)
     pub slow: Duration,
 }
@@ -82,7 +89,16 @@ impl Pace {
     fn of(&self, uri: &str) -> Duration {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
-            Some(Target::Logs(_) | Target::Network(_) | Target::Db(_)) => self.logs,
+            Some(
+                Target::Logs(_)
+                | Target::Network(_)
+                | Target::NetworkPart(..)
+                | Target::NetworkStats(_)
+                | Target::Db(_)
+                | Target::Tree(_)
+                | Target::Perf(_)
+                | Target::Sessions(_),
+            ) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
         }
@@ -104,7 +120,8 @@ pub struct Spec {
 
 /// What the resource list depends on: each device and whether it is running.
 fn list_fingerprint(backend: &dyn Backend) -> Option<u64> {
-    let devices = backend.call("devices", &json!({})).ok()?;
+    // Brief: this runs every second or two, and the rest of a row takes a look at each device.
+    let devices = backend.call("devices", &json!({"brief": true})).ok()?;
     let rows: Vec<String> = devices.as_array()?.iter().map(|d| format!("{}={}", d["udid"], d["state"])).collect();
     Some(hash_str(&rows.join(",")))
 }
@@ -131,9 +148,9 @@ struct Item {
     /// A preferences resource's `prefs_watch` cursor; `None` until its feed starts, and again
     /// once it ends or can't be polled (each read then re-reads the store and tries again).
     feed: Option<String>,
-    /// An SDK events resource's `sdk_events` cursor; `None` until its first read, and again while
-    /// the log can't be read.
-    sdk_cursor: Option<String>,
+    /// The cursor of a resource followed through a [`resources::CursorFeed`]; `None` until its first
+    /// read, and again while an SDK log can't be read.
+    feed_cursor: Option<String>,
     /// The feed told of a change since the store was last read, so that read is no baseline: the
     /// next re-read announces, with a reset, whatever it finds.
     fed: bool,
@@ -279,7 +296,7 @@ impl Schedule {
                 seen: None,
                 cursor: None,
                 feed: None,
-                sdk_cursor: None,
+                feed_cursor: None,
                 fed: false,
                 held: None,
                 token: None,
@@ -307,17 +324,17 @@ impl Schedule {
                 hold_feed(holds, item);
                 reset = was_reset;
                 changed
-            } else if let Some(Target::SdkEvents { device, bundle_id }) = &target {
-                // Follow the log by cursor, so events past the first page still announce.
-                let polled = resources::sdk_events_poll(backend, device, bundle_id, item.sdk_cursor.as_deref());
-                item.sdk_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
+            } else if let Some(feed) = target.as_ref().and_then(resources::cursor_feed) {
+                // By cursor, so what comes past the first page still announces.
+                let polled = resources::cursor_poll(backend, feed, item.feed_cursor.as_deref());
+                item.feed_cursor = polled.as_ref().and_then(|p| p.cursor.clone());
                 reset = polled.as_ref().is_some_and(|p| p.reset);
                 polled.is_some_and(|p| p.changed)
-            } else if let Some(Target::Network(device)) = target {
+            } else if let Some((device, part)) = target.as_ref().and_then(resources::feed) {
                 // Only a request logged after the last one seen is a change: inspection turning on
                 // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
                 // log read when it comes back is a new baseline.
-                let polled = resources::network_poll(backend, &device, item.cursor);
+                let polled = resources::network_poll(backend, device, part, item.cursor);
                 item.cursor = polled.map(|(cursor, _)| cursor);
                 reset = polled.is_some_and(|(_, change)| change == resources::Change::Reset);
                 polled.is_some_and(|(_, change)| change.changed())
@@ -341,7 +358,8 @@ impl Schedule {
                     emit("notifications/resources/updated", params);
                 }
             }
-            let period = if item.feed.is_some() || item.sdk_cursor.is_some() { pace.logs } else { item.period };
+            let followed = item.feed.is_some() || (item.feed_cursor.is_some() && matches!(target, Some(Target::SdkEvents { .. })));
+            let period = if followed { pace.logs } else { item.period };
             item.due = clock() + period;
         }
     }
@@ -556,9 +574,9 @@ mod tests {
     #[test]
     fn a_screen_that_changes_every_10_ms_is_announced_once_a_second_by_default() {
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "0"})));
+        fake.answer("screenshot", Ok(json!({"hash": "0"})));
         let mut run = Stepped::new(Pace::default(), spec(&[SCREEN], false));
-        run.run(&fake, 3000, |t| fake.answer("screenshot", Ok(json!({"png": t.to_string()}))));
+        run.run(&fake, 3000, |t| fake.answer("screenshot", Ok(json!({"hash": t.to_string()}))));
         // Read at 0 (the baseline), then every second: 3 announcements in 3 s, 4 reads in all.
         assert_eq!(run.updates(SCREEN), [1000, 2000, 3000]);
         assert_eq!(fake.called("screenshot").len(), 4);
@@ -567,7 +585,7 @@ mod tests {
     #[test]
     fn the_screen_rate_is_configurable_and_a_still_screen_says_nothing() {
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "same"})));
+        fake.answer("screenshot", Ok(json!({"hash": "same"})));
         let pace = Pace::with_screen_fps("10").expect("fps");
         assert_eq!(pace.screen, 100 * MS);
         let mut run = Stepped::new(pace, spec(&[SCREEN], false));
@@ -575,7 +593,7 @@ mod tests {
         assert_eq!(run.sent.len(), 0);
         assert_eq!(fake.called("screenshot").len(), 11, "read ten times a second");
         // Then it changes once: one announcement, at the next read.
-        fake.answer("screenshot", Ok(json!({"png": "new"})));
+        fake.answer("screenshot", Ok(json!({"hash": "new"})));
         run.run(&fake, 1200, |_| {});
         assert_eq!(run.updates(SCREEN), [1100]);
     }
@@ -770,6 +788,35 @@ mod tests {
     }
 
     #[test]
+    fn failures_and_samples_are_followed_by_cursor_through_a_device_that_was_away() {
+        const FAILURES: &str = "simee://devices/phone/failures";
+        const PERF: &str = "simee://devices/phone/perf";
+        let page = |list: &str, cursor: &str, n: usize| Ok(json!({"cursor": cursor, list: vec![json!({}); n]}));
+        let fake = Fake::with_devices();
+        for (method, list) in [("failures_watch", "failures"), ("perf_watch", "samples")] {
+            fake.answer(method, page(list, "c0", 0));
+            fake.answer_with_param(method, "cursor", page(list, "c0", 0));
+        }
+        let mut run = Stepped::new(Pace::uniform(Duration::from_secs(1)), spec(&[FAILURES, PERF], false));
+        run.run(&fake, 5000, |t| match t {
+            // The device restarts: its failures can't be read, and the cursor is kept.
+            500 => fake.answer_with_param("failures_watch", "cursor", Err("phone isn't running".into())),
+            1500 => fake.answer_with_param("perf_watch", "cursor", page("samples", "c1", 1)),
+            2500 => {
+                fake.answer_with_param("perf_watch", "cursor", page("samples", "c1", 0));
+                fake.answer_with_param("failures_watch", "cursor", page("failures", "c1", 1));
+            }
+            3500 => fake.answer_with_param("failures_watch", "cursor", page("failures", "c1", 0)),
+            _ => {}
+        });
+        assert_eq!((run.updates(FAILURES), run.updates(PERF)), (vec![3000], vec![2000]));
+        let polls = fake.called("failures_watch");
+        let cursors: Vec<&Value> = polls.iter().map(|p| &p["cursor"]).collect();
+        assert_eq!(cursors[..5], [&Value::Null, &json!("c0"), &json!("c0"), &json!("c0"), &json!("c1")]);
+        assert!(polls.iter().all(|p| p["wait_ms"] == 0 && p[sim_api::PASSIVE] == true), "{polls:?}");
+    }
+
+    #[test]
     fn an_sdk_log_that_overflowed_or_restarted_says_reset() {
         let fake = Fake::with_devices();
         fake.answer("sdk_events", Ok(sdk_page("g~com.example.app=5", 5, 0)));
@@ -848,7 +895,7 @@ mod tests {
         let holds: Arc<Holds> = Arc::default();
         let mut one = Stepped::with_holds(Pace::default(), spec(&[PREFS], false), holds.clone());
         let mut two = Stepped::with_holds(Pace::default(), spec(&[PREFS, SCREEN], false), holds.clone());
-        fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+        fake.answer("screenshot", Ok(json!({"hash": "AAAA"})));
         one.run(&fake, 1000, |_| {});
         two.run(&fake, 1000, |_| {});
         // One of two subscribers goes: the feed is shared, so it keeps running.
@@ -1011,7 +1058,7 @@ mod tests {
         );
         assert_eq!(run.updates("simee://devices/phone"), [4000]);
         assert_eq!(fake.called("processes").len(), 3);
-        assert_eq!(fake.called("devices").len(), 5, "the list, once a second");
+        assert_eq!(fake.called("devices"), vec![json!({"brief": true}); 5], "the list, once a second, with no look at each device");
         assert!(run.sent.iter().all(|(_, m, _)| m != "notifications/resources/list_changed"), "no device came or went");
     }
 
@@ -1043,7 +1090,7 @@ mod tests {
     fn unsubscribing_stops_its_reads_and_subscribing_keeps_the_others_baselines() {
         let fake = Fake::with_devices();
         fake.answer("apps", Ok(json!(["a"])));
-        fake.answer("screenshot", Ok(json!({"png": "1"})));
+        fake.answer("screenshot", Ok(json!({"hash": "1"})));
         let apps = "simee://devices/phone/apps";
         let mut run = Stepped::new(Pace::uniform(100 * MS), spec(&[apps], false));
         run.run(&fake, 300, |_| {});
@@ -1067,11 +1114,11 @@ mod tests {
     fn two_spellings_of_a_resource_are_one_read_a_period_and_each_is_announced() {
         let (a, b) = ("simee://device/phone/screen", "simee://devices/phone/screen");
         let fake = Fake::with_devices();
-        fake.answer("screenshot", Ok(json!({"png": "0"})));
+        fake.answer("screenshot", Ok(json!({"hash": "0"})));
         let mut run = Stepped::new(Pace::default(), spec(&[a, b], false));
         run.run(&fake, 3000, |t| {
             if t == 1500 {
-                fake.answer("screenshot", Ok(json!({"png": "changed"})));
+                fake.answer("screenshot", Ok(json!({"hash": "changed"})));
             }
         });
         // Reads at 0, 1 s, 2 s and 3 s: one for the pair each time.
@@ -1241,7 +1288,7 @@ mod tests {
             ("the resource list", vec![], true),
         ] {
             let fake = Arc::new(Fake::with_devices());
-            fake.answer("screenshot", Ok(json!({"png": "AAAA"})));
+            fake.answer("screenshot", Ok(json!({"hash": "AAAA"})));
             let (emit, _rx) = collecting();
             let watcher = spawn(fake.clone(), Spec { uris, list_changed }, Pace::default(), emit);
             std::thread::sleep(Duration::from_millis(500));

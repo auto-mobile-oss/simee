@@ -365,7 +365,7 @@ enum PrototypeRouteBinder {
                 field(&value, "title")
                 field(&value, "text")
                 for key in ["confirm", "dismiss"] { object(&value, key) { part(&$0) } }
-            case "menu":
+            case "menu", "contextMenu":
                 list(&value, "items") { item in
                     field(&item, "trailingText")
                     part(&item)

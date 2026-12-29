@@ -81,7 +81,17 @@ fn sdk_arm_ios_disarm_removes_the_file_and_the_listener() {
     let port = file.endpoints[0].port;
     disarm(udid, APP, &dir).unwrap();
     assert!(!dir.join(FILE).exists());
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the listener goes with the last app");
+    assert!(!bridges().contains_key(udid));
+    // Another test may be given the port next, and a program another test is starting can hold the
+    // closed socket for a moment (#4740), so it may take a few tries to be refused.
+    let refused = (0..200).any(|_| {
+        let refused = TcpStream::connect(("127.0.0.1", port)).is_err();
+        if !refused {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        refused
+    });
+    assert!(refused, "the listener goes with the last app");
     // Twice is not an error.
     disarm(udid, APP, &dir).unwrap();
 }

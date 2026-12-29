@@ -10,6 +10,9 @@ pub const POSIX_DOMAIN: &str = "NSPOSIXErrorDomain";
 /// `ENOENT`.
 pub const ENOENT: isize = 2;
 
+/// The longest value the service answers whole, in bytes (measured on Xcode 27.2).
+pub const SERVICE_CUT: usize = 127;
+
 /// What one `getenv:error:` call came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
@@ -40,9 +43,12 @@ pub fn shaper_inserted(value: &str) -> bool {
 /// `network_state`'s `injected`: from `direct` (the service's read, `None` when the host's
 /// service lacks the call) and only then from `spawn` (the in-device `launchctl getenv`). A direct
 /// read that failed is not retried by spawning: it would answer the same device slower, and a
-/// failure reads as not injected, as a failed spawn does.
-pub fn injected(direct: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> bool) -> bool {
+/// failure reads as not injected, as a failed spawn does. The service cuts a long value short, so
+/// one that may be cut before the shaper's entry is settled by `profile`: the variable that names
+/// the shaper's profile, set and unset with the entry.
+pub fn injected(direct: impl FnOnce() -> Option<Read>, profile: impl FnOnce() -> Option<Read>, spawn: impl FnOnce() -> bool) -> bool {
     match direct() {
+        Some(Read::Value(v)) if v.len() >= SERVICE_CUT && !shaper_inserted(&v) => matches!(profile(), Some(Read::Value(_))),
         Some(Read::Value(v)) => shaper_inserted(&v),
         Some(Read::Unset | Read::Failed(_)) => false,
         None => spawn(),
@@ -113,15 +119,19 @@ mod tests {
     #[test]
     fn direct_answers_skip_the_spawn() {
         let never = || -> bool { panic!("spawned") };
-        assert!(injected(|| Some(Read::Value("x/netshape.dylib".into())), never));
-        assert!(!injected(|| Some(Read::Value("cam.dylib".into())), never));
-        assert!(!injected(|| Some(Read::Unset), never));
-        assert!(!injected(|| Some(Read::Failed("e".into())), never));
+        assert!(injected(|| Some(Read::Value("x/netshape.dylib".into())), || None, never));
+        assert!(!injected(|| Some(Read::Value("cam.dylib".into())), || None, never));
+        assert!(!injected(|| Some(Read::Unset), || None, never));
+        // A value the service cut before the shaper's entry: its profile's variable says.
+        let cut = || Some(Read::Value("x".repeat(SERVICE_CUT)));
+        assert!(injected(cut, || Some(Read::Value("p.conf".into())), never));
+        assert!(!injected(cut, || Some(Read::Unset), never));
+        assert!(!injected(|| Some(Read::Failed("e".into())), || None, never));
     }
 
     #[test]
     fn missing_selector_falls_back_to_the_spawn() {
-        assert!(injected(|| None, || true));
-        assert!(!injected(|| None, || false));
+        assert!(injected(|| None, || None, || true));
+        assert!(!injected(|| None, || None, || false));
     }
 }

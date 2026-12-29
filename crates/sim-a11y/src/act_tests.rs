@@ -118,9 +118,12 @@ fn the_tables_have_no_duplicates() {
 fn the_answer_parses_as_acted() {
     assert_eq!(
         Message::parse(br#"{"t":"acted","accepted":true,"offered":false}"#),
-        Ok(Message::Acted(Acted { accepted: true, offered: Some(false) }))
+        Ok(Message::Acted(Acted { accepted: true, offered: Some(false), held: None }))
     );
-    assert_eq!(Message::parse(br#"{"t":"acted","accepted":false}"#), Ok(Message::Acted(Acted { accepted: false, offered: None })));
+    assert_eq!(
+        Message::parse(br#"{"t":"acted","accepted":false}"#),
+        Ok(Message::Acted(Acted { accepted: false, offered: None, held: None }))
+    );
     assert_eq!(
         Message::parse(br#"{"t":"error","code":"stale","msg":"no node `k` in window 3"}"#),
         Ok(Message::Error { code: "stale".into(), msg: "no node `k` in window 3".into() })
@@ -211,6 +214,33 @@ fn hit_test_finds_an_ios_secure_field_whose_only_flag_is_password() {
     );
 }
 
+/// #4749: iOS 27.2's Settings lays a floating bar's container over its whole window, after the list,
+/// and a hit test of any row answered it, or the bar's empty views.
+#[test]
+fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
+    let full = [0, 0, 100, 200];
+    let page = |platform, class: &str| {
+        let v = ["visible_to_user"];
+        let bar = json!([node("host", [0, 10, 100, 190], &v, json!([node("field", [0, 180, 100, 20], &v, json!([]))]))]);
+        let mut over = node("over", full, &v, bar);
+        over["label"] = json!("Toolbar");
+        over["native"]["class"] = json!(class);
+        over["children"][0]["children"][0]["role"] = json!("text_field");
+        let mut row = node("row", [0, 0, 100, 50], &v, json!([]));
+        row["label"] = json!("Wi-Fi");
+        let list = node("list", full, &v, json!([row]));
+        frame_on(platform, vec![window(1, 1, full, node("root", full, &v, json!([list, over])))])
+    };
+    let hit = |f: &ObserveFrame, y| hit_test(f, 0, 10, y).map(|(_, n)| n.key.clone());
+    let ios = page("ios", "_UIFloatingBarContainerView");
+    assert_eq!(hit(&ios, 20), Some("row".into()));
+    assert_eq!(hit(&ios, 190), Some("field".into()), "what is on the bar is hit");
+    assert_eq!(hit(&ios, 100), Some("host".into()), "where nothing else is, as before");
+    assert_eq!(hit(&page("ios", "UIView"), 20), Some("row".into()), "an empty view that says nothing, as `a11y_element` has it");
+    assert_eq!(hit(&page("ios", "UIView"), 5), Some("row".into()), "a container as large as the window");
+    assert_eq!(hit(&page("android", "_UIFloatingBarContainerView"), 5), Some("over".into()), "Android's order is what is hit");
+}
+
 #[test]
 fn a_point_off_the_display_is_refused_and_one_on_it_is_not() {
     let mut f = frame(vec![]);
@@ -222,4 +252,19 @@ fn a_point_off_the_display_is_refused_and_one_on_it_is_not() {
         assert!(e.contains("outside display 0") && e.contains("100x200"), "{e}");
     }
     assert_eq!(check_point_on_display(&f, 7, 99999, 1), Ok(()), "a display the frame doesn't list has no size");
+}
+
+/// #4559: the hold goes out with the action and its answer comes back typed; a caller's lead is the
+/// longest wait for the first event, and the whole hold fits the caller's budget.
+#[test]
+fn an_action_may_ask_the_server_to_hold_its_answer_until_the_screen_is_quiet() {
+    let mut a = Act::new(12, "k", "click", &Value::Null).expect("click");
+    a.quiet = Some(Quiet::within(200, 2500));
+    assert_eq!(a.request()["quiet"], json!({"first_ms": 200, "quiet_ms": 50, "cap_ms": 500}));
+    assert_eq!(Quiet::within(800, 2500), Quiet { first_ms: 800, quiet_ms: 50, cap_ms: 800 }, "a longer lead is waited for");
+    assert_eq!(Quiet::within(200, 100), Quiet { first_ms: 100, quiet_ms: 50, cap_ms: 100 }, "never past the budget");
+    assert_eq!(
+        Message::parse(br#"{"t":"acted","accepted":true,"offered":true,"held":{"ms":80,"changed":true,"quiet":true}}"#),
+        Ok(Message::Acted(Acted { accepted: true, offered: Some(true), held: Some(Held { ms: 80, changed: true, quiet: true }) }))
+    );
 }

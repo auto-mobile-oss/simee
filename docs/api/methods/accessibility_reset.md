@@ -7,4 +7,4 @@
 - **MCP toolsets:** `settings`
 - **Parameters:** `device; iOS: set?`
 
-Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion off) and check each reads as one; answers as accessibility does
+Put every accessibility field back to the system's default (Android: the settings deleted; iOS: voiceover, invert and reduce_motion off) and check each reads as one; answers as accessibility does

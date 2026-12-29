@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# The release workflow's mode for this event (#4136): prints `version=` and `mode=` lines on stdout
-# (the workflow appends them to $GITHUB_OUTPUT), notes on stderr.
+# The release workflow's mode for this event (#4136): prints `version=`, `mode=`, `mac=`, `build=` and
+# `install=` lines on stdout (the workflow appends them to $GITHUB_OUTPUT), notes on stderr.
 #   release: build, package and upload. dry-run: build and package only. skip: nothing to do.
+#   mac: false only for the dry run of a pull request that isn't a release (#5627).
+#   build, install: the matrices of the jobs that build a target and that install it, as JSON.
 # A failed GitHub API call is an error (exit 1), never `release`: an already-tagged version must not
 # be rebuilt and its files replaced because a lookup returned a 502 or hit a rate limit.
 # Known gap: a version that went down to a lower one without a tag still gives `release`; that is
@@ -17,6 +19,7 @@ if [ -z "$version" ]; then
 fi
 
 mode=
+mac=true
 if [ "${EVENT:?EVENT is not set}" = workflow_dispatch ]; then
   mode=dry-run
 elif [ "$EVENT" = pull_request ]; then
@@ -28,6 +31,8 @@ elif [ "$EVENT" = pull_request ]; then
     changed="$(git diff --name-only HEAD^1 HEAD)"
     if grep -qE '^(\.github/workflows/release\.yml|scripts/release/)' <<<"$changed"; then
       mode=dry-run
+      mac=false
+      echo "not a release PR: no Mac builds; gh workflow run release.yml --ref <branch> has them" >&2
     else
       echo "not a release PR and the release build is unchanged: no dry run" >&2
       mode=skip
@@ -61,5 +66,16 @@ else
   esac
 fi
 
+# Windows has Android devices only (docs/development.md "Windows"); Scoop installs its zip.
+build='{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-22.04"},{"target":"aarch64-unknown-linux-gnu","os":"ubuntu-22.04-arm"},{"target":"x86_64-pc-windows-msvc","os":"windows-latest"}'
+install=$build
+if [ "$mac" = true ]; then
+  build='{"target":"aarch64-apple-darwin","os":"macos-26"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"},'$build
+  install='{"target":"aarch64-apple-darwin","os":"macos-latest"},'$install
+fi
+
 echo "version=$version"
 echo "mode=$mode"
+echo "mac=$mac"
+echo "build=[$build]"
+echo "install=[$install]"

@@ -161,6 +161,32 @@ fn ios_reports_group_by_exception_and_in_app_frames() {
     assert_eq!(groups[0].first, "2026-11-29 10:15:42");
 }
 
+/// Two apps killed while idle in a simulator: the same platform frames, whose images the report
+/// writes under `/Volumes/VOLUME/*`. They were one group, "2x MobileSafari" (#4018).
+#[test]
+fn two_apps_with_only_platform_frames_are_two_groups() {
+    let idle = |app: &str| {
+        let text = format!(
+            r#"{{"app_name":"{app}","timestamp":"2026-12-24 20:25:54.00 -0600"}}
+{{"procName":"{app}","captureTime":"2026-12-24 20:25:36.8900 -0600","exception":{{"type":"EXC_CRASH","signal":"SIGSEGV"}},"faultingThread":0,
+"usedImages":[{{"name":"libsystem_kernel.dylib","path":"/usr/lib/system/libsystem_kernel.dylib"}},{{"name":"CoreFoundation","path":"/Volumes/VOLUME/*/CoreFoundation.framework/CoreFoundation"}},{{"name":"{app}","path":"/Volumes/VOLUME/*/{app}.app/{app}"}}],
+"threads":[{{"triggered":true,"frames":[{{"imageIndex":0,"symbol":"mach_msg2_trap"}},{{"imageIndex":1,"symbol":"__CFRunLoopRun"}}]}}]}}"#
+        );
+        Failure { device: "A".into(), report: Report::Ios(IosCrash::parse(&text)) }
+    };
+    let groups = group(&[idle("Maps"), idle("MobileSafari"), idle("Maps")]);
+    let signatures: Vec<_> = groups.iter().map(|g| (g.count, g.signature.as_str())).collect();
+    assert_eq!(
+        signatures,
+        [
+            (2, "ios|EXC_CRASH/SIGSEGV|Maps;libsystem_kernel.dylib!mach_msg2_trap;CoreFoundation!__CFRunLoopRun"),
+            (1, "ios|EXC_CRASH/SIGSEGV|MobileSafari;libsystem_kernel.dylib!mach_msg2_trap;CoreFoundation!__CFRunLoopRun"),
+        ]
+    );
+    assert!(ios_platform("/Volumes/VOLUME/*/CoreFoundation.framework/CoreFoundation"));
+    assert!(!ios_platform("/Volumes/VOLUME/*/Maps.app/Maps"), "a system app's own code is the app's");
+}
+
 #[test]
 fn an_unreadable_ios_report_groups_by_its_first_line() {
     let c = Failure { device: "A".into(), report: Report::Ios(IosCrash::parse("Incident Identifier: 1234\nrest")) };

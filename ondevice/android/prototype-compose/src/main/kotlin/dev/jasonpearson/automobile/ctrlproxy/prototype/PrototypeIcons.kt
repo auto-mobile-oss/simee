@@ -73,8 +73,8 @@ private fun load(style: IconStyle, name: String): ImageVector? =
     ?: if (style != IconStyle.FILLED) loadStyle(IconStyle.FILLED, name) else null
 
 private fun loadStyle(style: IconStyle, name: String): ImageVector? {
-  // Keep this derivation and ICON_NAME identical to build-logic's PrototypeIconRules. The
-  // contract-wide JVM test exercises these reflected getters in every style.
+  // The contract-wide JVM test exercises these reflected getters in every style. A minified build
+  // has to keep them.
   val pascal = name.split('_').joinToString("") { it.replaceFirstChar(Char::uppercase) }
   return try {
     val owner = Class.forName("androidx.compose.material.icons.${style.packageName}.${pascal}Kt")

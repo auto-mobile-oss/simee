@@ -381,11 +381,17 @@ impl Tasks {
         }
     }
 
-    /// The task, for `tasks/get`.
+    /// The task, for `tasks/get`. A session's inline token is in the first answer with the result
+    /// only: the task kept until its time to live is up doesn't hold it.
     pub fn get(&self, id: &str) -> Option<Value> {
         let mut table = self.lock();
         self.sweep(&mut table);
-        table.entries.get(id).map(|e| self.detail(id, e))
+        let entry = table.entries.get_mut(id)?;
+        let detail = self.detail(id, entry);
+        if let State::Completed(result) = &mut entry.state {
+            crate::scope::forget_token(result);
+        }
+        Some(detail)
     }
 
     /// Cancels a working task; `false` for an id that isn't one. A task already finished stays as

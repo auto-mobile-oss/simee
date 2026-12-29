@@ -107,14 +107,14 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      # The profiles release.yml builds with: `dist` for the CLI, `release` for the desktop.
+      # The profile release.yml builds with: `dist`, the CLI's and the desktop's own.
       - name: Build simee and emu
         if: inputs.release == ''
         run: cargo build --locked --profile dist -p simee -p simee-emu
       - name: Build the desktop
         if: inputs.release == ''
         working-directory: desktop
-        run: cargo build --locked --release
+        run: cargo build --locked --profile dist
       # The zip in release.yml's layout (its build and desktop jobs' Windows packaging), and the
       # MSI from the same programs. Unsigned: no certificate is used outside a release.
       - name: Package
@@ -126,7 +126,7 @@ jobs:
           name="simee-v$VERSION-x86_64-pc-windows-msvc"
           mkdir -p "pkg/$name/emulator" dist
           cp LICENSE README.md CHANGELOG.md "pkg/$name/"
-          cp target/dist/simee.exe target/dist/emu.exe desktop/target/release/simee-desktop.exe "pkg/$name/"
+          cp target/dist/simee.exe target/dist/emu.exe desktop/target/dist/simee-desktop.exe "pkg/$name/"
           cp target/dist/emu.exe "pkg/$name/emulator/emu.exe"
           (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)
           scripts/release/windows-msi.sh "pkg/$name" "$VERSION" "dist/$name.msi"

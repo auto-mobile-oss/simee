@@ -308,6 +308,17 @@ mod tests {
         assert_eq!(t.track_events.len(), 4);
     }
 
+    /// An assertion a system process holds for the whole collection is no main thread's stall (#4858).
+    #[test]
+    fn a_long_interval_is_not_a_hang() {
+        use sim_trace::query::{Profile, Window, hangs};
+        let c = collected(&[line("begin", 1, "assertion", 0, 7), line("begin", 2, "load", 10, 8), line("end", 2, "load", 900, 8)]);
+        let t = read(&perfetto(&c, 60.0)).expect("a trace");
+        assert!(t.track_events.iter().all(|e| e.pid.is_some() && e.tid.is_none()), "{:?}", t.track_events);
+        let found = hangs(&Profile::from_perfetto(&t, 100), Window::from_ms(None, None).expect("all of it"), 5);
+        assert_eq!((found.hangs.len(), found.unavailable.is_some()), (0, true), "{found:?}");
+    }
+
     #[test]
     fn an_empty_collection_is_not_a_trace() {
         assert!(read(&perfetto(&Collected::default(), 0.0)).is_err());

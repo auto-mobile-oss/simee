@@ -259,6 +259,19 @@ fn requirement_checks_sub_platform_and_hardware() {
     assert_eq!(e, "hardware pixel_8: the device's hardware is unknown");
     let pixel = DeviceFacts { hardware: Some("pixel_8".into()), ..tv };
     assert!(cond::check_requirement(&req(json!({"platform": "android", "hardware": {"exact": "pixel_8"}})), &pixel).is_ok());
+    let check = |json: Value, on: &DeviceFacts| cond::check_requirement(&req(json), on);
+    let of_family = json!({"platform": "android", "hardware": {"family": "pixel_pro"}});
+    assert_eq!(check(of_family, &pixel).unwrap_err(), "hardware family pixel_pro, but the device is pixel_8");
+    assert!(
+        check(
+            json!({"platform": "android", "hardware": {"family": "pixel"}, "os": {"api_level_min": 34}}),
+            &DeviceFacts { api_level: Some(35), ..pixel.clone() }
+        )
+        .is_ok()
+    );
+    let level = json!({"platform": "android", "os": {"api_level": 34}});
+    assert_eq!(check(level.clone(), &pixel).unwrap_err(), "API 34: the device's API level is unknown");
+    assert_eq!(check(level, &DeviceFacts { api_level: Some(35), ..pixel }).unwrap_err(), "API 34, but the device is API 35");
     // tvOS is an iOS-family device.
     assert!(
         cond::check_requirement(&req(json!({"platform": "ios", "sub_platform": "tvos"})), &facts(PlanPlatform::Tvos, FormFactor::Tv))

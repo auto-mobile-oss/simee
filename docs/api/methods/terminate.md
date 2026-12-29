@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device, bundle_id; Android: user?; iOS: set?`
+- **Parameters:** `device, bundle_id; Android: user?; iOS: backend?(auto|native|stock), set?`
 
 Terminate an app (Android: `am force-stop`)

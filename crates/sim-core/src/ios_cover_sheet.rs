@@ -1,12 +1,12 @@
 //! iOS's cover sheet in an observe frame (#3795): the lock screen told from Notification Center,
 //! both drawn by SpringBoard's `SBCoverSheetWindow`. A port of AutoMobile's cover sheet hints
-//! (`notificationHints.ts`); the pure half of #2471's iOS reading, which `notifications` fills for
-//! Android. notifyutil's lock state (`foreground`) can't see the cover sheet.
+//! (`notificationHints.ts`); `notification_tray` reads its rows (#2471). notifyutil's lock state (`foreground`) can't see the cover sheet.
 //!
 //! - The lock screen is marked by a node whose identifier is `proud-lock`. It wins: the indicator
 //!   can sit beside the cover sheet window, and a locked device shows no tray.
 //! - Notification Center is a `UIWindow` identified `SBCoverSheetWindow` that holds the tray's
-//!   clock (`lockscreen-date-view`, what an empty tray shows) or the list (`combined-list-view`).
+//!   clock (`lockscreen-date-view`, what an empty tray shows) or the list (`combined-list-view`, or
+//!   one of its cells: iOS 26.5 gives the list no name, and drops the clock once it is scrolled).
 //!   A clock or list outside such a window is nothing.
 //! - It lists notifications when a node under that window carries one of AutoMobile's class hints
 //!   (`NCNotification`, `PLPlatterView`...) as its class, identifier or label.
@@ -15,7 +15,7 @@ use crate::a11y::wire::{Node, ObserveFrame};
 
 const LOCK_INDICATOR: &str = "proud-lock";
 const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
-const COVER_SHEET_MARKERS: [&str; 2] = ["combined-list-view", "lockscreen-date-view"];
+const COVER_SHEET_MARKERS: [&str; 3] = ["combined-list-view", "lockscreen-date-view", "ListCell"];
 const NOTIFICATION_HINTS: [&str; 6] =
     ["NotificationCenter", "NCNotification", "NotificationList", "NotificationShortLookView", "NotificationLongLookView", "PLPlatterView"];
 
@@ -38,7 +38,8 @@ fn identifier(n: &Node) -> &str {
 }
 
 fn is_cover_sheet_window(n: &Node) -> bool {
-    class(n) == "UIWindow" && identifier(n) == COVER_SHEET_WINDOW
+    // AutoMobile's runner gives a window its private class as its identifier; simee's reader, as its class.
+    class(n) == COVER_SHEET_WINDOW || class(n) == "UIWindow" && identifier(n) == COVER_SHEET_WINDOW
 }
 
 fn has_hint(n: &Node) -> bool {
@@ -66,4 +67,4 @@ pub fn detect(frame: &ObserveFrame) -> Option<CoverSheet> {
 
 #[cfg(test)]
 #[path = "ios_cover_sheet_tests.rs"]
-mod tests;
+pub(crate) mod tests;

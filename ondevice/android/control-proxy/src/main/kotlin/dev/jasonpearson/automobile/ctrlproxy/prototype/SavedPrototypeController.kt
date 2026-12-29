@@ -1,7 +1,10 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import android.util.Log
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
+import dev.jasonpearson.automobile.protocol.PrototypeMediaReferences
 import dev.jasonpearson.automobile.protocol.PrototypeResult
+import dev.jasonpearson.automobile.protocol.PrototypeRuntimeBudget
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
@@ -19,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 class SavedPrototypeController(
   private val store: SavedPrototypeStore,
@@ -32,6 +36,8 @@ class SavedPrototypeController(
   /** Silences open saved-prototype screens' storage sessions of a deleted id. */
   private val storageSessions: PrototypeStorageSessionRegistry =
     PrototypeStorageSessionRegistry.Shared,
+  /** The committed media upload of an asset id, or null when none was uploaded. */
+  private val media: (String) -> PrototypeMediaAsset? = { null },
 ) {
   private val json = Json {
     prettyPrint = false
@@ -142,7 +148,9 @@ class SavedPrototypeController(
 
   private fun saveResult(spec: PrototypeSpec, label: String, icon: String?): PrototypeResult {
     val specJson = json.encodeToString(spec)
-    val validation = PrototypeSpecValidator.validate(specJson)
+    // A saved prototype opens in an activity, which has the large budget the overlay lacks.
+    val validation =
+      PrototypeSpecValidator.validate(specJson, budget = PrototypeRuntimeBudget.LARGE)
     if (validation is PrototypeSpecValidation.Failure) {
       return refusal(
         SavedPrototypeErrorCode.INVALID_SPEC,
@@ -152,7 +160,9 @@ class SavedPrototypeController(
     webViewPath(specJson)?.let { path ->
       return refusal(SavedPrototypeErrorCode.UNSUPPORTED_CAPABILITY, webViewRefusal(path))
     }
-    val ids = (prototypeAssetReferences(spec.root) + listOfNotNull(icon)).distinct()
+    val players = PrototypeMediaReferences.of(json.parseToJsonElement(specJson).jsonObject)
+    val ids =
+      (prototypeAssetReferences(spec.root) + players.images + listOfNotNull(icon)).distinct()
     val copied = mutableListOf<SavedPrototypeAsset>()
     val missing = mutableListOf<String>()
     for (id in ids) {
@@ -161,6 +171,11 @@ class SavedPrototypeController(
       if (info == null || bytes == null) missing += id
       else copied += SavedPrototypeAsset(id, info.mimeType, bytes)
     }
+    val uploads = LinkedHashMap<String, PrototypeMediaAsset>()
+    for (id in players.media) {
+      val upload = media(id)
+      if (upload == null) missing += id else uploads[id] = upload
+    }
     if (missing.isNotEmpty()) {
       return refusal(
         SavedPrototypeErrorCode.MISSING_ASSET,
@@ -168,7 +183,7 @@ class SavedPrototypeController(
       )
     }
     return when (
-      val result = store.save(SavedPrototypeSaveRequest(spec.id, label, specJson, copied))
+      val result = store.save(SavedPrototypeSaveRequest(spec.id, label, specJson, copied, uploads))
     ) {
       is SavedPrototypeSaveResult.Saved ->
         PrototypeResult(

@@ -1,13 +1,21 @@
 //! virtio-blk, served by one worker thread per disk so the vCPU that kicked the queue goes
 //! straight back to the guest.
+//!
+//! A write the host's disk has no space for waits and is tried again until there is some (#5615),
+//! while the worker serves everything else: an I/O error would have the guest's file system lose
+//! the data, or turn read-only for good. QEMU's default (`werror=enospc`) stops the guest instead.
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
 
 use super::mmio::{F_RING_EVENT_IDX, F_RING_INDIRECT_DESC};
 use super::queue::{Chain, Desc, Queue};
-use super::{Activation, Doorbell, ID_BLOCK, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Doorbell, ID_BLOCK, Interrupt, VirtioDevice, queue_bit};
 use crate::disk::Disk;
 
 const F_SEG_MAX: u64 = 1 << 2;
@@ -41,23 +49,123 @@ const DISCARD_ALIGNMENT_SECTORS: u32 = 8;
 const DWZ_SEGMENT: usize = 16;
 const DWZ_F_UNMAP: u32 = 1;
 
+/// How long between two tries of the writes that wait for space.
+const RETRY: Duration = Duration::from_millis(500);
+
+/// Why a request didn't go through.
+enum Fail {
+    /// The status the guest gets.
+    Status(u8),
+    /// The host's disk, or this user's quota on it, is full: the request waits.
+    Full,
+}
+
+impl From<u8> for Fail {
+    fn from(status: u8) -> Fail {
+        Fail::Status(status)
+    }
+}
+
+impl Fail {
+    fn of(e: &io::Error) -> Fail {
+        match e.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Fail::Full,
+            _ => Fail::Status(S_IOERR),
+        }
+    }
+}
+
+/// A disk whose writes wait for space on the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wait {
+    pub image: PathBuf,
+    pub writes: usize,
+    pub since: Instant,
+}
+
+/// The disks of one device whose writes wait, by serial (the console's `disk status`).
+#[derive(Debug, Default)]
+pub struct Waits(Mutex<BTreeMap<String, Wait>>);
+
+impl Waits {
+    pub fn list(&self) -> Vec<(String, Wait)> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// `writes` of the disk `serial` wait now. Says so when that starts and when it ends.
+    fn set(&self, serial: &str, image: &Path, writes: usize) {
+        let mut all = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if writes == 0 {
+            if let Some(was) = all.remove(serial) {
+                eprintln!("emu: disk {serial}: there is space again; the writes that waited {} s are done", was.since.elapsed().as_secs());
+            }
+        } else if let Some(wait) = all.get_mut(serial) {
+            wait.writes = writes;
+        } else {
+            eprintln!("emu: disk {serial}: no space left for {}: the guest's writes wait until there is", image.display());
+            all.insert(serial.to_owned(), Wait { image: image.to_path_buf(), writes, since: Instant::now() });
+        }
+    }
+
+    /// The device stops: the `failed` writes that still wait won't be made.
+    fn give_up(&self, serial: &str, failed: usize) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(serial);
+        eprintln!("emu: disk {serial}: stopped with no space left: {failed} waiting guest writes failed");
+    }
+}
+
 pub struct Blk {
     disk: Arc<Mutex<Disk>>,
     capacity_sectors: u64,
     serial: String,
-    worker: Option<(Arc<Doorbell>, JoinHandle<()>)>,
+    bell: Arc<Doorbell>,
+    worker: Option<JoinHandle<()>>,
+    image: PathBuf,
+    waits: Arc<Waits>,
 }
 
 impl Blk {
     pub fn new(disk: Disk, serial: impl Into<String>) -> Blk {
         let capacity_sectors = disk.size() / SECTOR;
-        Blk { disk: Arc::new(Mutex::new(disk)), capacity_sectors, serial: serial.into(), worker: None }
+        Blk {
+            disk: Arc::new(Mutex::new(disk)),
+            capacity_sectors,
+            serial: serial.into(),
+            bell: Arc::default(),
+            worker: None,
+            image: PathBuf::new(),
+            waits: Arc::default(),
+        }
+    }
+
+    /// Reports writes that wait for space to `waits`, as those of the file `image`.
+    pub fn report(mut self, image: &Path, waits: Arc<Waits>) -> Blk {
+        (self.image, self.waits) = (image.to_path_buf(), waits);
+        self
+    }
+
+    fn worker(&self, mem: Arc<GuestRam>, irq: Arc<Interrupt>, queue: Queue) -> Worker {
+        Worker {
+            mem,
+            irq,
+            queue,
+            disk: self.disk.clone(),
+            capacity_sectors: self.capacity_sectors,
+            serial: self.serial.clone(),
+            chain: Chain::default(),
+            segs: Vec::new(),
+            waiting: Vec::new(),
+            next_try: Instant::now(),
+            image: self.image.clone(),
+            waits: self.waits.clone(),
+        }
     }
 
     fn stop_worker(&mut self) {
-        if let Some((bell, handle)) = self.worker.take() {
-            bell.stop();
+        if let Some(handle) = self.worker.take() {
+            self.bell.stop();
             let _ = handle.join();
+            self.bell.restart();
         }
     }
 }
@@ -113,27 +221,28 @@ impl VirtioDevice for Blk {
     fn activate(&mut self, act: Activation) -> Result<(), String> {
         let cfg = act.queues.first().copied().flatten().ok_or("block request queue not enabled")?;
         self.stop_worker();
-        let bell = Arc::new(Doorbell::default());
         let queue = Queue::new(cfg, act.features & F_RING_EVENT_IDX != 0);
-        let mut w = Worker::new(act.mem, act.irq, queue, self.disk.clone(), self.capacity_sectors, self.serial.clone());
-        let b = bell.clone();
+        let mut w = self.worker(act.mem, act.irq, queue);
+        let b = self.bell.clone();
         let handle = std::thread::Builder::new()
             .name(format!("blk-{}", self.serial))
             .spawn(move || {
                 crate::device_thread();
-                while b.wait() {
-                    w.drain();
-                }
+                w.run(&b);
             })
             .map_err(|e| e.to_string())?;
-        self.worker = Some((bell, handle));
+        self.worker = Some(handle);
         Ok(())
     }
 
     fn notify(&mut self, _queue: u16) {
-        if let Some((bell, _)) = &self.worker {
-            bell.ring();
+        if self.worker.is_some() {
+            self.bell.ring();
         }
+    }
+
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.bell.clone())
     }
 
     fn reset(&mut self) {
@@ -151,11 +260,70 @@ struct Worker {
     /// Reused for every request: the popped chain and its data buffers as `(gpa, len)`.
     chain: Chain,
     segs: Vec<(u64, usize)>,
+    /// Requests that wait for space, oldest first, and when they are tried again.
+    waiting: Vec<Chain>,
+    next_try: Instant,
+    image: PathBuf,
+    waits: Arc<Waits>,
 }
 
 impl Worker {
-    fn new(mem: Arc<GuestRam>, irq: Arc<Interrupt>, queue: Queue, disk: Arc<Mutex<Disk>>, capacity_sectors: u64, serial: String) -> Worker {
-        Worker { mem, irq, queue, disk, capacity_sectors, serial, chain: Chain::default(), segs: Vec::new() }
+    /// Serves the queue until the device stops.
+    fn run(&mut self, bell: &Doorbell) {
+        loop {
+            let rung = if self.waiting.is_empty() {
+                bell.wait().then_some(true)
+            } else {
+                bell.wait_timeout(self.next_try.saturating_duration_since(Instant::now()))
+            };
+            match rung {
+                None => return self.give_up(),
+                Some(true) => self.drain(),
+                Some(false) => {}
+            }
+            if !self.waiting.is_empty() && Instant::now() >= self.next_try {
+                self.retry();
+            }
+        }
+    }
+
+    /// Tries what waits for space again.
+    fn retry(&mut self) {
+        let mut completed = false;
+        for chain in std::mem::take(&mut self.waiting) {
+            match self.handle(&chain) {
+                Some(written) => completed |= self.used(chain.head, written),
+                None => self.waiting.push(chain),
+            }
+        }
+        self.waits.set(&self.serial, &self.image, self.waiting.len());
+        self.next_try = Instant::now() + RETRY;
+        self.interrupt(completed);
+    }
+
+    /// The device stops: what still waits fails.
+    fn give_up(&mut self) {
+        let waiting = std::mem::take(&mut self.waiting);
+        if waiting.is_empty() {
+            return;
+        }
+        self.waits.give_up(&self.serial, waiting.len());
+        for chain in &waiting {
+            let written = chain.descs.last().map_or(0, |status| u32::from(self.mem.write(status.addr, &[S_IOERR]).is_ok()));
+            self.used(chain.head, written);
+        }
+        self.interrupt(true);
+    }
+
+    /// Hands a served request back; false when the ring can't be written.
+    fn used(&mut self, head: u16, written: u32) -> bool {
+        self.queue.add_used(&self.mem, head, written).map_err(|e| eprintln!("emu: blk-{}: {e}", self.serial)).is_ok()
+    }
+
+    fn interrupt(&mut self, completed: bool) {
+        if completed && self.queue.should_notify(&self.mem) {
+            self.irq.raise_queues(queue_bit(0));
+        }
     }
 
     /// Serves every published request. Kicks are off while it runs (the guest publishing more
@@ -177,9 +345,15 @@ impl Worker {
                         break 'session;
                     }
                 }
-                let written = self.handle(&chain);
-                if let Err(e) = self.queue.add_used(&self.mem, chain.head, written) {
-                    eprintln!("emu: blk-{}: {e}", self.serial);
+                let Some(written) = self.handle(&chain) else {
+                    if self.waiting.is_empty() {
+                        self.next_try = Instant::now() + RETRY;
+                    }
+                    self.waiting.push(std::mem::take(&mut chain));
+                    self.waits.set(&self.serial, &self.image, self.waiting.len());
+                    continue;
+                };
+                if !self.used(chain.head, written) {
                     self.queue.enable_notify(&self.mem);
                     break 'session;
                 }
@@ -190,30 +364,29 @@ impl Worker {
             }
         }
         self.chain = chain;
-        if completed && self.queue.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.interrupt(completed);
     }
 
-    /// Executes one request; returns the number of bytes written into guest buffers.
-    fn handle(&mut self, chain: &Chain) -> u32 {
+    /// Executes one request; returns the number of bytes written into guest buffers, or `None`
+    /// when the host's disk is full: the request isn't answered then and is to be tried again.
+    fn handle(&mut self, chain: &Chain) -> Option<u32> {
         let descs = &chain.descs;
         let Some(status) = descs.last().filter(|d| d.write && d.len >= 1) else {
-            return 0;
+            return Some(0);
         };
         let header = match descs.first().filter(|d| !d.write && d.len >= 16) {
             Some(h) => h,
-            None => return 0,
+            None => return Some(0),
         };
         let mut hdr = [0u8; 16];
         if self.mem.read(header.addr, &mut hdr).is_err() {
-            return 0;
+            return Some(0);
         }
         let typ = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
         let data = &descs[1..descs.len() - 1];
         let mut written = 0u32;
-        let result: Result<(), u8> = (|| match typ {
+        let result: Result<(), Fail> = (|| match typ {
             // The data buffers go to the disk as one vectored request (one preadv/pwritev).
             T_IN | T_OUT => {
                 let off = emu_diskmath::sector_offset(sector).ok_or(S_IOERR)?;
@@ -221,7 +394,7 @@ impl Worker {
                 self.segs.clear();
                 for d in data {
                     if d.write != want_write {
-                        return Err(S_IOERR);
+                        return Err(S_IOERR.into());
                     }
                     self.segs.push((d.addr, d.len as usize));
                 }
@@ -231,11 +404,13 @@ impl Worker {
                     written = data.iter().fold(0u32, |n, d| n.saturating_add(d.len));
                 } else {
                     let mut disk = self.disk.lock().map_err(|_| S_IOERR)?;
-                    disk.write_vectored_from_guest(&self.mem, off, &self.segs).map_err(|_| S_IOERR)?;
+                    disk.write_vectored_from_guest(&self.mem, off, &self.segs).map_err(|e| Fail::of(&e))?;
                 }
                 Ok(())
             }
-            T_FLUSH => self.disk.lock().map_err(|_| S_IOERR)?.flush().map_err(|_| S_IOERR),
+            // A full disk here isn't waited for: the host has dropped what it couldn't write, so
+            // another try would answer "done" for lost data.
+            T_FLUSH => Ok(self.disk.lock().map_err(|_| S_IOERR)?.flush().map_err(|_| S_IOERR)?),
             T_GET_ID => {
                 let mut id = [0u8; 20];
                 let s = self.serial.as_bytes();
@@ -247,32 +422,33 @@ impl Worker {
                 Ok(())
             }
             T_DISCARD | T_WRITE_ZEROES => self.discard_write_zeroes(typ, data),
-            _ => Err(S_UNSUPP),
+            _ => Err(S_UNSUPP.into()),
         })();
         let code = match result {
             Ok(()) => S_OK,
-            Err(c) => c,
+            Err(Fail::Status(c)) => c,
+            Err(Fail::Full) => return None,
         };
         if self.mem.write(status.addr, &[code]).is_ok() {
             written += 1;
         }
-        written
+        Some(written)
     }
 
     /// DISCARD and WRITE_ZEROES: both make the ranges read back as zeroes and free their host
     /// storage (a discarded range may read back as anything, so zeroes are fine). The whole
     /// request is validated before any segment is applied.
-    fn discard_write_zeroes(&self, typ: u32, data: &[Desc]) -> Result<(), u8> {
+    fn discard_write_zeroes(&self, typ: u32, data: &[Desc]) -> Result<(), Fail> {
         let (max_seg, allowed_flags) = if typ == T_DISCARD { (MAX_DISCARD_SEG, 0) } else { (MAX_WRITE_ZEROES_SEG, DWZ_F_UNMAP) };
         if data.iter().any(|d| d.write) {
-            return Err(S_IOERR);
+            return Err(S_IOERR.into());
         }
         let total: usize = data.iter().map(|d| d.len as usize).sum();
         if total == 0 || !total.is_multiple_of(DWZ_SEGMENT) {
-            return Err(S_IOERR);
+            return Err(S_IOERR.into());
         }
         if total / DWZ_SEGMENT > max_seg as usize {
-            return Err(S_UNSUPP);
+            return Err(S_UNSUPP.into());
         }
         let mut payload = vec![0u8; total];
         let mut at = 0;
@@ -296,7 +472,7 @@ impl Worker {
         }
         let mut disk = self.disk.lock().map_err(|_| S_IOERR)?;
         for (offset, len) in ranges {
-            disk.zero_range(offset, len).map_err(|_| S_IOERR)?;
+            disk.zero_range(offset, len).map_err(|e| Fail::of(&e))?;
         }
         Ok(())
     }
@@ -306,6 +482,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::irq::TestLine;
+    use crate::ram_reports::Reports;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     fn request(mem: &GuestRam, drv: &mut Driver, typ: u32, sector: u64, data: (u64, u32, bool)) -> u16 {
@@ -318,7 +495,7 @@ mod tests {
     }
 
     fn worker(blk: &Blk, mem: &Arc<GuestRam>, irq: &Arc<Interrupt>, drv: &Driver) -> Worker {
-        Worker::new(mem.clone(), irq.clone(), Queue::new(drv.cfg, false), blk.disk.clone(), blk.capacity_sectors, blk.serial.clone())
+        blk.worker(mem.clone(), irq.clone(), Queue::new(drv.cfg, false))
     }
 
     fn status(mem: &GuestRam) -> u8 {
@@ -638,6 +815,44 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Reads that take every way to guest RAM a disk has: the file, and an ephemeral disk's changes and
+    /// zeroed ranges; and what goes there without a disk read.
+    #[test]
+    fn what_a_request_wrote_is_reported_before_its_used_entry() {
+        let path = std::env::temp_dir().join(format!("emu-blk-reports-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 0x8000]).expect("write");
+        let (hdr, status) = (RAM_BASE + 0x20000, RAM_BASE + 0x21000);
+        let (a, b) = (RAM_BASE + 0x30000, RAM_BASE + 0x40800);
+        let changed = || {
+            let mut disk = Disk::ephemeral(&path).expect("open");
+            disk.preload(0x1000, &[5; 0x1000]).expect("preload");
+            disk.zero_range(0x3000, 0x1000).expect("zero");
+            disk
+        };
+        let reads = [(a, 0x2800, true), (b, 0x3800, true)];
+        for (name, disk, typ, sector, bufs, written) in [
+            ("file", Disk::persistent(&path).expect("open"), T_IN, 0, &reads[..], &[a, b, status][..]),
+            ("unchanged base", Disk::ephemeral(&path).expect("open"), T_IN, 0, &reads[..], &[a, b, status][..]),
+            ("changes", changed(), T_IN, 0, &reads[..], &[a, a + 0x1000, b, b + 0x800, b + 0x1800, status][..]),
+            ("past the end", changed(), T_IN, 0x40, &reads[..], &[status][..]),
+            ("id", changed(), T_GET_ID, 0, &reads[..1], &[a, status][..]),
+        ] {
+            println!("{name}");
+            let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+            mem.write(RAM_BASE, &vec![0xee; 0x10_0000]).expect("fill");
+            let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+            let mut drv = Driver::new(16);
+            mem.write(RAM_BASE, &vec![0; 0x8000]).expect("rings");
+            mem.write(hdr, &[&u64::from(typ).to_le_bytes()[..], &u64::to_le_bytes(sector)].concat()).expect("hdr");
+            drv.push(&mem, &[&[(hdr, 16, false)][..], bufs, &[(status, 1, true)]].concat());
+            let mut w = worker(&Blk::new(disk, "vda"), &mem, &irq, &drv);
+            let reports = Reports::watch(&mem, &[drv.used_idx_at()]);
+            w.drain();
+            reports.completed(1, written);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn a_stopping_device_syncs_its_disk_once_its_worker_has_stopped() {
         let path = std::env::temp_dir().join(format!("emu-blk-stop-{}", std::process::id()));
@@ -693,5 +908,141 @@ mod tests {
         w.drain();
         assert_eq!(status(&mem), S_UNSUPP);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// A 1 KiB write of `fill` at `sector` as its own request `n` (each has its own header, data
+    /// and status), and the status it has.
+    fn write_as(mem: &GuestRam, drv: &mut Driver, n: u64, sector: u64, fill: u8) {
+        let at = RAM_BASE + 0x40000 + n * 0x1000;
+        let mut h = [0u8; 16];
+        h[..4].copy_from_slice(&T_OUT.to_le_bytes());
+        h[8..].copy_from_slice(&sector.to_le_bytes());
+        mem.write(at, &h).expect("hdr");
+        mem.write(at + 0x100, &[fill; 1024]).expect("data");
+        mem.write(at + 0x800, &[0xff]).expect("status");
+        drv.push(mem, &[(at, 16, false), (at + 0x100, 1024, false), (at + 0x800, 1, true)]);
+    }
+
+    fn status_of(mem: &GuestRam, n: u64) -> u8 {
+        let mut st = [0u8; 1];
+        mem.read(RAM_BASE + 0x40000 + n * 0x1000 + 0x800, &mut st).expect("status");
+        st[0]
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_write_waits_for_space_while_reads_and_flushes_go_on() {
+        let path = std::env::temp_dir().join(format!("emu-blk-full-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 8192]).expect("write");
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let mut drv = Driver::new(64);
+        let waits = Arc::new(Waits::default());
+        let mut blk = Blk::new(Disk::persistent(&path).expect("open"), "userdata").report(&path, waits.clone());
+        blk.activate(Activation { mem: mem.clone(), irq, queues: vec![Some(drv.cfg)], features: 0 }).expect("activate");
+
+        blk.disk.lock().expect("disk").fill(Some(io::ErrorKind::StorageFull));
+        write_as(&mem, &mut drv, 0, 2, 9);
+        write_as(&mem, &mut drv, 1, 4, 8);
+        blk.notify(0);
+        until("both writes wait", || waits.list().first().is_some_and(|(_, w)| w.writes == 2));
+        let (disk, wait) = waits.list().remove(0);
+        assert_eq!((disk.as_str(), wait.image.as_path()), ("userdata", path.as_path()));
+
+        // A read and a flush are answered, and the writes still wait after tries of their own.
+        let buf = RAM_BASE + 0x30000;
+        for (typ, data) in [(T_IN, (buf, 512, true)), (T_FLUSH, (buf, 0, true))] {
+            mem.write(RAM_BASE + 0x21000, &[0xff]).expect("status");
+            request(&mem, &mut drv, typ, 2, data);
+            blk.notify(0);
+            until("answered beside the waiting writes", || status(&mem) == S_OK);
+        }
+        std::thread::sleep(RETRY * 2);
+        assert_eq!((status_of(&mem, 0), status_of(&mem, 1)), (0xff, 0xff), "unanswered");
+        assert_eq!(waits.list()[0].1.since, wait.since, "one wait, not one per try");
+
+        blk.disk.lock().expect("disk").fill(None);
+        until("the writes go through", || status_of(&mem, 0) == S_OK && status_of(&mem, 1) == S_OK);
+        until("nothing waits", || waits.list().is_empty());
+        let data = std::fs::read(&path).expect("read");
+        assert_eq!((&data[1024..2048], &data[2048..3072]), (&[9u8; 1024][..], &[8u8; 1024][..]));
+
+        // Over a quota is the same; a stop ends the wait and the write fails.
+        blk.disk.lock().expect("disk").fill(Some(io::ErrorKind::QuotaExceeded));
+        write_as(&mem, &mut drv, 2, 6, 5);
+        blk.notify(0);
+        until("the third write waits", || !waits.list().is_empty());
+        drop(blk);
+        assert_eq!((status_of(&mem, 2), waits.list()), (S_IOERR, Vec::new()));
+        assert_eq!(std::fs::read(&path).expect("read")[3072], 7, "not written");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn any_other_write_error_goes_to_the_guest_at_once() {
+        let path = std::env::temp_dir().join(format!("emu-blk-gone-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 8192]).expect("write");
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let mut drv = Driver::new(16);
+        let blk = Blk::new(Disk::persistent(&path).expect("open"), "vda");
+        let mut w = worker(&blk, &mem, &irq, &drv);
+        blk.disk.lock().expect("disk").fill(Some(io::ErrorKind::NotConnected));
+        write_as(&mem, &mut drv, 0, 2, 9);
+        w.drain();
+        assert_eq!((status_of(&mem, 0), w.waiting.len()), (S_IOERR, 0));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// `SIMEE_TEST_FULL_DISK`: a directory on a small file system of its own, which this fills.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "fills the file system it is given: scripts/check-volumes.sh"]
+    fn a_really_full_disk() {
+        use std::fs::File;
+        use std::io::Write as _;
+        let dir = PathBuf::from(std::env::var_os("SIMEE_TEST_FULL_DISK").expect("SIMEE_TEST_FULL_DISK"));
+        let (path, ballast) = (dir.join("full.img"), dir.join("ballast"));
+        File::create(&path).and_then(|f| f.set_len(8 << 20)).expect("image");
+        let free = |p: &Path| rustix::fs::statvfs(p).map(|s| s.f_bavail * s.f_frsize).expect("statvfs");
+        assert!(free(&dir) < 1 << 30, "not a small file system: {}", dir.display());
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let mut drv = Driver::new(64);
+        let waits = Arc::new(Waits::default());
+        let mut blk = Blk::new(Disk::persistent(&path).expect("open"), "userdata").report(&path, waits.clone());
+        blk.activate(Activation { mem: mem.clone(), irq, queues: vec![Some(drv.cfg)], features: 0 }).expect("activate");
+
+        let mut fill = File::create(&ballast).expect("ballast");
+        for piece in [1 << 20, 4096, 512] {
+            let block = vec![0xa5u8; piece];
+            while fill.write_all(&block).is_ok() {}
+        }
+        let _ = fill.sync_all();
+        // Far apart, so each needs blocks of its own.
+        for n in 0..16 {
+            write_as(&mem, &mut drv, n, 1024 * n, 0x40 + n as u8);
+        }
+        blk.notify(0);
+        until("a write waits", || !waits.list().is_empty());
+        std::thread::sleep(RETRY * 3);
+        assert!(!waits.list().is_empty(), "still full");
+
+        drop(fill);
+        std::fs::remove_file(&ballast).expect("space again");
+        until("every write goes through", || (0..16).all(|n| status_of(&mem, n) == S_OK));
+        drop(blk);
+        let data = std::fs::read(&path).expect("read");
+        for n in 0..16_usize {
+            assert!(data[n * 1024 * 512..][..1024].iter().all(|&b| b == 0x40 + n as u8), "write {n}");
+        }
+        std::fs::remove_file(path).expect("clean");
     }
 }

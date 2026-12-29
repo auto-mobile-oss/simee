@@ -33,18 +33,19 @@ pub fn candidate(dir: &str, source: Source) -> Candidate {
     Candidate { dir, source, exists, simulator_kit, version }
 }
 
-/// The Xcode apps in `/Applications` and `~/Applications` (`Xcode*.app`), as developer directories.
+/// The Xcode apps [`installed_dirs`] finds, as candidates.
 pub fn installed() -> Vec<Candidate> {
     installed_dirs().iter().map(|d| candidate(d, Source::Installed)).collect()
 }
 
-/// The developer directories of the Xcode apps in `/Applications` and `~/Applications`
-/// (`Xcode*.app`), sorted.
+/// The developer directories of the Xcode apps (`Xcode*.app`) in `$SIMEE_XCODE_DIR`,
+/// `/Applications` and `~/Applications`, sorted.
 pub fn installed_dirs() -> Vec<String> {
     let mut roots = vec![Path::new("/Applications").to_path_buf()];
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(Path::new(&home).join("Applications"));
     }
+    roots.extend(sim_core::dirs::xcode_dir().filter(|d| !roots.contains(d)));
     let mut apps: Vec<String> = roots
         .iter()
         .filter_map(|r| std::fs::read_dir(r).ok())
@@ -86,7 +87,10 @@ fn probe() -> Resolution {
     if let Ok(c) = &chosen
         && c.source == Source::Installed
     {
-        eprintln!("simee: using Xcode at {} ({}); `sudo xcode-select -s` would make it the system's", c.dir, c.reason);
+        sim_core::serve_log::info(
+            "sim_apple_tooling",
+            &format!("simee: using Xcode at {} ({}); `sudo xcode-select -s` would make it the system's", c.dir, c.reason),
+        );
     }
     Resolution { chosen, tried }
 }
@@ -262,9 +266,22 @@ fn apply_dir(cmd: &mut Command, dir: Option<String>) -> &mut Command {
     }
 }
 
-/// `/usr/bin/xcrun` with [`apply`]'s environment.
+/// The environment variable that names another `xcrun`: `scripts/automobile-gate.sh run --simee` puts
+/// its shim there, so every `simctl`, `devicectl` and `xctrace` simee starts is recorded (#4749).
+pub const XCRUN_VAR: &str = "SIMEE_XCRUN";
+
+/// The `xcrun` simee runs: [`XCRUN_VAR`]'s, else `/usr/bin/xcrun`.
+pub fn xcrun_program() -> std::ffi::OsString {
+    program(std::env::var_os(XCRUN_VAR))
+}
+
+fn program(named: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    named.filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/bin/xcrun".into())
+}
+
+/// [`xcrun_program`] with [`apply`]'s environment.
 pub fn xcrun() -> Command {
-    let mut cmd = Command::new("/usr/bin/xcrun");
+    let mut cmd = Command::new(xcrun_program());
     apply(&mut cmd);
     cmd
 }
@@ -307,6 +324,14 @@ mod tests {
         let mut bare = Command::new("/usr/bin/true");
         apply_dir(&mut bare, None);
         assert!(bare.get_envs().next().is_none());
+    }
+
+    #[test]
+    fn a_named_xcrun_stands_in_and_an_empty_name_is_none() {
+        assert_eq!(program(Some("/gate/xcrun".into())), "/gate/xcrun");
+        for unset in [None, Some("".into())] {
+            assert_eq!(program(unset), "/usr/bin/xcrun");
+        }
     }
 
     #[cfg(unix)]

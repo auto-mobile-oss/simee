@@ -32,14 +32,4 @@ enum PrototypeNamespacePolicy {
         default: .filled
         }
     }
-
-    static func ignoredFields(_ namespace: IosNamespace, isButton: Bool) -> [String] {
-        var fields: [String] = []
-        if namespace.tab != nil { fields.append("tab.role") }
-        if namespace.bottomAccessory != nil { fields.append("bottomAccessory") }
-        if namespace.sheet != nil { fields.append("sheet.sizing") }
-        if namespace.navigationTitle != nil { fields.append("navigationTitle") }
-        if namespace.buttonStyle != nil, !isButton { fields.append("buttonStyle") }
-        return fields
-    }
 }

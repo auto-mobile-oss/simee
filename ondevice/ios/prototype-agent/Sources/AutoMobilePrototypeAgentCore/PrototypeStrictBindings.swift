@@ -40,7 +40,7 @@ enum PrototypeStrictBindings {
             "allowedOrigins",
         ].contains($0.key) }
         if fields["type"] == .string("adaptive") { own["items"] = fields["items"] }
-        if fields["type"] == .string("menu") { own["items"] = .array([]) }
+        if ["menu", "contextMenu"].contains(fields["type"]?.stringValue) { own["items"] = .array([]) }
         if fields["onSubmit"] != nil { own["onSubmit"] = .array([]) }
         if let refresh = fields["refresh"]?
             .objectFields

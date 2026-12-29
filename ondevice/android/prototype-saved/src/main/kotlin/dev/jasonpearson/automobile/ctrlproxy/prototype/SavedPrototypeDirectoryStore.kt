@@ -1,15 +1,22 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import dev.jasonpearson.automobile.protocol.PrototypeAssetContract
+import dev.jasonpearson.automobile.protocol.PrototypeContent
+import dev.jasonpearson.automobile.protocol.PrototypeMediaAsset
+import dev.jasonpearson.automobile.protocol.PrototypeMediaContract
+import dev.jasonpearson.automobile.protocol.PrototypeMediaReferences
 import dev.jasonpearson.automobile.protocol.PrototypeRuntimeBudget
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidation
 import dev.jasonpearson.automobile.protocol.PrototypeSpecValidator
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -20,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
  * One lock serializes all operations and recovery; no other lock is acquired. Whole entries are
@@ -30,8 +38,9 @@ import kotlinx.serialization.json.intOrNull
  * basis. Directories are not synced because this is not portable across supported Android SDKs.
  * Factory callers share an instance per canonical root; direct instances are for isolated owners
  * and tests and must not operate concurrently on the same root. [budget] is the runtime budget
- * specs are validated against on save and reload (#18804): the base budget unless the owning
- * runtime advertises a larger one.
+ * specs are validated against on save and reload (#18804): the largest, which activity-hosted
+ * runtimes show, unless the owning runtime has a smaller one. Media is streamed into and hashed in
+ * place, never held whole on the heap; listing checks only that its files are there.
  */
 class SavedPrototypeDirectoryStore(
   private val root: File,
@@ -43,7 +52,7 @@ class SavedPrototypeDirectoryStore(
     Logger.getLogger("SavedPrototypeStore").log(Level.WARNING, message, error)
   },
   private val files: SavedPrototypeFileOperations = DiskFiles,
-  private val budget: PrototypeRuntimeBudget = PrototypeRuntimeBudget.BASE,
+  private val budget: PrototypeRuntimeBudget = PrototypeRuntimeBudget.LARGE,
 ) : SavedPrototypeStore {
   private val lock = Any()
   private val json = Json {
@@ -51,6 +60,7 @@ class SavedPrototypeDirectoryStore(
     encodeDefaults = true
   }
 
+  @OptIn(ExperimentalSerializationApi::class)
   @Serializable
   private data class Manifest(
     val formatVersion: Int,
@@ -60,6 +70,7 @@ class SavedPrototypeDirectoryStore(
     val specFile: String,
     val assets: List<Asset>,
     val fonts: List<Asset>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val media: List<Asset> = emptyList(),
   )
 
   @Serializable
@@ -72,11 +83,14 @@ class SavedPrototypeDirectoryStore(
 
   override fun save(request: SavedPrototypeSaveRequest): SavedPrototypeSaveResult =
     synchronized(lock) {
-      validate(request)?.let {
-        return@synchronized it
-      }
+      val unreadable =
+        rejected(SavedPrototypeRejection.STORAGE_FAILURE, "Failed to save prototype.")
+      storage({ unreadable }) { validate(request) }
+        ?.let {
+          return@synchronized it
+        }
       val hashes = request.assets.associate { it.id to sha256Hex(it.bytes) }
-      storage({ rejected(SavedPrototypeRejection.STORAGE_FAILURE, "Failed to save prototype.") }) {
+      storage({ unreadable }) {
         recover()
         val target = find(request.id)
         val replaced = target.exists()
@@ -121,19 +135,22 @@ class SavedPrototypeDirectoryStore(
             }
             Asset(asset.id, path, hash, asset.mediaType)
           }
+        val media = request.media.map { (id, asset) -> writeMedia(stage, id, asset) }
         val specFile = File(stage, "spec.json")
         specFile.writeText(request.specJson, Charsets.UTF_8)
         files.sync(specFile)
         fault("wrote-spec")
         val manifest =
           Manifest(
-            SAVED_PROTOTYPE_FORMAT_VERSION,
+            if (media.isEmpty()) SAVED_PROTOTYPE_FORMAT_VERSION
+            else SAVED_PROTOTYPE_MEDIA_FORMAT_VERSION,
             request.id,
             request.label,
             clock(),
             "spec.json",
             records.filterNot { isFontMimeType(it.mediaType) },
             records.filter { isFontMimeType(it.mediaType) },
+            media,
           )
         val manifestFile = File(stage, "manifest.json")
         manifestFile.writeText(json.encodeToString(manifest), Charsets.UTF_8)
@@ -160,7 +177,7 @@ class SavedPrototypeDirectoryStore(
         recover()
         entries()
           .mapNotNull { entry ->
-            when (val result = read(entry)) {
+            when (val result = read(entry, hashMedia = false)) {
               is SavedPrototypeLoadResult.Loaded ->
                 SavedPrototypeSummary(result.id, result.label, result.slug, result.savedAt)
               else -> {
@@ -195,6 +212,50 @@ class SavedPrototypeDirectoryStore(
         true
       }
     }
+
+  /** Copies one media file into [stage] and names it by the hash of what was copied. */
+  private fun writeMedia(stage: File, id: String, media: PrototypeMediaAsset): Asset {
+    val folder = File(stage, "media")
+    directory(folder)
+    val incoming = File(folder, "incoming")
+    val digest = MessageDigest.getInstance("SHA-256")
+    incoming.outputStream().use { output ->
+      media.content.forEachChunk { buffer, count ->
+        digest.update(buffer, 0, count)
+        output.write(buffer, 0, count)
+      }
+    }
+    if (incoming.length() != media.content.size) throw IOException("Media changed while saving")
+    val hash = digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+    val path = "media/$hash.${mediaExtensions.getValue(media.mediaType)}"
+    val destination = File(stage, path)
+    move(incoming, destination)
+    files.sync(destination)
+    fault("wrote-asset")
+    return Asset(id, path, hash, media.mediaType)
+  }
+
+  private fun mediaProblem(
+    media: Map<String, PrototypeMediaAsset>,
+    ids: MutableSet<String>,
+  ): SavedPrototypeRejection? {
+    if (media.size > limits.media.maxCount) return SavedPrototypeRejection.COUNT_LIMIT
+    for ((id, asset) in media) {
+      val size = asset.content.size
+      when {
+        !assetIdAcceptable(id) -> return SavedPrototypeRejection.INVALID_ASSET_ID
+        !ids.add(id) -> return SavedPrototypeRejection.DUPLICATE_ASSET_ID
+        asset.mediaType !in mediaExtensions -> return SavedPrototypeRejection.UNSUPPORTED_MIME_TYPE
+        size == 0L -> return SavedPrototypeRejection.EMPTY_ASSET
+        size > limits.media.maxBytes(asset.mediaType) ->
+          return SavedPrototypeRejection.ASSET_TOO_LARGE
+        !PrototypeMediaContract.matches(asset.mediaType, asset.content) ->
+          return SavedPrototypeRejection.UNSUPPORTED_MIME_TYPE
+      }
+    }
+    val total = media.values.sumOf { it.content.size }
+    return SavedPrototypeRejection.TOTAL_LIMIT.takeIf { total > limits.media.maxTotalBytes }
+  }
 
   /** A non-empty, bounded id that is not in the device-minted `media:` namespace (#14192). */
   private fun assetIdAcceptable(id: String): Boolean =
@@ -232,18 +293,62 @@ class SavedPrototypeDirectoryStore(
       total += asset.bytes.size
     }
     if (total > limits.assets.maxTotalBytes) return refusal(SavedPrototypeRejection.TOTAL_LIMIT)
-    if (prototypeAssetReferences(validated.spec.root).any { it !in ids })
+    val players = PrototypeMediaReferences.of(json.parseToJsonElement(request.specJson).jsonObject)
+    if ((prototypeAssetReferences(validated.spec.root) + players.images).any { it !in ids })
+      return refusal(SavedPrototypeRejection.MISSING_ASSET)
+    mediaProblem(request.media, ids)?.let {
+      return refusal(it)
+    }
+    if (players.media.any { it !in request.media })
       return refusal(SavedPrototypeRejection.MISSING_ASSET)
     return null
   }
 
-  private fun read(entry: File): SavedPrototypeLoadResult =
+  /** Checks a version 2 manifest's media files; the hashes only when [hash] says so. */
+  private fun readMedia(
+    entry: File,
+    records: List<Asset>,
+    ids: Set<String>,
+    hash: Boolean,
+  ): Map<String, PrototypeMediaAsset> {
+    val media = LinkedHashMap<String, PrototypeMediaAsset>()
+    for (asset in records) {
+      val extension = mediaExtensions[asset.mediaType] ?: throw IOException("Unknown media MIME")
+      if (
+        !assetIdAcceptable(asset.id) ||
+          asset.id in ids ||
+          asset.id in media ||
+          !Regex("[a-f0-9]{64}").matches(asset.sha256) ||
+          asset.file != "media/${asset.sha256}.$extension"
+      )
+        throw IOException("Invalid media metadata")
+      val file = File(entry, asset.file)
+      if (!file.isFile || file.length() !in 1..limits.media.maxBytes(asset.mediaType))
+        throw IOException("Missing or oversized media")
+      val content = PrototypeContent.of(file)
+      if (hash && content.sha256() != asset.sha256) throw IOException("Media hash mismatch")
+      media[asset.id] = PrototypeMediaAsset(asset.mediaType, content)
+    }
+    if (
+      media.size > limits.media.maxCount ||
+        media.values.sumOf { it.content.size } > limits.media.maxTotalBytes
+    )
+      throw IOException("Media count or total exceeded")
+    return media
+  }
+
+  private fun read(entry: File, hashMedia: Boolean = true): SavedPrototypeLoadResult =
     storage({ SavedPrototypeLoadResult.Corrupt("Unreadable saved prototype.") }) {
       val document = manifestDocument(entry) ?: throw IOException("Missing or unparsable manifest")
       val version = formatVersion(document)
-      if (version != SAVED_PROTOTYPE_FORMAT_VERSION)
-        return@storage SavedPrototypeLoadResult.UnsupportedFormat(version)
+      if (!supported(version)) return@storage SavedPrototypeLoadResult.UnsupportedFormat(version)
       val manifest = json.decodeFromJsonElement<Manifest>(document)
+      val withMedia = version == SAVED_PROTOTYPE_MEDIA_FORMAT_VERSION
+      if (
+        document.jsonObject.containsKey("media") != withMedia ||
+          manifest.media.isNotEmpty() != withMedia
+      )
+        throw IOException("Manifest media does not fit its format version")
       if (
         manifest.specFile != "spec.json" ||
           manifest.id.isEmpty() ||
@@ -294,6 +399,8 @@ class SavedPrototypeDirectoryStore(
           prototypeAssetReferences(validated.spec.root).any { it !in bytes }
       )
         throw IOException("Missing assets or total exceeded")
+      // A version 1 entry may name media it was saved without; it still opens.
+      val media = readMedia(entry, manifest.media, bytes.keys, hashMedia)
       SavedPrototypeLoadResult.Loaded(
         manifest.id,
         manifest.label,
@@ -304,6 +411,7 @@ class SavedPrototypeDirectoryStore(
         bytes,
         files,
         manifest.fonts.map { it.id }.toSet(),
+        media,
       )
     }
 
@@ -324,9 +432,12 @@ class SavedPrototypeDirectoryStore(
     ((document as? JsonObject)?.get("formatVersion") as? JsonPrimitive)?.intOrNull
       ?: throw IOException("Missing or invalid manifest format version")
 
+  private fun supported(version: Int): Boolean =
+    version == SAVED_PROTOTYPE_FORMAT_VERSION || version == SAVED_PROTOTYPE_MEDIA_FORMAT_VERSION
+
   private fun canReplace(entry: File): Boolean {
     val document = manifestDocument(entry) ?: return true
-    if (formatVersion(document) != SAVED_PROTOTYPE_FORMAT_VERSION) return false
+    if (!supported(formatVersion(document))) return false
     return read(entry) is SavedPrototypeLoadResult.Loaded
   }
 
@@ -334,7 +445,7 @@ class SavedPrototypeDirectoryStore(
     entries().count { entry ->
       storage({ false }) {
         val document = manifestDocument(entry) ?: return@storage false
-        if (formatVersion(document) != SAVED_PROTOTYPE_FORMAT_VERSION) return@storage false
+        if (!supported(formatVersion(document))) return@storage false
         json.decodeFromJsonElement<Manifest>(document)
         true
       }
@@ -449,6 +560,16 @@ class SavedPrototypeDirectoryStore(
         "image/webp" to "webp",
         "font/ttf" to "ttf",
         "font/otf" to "otf",
+      )
+
+    val mediaExtensions =
+      mapOf(
+        "video/mp4" to "mp4",
+        "video/webm" to "webm",
+        "audio/mp4" to "m4a",
+        "audio/mpeg" to "mp3",
+        "audio/ogg" to "ogg",
+        "text/vtt" to "vtt",
       )
   }
 }

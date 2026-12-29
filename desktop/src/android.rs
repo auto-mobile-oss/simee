@@ -492,6 +492,14 @@ impl Screen {
         self.console.as_ref().is_some_and(|c| c.run(move |find: &Lookup| job(&find()?)))
     }
 
+    /// [`Screen::console`] for header control `what`: its failure is shown as `<what> failed: …`
+    /// and its success takes that control's older failure off the status line (#4634).
+    pub fn control(&self, what: &'static str, job: impl FnOnce(&sim_android::Device) -> Outcome + Send + 'static) -> bool {
+        let mut tail = lock(&self.tail);
+        *tail = None;
+        self.console.as_ref().is_some_and(|c| c.run_control(what, &self.udid, move |find: &Lookup| job(&find()?)))
+    }
+
     /// Runs a read-only console job (a poll of the hinge) after the ones queued, as
     /// [`Screen::console`] does, but typing doesn't wait behind it or join a stroke job across it.
     pub fn query(&self, job: impl FnOnce(&sim_android::Device) -> Outcome + Send + 'static) -> bool {

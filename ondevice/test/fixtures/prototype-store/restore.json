@@ -1,0 +1,216 @@
+{
+  "commerce": {
+    "backend": "fake",
+    "products": [
+      {
+        "id": "pro_monthly",
+        "title": "Pro",
+        "kind": "subscription",
+        "price": {
+          "amount": "4.99",
+          "currency": "USD"
+        },
+        "period": "P1M",
+        "trialPeriod": "P7D"
+      },
+      {
+        "id": "day_pass",
+        "title": "Day pass",
+        "kind": "subscription",
+        "price": {
+          "amount": "1",
+          "currency": "USD"
+        },
+        "period": "P1D"
+      },
+      {
+        "id": "club",
+        "title": "Club",
+        "kind": "subscription",
+        "price": {
+          "amount": "20",
+          "currency": "EUR"
+        }
+      },
+      {
+        "id": "coins_100",
+        "title": "100 coins",
+        "kind": "consumable",
+        "price": {
+          "amount": "0.99",
+          "currency": "USD"
+        }
+      },
+      {
+        "id": "no_ads",
+        "title": "Remove ads",
+        "kind": "nonConsumable",
+        "price": {
+          "amount": "2",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "nothing stored",
+      "nowMs": 0
+    },
+    {
+      "name": "before its end",
+      "stored": "{\"entitlements\":{\"day_pass\":{\"status\":\"active\",\"endsAtMs\":9000},\"no_ads\":{\"status\":\"active\"}},\"lastTransaction\":{\"transactionId\":\"t1\",\"productId\":\"day_pass\",\"status\":\"purchased\"}}",
+      "nowMs": 8999,
+      "restored": {
+        "entitlements": {
+          "day_pass": {
+            "status": "active",
+            "endsAtMs": 9000
+          },
+          "no_ads": {
+            "status": "active"
+          }
+        },
+        "lastTransaction": {
+          "transactionId": "t1",
+          "productId": "day_pass",
+          "status": "purchased"
+        }
+      },
+      "events": []
+    },
+    {
+      "name": "ended while away",
+      "stored": "{\"entitlements\":{\"day_pass\":{\"status\":\"active\",\"endsAtMs\":9000},\"no_ads\":{\"status\":\"active\"}},\"lastTransaction\":{\"transactionId\":\"t1\",\"productId\":\"day_pass\",\"status\":\"purchased\"}}",
+      "nowMs": 9000,
+      "restored": {
+        "entitlements": {
+          "no_ads": {
+            "status": "active"
+          }
+        },
+        "lastTransaction": {
+          "transactionId": "t1",
+          "productId": "day_pass",
+          "status": "purchased"
+        }
+      },
+      "events": [
+        {
+          "productId": "day_pass",
+          "change": "expire"
+        }
+      ]
+    },
+    {
+      "name": "two ended while away, in the order of their ids",
+      "stored": "{\"entitlements\":{\"pro_monthly\":{\"status\":\"active\",\"endsAtMs\":5},\"day_pass\":{\"status\":\"active\",\"endsAtMs\":9}},\"lastTransaction\":null}",
+      "nowMs": 9,
+      "restored": {
+        "entitlements": {},
+        "lastTransaction": null
+      },
+      "events": [
+        {
+          "productId": "day_pass",
+          "change": "expire"
+        },
+        {
+          "productId": "pro_monthly",
+          "change": "expire"
+        }
+      ]
+    },
+    {
+      "name": "what the catalog no longer sells goes quietly",
+      "stored": "{\"entitlements\":{\"gems\":{\"status\":\"active\",\"endsAtMs\":1},\"no_ads\":{\"status\":\"active\"}},\"lastTransaction\":{\"transactionId\":\"g1\",\"productId\":\"gems\",\"status\":\"pending\"}}",
+      "nowMs": 9000,
+      "restored": {
+        "entitlements": {
+          "no_ads": {
+            "status": "active"
+          }
+        },
+        "lastTransaction": null
+      },
+      "events": []
+    },
+    {
+      "name": "a product that became a consumable goes quietly",
+      "stored": "{\"entitlements\":{\"coins_100\":{\"status\":\"active\",\"endsAtMs\":1}},\"lastTransaction\":null}",
+      "nowMs": 9000,
+      "restored": {
+        "entitlements": {},
+        "lastTransaction": null
+      },
+      "events": []
+    },
+    {
+      "name": "a subscription that became a one-time purchase keeps no end",
+      "stored": "{\"entitlements\":{\"no_ads\":{\"status\":\"active\",\"endsAtMs\":1}},\"lastTransaction\":null}",
+      "nowMs": 9000,
+      "restored": {
+        "entitlements": {
+          "no_ads": {
+            "status": "active"
+          }
+        },
+        "lastTransaction": null
+      },
+      "events": []
+    },
+    {
+      "name": "only a subscription has a grace period",
+      "stored": "{\"entitlements\":{\"no_ads\":{\"status\":\"gracePeriod\"},\"club\":{\"status\":\"gracePeriod\"}},\"lastTransaction\":null}",
+      "nowMs": 0,
+      "restored": {
+        "entitlements": {
+          "club": {
+            "status": "gracePeriod"
+          }
+        },
+        "lastTransaction": null
+      },
+      "events": []
+    },
+    {
+      "name": "a pending purchase is still open",
+      "stored": "{\"entitlements\":{},\"lastTransaction\":{\"transactionId\":\"p1\",\"productId\":\"no_ads\",\"status\":\"pending\"}}",
+      "nowMs": 9000,
+      "restored": {
+        "entitlements": {},
+        "lastTransaction": {
+          "transactionId": "p1",
+          "productId": "no_ads",
+          "status": "pending"
+        }
+      },
+      "events": []
+    },
+    {
+      "name": "not JSON",
+      "stored": "t1",
+      "nowMs": 0
+    },
+    {
+      "name": "a status of its own",
+      "stored": "{\"entitlements\":{\"no_ads\":{\"status\":\"owned\"}},\"lastTransaction\":null}",
+      "nowMs": 0
+    },
+    {
+      "name": "an end of the wrong type",
+      "stored": "{\"entitlements\":{\"day_pass\":{\"status\":\"active\",\"endsAtMs\":\"soon\"}},\"lastTransaction\":null}",
+      "nowMs": 0
+    },
+    {
+      "name": "a transaction without a product",
+      "stored": "{\"entitlements\":{},\"lastTransaction\":{\"transactionId\":\"t1\",\"status\":\"pending\"}}",
+      "nowMs": 0
+    },
+    {
+      "name": "no entitlements",
+      "stored": "{\"lastTransaction\":null}",
+      "nowMs": 0
+    }
+  ]
+}

@@ -30,6 +30,7 @@ fn mac() -> Facts {
         arch: "aarch64".into(),
         android: healthy_android(),
         apple: Some(Apple { license_accepted: Some(true), first_launch_done: Some(true), ..Apple::default() }),
+        audio: Some(AudioPermission { screen_access: true, app: None }),
         disk: vec![Disk { what: "AVDs", path: "/avd".into(), free_bytes: Some(200 * GIB) }],
         ports: vec![Port { port: 5554, busy: false }, Port { port: 5555, busy: false }],
     }
@@ -38,7 +39,14 @@ fn mac() -> Facts {
 fn linux(kvm: Option<Kvm>, arch: &str, abi: &str) -> Facts {
     let mut android = healthy_android();
     android.images = vec![Image { id: format!("system-images;android-36;google_apis;{abi}"), abi: abi.into() }];
-    Facts { host: Host { os: Some(HostOs::Linux), kvm, ..Host::default() }, arch: arch.into(), android, apple: None, ..mac() }
+    Facts {
+        host: Host { os: Some(HostOs::Linux), kvm, own_cpu: arch == "x86_64", ..Host::default() },
+        arch: arch.into(),
+        android,
+        apple: None,
+        audio: None,
+        ..mac()
+    }
 }
 
 fn find<'a>(all: &'a [Finding], id: &str) -> &'a Finding {
@@ -55,6 +63,7 @@ fn every_warning_and_failure_has_a_fix() {
     let mut broken_android = Android::default();
     broken_android.sdk_warnings.push("ANDROID_HOME is /nope, which isn't a directory".into());
     broken_android.adb = Some(Tool { path: "adb".into(), version: None });
+    broken_android.jdk = Some(JdkReport { rejected: vec![("JAVA_HOME".into(), "there is no /x/bin/java".into())], ..JdkReport::default() });
     broken_android.renderer = Renderer {
         problem: Some("none".into()),
         sdk_over_simee: Some(("/sdk/emulator/lib64".into(), "/sdk/simee/renderer/2/lib64".into())),
@@ -93,7 +102,11 @@ fn every_warning_and_failure_has_a_fix() {
 fn a_healthy_mac_has_nothing_to_fix() {
     let all = findings(&mac());
     assert!(all.iter().all(|f| matches!(f.status, Level::Ok | Level::Info)), "{all:#?}");
-    assert_eq!(counts(&all)["fail"], 0);
+    assert_eq!((&summary(&all)["fail"], &summary(&all)["ready"]), (&json!(0), &json!(true)));
+    let mut warned = mac();
+    warned.disk[0].free_bytes = Some(5 * GIB);
+    let warned = summary(&findings(&warned));
+    assert_eq!((&warned["warn"], &warned["ready"]), (&json!(1), &json!(true)), "a warning isn't a failure");
     assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by ANDROID_HOME)");
 }
 
@@ -115,8 +128,10 @@ fn linux_reports_kvm_not_a_macs_advice() {
 
     let none = findings(&linux(kvm(false, false), "x86_64", "x86_64"));
     let f = find(&none, "android");
-    assert_eq!(f.status, Level::Fail);
-    assert!(f.finding.contains("/dev/kvm is missing"), "{f:?}");
+    assert_eq!(f.status, Level::Warn, "guests boot there, on simee's own CPU");
+    assert!(f.finding.contains("simee's own x86-64 CPU") && f.finding.contains("/dev/kvm is missing"), "{f:?}");
+    let arm = findings(&linux(kvm(false, false), "aarch64", "arm64-v8a"));
+    assert_eq!(find(&arm, "android").status, Level::Fail, "nothing else runs an arm64 guest");
     assert!(matches!(&f.fix, Some(Fix::Command { command }) if command.contains("modprobe kvm")), "{f:?}");
 
     let denied = findings(&linux(kvm(true, false), "x86_64", "x86_64"));
@@ -162,6 +177,7 @@ fn images_are_judged_against_the_hosts_abi() {
     let mut none = linux(kvm(true, true), "x86_64", "x86_64");
     none.android.images.clear();
     assert_eq!(find(&findings(&none), "images").status, Level::Fail);
+    assert_eq!(summary(&findings(&none))["ready"], false);
 }
 
 #[test]
@@ -221,6 +237,23 @@ fn linux_facts_for_windows() -> Facts {
     w
 }
 
+/// #4103: the permission iOS audio capture needs is named where a Mac can tell or not, never claimed
+/// missing (System Audio Recording Only reads the same as nothing), and no row off a Mac.
+#[test]
+fn the_audio_permission_is_ok_or_unknown_never_a_failure() {
+    let mut f = mac();
+    assert_eq!(find(&findings(&f), "audio_permission").status, Level::Ok);
+    f.audio = Some(AudioPermission { screen_access: false, app: Some("Terminal (com.apple.Terminal)".into()) });
+    let all = findings(&f);
+    let row = find(&all, "audio_permission");
+    assert_eq!(row.status, Level::Info);
+    for want in ["System Audio Recording", "Terminal (com.apple.Terminal)", "can't be told"] {
+        assert!(row.finding.contains(want), "{want}: {}", row.finding);
+    }
+    assert_eq!(row.fix, doc("docs/ios.md#audio-capture-on-a-headless-mac"));
+    assert!(findings(&linux(kvm(true, true), "x86_64", "x86_64")).iter().all(|f| f.id != "audio_permission"));
+}
+
 /// The SDK's renderer winning over an installed simee one is flagged, with the fix; the other
 /// ways round (simee's chosen, the SDK's the only one) are fine.
 #[test]
@@ -273,6 +306,20 @@ fn versions_compare_numerically() {
     assert_eq!(compare_versions("1200.1", "1200.1.beta"), None);
 }
 
+#[test]
+fn the_simulator_helpers_say_where_they_come_from() {
+    let mut f = mac();
+    let helpers = |n| Apple { prebuilt_helpers: n, ..Apple::default() };
+    f.apple = Some(helpers(0));
+    assert!(find(&findings(&f), "ios_helpers").finding.contains("on first use"));
+    f.apple = Some(helpers(32));
+    let all = findings(&f);
+    assert_eq!(
+        (find(&all, "ios_helpers").status, &*find(&all, "ios_helpers").finding),
+        (Level::Info, "32 simulator helpers came with simee already built")
+    );
+}
+
 /// A system CoreSimulator older than the Xcode's needs warns with the first-launch fix; newer is
 /// information with nothing to fix; equal is ok; an unreadable side is information naming it.
 #[test]
@@ -283,6 +330,7 @@ fn core_simulator_warns_only_when_older_than_xcodes() {
         first_launch_done: Some(true),
         core_simulator: sys.map(Into::into),
         xcode_core_simulator: xc.map(Into::into),
+        prebuilt_helpers: 0,
     };
     f.apple = Some(versions(Some("1200.9"), Some("1200.10")));
     let all = findings(&f);
@@ -344,4 +392,32 @@ fn the_encoder_report_names_the_encoder_or_the_way_to_get_one() {
     assert_eq!(encoder_report(HostOs::MacOs, true)["encoder"], "VideoToolbox");
     let win = encoder_report(HostOs::Windows, false);
     assert!(win["reason"].as_str().is_some_and(|r| r.contains("#250")), "{win}");
+}
+
+/// #5612: naming another AVD directory moves no device, and `doctor` says where they still are.
+#[test]
+fn avds_left_in_the_usual_place_are_named() {
+    let android = Android { avd_home: "/new".into(), avds_left: Some(("/h/.android/avd".into(), 2)), ..healthy_android() };
+    let all = findings(&Facts { android, ..mac() });
+    let row = find(&all, "avds_elsewhere");
+    assert_eq!(row.status, Level::Info);
+    assert!(row.finding.starts_with("2 AVDs in /h/.android/avd aren't used") && row.finding.contains("/new"), "{}", row.finding);
+}
+
+#[test]
+fn the_jdk_row_says_which_is_used_and_what_was_skipped() {
+    let with = |jdk| findings(&Facts { android: Android { jdk: Some(jdk), ..healthy_android() }, ..mac() });
+    let used = Some("Java 21.0.13 at /jdk/bin/java, from PATH".to_owned());
+    let stale = vec![("JAVA_HOME".to_owned(), "there is no /gone/bin/java".to_owned())];
+
+    let all = with(JdkReport { used: used.clone(), other_on_path: Some("Java 1.8.0_392 at /usr/bin/java".into()), ..JdkReport::default() });
+    assert_eq!((find(&all, "jdk").status, find(&all, "jdk_path").status), (Level::Ok, Level::Info));
+    let all = with(JdkReport { used, rejected: stale.clone(), ..JdkReport::default() });
+    let row = find(&all, "jdk_skipped");
+    assert_eq!(row.status, Level::Warn);
+    assert!(row.finding.contains("JAVA_HOME: there is no /gone/bin/java") && row.finding.contains("simee uses Java 21"), "{}", row.finding);
+    let all = with(JdkReport { rejected: stale, ..JdkReport::default() });
+    assert_eq!(find(&all, "jdk").status, Level::Warn);
+    assert!(find(&all, "jdk").finding.contains("/gone/bin/java"));
+    assert!(findings(&mac()).iter().all(|f| f.id != "jdk"), "not asked without an SDK");
 }

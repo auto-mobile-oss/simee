@@ -39,7 +39,10 @@ fn server_child() {
         println!("in-flight");
     });
     let socket = dir.join("api.sock");
-    let code = crate::serve_until_signal(&socket, std::sync::Arc::new(make), Duration::from_secs(30), || println!("ready"));
+    let code = crate::serve_until_signal(&socket, std::sync::Arc::new(make), Duration::from_secs(30), || {
+        println!("ready");
+        Ok(())
+    });
     std::process::exit(code.expect("serve"));
 }
 

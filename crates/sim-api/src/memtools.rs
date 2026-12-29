@@ -134,10 +134,11 @@ pub fn run_command(mut command: Command, program: &str, deadline: Duration) -> R
         .map_err(|e| format!("{program}: {e}"))?;
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let start = Instant::now();
+    let pace = sim_core::child_wait::Pace::new(Duration::from_millis(10));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if start.elapsed() < deadline => pace.rest(),
             waited => {
                 // The child is not yet reaped, so its pid is still the pgid this created; a negative
                 // pid signals the whole group (kill(2)).

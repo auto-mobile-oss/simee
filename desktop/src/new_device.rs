@@ -896,7 +896,10 @@ fn tile(form: &Form, ff: FormFactor, enabled: bool, t: Theme) -> El {
         .label(format!("{} {}", form.platform.label(), ff.label()))
         .help(help)
         .checked(on)
-        .disabled(!ready)
+        .disabled(!enabled)
+        // A refused pair reads as unavailable but still takes a press, which says why.
+        .aria_disabled(!ready)
+        .aria_disabled_pressable(kind.is_err())
         .w(112.0)
         .h(104.0)
         .padding(6.0)

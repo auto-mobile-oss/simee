@@ -39,7 +39,7 @@ fn error(status: u16, message: &str) -> MockResponse {
 }
 
 /// `String(value)` for the JSON values an item holds; `None` is `undefined`.
-fn js_string(value: Option<&Value>) -> String {
+pub(super) fn js_string(value: Option<&Value>) -> String {
     match value {
         None => "undefined".to_owned(),
         Some(Value::String(text)) => text.clone(),

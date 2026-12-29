@@ -8,7 +8,7 @@
 #
 #   workflow  ci, windows, post-merge-desktop-linux, post-merge-desktop-windows,
 #             post-merge-kvm-x86, post-merge-mac or post-merge-mediamtx: the event type the workflow listens for
-#   jobs      comma-separated job ids without spaces (ci: checks, linux, linux-tls-off,
+#   jobs      comma-separated job ids without spaces (ci: checks, script-tests, linux, linux-tls-off,
 #             linux-coverage, ondevice-android, kvm-arm64-smoke, windows, windows-openh264,
 #             mac-cross-lint, windows-cross-lint, lint-test, lint-intel, emu-release; windows: from-source), or "all"
 #   ref       branch, tag or commit; default: main. A short or local commit is expanded to its full SHA.

@@ -567,7 +567,9 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         }
     };
     let file = std::fs::File::open(&artifact).map_err(|e| format!("{}: {e}", artifact.display()))?;
-    let h = sim_trace::hprof::histogram(std::io::BufReader::new(file))
+    // Read once from front to back, so a buffer over the default 8 KB saves time (#5159). The analysis
+    // below seeks, and each seek throws its buffer away.
+    let h = sim_trace::hprof::histogram(std::io::BufReader::with_capacity(64 << 10, file))
         .map_err(|e| format!("heap dump `{}` was kept at {} but can't be read: {e}", manifest.id, artifact.display()))?;
     let class_count = h.classes.len();
     let classes: Vec<Value> = h

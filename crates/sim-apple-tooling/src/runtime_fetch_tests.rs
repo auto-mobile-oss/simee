@@ -148,6 +148,35 @@ fn curl_resumes_a_partial_file() {
 }
 
 #[test]
+fn a_dropped_connection_is_tried_again_and_resumed() {
+    let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let srv = Server::start(vec![("/r.dmg".into(), body.clone())]);
+    srv.cut("/r.dmg", 40_000);
+    let d = dir("dropped");
+    let dest = d.join("r.part");
+    Curl::default().get(&srv.url("/r.dmg"), &dest, 100_000, &never, &|_| {}).expect("the second try");
+    assert_eq!(std::fs::read(&dest).expect("read"), body);
+    assert_eq!(srv.requests().len(), 2);
+    // What no other try changes is asked for once.
+    Curl::default().get(&srv.url("/nope"), &d.join("n.part"), 10, &never, &|_| {}).expect_err("404");
+    assert_eq!(srv.requests().len(), 3);
+}
+
+/// The curl of macOS 27.3.1 with `--retry` exits 0 after a failed download (#5645).
+#[cfg(unix)]
+#[test]
+fn a_curl_that_only_says_it_is_done_is_an_error() {
+    let d = dir("lying");
+    let args = d.join("args");
+    let curl = Curl { program: d.join("curl") };
+    sim_core::script::write_script(&curl.program, &format!("echo \"$@\" >> '{}'\nexit 0\n", args.display()));
+    let err = curl.get("https://x/r.dmg?token=s3cret", &d.join("r.part"), 10, &never, &|_| {}).expect_err("nothing was saved");
+    assert!(err.contains("saved nothing") && !err.contains("s3cret"), "{err}");
+    let args = std::fs::read_to_string(&args).expect("args");
+    assert!(!args.contains("--retry"), "{args}");
+}
+
+#[test]
 fn fetch_text_reads_a_bounded_document() {
     let srv = Server::start(vec![("/m.json".into(), b"{\"a\":1}".to_vec())]);
     let d = dir("text");

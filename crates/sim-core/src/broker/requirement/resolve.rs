@@ -13,6 +13,8 @@ use crate::platform::Platform;
 pub enum HardwareBy {
     /// The request named it.
     Exact,
+    /// The newest of the family the request named.
+    FamilyNewest,
     /// The host's default for the archetype.
     ArchetypeDefault,
 }
@@ -25,6 +27,8 @@ pub enum OsBy {
     /// The host's preferred release, which satisfies the predicate.
     Preferred,
     HighestSatisfying,
+    /// `api_level_min` takes the lowest image that satisfies it.
+    LowestSatisfying,
 }
 
 /// Whether the catalog proves the device type runs on the runtime.
@@ -68,6 +72,8 @@ fn describe(os: &OsSpec) -> String {
         OsSpec::Exact(v) => format!("exact {v}"),
         OsSpec::Major(m) => format!("major {m}"),
         OsSpec::Minimum(v) => format!("minimum {v}"),
+        OsSpec::ApiLevel(n) => format!("API level {n}"),
+        OsSpec::ApiLevelMin(n) => format!("API level {n} or higher"),
     }
 }
 
@@ -79,6 +85,9 @@ fn sorted(mut candidates: Vec<Candidate<'_>>) -> Vec<Candidate<'_>> {
 fn pick<'a>(os: &OsSpec, preferred: &str, ordered: &[Candidate<'a>]) -> (usize, OsBy) {
     if matches!(os, OsSpec::Exact(_)) {
         return (0, OsBy::Exact);
+    }
+    if matches!(os, OsSpec::ApiLevelMin(_)) {
+        return (0, OsBy::LowestSatisfying);
     }
     let preferred = Version::parse(preferred, "preferred").ok();
     match ordered.iter().position(|c| Some(&c.version) == preferred.as_ref()) {
@@ -100,6 +109,11 @@ pub fn resolve(requirement: &Normalized, defaults: &Defaults, catalog: &Catalog)
             // Read the catalog again: the normalized form may be older than this snapshot.
             let (id, _) = catalog.find_hardware(requirement.platform, id)?;
             (id, HardwareBy::Exact, Vec::new())
+        }
+        Hardware::Family(name) => {
+            let (id, _) = catalog.newest_in_family(requirement.platform, name)?;
+            let path = vec![name.clone(), id.clone()];
+            (id, HardwareBy::FamilyNewest, path)
         }
         Hardware::Archetype(a) => {
             let name = host.hardware.get(&a.0).ok_or_else(|| {
@@ -245,7 +259,14 @@ fn resolve_android(
         .filter(|i| i.current && i.api_level > 0 && !i.abi.is_empty() && !i.flavor.is_empty())
         .filter_map(|i| Some((*i, Version::parse(i.os_version.as_deref()?, "image").ok()?)))
         .collect();
-    let satisfying: Vec<_> = valid.iter().filter(|(i, v)| n.os.matches_evidence(&v.canonical(), i.precision)).collect();
+    let satisfies = |i: &super::SystemImage, v: &Version| {
+        n.os.matches_api(i.api_level.into()).unwrap_or_else(|| n.os.matches_evidence(&v.canonical(), i.precision))
+    };
+    let mut satisfying: Vec<_> = valid.iter().filter(|(i, v)| satisfies(i, v)).collect();
+    if matches!(n.os, OsSpec::ApiLevelMin(_)) {
+        let lowest = satisfying.iter().map(|(i, _)| i.api_level).min();
+        satisfying.retain(|(i, _)| Some(i.api_level) == lowest);
+    }
     if satisfying.is_empty() {
         if let OsSpec::Exact(want) = &n.os {
             let want = Version::parse(want, "os.exact")?;
@@ -266,11 +287,12 @@ fn resolve_android(
         let requested = match &n.os {
             OsSpec::Major(m) => Some(*m),
             OsSpec::Exact(v) | OsSpec::Minimum(v) => Version::parse(v, "os").ok().map(|v| v.major()),
+            OsSpec::ApiLevel(_) | OsSpec::ApiLevelMin(_) => None,
         };
         if let Some((i, v)) = valid.iter().find(|(i, v)| Some(u64::from(i.api_level)) == requested && Some(v.major()) != requested) {
             return Err(Refusal::missing_runtime(
                 format!(
-                    "no installed runtime satisfies {}; Android os selectors use the release version, not the API level: API level {} is Android {}",
+                    "no installed runtime satisfies {}; exact, major and minimum name a release, not an API level (os.api_level does): API level {} is Android {}",
                     describe(&n.os),
                     i.api_level,
                     v.canonical()

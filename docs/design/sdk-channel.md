@@ -49,7 +49,9 @@ issues").
 | WebView DOM snapshot and actions | none | `WebKit/` (`/webview/*`) | in-app only | `sdk_request` kinds `webview.snapshot`, `webview.action` (#2482) |
 | Car app and CarPlay template trees, and template actions | `carapp/` (read through a content provider) | `CarPlay/` (`/carplay/*`) | in-app only: the tree exists only in the app; the host sees pixels | `sdk_request` kinds `car.templates`, `car.action` (#2482, unfiled there) |
 | Accessibility focus and magic tap | none | `ViewHierarchy/SdkAccessibilityFocus.swift`, `SdkMagicTap.swift` | in-app only: UIAccessibility calls in the app's process | `sdk_request` kinds `accessibility.focus`, `accessibility.magic_tap` (#2482, unfiled there) |
-| Keystore test scopes and reset | `keystore/KeystoreTestState.kt`, `<pkg>.automobile.keystore` | none | in-app only: keys belong to the app's uid | #2517 (`sdk_request` kind `keystore.reset` when the app declares scopes) |
+| Keystore aliases and reset | `keystore/KeystoreTestState.kt`, `<pkg>.automobile.keystore` | none | host possible: the image's `keystore_cli_v2`, run as the app's uid (`run-as` for a debuggable app, `su` on an image with root) | `keystore` `list` and `reset` (#2517) |
+| Keystore test scopes | the same | none | in-app only: the scopes an app declares exist only in its process | `sdk_request` kind `keystore.reset` |
+| An attestation of the app's own key | none | none | in-app only: a chain names the app that made the key, with its challenge | none; `keystore` `attestation` exports CtrlProxy's (#2517) |
 | The event pipeline: buffer, back pressure, retry, disk persistence and replay, drop counter | `events/`, `persistence/` | `Events/`, `Persistence/` | in-app only | the SDK end of this channel |
 | View hierarchy, window classes, safe-area insets, `view_hierarchy` events | CtrlProxy, not the SDK | `ViewHierarchy/` (`/hierarchy`) | host possible | `observe`, `watch`, `safe_area` |
 | Highlight overlays | CtrlProxy | `/highlight` | host possible | drawn on the host over frames ([automobile-observe.md](../automobile-observe.md)) |
@@ -141,7 +143,7 @@ doesn't know is kept as raw JSON, so a newer SDK never loses fields on an older 
 
 Request kinds (#2482) are exactly the in-app-only rows: `capabilities`, `screen_identity`, `trigger`,
 `observation.snapshot`, `observation.action`, `webview.snapshot`, `webview.action`, `car.templates`,
-`car.action`, `accessibility.focus`, `accessibility.magic_tap`, and `keystore.reset` with #2517.
+`car.action`, `accessibility.focus`, `accessibility.magic_tap`, and `keystore.reset`.
 `sim-core` validates kinds and payload shapes before anything is sent.
 
 `sim_core::sdk_channel` (#3322) is that validation. Every payload is an object, and these string
@@ -234,7 +236,7 @@ The MCP resource `simee://devices/{device}/sdk-events/{bundle_id}` reads the fir
   metrics, storage changed and lifecycle events are dropped: `network_flows`, `logs`, `frames`,
   `prefs`, `db` and `app_state` read those from the host.
 - **#2482 (`sdk_request`).** Add `car.templates`, `car.action`, `accessibility.focus` and
-  `accessibility.magic_tap` to its kinds; `keystore.reset` comes with #2517.
+  `accessibility.magic_tap` to its kinds, and `keystore.reset` for the scopes an app declares.
 - **To file:** the port of the in-app-only SDK modules into `ondevice/android` and `ondevice/ios`, including the
   socket client this design describes.
 

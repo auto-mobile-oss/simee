@@ -53,6 +53,12 @@ else
 fi
 app=$release/simee.app
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/desktop/Cargo.toml" | head -n 1)
+# What Finder and About show is the release's version; the build above refuses another one too.
+release_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)
+if [[ -z $version || $version != "$release_version" ]]; then
+  echo "desktop-app: desktop/Cargo.toml says version '$version' and Cargo.toml '$release_version': give the desktop the release's version" >&2
+  exit 1
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS/ios-camera" "$app/Contents/Resources"
 cp "$release/simee-desktop" "$app/Contents/MacOS/simee-desktop"

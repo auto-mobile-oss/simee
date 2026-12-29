@@ -8,5 +8,6 @@ simee_library(
     crate_name = "emu_ext4",
     deps = [
         "//crates/emu-blockmath:simee-emu-blockmath",
+        "//crates/emu-erofsmath:simee-emu-erofsmath",
     ],
 )

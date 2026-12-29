@@ -49,18 +49,20 @@ impl Tool {
     }
 }
 
+pub(crate) fn built_display_tool(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    sim_netshape::entitled_tool(sdk, "displaytool", SOURCE, ENTITLEMENTS, &["-framework", "Foundation"])
+}
+
+pub(crate) fn built_hinge_relay(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
+    let (source, entitlements) = (sim_coresim::RELAY_SOURCE, sim_coresim::RELAY_ENTITLEMENTS);
+    sim_netshape::entitled_tool(sdk, "hingerelay", source, entitlements, &["-framework", "Foundation"])
+}
+
 /// The display tool for the device's simulator SDK, built on first use.
 fn tool(device: &Device) -> Result<Tool, String> {
     let runtime = device.info().runtime_id;
     let sdk = sim_netshape::Sdk::for_runtime(&runtime)?;
-    let dir = sim_netshape::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let plist = dir.join("displaytool.entitlements");
-    std::fs::write(&plist, ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-    // The entitlements are part of the build: other ones make another tool.
-    let source = format!("{SOURCE}\n/* entitlements:\n{ENTITLEMENTS}*/\n");
-    let path = sim_netshape::objc_tool(sdk, "displaytool", &source, &["-framework", "Foundation", &section])?;
+    let path = built_display_tool(sdk)?;
     let build = device
         .runtime_root()
         .ok()
@@ -464,14 +466,7 @@ pub fn relay(device: &Device) -> Result<sim_coresim::HingeRelay, String> {
     if let Some(why) = sim_core::hinge_relay::refusal(&info.runtime_id) {
         return Err(format!("unavailable: {why}"));
     }
-    let sdk = sim_netshape::Sdk::for_runtime(&info.runtime_id)?;
-    let dir = sim_netshape::cache_dir();
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    let plist = dir.join("hingerelay.entitlements");
-    std::fs::write(&plist, sim_coresim::RELAY_ENTITLEMENTS).map_err(|e| format!("{}: {e}", plist.display()))?;
-    let section = format!("-Wl,-sectcreate,__TEXT,__entitlements,{}", plist.display());
-    let source = format!("{}\n/* entitlements:\n{}*/\n", sim_coresim::RELAY_SOURCE, sim_coresim::RELAY_ENTITLEMENTS);
-    let path = sim_netshape::objc_tool(sdk, "hingerelay", &source, &["-framework", "Foundation", &section])?;
+    let path = built_hinge_relay(sim_netshape::Sdk::for_runtime(&info.runtime_id)?)?;
     sim_coresim::HingeRelay::start(device, &path).map_err(err)
 }
 

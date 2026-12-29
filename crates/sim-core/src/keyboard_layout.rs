@@ -141,9 +141,9 @@ pub fn name_of(hw: &str) -> String {
     LAYOUTS.iter().find(|l| l.hw == hw).map_or_else(|| hw.to_owned(), |l| l.name.to_owned())
 }
 
-/// What a set answers beside the keyboards: the keys simee sends now type the layout, `type`'s
-/// don't follow it.
-pub const NOTE: &str = "the keys simee sends (desktop, `key`) now type this layout, checked on iOS 27.2 and 26.5 for German (#1830); `type` still sends a US keyboard's keys, so use `type {mode: \"paste\"}` for exact text";
+/// What a set answers beside the keyboards: the keys simee sends now type the layout, and `type`
+/// enters the text it is given under any.
+pub const NOTE: &str = "the keys simee sends (desktop, `key`) now type this layout, checked on iOS 27.2 and 26.5 for German (#1830); `type` enters its text as given: it pastes what this layout's keys would change";
 
 /// What a restore answers: a device that had no keyboards listed gets the bridge's default list
 /// for its own language, which the switch back saves.
@@ -260,6 +260,61 @@ fn with_hardware(entry: &str, hw: &str) -> String {
     let mut out: Vec<String> = fields.iter().filter(|(k, _)| *k != "hw").map(|(k, v)| format!("{k}={v}")).collect();
     out.push(format!("hw={hw}"));
     format!("{locale}@{}", out.join(";"))
+}
+
+/// What the keys of a US keyboard type through one of the device's keyboards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// What they type on a US keyboard.
+    Us,
+    /// The same Latin letters (but these), digits where `digits`, and space.
+    Letters { but: &'static str, digits: bool },
+    /// Nothing to rely on: another script, an input method, letters moved around.
+    Other,
+}
+
+fn keys_of(entry: &str) -> Keys {
+    const QWERTY: Keys = Keys::Letters { but: "", digits: true };
+    const QWERTZ: Keys = Keys::Letters { but: "yz", digits: true };
+    const AZERTY: Keys = Keys::Letters { but: "aqwzm", digits: false };
+    // `Automatic` is the hardware layout of the entry's own language.
+    let named = hardware_of(entry).filter(|hw| !hw.eq_ignore_ascii_case("Automatic"));
+    let locale = match named {
+        Some(hw) => match LAYOUTS.iter().find(|l| l.hw == hw) {
+            Some(Layout { name: "Dvorak" | "Colemak", .. }) | None => return Keys::Other,
+            // The Mac's Canadian CSA is a QWERTY, unlike France's.
+            Some(l) => l.locale,
+        },
+        None => locale_of(entry),
+    };
+    let language = locale.split(['_', '-']).next().unwrap_or_default();
+    match (locale, language) {
+        ("en_US" | "en_AU" | "en_CA", _) => Keys::Us,
+        ("fr_CH", _) => QWERTZ,
+        ("fr_CA", _) => QWERTY,
+        (_, "en" | "es" | "it" | "pt" | "nl" | "da" | "fi" | "nb" | "sv" | "pl") => QWERTY,
+        (_, "de") => QWERTZ,
+        (_, "fr") => AZERTY,
+        _ => Keys::Other,
+    }
+}
+
+/// Whether the keys of a US keyboard type `text` through every one of `keyboards` (#4851): the
+/// device doesn't say which of them is in use, so one that would change a character counts. Keys
+/// that type no character (Return, Tab, Escape, Backspace) are the same on all; an emoji keyboard
+/// takes no hardware keys. With no keyboards listed the device's own language decides, so pass
+/// [`device_language`].
+pub fn types_as_given(keyboards: &[String], text: &str) -> bool {
+    keyboards.iter().filter(|k| locale_of(k) != "emoji").all(|k| match keys_of(k) {
+        Keys::Us => true,
+        Keys::Letters { but, digits } => text.chars().all(|c| {
+            c.is_control()
+                || c == ' '
+                || (digits && c.is_ascii_digit())
+                || (c.is_ascii_alphabetic() && !but.contains(c.to_ascii_lowercase()))
+        }),
+        Keys::Other => text.chars().all(char::is_control),
+    })
 }
 
 /// The device's keyboards with `layout` in use: the device's entry for the layout's locale (or a
@@ -537,6 +592,28 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn us_keys_type_the_text_given_only_where_every_listed_keyboard_agrees() {
+        let of = |entries: &[&str]| entries.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let us = of(&["en_US@sw=QWERTY;hw=Automatic", "emoji@sw=Emoji"]);
+        assert!(types_as_given(&us, "az q yz 1;m\n") && types_as_given(&[], "yz"));
+        let german = of(&["en_US@sw=QWERTY;hw=Automatic", "emoji@sw=Emoji", "de_DE@sw=QWERTZ-German;hw=Automatic"]);
+        assert!(types_as_given(&german, "Hello 42\n"));
+        for changed in ["yes", "Zoo", "a-b", "a@b"] {
+            assert!(!types_as_given(&german, changed), "{changed}");
+        }
+        let french = of(&["fr_FR@sw=AZERTY-French;hw=Automatic"]);
+        assert!(types_as_given(&french, "hello\t") && !types_as_given(&french, "a") && !types_as_given(&french, "1"));
+        // The layout named beats the entry's language.
+        assert!(!types_as_given(&of(&["en_US@sw=QWERTY;hw=German"]), "y"));
+        assert!(types_as_given(&of(&["de_DE@sw=QWERTZ-German;hw=US"]), "y;"));
+        // A device that lists none is its own language; keys no one keyboard promises are control keys only.
+        assert!(!types_as_given(&of(&["fr_FR"]), "a") && types_as_given(&of(&["en_GB"]), "yes") && !types_as_given(&of(&["en_GB"]), "@"));
+        for other in ["ru_RU@sw=Russian;hw=Automatic", "en_US@sw=QWERTY;hw=Dvorak", "en_US@sw=QWERTY;hw=Unheard Of"] {
+            assert!(!types_as_given(&of(&[other]), "e") && types_as_given(&of(&[other]), "\n"), "{other}");
+        }
+    }
 
     #[test]
     fn the_first_window_follows_the_host_and_the_last_restores() {

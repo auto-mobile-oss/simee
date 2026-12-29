@@ -3,9 +3,10 @@
 
     scripts/ci-scope.py macos-crates     # the crates that can behave differently on macOS, and why
     scripts/ci-scope.py check            # .config/macos-tests.txt names exactly those crates, and
-                                         # software-mode.yml's push paths take what its build reads
+                                         # linux-x86-boot.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py mac-only-dirs    # the macOS-only crates' directories (a pull request's Mac path rule)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
                                          # the nextest filterset a pull request's macOS run adds
                                          # (-E): the tests that can behave differently there
@@ -21,7 +22,7 @@ macOS-only dependency, when it carries Objective-C, Swift or C with `__APPLE__`,
 on macOS and depends (normal or dev) on a crate that is in. Code gated off on macOS
 (`#[cfg(target_os = "linux")] mod soft;`, emu-kvm) doesn't count. `check` fails when a crate is
 missing from the list (or listed without reason), so the macOS test run can't silently drop one.
-`check` also derives what Software mode's `cargo build -p` compiles on Linux (`cargo metadata`,
+`check` also derives what Linux x86 boot's `cargo build -p` compiles on Linux (`cargo metadata`,
 then the module trees) and fails when its push paths skip a file that build reads, or
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
@@ -30,7 +31,7 @@ A changed `desktop/src/**/*.rs` whose text contains `` `simee `` also reaches `l
 `every_simee_command_in_an_error_parses` reads it at run time (#3951).
 
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`, `mac`,
-`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
+`desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice`, `host_app` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
 release build of emu, the streaming tests (the Chromium WHEP playback tests and the MediaMTX job:
 the workspace crates `simee-whep-tests` builds and runs, their MediaMTX config and the scripts
@@ -41,7 +42,8 @@ of `lint-test` use: `desktop_mac` skips a shared file `desktop-linux` builds too
 `simee-emu-kvm`'s tests build) or the `kvm-arm64-smoke` job (the crates whose Linux build depends
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
 lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
-the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), and `linux`:
+the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), `host_app`'s end-to-end
+tests (a step of `ondevice-android`, whose Playground they start), and `linux`:
 the x86_64 `linux` job (every workspace file some Linux build can compile, what that code names or
 includes, the scripts ci.yml runs, the lockfile and `.config/`). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
@@ -100,7 +102,9 @@ BUILD_CFGS = {
     "hv": (True, False),
     "hv_hvf": (True, False),
     "hv_kvm": (False, False),
+    "hv_x86": (False, True),
     "hv_whpx": (False, False),
+    "hv_kvm_x86": (False, True),
     "soft": (False, True),
     "boots": (True, True),
 }
@@ -461,7 +465,18 @@ class Crate:
                      for h, lines in self.sections if h == "bin" for ln in lines if ln.startswith("path")]
 
     def deps(self, dev=False):
-        """[(dependency name, target cfg or None)] from the build, normal (and dev) sections."""
+        """((dependency name, target cfg or None), ...) from the build, normal (and dev) sections.
+        Kept per `dev` while the `[workspace.dependencies]` renames it resolves against are the
+        same (the other input, `sections`, is fixed when the crate is read); a tuple, so no caller
+        can edit it."""
+        renames = workspace_packages()
+        cache = self.__dict__.setdefault("_deps", {})
+        got = cache.get(dev)
+        if got is None or got[0] != renames:
+            got = cache[dev] = (dict(renames), tuple(self._read_deps(dev)))
+        return got[1]
+
+    def _read_deps(self, dev):
         kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if dev else ())
         out = []
         for h, lines in self.sections:
@@ -721,6 +736,18 @@ def macos_crates(crates):
 MAC_ONLY_CRATES = ("simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream")
 
 
+def cmd_mac_only_dirs():
+    """The directories of MAC_ONLY_CRATES, one per line: what only a Mac can tell apart from Linux
+    (scripts/ci/mac-pr-scope.sh starts `lint-test` on a pull request for a change in one)."""
+    crates = workspace()
+    for n in MAC_ONLY_CRATES:
+        if n not in crates:
+            print("ci-scope: mac-only-dirs: no crate %s in the workspace" % n, file=sys.stderr)
+            return 1
+        print(crates[n].dir)
+    return 0
+
+
 def module_paths(root, env):
     """{file: module path (a tuple of names)} for every file the module walk reaches from root on
     env, whether or not its gates hold (a `#[path]` file takes its declaration's name)."""
@@ -903,7 +930,7 @@ def cmd_check():
         if name not in crates or "-p %s " % name not in read(user):
             errors.append("%s doesn't build `-p %s`, the crate scripts/ci-scope.py scopes its KVM job by: name the "
                           "crate it builds there" % (user, name))
-    sw_errors, sw_crates = software_errors(crates)
+    sw_errors, sw_crates = x86_boot_errors(crates)
     errors += sw_errors
     errors += build_cfg_errors(crates)
     profile_errors, local = desktop_profile_errors(crates)
@@ -919,7 +946,7 @@ def cmd_check():
     if not errors:
         print("ci-scope: %s matches the %d crates that can behave differently on macOS" % (LIST, sum(1 for v in derived.values() if v)))
         print("ci-scope: %s's push paths take every file its build of %d crates reads on Linux"
-              % (SOFTWARE, len(sw_crates)))
+              % (X86_BOOT, len(sw_crates)))
         print("ci-scope: %s's ci profile builds its %d path dependencies at opt-level 0" % (DESKTOP, len(local)))
     return 1 if errors else 0
 
@@ -939,11 +966,11 @@ def build_cfg_errors(crates):
     return errors
 
 
-# --- Software mode's push paths -------------------------------------------------------------
+# --- Linux x86 boot's push paths ------------------------------------------------------------
 
-SOFTWARE = ".github/workflows/software-mode.yml"
-# Files outside the crates that change what Software mode builds or how.
-SOFTWARE_ALWAYS = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo", ".github/actions/rust-toolchain", SOFTWARE)
+X86_BOOT = ".github/workflows/linux-x86-boot.yml"
+# Files outside the crates that change what Linux x86 boot builds or how.
+X86_BOOT_ALWAYS = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo", ".github/actions/rust-toolchain", X86_BOOT)
 INCLUDE = re.compile(r'\binclude_(?:str|bytes)!\s*\(\s*("(?:[^"\\]|\\.)*"\s*\))?')
 
 
@@ -975,15 +1002,15 @@ def filter_runs(patterns, path):
     return hit
 
 
-def software_filter(text):
-    """(push paths, packages its `cargo build -p` builds) from software-mode.yml. It runs after
-    the merge (docs/development.md "What runs after a merge"), so its push filter is the one."""
+def x86_boot_filter(text):
+    """(push paths, packages its `cargo build -p` builds) from linux-x86-boot.yml. Its pull
+    request filter is narrower on purpose (docs/development.md "What runs after a merge")."""
     lines = text.splitlines()
     at = next(i for i, ln in enumerate(lines) if re.match(r"\s+push:\s*$", ln))
     if re.match(r"\s+branches:", lines[at + 1]):
         at += 1
     if not re.match(r"\s+paths:\s*$", lines[at + 1]):
-        raise ValueError("%s: push has no paths list" % SOFTWARE)
+        raise ValueError("%s: push has no paths list" % X86_BOOT)
     patterns = []
     for ln in lines[at + 2:]:
         m = re.match(r'\s+-\s+"([^"]+)"\s*(?:#.*)?$', ln)
@@ -991,10 +1018,10 @@ def software_filter(text):
             patterns.append(m.group(1))
         elif ln.strip() and not ln.strip().startswith("#"):
             break
-    builds = re.findall(r"^\s*(?:-\s+run:\s+)?cargo build\b(.*)$", text, re.M)
+    builds = re.findall(r"^\s*(?:(?:-\s+)?run:\s+)?cargo build\b(.*)$", text, re.M)
     packages = sorted({p for b in builds for p in re.findall(r"-p\s+(\S+)", b)})
     if not patterns or not packages:
-        raise ValueError("%s: can't read its push paths or its cargo build line" % SOFTWARE)
+        raise ValueError("%s: can't read its push paths or its cargo build line" % X86_BOOT)
     return patterns, packages
 
 
@@ -1010,7 +1037,7 @@ def linux_closure(packages):
         if n in seen:
             continue
         if n not in pkgs:
-            raise ValueError("%s builds %s, which is not a workspace package" % (SOFTWARE, n))
+            raise ValueError("%s builds %s, which is not a workspace package" % (X86_BOOT, n))
         seen.add(n)
         for d in pkgs[n]["dependencies"]:
             t = d.get("target")
@@ -1022,8 +1049,20 @@ def linux_closure(packages):
     return seen
 
 
+_gated = {}
+
+
 def gated_spans(text, env, overrides=None):
-    """[(start, end)] of the items whose #[cfg] is surely off on env."""
+    """((start, end), ...) of the items whose #[cfg] is surely off on env. Kept per text, env and
+    overrides by value (nothing else it reads varies), so a changed file or target is a new key;
+    a tuple, so no caller can edit it."""
+    key = (text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _gated:
+        _gated[key] = tuple(_gated_spans(text, env, overrides))
+    return _gated[key]
+
+
+def _gated_spans(text, env, overrides):
     spans = []
     for start, end, inner, is_inner, item in attributes(text):
         if is_inner or not re.match(r"cfg\s*\(", inner):
@@ -1036,10 +1075,22 @@ def gated_spans(text, env, overrides=None):
     return spans
 
 
+_included = {}
+
+
 def includes(f, env, overrides=None):
-    """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
-    items gated off there; None is a path ci-scope can't read (not a string literal)."""
+    """((path or None, line), ...) for what f's include_str!/include_bytes! read on env outside the
+    items gated off there; None is a path ci-scope can't read (not a string literal). Kept per
+    path, text, env and overrides by value (the path names the files read, the text is what it
+    holds now); a tuple, so no caller can edit it."""
     text = scan(f)[2]
+    key = (f, text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _included:
+        _included[key] = tuple(_includes(f, text, env, overrides))
+    return _included[key]
+
+
+def _includes(f, text, env, overrides):
     if "include_" not in text:
         return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None
@@ -1054,13 +1105,13 @@ def includes(f, env, overrides=None):
     return out
 
 
-def software_inputs(crates, names):
-    """Every file whose change can change what Software mode builds: the toolchain and lockfile,
+def x86_boot_inputs(crates, names):
+    """Every file whose change can change what Linux x86 boot builds: the toolchain and lockfile,
     each built crate's Cargo.toml and build script, every .rs file its Linux build reaches (one
     gated off only by its own #![cfg] counts: editing it alone can turn it on), and what those
     files include_str!/include_bytes! outside their tests."""
     out = set()
-    for f in SOFTWARE_ALWAYS:
+    for f in X86_BOOT_ALWAYS:
         out |= set(walk_files(f)) if os.path.isdir(os.path.join(ROOT, f)) else {f}
     build = dict(kinds=("lib", "bin", "build"), overrides={"test": False})
     for n in sorted(names):
@@ -1077,21 +1128,21 @@ def software_inputs(crates, names):
     return {f.replace(os.sep, "/") for f in out}
 
 
-def software_errors(crates):
-    """(errors, built crates): software-mode.yml's push paths must take every file its
+def x86_boot_errors(crates):
+    """(errors, built crates): linux-x86-boot.yml's push paths must take every file its
     build reads on Linux, and name no crate it doesn't build."""
-    patterns, packages = software_filter(read(SOFTWARE))
+    patterns, packages = x86_boot_filter(read(X86_BOOT))
     names = linux_closure(packages)
     errors = []
-    for f in sorted(software_inputs(crates, names)):
+    for f in sorted(x86_boot_inputs(crates, names)):
         if not filter_runs(patterns, f):
-            errors.append("%s: a merge changing %s skips Software mode, but `cargo build -p %s` builds it on "
-                          "Linux: include it (or narrow the exclusion that drops it)" % (SOFTWARE, f, " -p ".join(packages)))
+            errors.append("%s: a merge changing %s skips Linux x86 boot, but `cargo build -p %s` builds it on "
+                          "Linux: include it (or narrow the exclusion that drops it)" % (X86_BOOT, f, " -p ".join(packages)))
     dirs = {c.dir: n for n, c in crates.items()}
     for pat in patterns:
         m = re.match(r"((?:apps|crates)/[^/*]+)/\*\*$", pat)
         if m and m.group(1) in dirs and dirs[m.group(1)] not in names:
-            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (SOFTWARE, pat))
+            errors.append("%s: push paths name %s, which its build doesn't compile on Linux: drop it" % (X86_BOOT, pat))
     return errors, names
 
 
@@ -1163,9 +1214,17 @@ LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
 # Bazel builds both halves (docs/bazel.md "On-device iOS", "On-device Android"): their rules, the
 # module file, the Android Maven pin script, the flags they share with the Rust pilot and the root
-# package (which serves ondevice's shared test data) are inputs too.
+# package (which serves ondevice's shared test data) are inputs too, and so are the prototype contract
+# and corpus, which ondevice/ links to (#4056).
 ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice-bazel-pin\.py$|bazel/"
+                      r"|crates/sim-prototype/(?:contract|testdata/prototype-spec)/"
+                      r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
+# host_app's end-to-end tests (#4487, scripts/ci/host-app.sh), a step of `ondevice-android`, which builds the
+# Playground they start: the method, what it runs on host ART and the pins of what it downloads.
+HOST_APP = re.compile(r"^(crates/emu-(?:hostart|elfload|elfmath)/|crates/emu-sdk/src/(?:hostart|pinned)\.rs$"
+                      r"|crates/sim-(?:core|api)/src/host_(?:app|art|test)(?:_tests)?\.rs$|apps/simee/src/host_app_cli\.rs$"
+                      r"|apps/simee/tests/e2e_host_app\.rs$|scripts/ci/host-app\.sh$|ondevice/android/playground/)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")
@@ -1175,7 +1234,7 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 # preamble before `jobs:`: triggers, env, permissions; `runner-scope`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
-LINUX_BLOCKS = {"linux-lint": {"linux"}, "linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
+LINUX_BLOCKS = {"linux-lint": {"linux"}, "linux": {"linux"}, "linux-host": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
                 "kvm-arm64-smoke": {"arm64"}, "checks": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
@@ -1264,7 +1323,7 @@ def script_scopes(rust_refs, linux_refs=None):
                 continue
             for m in SCRIPT_REF.finditer(read(u)):
                 ref = m.group(0).rstrip(".")
-                if ref in LINT_ONLY or ONDEVICE.match(ref):
+                if ref in LINT_ONLY or ONDEVICE.match(ref) or HOST_APP.match(ref):
                     continue
                 if exists(ref):
                     out.setdefault(ref, set()).update(jobs)
@@ -1286,7 +1345,7 @@ def script_scopes(rust_refs, linux_refs=None):
                 continue  # only shell scripts run what they name; this one merely mentions some
             text = read(user)
             for f in scripts:
-                if f != user and named(text, f) and not out[user] <= out.get(f, set()):
+                if f != user and not HOST_APP.match(f) and named(text, f) and not out[user] <= out.get(f, set()):
                     out.setdefault(f, set()).update(out[user])
                     grew = True
     # What a used script runs from its own directory has to be there.
@@ -1338,7 +1397,7 @@ def names_simee_command(text):
     return any(DESKTOP_SIMEE_CMD in l and '"' in l and not l.lstrip().startswith("//") for l in shipped.splitlines())
 
 
-JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
+JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "host_app", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
 # What a Linux host's own test step runs (scripts/check.sh, `cargo xtask check`): `tests`, except that
@@ -1356,6 +1415,9 @@ STREAMING_CRATE = "simee-whep-tests"
 # tests' closure it reads the modules the tests name (`sim_api::video`, `sim_mcp::http`) and the
 # code only macOS compiles; the Linux `mediamtx` job runs the rest (`streaming`).
 STREAMING_MAC_CRATES = {STREAMING_CRATE, "simee-encode", "simee-rtc"}
+# The synthetic device the tests publish: a module of simee-android, read like the test crate's
+# own sources.
+STREAMING_DISPLAY = "crates/sim-android/src/synthetic_display.rs"
 STREAM_USE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)::([a-z_][a-z0-9_]*)\b")
 # The crate whose ignored test the `kvm-x86` job runs, and the one scripts/kvm-smoke.sh boots a
 # guest with (`kvm-arm64-smoke`).
@@ -1365,13 +1427,19 @@ ARM64_SMOKE_CRATE = "simee-emu-vmm"
 
 def stream_modules(crates):
     """The files of the crates in the streaming tests' closure that the tests name: a path such as
-    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api."""
+    `sim_api::video::Next` in a source of the test crate is src/video.rs or src/video/ of sim-api.
+    Their display (STREAMING_DISPLAY) is one of them, and what it names counts too."""
     by_ident = {k.replace("-", "_"): crates[n] for k, n in workspace_packages().items() if n in crates}
     out = set()
     test_crate = crates.get(STREAMING_CRATE)
     if test_crate is None:
         return out
-    for f in walk_files(test_crate.dir):
+    sources = list(walk_files(test_crate.dir))
+    # A tree from before the display moved there has no such file.
+    if os.path.isfile(os.path.join(ROOT, STREAMING_DISPLAY)):
+        sources.append(STREAMING_DISPLAY)
+        out.add(STREAMING_DISPLAY)
+    for f in sources:
         if f.endswith(".rs"):
             for m in STREAM_USE.finditer(read(f)):
                 c = by_ident.get(m.group(1))
@@ -1513,6 +1581,8 @@ def tree_scopes(paths):
             hit |= {"streaming", "streaming_mac"}
         if ONDEVICE.match(p):
             hit.add("ondevice")
+        if HOST_APP.match(p):
+            hit.add("host_app")
         if any(p == r or p.startswith(r + "/") for r in runtime_reads):
             hit.add("linux")
         if p == CI_YML and CI_SCOPES is not None:
@@ -1728,6 +1798,8 @@ def main(argv):
         return cmd_check()
     if cmd == "mac-filter":
         return cmd_mac_filter(args)
+    if cmd == "mac-only-dirs":
+        return cmd_mac_only_dirs()
     if cmd == "changes":
         return cmd_changes(args)
     if cmd == "range":

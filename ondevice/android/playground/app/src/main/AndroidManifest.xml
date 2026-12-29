@@ -67,6 +67,36 @@
       </intent-filter>
     </activity>
 
+    <!-- Posts notifications and conversations; a host of its own, so no link is ambiguous. -->
+    <activity
+      android:name=".NotificationsActivity"
+      android:exported="true"
+      android:label="@string/notifications_name"
+      android:launchMode="singleTop"
+      android:theme="@style/Theme.AutoMobile.AppCompatProbe">
+      <intent-filter android:autoVerify="false">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+          android:scheme="automobile"
+          android:host="notifications" />
+      </intent-filter>
+    </activity>
+
+    <activity
+      android:name=".NotificationBubbleActivity"
+      android:allowEmbedded="true"
+      android:documentLaunchMode="always"
+      android:exported="false"
+      android:label="@string/notifications_name"
+      android:resizeableActivity="true"
+      android:theme="@style/Theme.AutoMobile.AppCompatProbe" />
+
+    <receiver
+      android:name=".NotificationReplyReceiver"
+      android:exported="false" />
+
     <!-- AndroidX Startup configuration -->
     <provider
       android:name="androidx.startup.InitializationProvider"

@@ -11,10 +11,11 @@ const API36: &str = include_str!("../../sim-core/testdata/observe/android-settin
 
 /// Answers from fixed frames and says what was asked.
 #[derive(Default)]
-struct Fake {
-    shot: Option<Frame>,
-    frame: Option<Value>,
-    asked: Vec<(&'static str, Option<String>)>,
+pub(super) struct Fake {
+    pub(super) shot: Option<Frame>,
+    pub(super) frame: Option<Value>,
+    pub(super) asked: Vec<(&'static str, Option<String>)>,
+    pub(super) look: (Option<f64>, Option<String>),
 }
 
 impl Capture for Fake {
@@ -27,6 +28,10 @@ impl Capture for Fake {
         self.asked.push(("observe", device.map(str::to_owned)));
         ObserveFrame::from_value(self.frame.as_ref().ok_or("no device")?)
     }
+
+    fn look(&mut self, _: Option<&str>) -> (Option<f64>, Option<String>) {
+        self.look.clone()
+    }
 }
 
 fn call(method: &str, p: Value) -> Result<Value, String> {
@@ -38,7 +43,7 @@ fn call(method: &str, p: Value) -> Result<Value, String> {
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const BLUE: [u8; 4] = [30, 100, 220, 255];
-const GRAY: [u8; 4] = [120, 120, 120, 255];
+pub(super) const GRAY: [u8; 4] = [120, 120, 120, 255];
 
 fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
     for yy in y..y + h {
@@ -51,7 +56,7 @@ fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
 
 /// The screen: `edge` is the gray of every third row's anti-aliased glyph edge, `button_x` where the
 /// button is, `panel` the panel's color.
-fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
+pub(super) fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
     let mut f = Frame { width: 64, height: 64, rgba: WHITE.iter().copied().cycle().take(64 * 64 * 4).collect() };
     for y in 0..24 {
         fill(&mut f, 0, y, 8 + y / 3, 1, BLACK);
@@ -261,7 +266,7 @@ fn images_of_different_sizes_say_how_to_scale_them() {
 
 // An observe frame at the size of the fixture images: a status bar over the glyph block and a node
 // where the panel is.
-fn small_frame() -> Value {
+pub(super) fn small_frame() -> Value {
     let mut v: Value = serde_json::from_str(API36).unwrap();
     let mut bar = v["windows"][0].clone();
     bar["kind"] = json!("status_bar");
@@ -287,7 +292,7 @@ fn small_frame() -> Value {
     v
 }
 
-fn for_each_node(n: &mut Value, f: &mut impl FnMut(&mut Value)) {
+pub(super) fn for_each_node(n: &mut Value, f: &mut impl FnMut(&mut Value)) {
     f(n);
     if let Some(cs) = n["children"].as_array_mut() {
         for c in cs {
@@ -567,4 +572,32 @@ fn a_saved_frame_one_hundred_levels_deep_is_read() {
         call("screenshot_compare", json!({"a": fixture("screen.png"), "b": fixture("screen.png"), "frame": frame.display().to_string()}))
             .unwrap();
     assert_eq!(got["same"], true, "{got}");
+}
+
+/// iOS draws its status bar, its gestures and its keyboard in windows as large as the screen.
+#[test]
+fn an_ios_system_window_masks_only_what_it_draws() {
+    let window = |id: i64, kind: &str, root: Value| {
+        json!({"id": id, "kind": kind, "app": "com.apple.springboard", "display": 0, "layer": id, "focused": false, "active": false, "pip": false,
+            "hash": "", "bounds": {"x": 0, "y": 0, "width": 1206, "height": 2622}, "root": root})
+    };
+    let node = |key: &str, kind: i64, y: i32, height: i32, children: Value| {
+        json!({"key": key, "id": key, "role": "group", "bounds": {"x": 0, "y": y, "width": 1206, "height": height},
+            "native": {"automation_type": kind}, "children": children})
+    };
+    let mut frame = small_frame();
+    frame["platform"] = json!("ios");
+    frame["displays"] = json!([{"id": 0, "width": 1206, "height": 2622, "scale": 3.0, "rotation": 0, "safe_area":
+        {"source": "measured", "insets": {"top": 186, "bottom": 102, "left": 0, "right": 0}}}]);
+    frame["windows"] = json!([window(1, "app", Value::Null), window(2, "system", Value::Null), window(3, "status_bar", Value::Null)]);
+    let masks = |frame: &Value| system_masks(&ObserveFrame::from_value(frame).unwrap());
+    let bar = Bounds { x: 0, y: 0, width: 1206, height: 186 };
+    assert_eq!(masks(&frame), [bar]);
+
+    let keys = json!([node("keys", 19, 1_700, 922, json!([]))]);
+    frame["windows"].as_array_mut().unwrap().push(window(4, "keyboard", node("root", 0, 0, 2622, keys)));
+    assert_eq!(masks(&frame), [bar, Bounds { x: 0, y: 1_700, width: 1206, height: 922 }]);
+
+    frame["displays"][0].as_object_mut().unwrap().remove("safe_area");
+    assert_eq!(masks(&frame)[0].height, 262, "an unmeasured device: a tenth of the screen");
 }

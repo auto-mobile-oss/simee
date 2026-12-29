@@ -24,6 +24,9 @@ pub const BLOCK: u16 = 16;
 /// default server's devices live.
 pub const POOL: RangeInclusive<u16> = 6000..=6511;
 
+/// The iOS device set's directory in a namespace's state directory.
+pub const DEVICE_SET: &str = "ios-set";
+
 /// A socket path the longest platform limit allows (macOS: 103 bytes).
 const SOCKET_LIMIT: usize = 103;
 
@@ -113,7 +116,7 @@ pub fn derive(name: &str, tmp: &Path, short: &Path, user_state: Option<&Path>, p
     Ok(Derived {
         name: name.to_owned(),
         socket: socket_path(tmp, short, &hash),
-        device_set: state_dir.join("ios-set"),
+        device_set: state_dir.join(DEVICE_SET),
         state_dir,
         hash,
         ports,

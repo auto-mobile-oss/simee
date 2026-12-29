@@ -16,6 +16,10 @@ use sim_core::window_mode::{self, FREEFORM_SETTINGS, Mode, Request, Target};
 use crate::android_ime::{Agent, DeviceAgent};
 use crate::params::{app_param, str_param};
 
+/// Why a task that isn't in picture in picture after Home stays out of it, and where that left it.
+const PIP_IS_THE_APPS: &str = " (no command puts an app in picture in picture: its activity must declare `supportsPictureInPicture` and \
+     enter it as the user leaves; Home was pressed for that, so the app is in the background now)";
+
 /// Why `window_mode` has no native path yet: what `backend: native` answers.
 pub(crate) const NATIVE_MISSING: &str =
     "this has no native path yet (ActivityTaskManager's calls from an app_process server); use backend stock or auto";
@@ -139,7 +143,13 @@ pub(crate) fn window_mode_stock(adb: &sim_android::apps::Adb, req: &Request, api
         } else {
             format!(" (it left {} set to 1: they were {})", FREEFORM_SETTINGS.join(" and "), Value::Object(changed_settings))
         };
-        return Err(format!("task {id} didn't reach {}: {}{was}", req.mode.as_str(), serde_json::to_string(&attempts).unwrap_or_default()));
+        let home_ran = attempts.iter().any(|a| a["outcome"] == "not_reached");
+        let why = if req.mode == Mode::Pinned && home_ran { PIP_IS_THE_APPS } else { "" };
+        return Err(format!(
+            "task {id} didn't reach {}{why}: {}{was}",
+            req.mode.as_str(),
+            serde_json::to_string(&attempts).unwrap_or_default()
+        ));
     };
     if let Some(resize) = &plan.resize {
         adb.window_command(resize)?;

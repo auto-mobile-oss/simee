@@ -67,6 +67,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocation-counter"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -339,6 +354,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -1684,6 +1709,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1912,13 +1946,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
-name = "lzma-rs"
-version = "0.3.0"
+name = "lzma-rust2"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 dependencies = [
- "byteorder",
- "crc",
+ "sha2",
 ]
 
 [[package]]
@@ -2195,6 +2228,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
 dependencies = [
  "objc2-encode",
+ "objc2-exception-helper",
 ]
 
 [[package]]
@@ -2264,6 +2298,15 @@ name = "objc2-encode"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+
+[[package]]
+name = "objc2-exception-helper"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7a1c5fbb72d7735b076bb47b578523aedc40f3c439bea6dfd595c089d79d98a"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "objc2-foundation"
@@ -3131,12 +3174,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1_smol"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
 name = "sha2"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3207,7 +3244,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simee"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3223,13 +3260,16 @@ dependencies = [
  "simee-emu-avd",
  "simee-host",
  "simee-mcp",
+ "simee-netshape",
+ "simee-rtc",
  "simee-winpipe",
  "toml_edit",
+ "zip",
 ]
 
 [[package]]
 name = "simee-a11y"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "roxmltree",
  "serde",
@@ -3240,7 +3280,7 @@ dependencies = [
 
 [[package]]
 name = "simee-aap"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rcgen",
  "rustls",
@@ -3250,14 +3290,13 @@ dependencies = [
 
 [[package]]
 name = "simee-aapframe"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-android"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
- "png",
  "rsa",
  "rustix",
  "serde_json",
@@ -3279,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "simee-api"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "candle-core",
@@ -3293,6 +3332,7 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-record",
  "simee-api-stream",
  "simee-api-tooling",
  "simee-apple-tooling",
@@ -3304,6 +3344,7 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-hostart",
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
@@ -3315,16 +3356,15 @@ dependencies = [
  "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
- "simee-rtc",
  "simee-trace",
- "simee-whep-tests",
  "simee-winpipe",
  "tungstenite",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "simee-api-camera"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "simee-android",
@@ -3337,11 +3377,12 @@ dependencies = [
 
 [[package]]
 name = "simee-api-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "interprocess",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
  "simee-core",
@@ -3351,8 +3392,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-record"
+version = "0.6.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-a11y",
+ "simee-android",
+ "simee-api-core",
+ "simee-api-stream",
+ "simee-audio",
+ "simee-camera",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-hostclock",
+ "simee-netshape",
+ "simee-recording",
+ "simee-rtc",
+ "simee-trace",
+]
+
+[[package]]
 name = "simee-api-stream"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "simee-api-core",
@@ -3365,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "simee-api-tooling"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "serde",
@@ -3385,11 +3450,12 @@ dependencies = [
 
 [[package]]
 name = "simee-apple-tooling"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
+ "crc32fast",
  "flate2",
  "libc",
- "lzma-rs",
+ "lzma-rust2",
  "roxmltree",
  "serde",
  "serde_json",
@@ -3400,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "simee-audio"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3410,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "simee-body"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "allocation-counter",
  "png",
@@ -3421,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "simee-bundle"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "lz4_flex",
@@ -3435,10 +3501,11 @@ dependencies = [
 
 [[package]]
 name = "simee-camera"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "block2",
  "font8x8",
+ "jpeg-encoder",
  "libc",
  "objc2",
  "objc2-foundation",
@@ -3459,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "simee-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "allocation-counter",
  "base64 0.23.1",
@@ -3477,17 +3544,20 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha1",
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
+ "simee-png",
  "simee-trace",
  "toml_edit",
  "unicode-segmentation",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "simee-coresim"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "block2",
  "libc",
@@ -3504,7 +3574,7 @@ dependencies = [
 
 [[package]]
 name = "simee-debug"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "serde",
@@ -3513,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3536,11 +3606,11 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-adbframe"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-avd"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "getrandom 0.4.3",
  "lz4_flex",
@@ -3551,17 +3621,18 @@ dependencies = [
  "simee-emu-ext4",
  "simee-emu-hvf",
  "simee-emu-proto",
+ "simee-emu-sparse",
  "simee-winpipe",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "simee-emu-blockmath"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-container"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "serde",
@@ -3572,22 +3643,39 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-diskmath"
-version = "0.5.1"
+version = "0.6.0"
+
+[[package]]
+name = "simee-emu-elfload"
+version = "0.6.0"
+dependencies = [
+ "simee-emu-elfmath",
+ "simee-emu-libset",
+]
+
+[[package]]
+name = "simee-emu-elfmath"
+version = "0.6.0"
+
+[[package]]
+name = "simee-emu-erofsmath"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-ext4"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "simee-emu-blockmath",
+ "simee-emu-erofsmath",
 ]
 
 [[package]]
 name = "simee-emu-fdt"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-gfxstream"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "simee-core",
@@ -3599,24 +3687,45 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-gpumath"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-guestclock"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
-name = "simee-emu-hvf"
-version = "0.5.1"
+name = "simee-emu-hostart"
+version = "0.6.0"
 dependencies = [
  "libc",
  "rustix",
+ "serde_json",
+ "sha2",
+ "simee-core",
+ "simee-emu-avd",
+ "simee-emu-elfload",
+ "simee-emu-ext4",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "simee-emu-hvf"
+version = "0.6.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "simee-emu-rammap",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "simee-emu-ioapic"
+version = "0.6.0"
+
+[[package]]
 name = "simee-emu-kvm"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
@@ -3627,20 +3736,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-lapic"
+version = "0.6.0"
+
+[[package]]
+name = "simee-emu-libset"
+version = "0.6.0"
+
+[[package]]
 name = "simee-emu-netpkt"
-version = "0.5.1"
+version = "0.6.0"
+
+[[package]]
+name = "simee-emu-pciaddr"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-peermem"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-pipeframe"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-proto"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -3650,15 +3771,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-rammap"
+version = "0.6.0"
+
+[[package]]
 name = "simee-emu-sdk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "roxmltree",
  "rustix",
  "serde",
  "serde_json",
- "sha1_smol",
+ "sha1",
  "sha2",
  "simee-apple-tooling",
  "simee-core",
@@ -3669,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "simee-emu-sparse"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "rustix",
@@ -3678,12 +3803,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-ticks"
+version = "0.6.0"
+
+[[package]]
 name = "simee-emu-virtq"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-vmm"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3699,28 +3828,37 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-gpumath",
  "simee-emu-hvf",
+ "simee-emu-ioapic",
  "simee-emu-kvm",
  "simee-emu-netpkt",
+ "simee-emu-pciaddr",
  "simee-emu-peermem",
  "simee-emu-pipeframe",
  "simee-emu-proto",
+ "simee-emu-rammap",
  "simee-emu-sparse",
+ "simee-emu-ticks",
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
+ "simee-emu-x86cpu",
+ "simee-emu-x86run",
+ "simee-emu-x86soft",
+ "simee-emu-x86walk",
  "simee-hostclock",
  "simee-trace",
+ "simee-winpipe",
  "smoltcp",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "simee-emu-vsockcredit"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "simee-emu-whpx"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "simee-emu-hvf",
  "thiserror 2.0.21",
@@ -3728,8 +3866,109 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86cache"
+version = "0.6.0"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86gen",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86cpu"
+version = "0.6.0"
+dependencies = [
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86dec"
+version = "0.6.0"
+dependencies = [
+ "iced-x86",
+ "yaxpeax-arch",
+ "yaxpeax-x86",
+]
+
+[[package]]
+name = "simee-emu-x86diff"
+version = "0.6.0"
+dependencies = [
+ "simee-emu-hvf",
+ "simee-emu-kvm",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86run",
+ "simee-emu-x86walk",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "simee-emu-x86gen"
+version = "0.6.0"
+dependencies = [
+ "iced-x86",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86math",
+]
+
+[[package]]
+name = "simee-emu-x86interp"
+version = "0.6.0"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86math"
+version = "0.6.0"
+
+[[package]]
+name = "simee-emu-x86run"
+version = "0.6.0"
+dependencies = [
+ "libc",
+ "simee-emu-hvf",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86math",
+ "simee-emu-x86walk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-x86soft"
+version = "0.6.0"
+dependencies = [
+ "iced-x86",
+ "simee-emu-hvf",
+ "simee-emu-lapic",
+ "simee-emu-vmm",
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86gen",
+ "simee-emu-x86interp",
+ "simee-emu-x86run",
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86walk"
+version = "0.6.0"
+
+[[package]]
 name = "simee-encode"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "openh264",
  "openh264-sys2",
@@ -3742,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "simee-host"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "serde",
@@ -3752,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "simee-hostclock"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "rustix",
@@ -3760,7 +3999,7 @@ dependencies = [
 
 [[package]]
 name = "simee-mcp"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3778,10 +4017,11 @@ dependencies = [
 
 [[package]]
 name = "simee-netshape"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "brotli-decompressor",
  "flate2",
  "rcgen",
  "rustls",
@@ -3790,12 +4030,13 @@ dependencies = [
  "simee-apple-tooling",
  "simee-core",
  "simee-hostclock",
+ "simee-winpipe",
  "webpki-roots",
 ]
 
 [[package]]
 name = "simee-plan"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "regex",
  "serde",
@@ -3806,8 +4047,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-png"
+version = "0.6.0"
+dependencies = [
+ "crc32fast",
+ "fdeflate",
+ "png",
+]
+
+[[package]]
 name = "simee-prefs-links"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "serde_json",
@@ -3821,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "simee-prototype"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -3836,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "simee-recording"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3845,14 +4095,16 @@ dependencies = [
 
 [[package]]
 name = "simee-rtc"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
+ "rustls",
  "str0m",
+ "webpki-roots",
 ]
 
 [[package]]
 name = "simee-trace"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "roxmltree",
  "serde",
@@ -3860,23 +4112,23 @@ dependencies = [
 
 [[package]]
 name = "simee-whep-tests"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "rustix",
  "serde_json",
+ "simee-android",
  "simee-api",
- "simee-core",
- "simee-emu-avd",
  "simee-encode",
  "simee-mcp",
+ "simee-prototype",
  "simee-rtc",
  "tungstenite",
 ]
 
 [[package]]
 name = "simee-winpipe"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "interprocess",
  "simee-core",
@@ -4813,7 +5065,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "rustix",
  "signal-hook",
@@ -4828,6 +5080,26 @@ checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
  "bit-vec 0.9.1",
  "time",
+]
+
+[[package]]
+name = "yaxpeax-arch"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb869f86d5a365bf741d9df773f7a5347757b1c466b7383b74989324785ef36b"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "yaxpeax-x86"
+version = "2.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c9d20d93c5efc168a0f0576ad0a5e8fc7826aa5f41c37ede54527d655e0625d"
+dependencies = [
+ "cfg-if",
+ "num-traits",
+ "yaxpeax-arch",
 ]
 
 [[package]]

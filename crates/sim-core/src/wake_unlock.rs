@@ -33,6 +33,9 @@ pub const BOUNCER_WAIT: Duration = Duration::from_secs(5);
 pub const POLL: Duration = Duration::from_millis(250);
 /// How long one wait for the keyguard to clear lasts.
 pub const CLEAR_WAIT: Duration = Duration::from_millis(3000);
+/// How long after iOS shows its lock screen the display may still go dark (a side button press locks
+/// at once and blanks 1.2-1.3 s later, iOS 27.2).
+pub const IOS_BLANK_LAG: Duration = Duration::from_millis(1600);
 /// The whole call's default limit.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -166,7 +169,16 @@ impl Outcome {
 /// when the last read says the keyguard is gone; every other end is an error saying why.
 pub fn run(u: &mut impl Unlock, plan: &Plan) -> Result<Outcome, String> {
     let mut steps = Vec::new();
-    let first = u.read()?;
+    let mut first = u.read()?;
+    if plan.platform == Platform::Ios {
+        // A lit lock screen may be one about to go dark. Dismissed before it does, the device ends
+        // unlocked behind a dark screen that Home no longer wakes: wait the blanking out first.
+        let until = (u.elapsed() + IOS_BLANK_LAG).min(plan.timeout);
+        while first.keyguard_showing == Some(true) && first.screen_on == Some(true) && u.elapsed() < until {
+            u.pause(POLL);
+            first = u.read()?;
+        }
+    }
     let was_asleep = first.screen_on == Some(false);
     let mut now = first;
     if was_asleep {
@@ -184,6 +196,9 @@ pub fn run(u: &mut impl Unlock, plan: &Plan) -> Result<Outcome, String> {
     let done = |steps: Vec<&'static str>, was_locked: bool, state: Foreground| Ok(Outcome { was_asleep, was_locked, steps, state });
     match now.keyguard_showing {
         None => return Err(format!("the lock state couldn't be read{}", if was_asleep { " (the screen was woken)" } else { "" })),
+        Some(false) if now.screen_on == Some(false) => {
+            return Err(format!("the device has no lock screen up, but its screen stayed dark for {CLEAR_WAIT:?} after waking it"));
+        }
         Some(false) => return done(steps, false, now),
         Some(true) => {}
     }

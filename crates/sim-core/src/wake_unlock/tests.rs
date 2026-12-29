@@ -28,6 +28,10 @@ struct Fake {
     slow_clear: u32,
     /// A PIN was typed while no PIN bouncer was on screen.
     typed_blind: bool,
+    /// When the screen goes dark by itself (iOS, a moment after the side button locked it).
+    blanks_at: Option<Duration>,
+    /// Waking doesn't light it.
+    dark: bool,
     clock: Duration,
     /// What reached the device, in order: `wake`, `dismiss`, `enter <digits>`.
     log: Vec<String>,
@@ -36,6 +40,10 @@ struct Fake {
 impl Unlock for Fake {
     fn read(&mut self) -> Result<Foreground, String> {
         self.clock += Duration::from_millis(40);
+        if self.blanks_at.is_some_and(|at| self.clock >= at) {
+            self.blanks_at = None;
+            self.asleep = true;
+        }
         if self.unreadable {
             return Ok(Foreground::default());
         }
@@ -56,7 +64,7 @@ impl Unlock for Fake {
 
     fn wake(&mut self) -> Result<(), String> {
         self.log.push("wake".into());
-        self.asleep = false;
+        self.asleep = self.dark;
         Ok(())
     }
 
@@ -214,6 +222,28 @@ fn ios_dismisses_without_a_pin_and_refuses_one() {
     assert_eq!(out.steps, ["wake", "dismiss"]);
     let err = Plan::new(Platform::Ios, Some("1234"), None).expect_err("pin on iOS");
     assert!(err.contains("no passcode") && !err.contains("1234"), "{err}");
+}
+
+/// #4749: a swipe on a lock screen that was still to go dark left the device unlocked and dark, and
+/// the call said it was done.
+#[test]
+fn ios_waits_for_a_fresh_lock_to_go_dark_before_waking_it() {
+    let ios = Plan::new(Platform::Ios, None, None).expect("plan");
+    let fresh = || Fake { keyguard: true, blanks_at: Some(Duration::from_millis(1300)), ..Fake::default() };
+    let mut d = fresh();
+    let out = run(&mut d, &ios).expect("unlocked");
+    assert_eq!(out.steps, ["wake", "dismiss"]);
+    assert_eq!((out.state.screen_on, d.blanks_at), (Some(true), None), "nothing left to darken it");
+    // One that stays lit is dismissed after the wait.
+    let mut d = Fake { keyguard: true, ..Fake::default() };
+    assert_eq!(run(&mut d, &ios).expect("unlocked").steps, ["dismiss"]);
+}
+
+#[test]
+fn a_screen_that_stays_dark_is_an_error() {
+    let mut d = Fake { asleep: true, dark: true, ..Fake::default() };
+    let err = run(&mut d, &Plan::new(Platform::Ios, None, None).expect("plan")).expect_err("dark");
+    assert!(err.contains("stayed dark"), "{err}");
 }
 
 #[test]

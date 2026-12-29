@@ -5,7 +5,6 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDestinationPolic
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEgressInterceptor
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEgressPolicy
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePolicyDns
-import dev.jasonpearson.automobile.protocol.PrototypeBundleLimits
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -40,7 +39,7 @@ internal class PolicyShareBundleClient(
   private val resolver: ShareBundleResolver,
   private val connection: ShareBundleConnection,
   private val policy: PrototypeDestinationPolicy = PrototypeEgressPolicy(),
-  private val maxBytes: Int = PrototypeBundleLimits.MAX_COMPRESSED_BYTES,
+  private val maxBytes: Int = MAX_IMPORT_BYTES,
 ) : ShareBundleClient {
   override fun download(url: HttpUrl): ByteArray {
     var current = url

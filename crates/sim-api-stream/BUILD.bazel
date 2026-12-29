@@ -6,7 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-api-stream",
     crate_name = "sim_api_stream",
-    crate_features = ["testing"],
+    crate_features = ["testing", "tls"],
     deps = [
         "//crates/sim-api-core:simee-api-core",
         "//crates/sim-core:simee-core",

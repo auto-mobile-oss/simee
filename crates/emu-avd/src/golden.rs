@@ -41,7 +41,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{Avd, CLONED_DISKS, Env, Error, Result, parse_ini, read, state_dir};
+use crate::relocate::sync_dir;
+use crate::{Avd, CLONED_DISKS, Env, Error, Result, golden_clone, parse_ini, read, state_dir, write_synced};
 
 /// Where goldens live, under the AVD home.
 pub const GOLDEN_DIR: &str = ".simee-golden";
@@ -335,7 +336,9 @@ impl Env {
     }
 }
 
-/// `<avd>/simee/`'s disks, kept under `key` (copied into a partial directory, then renamed).
+/// `<avd>/simee/`'s disks, kept under `key` (copied into a partial directory, then renamed). Every file
+/// is on the drive before the rename: every later device of the image is a copy of them, and
+/// [`read_golden`] can't tell a disk whose data a power cut kept from arriving (#3273).
 /// The AVD is stopped: its instance lock is held for the copy.
 fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
@@ -355,7 +358,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
         for f in CLONED_DISKS {
             let from = src.join(f);
             if from.is_file() {
-                kind = worst(kind, clone_file(&from, &partial.join(f))?);
+                kind = worst(kind, clone_file_atomic(&from, &partial.join(f))?);
                 disks.push((f.to_owned(), std::fs::metadata(partial.join(f)).map_err(|e| io(&partial, e))?.len()));
             }
         }
@@ -371,9 +374,11 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
             now_unix()
         );
         let ini = partial.join("golden.ini");
-        std::fs::write(&ini, body).map_err(|e| io(&ini, e))?;
+        write_synced(&ini, &body)?;
+        sync_dir(&partial);
         let dest = root.join(&key.name);
         std::fs::rename(&partial, &dest).map_err(|e| io(&dest, e))?;
+        sync_dir(&root);
         Ok::<_, Error>(kind)
     })();
     drop(lock);
@@ -391,7 +396,7 @@ fn publish(env: &Env, key: &GoldenKey, avd: &Avd) -> Result<CloneKind> {
 
 /// The slower of two ways a disk was copied: a reflink beats a sparse copy, which beats a full
 /// copy (it writes the holes out).
-fn worst(a: CloneKind, b: CloneKind) -> CloneKind {
+pub(crate) fn worst(a: CloneKind, b: CloneKind) -> CloneKind {
     let rank = |k| match k {
         CloneKind::Reflink => 0,
         CloneKind::Sparse => 1,
@@ -400,9 +405,8 @@ fn worst(a: CloneKind, b: CloneKind) -> CloneKind {
     if rank(b) > rank(a) { b } else { a }
 }
 
-/// Clones `golden`'s disks into AVD `avd`'s `simee/` directory. The AVD's instance lock is held,
-/// so one that is running (or has user data already) is refused. Each disk is cloned under a
-/// temporary name and renamed, so an interrupted clone leaves no half-written disk to boot.
+/// Clones `golden`'s disks into AVD `avd`'s `simee/` directory ([`golden_clone::fill`]). The AVD's instance
+/// lock is held, so one that is running (or has user data already) is refused.
 fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     let io = |p: &Path, e| Error::Io(p.to_path_buf(), e);
     let dst = state_dir(&avd.dir);
@@ -412,28 +416,12 @@ fn apply(golden: &Golden, avd: &Avd) -> Result<CloneKind> {
     if lock.try_lock().is_err() {
         return Err(Error::Config(format!("{} is running; it can't be given a golden's user data", avd.name)));
     }
-    if dst.join("userdata.img").exists() {
+    if golden_clone::has_user_data(&dst) {
         return Err(Error::Config(format!("{} already has user data; a golden only starts a new AVD", avd.name)));
     }
-    let mut kind = CloneKind::Reflink;
-    let result = (|| {
-        for (f, _) in &golden.disks {
-            let tmp = dst.join(format!(".{f}.partial"));
-            let _ = std::fs::remove_file(&tmp);
-            kind = worst(kind, clone_file(&golden.dir.join(f), &tmp)?);
-            let to = dst.join(f);
-            std::fs::rename(&tmp, &to).map_err(|e| io(&to, e))?;
-        }
-        Ok(kind)
-    })();
+    let kind = golden_clone::fill(golden, &dst);
     drop(lock);
-    if result.is_err() {
-        for f in CLONED_DISKS {
-            let _ = std::fs::remove_file(dst.join(f));
-            let _ = std::fs::remove_file(dst.join(format!(".{f}.partial")));
-        }
-    }
-    result
+    kind
 }
 
 /// The golden in `dir`, if complete: `golden.ini` says so and every disk it lists has its length.
@@ -472,7 +460,7 @@ fn read_golden(dir: &Path) -> Option<Golden> {
 /// The tests write at offsets and count allocated blocks (`FileExt`, `st_blocks`) and rely on the
 /// change time, so they run where those exist.
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -483,7 +471,7 @@ mod tests {
     const SYSDIR: &str = "system-images/android-36/default/x86_64";
 
     /// An SDK with one fake image (revision `rev`) and an environment on it.
-    fn sdk(tag: &str, rev: &str) -> (PathBuf, Env) {
+    pub(crate) fn sdk(tag: &str, rev: &str) -> (PathBuf, Env) {
         let tmp = std::env::temp_dir().join(format!("emu-avd-golden-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let env = Env { sdk_root: Some(tmp.join("sdk")), avd_home: tmp.join("avd") };
@@ -530,12 +518,12 @@ mod tests {
         .expect("props");
     }
 
-    fn avd(env: &Env, name: &str) {
+    pub(crate) fn avd(env: &Env, name: &str) {
         env.create_avd(&NewAvd::for_image(name, SYSDIR)).expect("create");
     }
 
     /// What a booted guest leaves: a user data image that is mostly a hole.
-    fn settle(avd: &Avd, marker: &str) -> Result<()> {
+    pub(crate) fn settle(avd: &Avd, marker: &str) -> Result<()> {
         let d = state_dir(&avd.dir);
         std::fs::create_dir_all(&d).expect("simee");
         let f = File::create(d.join("userdata.img")).expect("userdata");
@@ -547,7 +535,7 @@ mod tests {
         Ok(())
     }
 
-    fn marker(avd_dir: &Path) -> String {
+    pub(crate) fn marker(avd_dir: &Path) -> String {
         let mut buf = vec![0u8; 8];
         let f = File::open(state_dir(avd_dir).join("userdata.img")).expect("open");
         std::os::unix::fs::FileExt::read_exact_at(&f, &mut buf, 1 << 20).expect("read");
@@ -583,6 +571,7 @@ mod tests {
         let two = env.ensure_golden("two", |_| panic!("the second AVD must not boot"), &mut |_| {}).expect("second");
         assert_eq!((two.source, two.key.clone()), (Source::Cloned, key));
         let two_dir = env.load("two").expect("two").dir;
+        env.finish_clone(&env.load("two").expect("two")).expect("its disks under their names");
         assert_eq!(marker(&two_dir), "settled1");
         assert_eq!(std::fs::read(state_dir(&two_dir).join("encryptionkey.img")).expect("key"), b"key");
         // The clone is its own: writing it leaves the golden alone, and it stays sparse.
@@ -705,6 +694,7 @@ mod tests {
         assert_eq!(results.iter().filter(|o| o.source == Source::Built).count(), 1);
         assert!(results.iter().any(|o| o.source == Source::Cloned && o.waited > Duration::ZERO), "others waited for the build");
         for n in &names {
+            env.finish_clone(&env.load(n).expect("load")).expect("whole");
             assert_eq!(marker(&env.load(n).expect("load").dir), "racedata", "{n}");
         }
         assert_eq!(env.goldens().len(), 1);

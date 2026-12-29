@@ -14,10 +14,12 @@ on:
       - CI
       - Windows
       - Website
-      - Software mode
+      - Linux x86 boot
       - MCP conformance
       - KVM arm64
       - Tear nightly
+      - x86 coherence nightly
+      - x86 images
       - Post-merge desktop Linux
       - Post-merge desktop Windows
       - Post-merge KVM x86

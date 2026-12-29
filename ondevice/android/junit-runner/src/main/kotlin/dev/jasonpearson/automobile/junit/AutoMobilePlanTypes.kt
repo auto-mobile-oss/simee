@@ -32,6 +32,11 @@ data class AutoMobilePlanExecutionOptions(
    * (issue #6029).
    */
   val secretParameterKeys: Set<String> = emptySet(),
+  /**
+   * What the device needs installed, for the session simee opens: an app's absolute path to
+   * install it, or the id of one that must be there. Not with a named [device].
+   */
+  val apps: List<String> = emptyList(),
 )
 
 /**

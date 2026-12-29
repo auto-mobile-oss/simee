@@ -130,8 +130,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          shared-key: demo-render-windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # post-merge-desktop-windows.yml's entry, restored and never saved: it runs this build too, so an
+          # entry of its own was 1.2 GB of the repository's 10 GB held twice.
+          shared-key: desktop-windows
+          save-if: false
       - run: cd desktop; cargo build --locked --profile ci
         shell: pwsh
       - name: Render the clip

@@ -173,7 +173,7 @@ internal object PrototypeSpecInput {
       ?: PrototypeContainerRules.pagerStateKeyErrors(context)
       ?: PrototypeLazyListRules.error(context)
 
-  /** Drops nodes and actions under `ios.bottomAccessory`, which neither renderer draws. */
+  /** Drops nodes and actions under `ios.bottomAccessory`, which Android never draws. */
   fun excludeAccessoryReferences(context: Context): PrototypeSpecError? {
     val ignored =
       context.nodes

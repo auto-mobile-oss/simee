@@ -10,7 +10,7 @@
 
         private var needsBounds: Bool {
             node.id != nil || node.type == "select" || ((node.children ?? []) + [node.child].compactMap { $0 })
-                .contains { $0.type == "menu" }
+                .contains { ["menu", "popover"].contains($0.type) }
         }
 
         func body(content: Content) -> some View {
@@ -150,6 +150,67 @@
                     .opacity(entry.enabled == false ? 0.38 : 1)
                     .accessibilityLabel(entry.label)
                     .prototypeIdentifier(node.partIdentifier(String(index)))
+                }
+            }
+        }
+    }
+
+    /// The child under the system's context menu: a long press lifts the child and lists the entries.
+    @MainActor
+    struct PrototypeContextMenuView: View {
+        let node: PrototypeNode
+        let model: PrototypeModel
+
+        var body: some View {
+            if let child = node.child {
+                NodeView(node: child, model: model)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        ForEach(Array((node.menuItems ?? []).enumerated()), id: \.offset) { index, item in
+                            switch item {
+                            case .divider: Divider()
+                            case let .item(entry): button(entry, index: index)
+                            }
+                        }
+                    }
+            }
+        }
+
+        private func button(_ entry: PrototypeMenuEntry, index: Int) -> some View {
+            Button { model.activate(.menuItem(node, entry)) } label: {
+                // The system draws a second text as the entry's subtitle.
+                Text(entry.label)
+                if let trailing = entry.trailingText { Text(trailing) }
+                if let symbol = prototypeSymbol(entry.icon) { Image(systemName: symbol) }
+            }
+            .disabled(entry.enabled == false)
+            .prototypeIdentifier(node.partIdentifier(String(index)))
+        }
+    }
+
+    /// A window at least this wide anchors a popover to its parent; a narrower one draws a sheet.
+    let prototypePopoverMinWidth: CGFloat = 600
+
+    /// A popover beside its parent, in a wide window.
+    @MainActor
+    struct PrototypePopoverOverlay: View {
+        let node: PrototypeNode
+        let model: PrototypeModel
+
+        var body: some View {
+            let parent = model.spec?.root.menuParent(of: node, data: model.spec?.data)
+            ZStack {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { model.closeModal(node) }
+                    .accessibilityHidden(true)
+                PrototypeMenuSurface(
+                    model: model,
+                    anchor: parent.flatMap { model.menuBounds[ObjectIdentifier($0)] },
+                    identifier: node.identifier
+                ) {
+                    if let child = node.child {
+                        NodeView(node: child, model: model).padding(.horizontal, 16)
+                    }
                 }
             }
         }

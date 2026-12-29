@@ -4,29 +4,35 @@
 //! The helper prints one JSON line (`started`, `sample_rate`, `timebase_numer`/`timebase_denom`,
 //! or `error`), then binary records: host ticks (u64 LE, the IO proc's input
 //! `AudioTimeStamp.mHostTime`), frames (u32 LE), flags (u32 LE, [`FLAG_REBUILT`], [`FLAG_END`],
-//! [`FLAG_REBUILDING`]), the rate of the tap that made it (u32 LE: a tap rebuilt when the device's
+//! [`FLAG_REBUILDING`], [`FLAG_STATUS`]), the rate of the tap that made it (u32 LE: a tap rebuilt when the device's
 //! clients change may run at another), then frames x 2 interleaved s16le samples. A
-//! [`FLAG_REBUILDING`] record has no samples: it marks the host time the helper stopped the tap to
-//! rebuild it (#3144), so a reader knows the time until the next buffer is unknown rather than
-//! quiet. After the end record it prints its stats line.
+//! [`FLAG_REBUILDING`] record has no samples: it marks the host time a rebuild began (#3144) or the
+//! reader fell behind, so a reader knows the time until the next buffer flagged [`FLAG_REBUILT`] is
+//! unknown rather than quiet: the old tap runs until the new one starts (#4103), so buffers may
+//! still come, without the new clients' audio. A [`FLAG_STATUS`] record has no samples either: it
+//! says what went wrong ([`Status`]). After the end record it prints its stats line.
 //! [`StreamReader`] reads that from any `BufRead` (the helper's stdout, a test's bytes) and turns
 //! ticks into `CLOCK_UPTIME_RAW` nanoseconds with the timebase, the clock a recording is on
-//! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers and rebuild marks;
-//! [`StreamReader::next_buffer`] gives buffers only. A recording reads `next_item` and passes over marks (`record::audio`), as `audio_wait` reads them.
+//! (`sim_hostclock::mono_ns`). [`StreamReader::next_item`] gives buffers, marks and statuses;
+//! [`StreamReader::next_buffer`] gives buffers only. A recording (`record::audio`) and `audio_wait` read
+//! `next_item`.
 
 use std::io::{BufRead, Read};
 
 use serde_json::Value;
 use sim_core::clock::Timebase;
 
-/// The tap was rebuilt before this buffer (the device's audio clients changed): its sample count
-/// restarted, so it never continues the buffer before it.
+/// The tap was rebuilt before this buffer (the device's audio clients changed), or buffers were
+/// dropped: it never continues the buffer before it.
 pub const FLAG_REBUILT: u32 = 1;
 /// The last record: nothing follows but the stats line.
 pub const FLAG_END: u32 = 2;
-/// The helper stopped the tap to rebuild it, at the record's host time (#3144): a mark with no
-/// samples. The next buffer carries [`FLAG_REBUILT`].
+/// The device's audio is unknown or partial from the record's host time (a rebuild began, #3144, or
+/// the reader fell behind): a mark with no samples, until a buffer carries [`FLAG_REBUILT`].
 pub const FLAG_REBUILDING: u32 = 4;
+/// What went wrong since the record's host time (#4103): no samples; the rate field is the kind
+/// and the frames field its number ([`Status`]).
+pub const FLAG_STATUS: u32 = 8;
 /// Channels in a record.
 pub const CHANNELS: usize = 2;
 /// A record larger than this is a corrupt stream, not a buffer (the tap's are 512 frames).
@@ -44,15 +50,66 @@ pub struct Buffer {
     pub discontinuity: bool,
 }
 
-/// One item of a stream: a buffer of audio, or a mark that a tap rebuild began.
+/// One item of a stream: a buffer of audio, a mark that its audio is unknown from here, or what
+/// went wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Buffer(Buffer),
-    /// The tap stopped for a rebuild at this host time (`CLOCK_UPTIME_RAW` ns): nothing is known
-    /// of the device's audio until the next buffer, which is a [`Buffer::discontinuity`].
+    /// A rebuild began at this host time (`CLOCK_UPTIME_RAW` ns), or the reader fell behind there:
+    /// the device's audio is unknown until the next [`Buffer::discontinuity`]. A buffer before that
+    /// one is the old tap's, without the audio of the clients that need the rebuild.
     RebuildBegan {
         t_mono_ns: u64,
     },
+    /// What went wrong since this host time.
+    Status {
+        t_mono_ns: u64,
+        status: Status,
+    },
+}
+
+/// What the helper says went wrong (#4103).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The reader fell behind and the helper's queue was full: this many frames are missing.
+    Dropped { frames: u32 },
+    /// A rebuilt tap didn't start in this many tries: the helper stopped trying until the device's
+    /// audio clients change again.
+    Degraded { failures: u32 },
+    /// The device has played this long and every sample was zero, as when System Audio Recording
+    /// isn't allowed ([`crate::permission`]).
+    SilentWhilePlaying { ms: u32 },
+}
+
+impl Status {
+    /// The record's rate and frames fields.
+    pub fn fields(self) -> (u32, u32) {
+        match self {
+            Status::Dropped { frames } => (1, frames),
+            Status::Degraded { failures } => (2, failures),
+            Status::SilentWhilePlaying { ms } => (3, ms),
+        }
+    }
+
+    fn from_fields(kind: u32, value: u32) -> Option<Status> {
+        Some(match kind {
+            1 => Status::Dropped { frames: value },
+            2 => Status::Degraded { failures: value },
+            3 => Status::SilentWhilePlaying { ms: value },
+            _ => return None,
+        })
+    }
+
+    /// What it means to the caller; `app` is the app that needs the permission, when known.
+    pub fn message(self, app: Option<&str>) -> String {
+        match self {
+            Status::Dropped { frames } => {
+                format!("{frames} frames of audio were dropped: the reader fell behind for longer than the tap's queue holds")
+            }
+            Status::Degraded { failures } => crate::degraded_message(u64::from(failures)),
+            Status::SilentWhilePlaying { ms } => crate::permission::likely_missing(u64::from(ms), app),
+        }
+    }
 }
 
 impl From<Buffer> for Item {
@@ -83,6 +140,14 @@ pub fn encode_record(host_ticks: u64, flags: u32, rate: u32, pcm: &[i16]) -> Vec
     out
 }
 
+/// A status record.
+pub fn encode_status(host_ticks: u64, status: Status) -> Vec<u8> {
+    let (kind, value) = status.fields();
+    let mut out = encode_record(host_ticks, FLAG_STATUS, kind, &[]);
+    out[8..12].copy_from_slice(&value.to_le_bytes());
+    out
+}
+
 /// The started line a stream begins with.
 pub fn encode_header(header: Header) -> String {
     format!(
@@ -108,20 +173,20 @@ impl<R: BufRead> StreamReader<R> {
         self.header
     }
 
-    /// The next buffer, passing over rebuild marks; `None` at the end record, or when the helper
+    /// The next buffer, passing over marks and statuses; `None` at the end record, or when the helper
     /// ended before it started (stopped while it waited for the device's first audio client).
     /// Blocks until one comes.
     pub fn next_buffer(&mut self) -> Result<Option<Buffer>, String> {
         loop {
             match self.next_item()? {
                 Some(Item::Buffer(b)) => return Ok(Some(b)),
-                Some(Item::RebuildBegan { .. }) => {}
+                Some(Item::RebuildBegan { .. } | Item::Status { .. }) => {}
                 None => return Ok(None),
             }
         }
     }
 
-    /// The next buffer or rebuild mark; `None` as for [`StreamReader::next_buffer`].
+    /// The next buffer, mark or status; `None` as for [`StreamReader::next_buffer`].
     pub fn next_item(&mut self) -> Result<Option<Item>, String> {
         if self.ended {
             return Ok(None);
@@ -155,6 +220,11 @@ impl<R: BufRead> StreamReader<R> {
                 return Err(format!("the audio helper's stream is corrupt: a rebuild mark with {frames} frames"));
             }
             return Ok(Some(Item::RebuildBegan { t_mono_ns: ticks_to_ns(ticks, header.timebase) }));
+        }
+        if flags & FLAG_STATUS != 0 {
+            let status = Status::from_fields(rate, frames)
+                .ok_or_else(|| format!("the audio helper's stream is corrupt: a status of unknown kind {rate}"))?;
+            return Ok(Some(Item::Status { t_mono_ns: ticks_to_ns(ticks, header.timebase), status }));
         }
         if frames > MAX_FRAMES {
             return Err(format!("the audio helper's stream is corrupt: a record of {frames} frames"));
@@ -292,6 +362,30 @@ mod tests {
         // A mark that claims samples is a corrupt stream, not a buffer.
         let bad = stream(&[encode_record(1, FLAG_REBUILDING, 0, &[1, 2])]);
         assert!(StreamReader::new(&bad[..]).next_item().unwrap_err().contains("rebuild mark"));
+    }
+
+    /// #4103: a status is an item of its own, with no samples behind it, and a buffer reader passes
+    /// over it.
+    #[test]
+    fn a_status_reads_back_and_is_never_a_buffer() {
+        let pcm: Vec<i16> = vec![5; 1024];
+        let all = [Status::Dropped { frames: 4_000_000 }, Status::Degraded { failures: 6 }, Status::SilentWhilePlaying { ms: 1000 }];
+        let mut records: Vec<Vec<u8>> = all.iter().map(|s| encode_status(24_000_000, *s)).collect();
+        records.push(encode_record(48_000_000, FLAG_REBUILT, 48_000, &pcm));
+        records.push(encode_record(0, FLAG_END, 0, &[]));
+        let bytes = stream(&records);
+        let mut r = StreamReader::new(&bytes[..]);
+        for status in all {
+            assert_eq!(r.next_item().unwrap(), Some(Item::Status { t_mono_ns: 1_000_000_000, status }));
+        }
+        assert!(matches!(r.next_item().unwrap(), Some(Item::Buffer(b)) if b.pcm == pcm));
+        assert_eq!(StreamReader::new(&bytes[..]).next_buffer().unwrap().unwrap().pcm, pcm);
+        let mut unknown = encode_status(1, Status::Degraded { failures: 1 });
+        unknown[16] = 9;
+        assert!(StreamReader::new(&stream(&[unknown])[..]).next_item().unwrap_err().contains("unknown kind 9"));
+        assert!(all[0].message(None).contains("4000000 frames"));
+        assert!(all[1].message(None).contains("6 tries"));
+        assert!(all[2].message(Some("Terminal")).contains("Terminal"));
     }
 
     #[test]

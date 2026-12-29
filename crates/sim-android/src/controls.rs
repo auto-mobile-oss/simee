@@ -495,12 +495,20 @@ pub fn sms_command(from: &str, text: &str) -> Result<String, String> {
 /// The sensors the console sets, with how many values each takes (emu's and stock's console
 /// spellings; `magnetic-field` is stock's name for `magnetic`).
 pub fn sensor_values(name: &str) -> Option<usize> {
-    let name = match name {
+    sim_core::goldfish::sensor_values(protocol_name(name))
+}
+
+/// What sensor `name` (a console spelling) reads on a device that has just booted.
+pub fn sensor_default(name: &str) -> Option<&'static [f64]> {
+    sim_core::goldfish::sensor_default(protocol_name(name))
+}
+
+fn protocol_name(name: &str) -> &str {
+    match name {
         "magnetic-field" => "magnetic",
         "magnetic-field-uncalibrated" => "magnetic-uncalibrated",
         other => other,
-    };
-    sim_core::goldfish::sensor_values(name)
+    }
 }
 
 /// `sensor set <name> <v:v:v>`, the count checked against the sensor's.
@@ -818,6 +826,7 @@ mod tests {
         assert!(sensor_set_command("smell", &[1.0]).expect_err("name").contains("unknown sensor `smell` (acceleration, gyroscope"));
         assert!(sensor_set_command("light", &[f64::NAN]).expect_err("nan").contains("finite"));
         for name in sim_core::goldfish::SENSORS {
+            assert_eq!(sensor_default(name).map(<[f64]>::len), sensor_values(name), "{name}");
             assert!(sensor_values(name).is_some(), "{name}");
         }
         assert_eq!(parse_sensor("acceleration", &lines(&["acceleration = 0:9.80665:0"])), Ok(vec![0.0, 9.80665, 0.0]));

@@ -140,7 +140,10 @@ fn reveal_and_show_range_bring_times_on_screen() {
 fn layout_stacks_the_shown_lanes_in_order() {
     let lanes = layout(&[Track::Video, Track::Perf], 2.0);
     let tracks: Vec<_> = lanes.iter().map(|l| l.track).collect();
-    assert_eq!(tracks, [Track::Input, Track::Device, Track::App, Track::Network, Track::Logs, Track::Attachments, Track::Markers]);
+    assert_eq!(
+        tracks,
+        [Track::Input, Track::Device, Track::App, Track::Network, Track::Logs, Track::Signposts, Track::Attachments, Track::Markers]
+    );
     assert_eq!(lanes[0].y, 0.0);
     assert_eq!(lanes[1].y, height(Track::Input) + 2.0);
     assert_eq!(lane_at(&lanes, 1.0), Some((Track::Input, 1.0 / 16.0)));
@@ -176,6 +179,32 @@ fn a_span_that_started_before_the_view_is_still_drawn() {
     let g = marks(&v, &d.input);
     assert_eq!(g.len(), 1);
     assert!(g[0].bar && g[0].c0 == 0, "{g:?}");
+}
+
+#[test]
+fn signposts_pack_their_overlaps_and_name_what_is_under_the_pointer() {
+    let (v, mut d) = fixture();
+    let row = |t: i64, end: Option<i64>, name: &str| Signpost {
+        t,
+        end,
+        open: name == "stuck",
+        pid: 7,
+        name: name.into(),
+        category: "com.acme:net".into(),
+    };
+    let s = S as i64;
+    for r in [row(s, Some(4 * s), "load"), row(2 * s, Some(3 * s), "parse"), row(6 * s, None, "stuck")] {
+        d.push_signpost(&r);
+    }
+    d.finish();
+    assert_eq!(d.signpost_rows, [0, 1, 0], "parse runs inside load");
+    let g = signposts(&v, &d);
+    assert_eq!(g.iter().map(|g| g.row).collect::<Vec<_>>(), [0, 0, 1]);
+    let at = |t: u64, fy: f32| hit(&v, &d, Track::Signposts, v.x_of(t), fy);
+    let parse = at(2_500 * MS, 0.5);
+    assert_eq!(parse.target, Target::Row(Track::Signposts, 1));
+    assert!(parse.text.starts_with("parse · com.acme:net") && parse.text.ends_with(" for 1.0 s"), "{}", parse.text);
+    assert!(at(6 * S, 0.1).text.contains("(still open)"));
 }
 
 #[test]

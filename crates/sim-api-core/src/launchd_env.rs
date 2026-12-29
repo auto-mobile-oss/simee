@@ -125,7 +125,16 @@ pub fn insert(launchctl: &mut Launchctl<'_>, lib: Library<'_>, path: &str, vars:
     let args: Vec<String> = std::iter::once("setenv".to_owned()).chain(pairs.into_iter().flat_map(|(k, v)| [k, v])).collect();
     let (_, stderr) = launchctl(&args, &[])?;
     // `exec` reports no exit status: read the environment back.
-    if getenv(launchctl, VAR)? != want || !vars_are(launchctl, vars)? {
+    let now = getenv(launchctl, VAR)?;
+    if now != want && now == current && stderr.trim().is_empty() {
+        // Seen on iOS 27.2 with a launchd that was started with the variable set (#5299).
+        return Err(format!(
+            "the device's launchd didn't take the change to {VAR}, as one booted by `network_shape {{inject: \"boot\"}}` doesn't, so \
+             {} can't be inserted: reboot the device (`shutdown`, then `boot`) and try again",
+            lib.what
+        ));
+    }
+    if now != want || !vars_are(launchctl, vars)? {
         return Err(format!("launchctl setenv in the device didn't take: {}", stderr.trim()));
     }
     Ok(true)
@@ -373,7 +382,8 @@ mod tests {
         let env = format!("{CP}\n");
         let mut launchctl =
             |a: &[String], _: &[(String, String)]| Ok((if a[0] == "getenv" { env.clone() } else { String::new() }, String::new()));
-        assert!(insert(&mut launchctl, CAMERA, CAM, &[]).expect_err("ignored").contains("didn't take"));
+        let e = insert(&mut launchctl, CAMERA, CAM, &[]).expect_err("ignored");
+        assert!(e.contains("didn't take") && e.contains("the iOS camera shim") && e.contains("reboot"), "{e}");
         let e = remove(&mut launchctl, CARPLAY, &[]).expect_err("ignored");
         assert!(e.contains("the CarPlay shim is still"), "{e}");
     }
@@ -386,7 +396,14 @@ mod tests {
         let e = locked("T", &dir, || insert(&mut launchctl, CAMERA, CAM, &[])).expect_err("timed out");
         assert!(e.contains("didn't finish"), "{e}");
         assert!(lock("T").try_lock().is_ok(), "the thread lock came back");
-        assert!(File::open(lock_path(&dir)).expect("lock file").try_lock().is_ok(), "the file lock came back");
+        // Another test's child, forked in the moment the lock was held, keeps a copy of it until it
+        // execs (#4716): wait for the lock, but not forever.
+        let file = File::open(lock_path(&dir)).expect("lock file");
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while file.try_lock().is_err() {
+            assert!(std::time::Instant::now() < give_up, "the file lock came back");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

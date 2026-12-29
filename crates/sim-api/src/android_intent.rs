@@ -14,12 +14,15 @@ use serde_json::{Value, json};
 use sim_android::{Android, Device, apps::Adb};
 use sim_core::app_links::{self, Call, Request};
 use sim_core::intent::{Intent, agent_outcome, parse_output};
+use sim_core::intent_query;
 
 /// `intent`'s native check: the request reads, the device has adb, and this host can supply the
 /// agent. Touches no device.
 pub(crate) fn intent_native_check(d: &Device, android: &Android, p: &Value) -> Result<(Intent, Adb), String> {
     let intent = Intent::parse(p)?;
-    broadcast_result_native(intent.kind, d.api_level(android))?;
+    if !intent.dry_run {
+        broadcast_result_native(intent.kind, d.api_level(android))?;
+    }
     let adb = d.adb(android)?;
     sim_android::settings_agent::available(android)?;
     Ok((intent, adb))
@@ -43,8 +46,31 @@ fn intent_limit(adb: &Adb, intent: &Intent) -> Duration {
     if intent.wait { adb.deadlines.start } else { adb.deadlines.query }
 }
 
+/// An error for a broadcast to a package that isn't installed or a receiver that doesn't exist, which
+/// Android answers as it does any other (#5133).
+fn reaches_somebody(adb: &Adb, intent: &Intent) -> Result<(), String> {
+    if intent.kind != sim_core::intent::Kind::Broadcast {
+        return Ok(());
+    }
+    match (&intent.component, &intent.package) {
+        (Some(component), _) => adb.receiver_exists(component, intent.user.as_ref()),
+        (None, Some(package)) => adb.can_receive(sim_android::apps::package_name(package)?),
+        (None, None) => Ok(()),
+    }
+}
+
 /// Sends `intent` through the agent and reads its reply as `am`'s output is read.
 pub(crate) fn send_native(adb: &Adb, android: &Android, intent: &Intent) -> Result<Value, String> {
+    if intent.dry_run {
+        let ask = |args: &Vec<String>| -> Result<String, String> {
+            let request = json!({"op": "svc", "call": "shell", "service": "package", "args": args});
+            let reply = adb.agent_request(&|| sim_android::settings_agent::local_dex(android), &request, adb.deadlines.query)?;
+            Ok(reply["output"].as_str().ok_or_else(|| format!("the agent's reply has no output: {reply}"))?.to_owned())
+        };
+        let printed = intent_query::queries(intent)?.iter().map(ask).collect::<Result<Vec<_>, _>>()?;
+        return intent_query::answer(intent, &printed);
+    }
+    reaches_somebody(adb, intent)?;
     let call = intent.agent_call();
     let reply = adb
         .agent_request(&|| sim_android::settings_agent::local_dex(android), &intent.agent_request(), intent_limit(adb, intent))
@@ -85,6 +111,12 @@ pub(crate) fn links_check(d: &Device, android: &Android, p: &Value) -> Result<(C
 
 /// Sends `intent` and reads what `am` printed.
 pub(crate) fn send(adb: &Adb, intent: &Intent) -> Result<Value, String> {
+    if intent.dry_run {
+        let ask = |args: &Vec<String>| adb.shell_output(&intent_query::line(args), adb.deadlines.query).map(|(_, out)| out);
+        let printed = intent_query::queries(intent)?.iter().map(ask).collect::<Result<Vec<_>, _>>()?;
+        return intent_query::answer(intent, &printed);
+    }
+    reaches_somebody(adb, intent)?;
     let command = intent.command();
     let limit = if intent.wait { adb.deadlines.start } else { adb.deadlines.query };
     let (_, out) = adb.shell_output(&command, limit)?;

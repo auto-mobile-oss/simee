@@ -68,7 +68,8 @@ fn io(e: std::io::Error) -> Failure {
 fn calm() -> HostState {
     HostState {
         cpus: 16,
-        load1: Some(1.0),
+        load1: Some(sim_host::Steady::new(1.0)),
+        idle_pct: None,
         memory_total_bytes: Some(64 << 30),
         memory_available_bytes: None,
         memory_free_pct: Some(80.0),
@@ -153,7 +154,8 @@ impl Host for FarmHost {
                     return Ok(json!({ "booted": false }));
                 }
                 let ahead = t.ahead().map_err(io)?;
-                let item = Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+                let item =
+                    Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
                 let mut a = admit(&calm(), &[item], 1, seed, &Limits::default());
                 farm::hold_for_queue(&mut a, &ahead);
                 let ceiling = app.farm.ceiling().map_err(io)?;

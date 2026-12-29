@@ -386,7 +386,7 @@ enum PrototypeRepeat {
         case .string("select")?:
             string("label", &fields)
             list("options", &fields)
-        case .string("menu")?:
+        case .string("menu")?, .string("contextMenu")?:
             guard case let .array(items)? = fields["items"] else { break }
             fields["items"] = .array(items.map { item in
                 guard case var .object(entry) = item else { return item }
@@ -783,10 +783,18 @@ struct PrototypeRepeatInstance {
                 bindString("path", in: &markers)
                 fields["markers"] = .object(markers)
             }
+            // The marker's own placeholders stay for the tap (`PrototypeMap.markerActions`); a marker
+            // alias that repeats this row's name shadows it.
+            if fields["markers"]?.objectFields?["as"]?.stringValue != alias {
+                bindActions("onMarkerTap", in: &fields)
+            }
+        case "webView":
+            bindActions("onNavigate", in: &fields)
+            bindActions("onBlockedNavigation", in: &fields)
         case "chart":
             // A repeat-bound series path takes the row's placeholders, as Android's repeat does.
             bindList("series", in: &fields) { bindString("path", in: &$0) }
-        case "menu":
+        case "menu", "contextMenu":
             bindList("items", in: &fields) { bindPartFields(&$0) }
         case "dialog":
             bindPart("confirm", in: &fields)
@@ -815,10 +823,14 @@ struct PrototypeRepeatInstance {
         if case let .string(text)? = fields[key] { fields[key] = .string(interpolate(text)) }
     }
 
+    private func bindActions(_ key: String, in fields: inout [String: JSONValue]) {
+        if case let .array(actions)? = fields[key] { fields[key] = .array(actions.map(bindAction)) }
+    }
+
     /// A part's actions; its label was already mapped by `bindTextFields`.
     private func bindPartFields(_ part: inout [String: JSONValue]) {
         for key in ["onTap", "onLongPress", "onDoubleTap", "onAppear"] {
-            if case let .array(actions)? = part[key] { part[key] = .array(actions.map(bindAction)) }
+            bindActions(key, in: &part)
         }
     }
 
@@ -891,8 +903,15 @@ struct PrototypeRepeatInstance {
         case .string("platform")?:
             bindRequest(&fields)
             if case let .object(args)? = fields["args"] {
+                let share = fields["call"] == .string("share.open")
                 fields["args"] = .object(args.mapValues { value in
-                    guard case let .object(binding) = value else { return value }
+                    guard case var .object(binding) = value else { return value }
+                    // `share.open` is the one call whose literal text takes placeholders. The row's
+                    // are filled in here, where the row is known; the tap fills in the rest.
+                    if share, let literal = binding["value"] {
+                        binding["value"] = interpolateStrings(literal)
+                        return .object(binding)
+                    }
                     return bindDataValue(binding)
                 })
             }
@@ -1011,6 +1030,15 @@ struct PrototypeRepeatInstance {
         }
         if let negated = fields["not"] { fields["not"] = bindCondition(negated) }
         return .object(fields)
+    }
+
+    private func interpolateStrings(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case let .string(text): .string(interpolate(text))
+        case let .array(array): .array(array.map(interpolateStrings))
+        case let .object(fields): .object(fields.mapValues(interpolateStrings))
+        default: value
+        }
     }
 
     /// A string operand: text is interpolated, numbers and booleans pass through. A string that is

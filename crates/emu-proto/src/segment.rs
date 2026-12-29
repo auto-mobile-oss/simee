@@ -40,7 +40,7 @@ pub const MAX_NAME: usize = 32;
 
 /// Where segments live unless told otherwise: a directory only this user can reach, so the relay's
 /// trust in whoever can write there (`emu_vmm::net::segment`) holds without a check to fail.
-/// `$XDG_RUNTIME_DIR/simee/seg` (the session's own `0700` directory on Linux), else
+/// `$SIMEE_RUN_DIR/seg` when that is set (#5611), else `$XDG_RUNTIME_DIR/simee/seg` (the session's own `0700` directory on Linux), else
 /// `~/.simee/run/seg`; `None` when neither names an absolute path. On Windows it is
 /// `%LOCALAPPDATA%\simee\run\seg` (the per-user profile's own ACL; `HOME` isn't consulted).
 /// `var` reads the environment.
@@ -50,6 +50,10 @@ pub fn default_root(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 
 fn default_root_for(var: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
     let absolute = |key: &str| var(key).filter(|v| Path::new(v).is_absolute());
+    // `sim_core::dirs::RUN_ENV`, which this crate is below.
+    if let Some(run) = absolute("SIMEE_RUN_DIR") {
+        return Some(Path::new(&run).join("seg"));
+    }
     if windows {
         return absolute("LOCALAPPDATA").map(|d| Path::new(&d).join("simee").join("run").join("seg"));
     }
@@ -323,6 +327,7 @@ mod tests {
         );
         assert_eq!(default_root(env(&[("HOME", "")])), None);
         assert_eq!(default_root(env(&[])), None);
+        assert_eq!(default_root(env(&[("SIMEE_RUN_DIR", "/r"), ("XDG_RUNTIME_DIR", "/run/user/1")])), Some(PathBuf::from("/r/seg")));
         // A planned segment under it is a valid one.
         let root = default_root(env(&[("HOME", "/Users/someone")])).expect("root");
         let plan = SegmentPlan::of("pair", &root, &[], &["a", "b"]).expect("plan");

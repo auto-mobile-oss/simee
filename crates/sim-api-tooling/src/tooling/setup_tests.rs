@@ -420,3 +420,26 @@ fn a_running_step_is_recorded_in_run_lock_and_cleared_when_it_ends() {
     assert_eq!(recorded_group("pid=1 pgid=0"), None);
     assert_eq!(recorded_group(""), None);
 }
+
+#[test]
+fn the_directory_an_xcode_goes_to_is_made_first() {
+    let dir = sim_core::scratch::Scratch::new("simee-setup-xcode-dir");
+    let to = dir.join("drive/Xcodes");
+    let step = |id: &str| Step {
+        id: id.into(),
+        what: String::new(),
+        argv: ["xcodes", "install", "26.4", "--directory", to.to_str().expect("text"), "--no-color"].map(String::from).to_vec(),
+        env: Vec::new(),
+        sudo: false,
+        terminal: false,
+        installs: Vec::new(),
+        accepts: None,
+    };
+    assert_eq!(make_directory(&step("license")), Ok(()));
+    assert!(!to.exists());
+    assert_eq!(make_directory(&step("xcode_install")), Ok(()));
+    assert!(to.is_dir());
+    std::fs::remove_dir(&to).expect("remove");
+    std::fs::write(&to, "a file").expect("write");
+    assert!(make_directory(&step("xcode_install")).expect_err("in the way").contains("can't make the directory"));
+}

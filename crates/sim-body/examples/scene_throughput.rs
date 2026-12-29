@@ -47,8 +47,8 @@ fn run() -> Result<(), String> {
     if sizes.is_empty() {
         sizes = vec![(1920, 1080), (3840, 2160)];
     }
-    if !(1..=60).contains(&fps) || seconds == 0 || !matches!(depth, 8 | 16) {
-        return Err("--fps is 1 to 60, --seconds at least 1 and --depth 8 or 16".into());
+    if !(1..=120).contains(&fps) || seconds == 0 || !matches!(depth, 8 | 16) {
+        return Err("--fps is 1 to 120, --seconds at least 1 and --depth 8 or 16".into());
     }
     let b = body::get("pixel_9").ok_or("no pixel_9 body")?;
     let frames = seconds * fps;

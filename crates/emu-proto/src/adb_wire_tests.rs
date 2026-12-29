@@ -105,6 +105,7 @@ fn the_handshake_signs_the_token_and_comes_online() {
     let mut h = Handshake::default();
     let cnxn = h.start();
     assert_eq!((cnxn.command, cnxn.arg0, cnxn.arg1), (A_CNXN, VERSION, MAX_PAYLOAD));
+    assert_eq!(Handshake::offering(SMALL_PAYLOAD).start().arg1, SMALL_PAYLOAD);
     assert_eq!(cnxn.payload, b"host::features=shell_v2,cmd,stat_v2");
 
     let mut sign = signer(b"SIG");

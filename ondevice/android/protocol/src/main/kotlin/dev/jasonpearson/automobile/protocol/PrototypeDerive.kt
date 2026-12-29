@@ -93,11 +93,12 @@ object PrototypeDerive {
     data: JsonElement?,
     state: Map<String, JsonElement>,
   ): JsonElement? =
-    entry.collection?.let { PrototypeCollection.collect(it, entry.reduce, data, state) }
-      ?: when {
-        "data" in entry.of ->
-          PrototypeDataPointer.resolve(data, entry.of.getValue("data").jsonPrimitive.content)
-        "state" in entry.of -> state[entry.of.getValue("state").jsonPrimitive.content]
-        else -> entry.of["value"]
-      }
+    when {
+      entry.collection != null ->
+        PrototypeCollection.collect(entry.collection, entry.reduce, data, state)
+      "data" in entry.of ->
+        PrototypeDataPointer.resolve(data, entry.of.getValue("data").jsonPrimitive.content)
+      "state" in entry.of -> state[entry.of.getValue("state").jsonPrimitive.content]
+      else -> entry.of["value"]
+    }
 }

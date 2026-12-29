@@ -55,6 +55,7 @@ impl Host for SystemHost {
         let out = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
         let err = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
         let start = Instant::now();
+        let pace = sim_core::child_wait::Pace::new(Duration::from_millis(20));
         let status = loop {
             match child.try_wait().map_err(|e| format!("`{program}`: {e}"))? {
                 Some(s) => break s,
@@ -63,7 +64,7 @@ impl Host for SystemHost {
                     let _ = child.wait();
                     return Err(format!("`{program}` ran past {}s and was stopped", DEADLINE.as_secs()));
                 }
-                None => std::thread::sleep(Duration::from_millis(20)),
+                None => pace.rest(),
             }
         };
         let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());

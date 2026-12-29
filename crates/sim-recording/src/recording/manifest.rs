@@ -207,8 +207,33 @@ pub struct Audio {
     /// The live PCM's rate (`audio/`, s16le stereo; [`super::audio`]), while `state` is `segments`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
+    /// How much later than the app played it the sound is in the track, as measured for this kind of
+    /// device ([`Audio::offset_ms_on`]). Nothing is shifted by it: a player that wants
+    /// the two closer plays the audio this much earlier. Absent where it wasn't measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_ms: Option<u32>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl Audio {
+    /// The simulator's own output latency ahead of the tap (#1057): tone bursts in Safari on an
+    /// iPhone 17 Pro, iOS 27.2, came 54.8 to 55.6 ms after the page's own time for them, in three
+    /// recordings. The recorder itself adds under 0.1 ms. Android wasn't measured.
+    pub fn offset_ms_on(platform: Option<Platform>) -> Option<u32> {
+        (platform == Some(Platform::Ios)).then_some(55)
+    }
+
+    /// The track once a transcode has muxed `live` into the WebM.
+    pub fn in_webm(live: Option<&Audio>) -> Audio {
+        Audio {
+            state: VideoState::Webm,
+            codec: "opus".into(),
+            bitrate_bps: 48_000,
+            offset_ms: live.and_then(|a| a.offset_ms),
+            ..Audio::default()
+        }
+    }
 }
 
 /// One track file and how many rows it holds.
@@ -501,5 +526,16 @@ mod tests {
         assert!(m.keep);
         let clip = Manifest::new("rec-x".into(), Device::default(), Origin { kind: OriginKind::RingSave, reason: None }, m.clock);
         assert!(!clip.keep);
+    }
+
+    /// Only what was measured says an offset, and a manifest without one stays without it.
+    #[test]
+    fn an_ios_recordings_audio_says_how_late_it_is() {
+        assert_eq!(Audio::offset_ms_on(Some(Platform::Ios)), Some(55));
+        assert_eq!((Audio::offset_ms_on(Some(Platform::Android)), Audio::offset_ms_on(None)), (None, None));
+        let live = Audio { offset_ms: Some(55), sample_rate: Some(48_000), ..Audio::default() };
+        let v = serde_json::to_value(Audio::in_webm(Some(&live))).unwrap();
+        assert_eq!(v, serde_json::json!({"state": "webm", "codec": "opus", "bitrate_bps": 48000, "offset_ms": 55}));
+        assert!(serde_json::to_value(Audio::in_webm(None)).unwrap().get("offset_ms").is_none());
     }
 }

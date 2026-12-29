@@ -2,7 +2,9 @@ import CryptoKit
 import Foundation
 
 enum PrototypeSavedLayout {
+    /// The manifest version without media, and with a non-empty `media` list.
     static let formatVersion = 1
+    static let mediaFormatVersion = 2
     static let manifestName = "manifest.json"
     static let specName = "spec.json"
     static let extensions = [
@@ -18,7 +20,9 @@ struct PrototypeSavedLayoutLimits {
     var maxAssetCount = 32
     var maxTotalBytes = 16_777_216
     var maxIdLength = 256
-    var maxSpecBytes = PrototypeLimits.maxSpecBytes
+    var maxMediaCount = PrototypeMediaFiles.maxCount
+    var maxMediaTotalBytes = PrototypeMediaFiles.maxTotalBytes
+    var maxSpecBytes = PrototypeLimits.largeSpecBytes
     var maxManifestBytes = 262_144
 }
 
@@ -26,6 +30,7 @@ struct PrototypeSavedAsset {
     let id: String
     let mediaType: String
     let isFont: Bool
+    var isMedia = false
     let sha256: String
     let data: Data
 }
@@ -60,6 +65,7 @@ private struct SavedManifest: Decodable {
     let specFile: String
     let assets: [SavedAssetRecord]
     let fonts: [SavedAssetRecord]
+    let media: [SavedAssetRecord]?
 }
 
 private struct SavedAssetRecord: Decodable {
@@ -68,6 +74,7 @@ private struct SavedAssetRecord: Decodable {
     let sha256: String
     let mediaType: String
     var isFont: Bool { mediaType.hasPrefix("font/") }
+    var isMedia: Bool { PrototypeMediaFiles.extensions[mediaType] != nil }
 }
 
 private enum SavedReadError: Error {
@@ -112,20 +119,24 @@ struct PrototypeSavedLayoutReader {
               case let .number(number) = fields["formatVersion"],
               let version = Int(exactly: number)
         else { throw SavedReadError.invalid("Missing or noninteger formatVersion") }
-        if version != PrototypeSavedLayout.formatVersion { return .unsupportedFormat(version: version) }
-        try strictManifest(fields)
+        guard [PrototypeSavedLayout.formatVersion, PrototypeSavedLayout.mediaFormatVersion].contains(version)
+        else { return .unsupportedFormat(version: version) }
+        try strictManifest(fields, media: version == PrototypeSavedLayout.mediaFormatVersion)
         let manifest = try JSONDecoder().decode(SavedManifest.self, from: manifestData)
         try validate(manifest)
         let specData = try boundedData(directory.appendingPathComponent(manifest.specFile), cap: limits.maxSpecBytes)
-        let spec = try JSONDecoder().decode(PrototypeSpec.self, from: specData)
+        let spec = try PrototypeLimits.withLargeBudget {
+            try JSONDecoder().decode(PrototypeSpec.self, from: specData)
+        }
         return try loadAssets(manifest, directory: directory, spec: spec, specData: specData)
     }
 
-    private func strictManifest(_ fields: [String: JSONValue]) throws {
-        guard Set(fields.keys) == Set(["formatVersion", "specFile", "assets", "fonts"])
+    private func strictManifest(_ fields: [String: JSONValue], media: Bool) throws {
+        let lists = ["assets", "fonts"] + (media ? ["media"] : [])
+        guard Set(fields.keys) == Set(["formatVersion", "specFile"] + lists)
         else { throw SavedReadError.invalid("Unknown or missing manifest keys") }
-        for key in ["assets", "fonts"] {
-            guard case let .array(entries) = fields[key]
+        for key in lists {
+            guard case let .array(entries) = fields[key], key != "media" || !entries.isEmpty
             else { throw SavedReadError.invalid("Invalid manifest array") }
             for entry in entries {
                 guard case let .object(record) = entry,
@@ -136,23 +147,27 @@ struct PrototypeSavedLayoutReader {
     }
 
     private func validate(_ manifest: SavedManifest) throws {
-        let records = manifest.assets + manifest.fonts
-        guard manifest.specFile == PrototypeSavedLayout.specName, records.count <= limits.maxAssetCount
+        let media = manifest.media ?? []
+        let records = manifest.assets + manifest.fonts + media
+        guard manifest.specFile == PrototypeSavedLayout.specName, media.count <= limits.maxMediaCount,
+              records.count - media.count <= limits.maxAssetCount
         else { throw SavedReadError.invalid("Invalid specFile or count") }
         var ids = Set<String>()
         for record in records {
             guard !record.id.isEmpty, record.id.utf16.count <= limits.maxIdLength,
                   !PrototypeMediaItems.isMediaId(record.id),
                   ids.insert(record.id).inserted,
-                  let ext = PrototypeSavedLayout.extensions[record.mediaType],
+                  let ext = PrototypeSavedLayout.extensions[record.mediaType]
+                  ?? PrototypeMediaFiles.extensions[record.mediaType],
                   record.sha256.utf8.count == 64,
                   record.sha256.utf8.allSatisfy({ (48 ... 57).contains($0) || (97 ... 102).contains($0) })
             else { throw SavedReadError.invalid("Invalid asset metadata") }
-            let folder = record.isFont ? "fonts" : "assets"
+            let folder = PrototypeBundleGroup(type: record.mediaType).rawValue
             guard record.file == "\(folder)/\(record.sha256).\(ext)"
             else { throw SavedReadError.invalid("Invalid asset path") }
         }
-        guard manifest.assets.allSatisfy({ !$0.isFont }), manifest.fonts.allSatisfy(\.isFont)
+        guard manifest.assets.allSatisfy({ !$0.isFont && !$0.isMedia }), manifest.fonts.allSatisfy(\.isFont),
+              media.allSatisfy(\.isMedia)
         else { throw SavedReadError.invalid("Wrong asset folder") }
     }
 
@@ -163,14 +178,16 @@ struct PrototypeSavedLayoutReader {
     {
         var assets: [String: PrototypeSavedAsset] = [:]
         var problems: [PrototypeSavedProblem] = []
-        let records = manifest.assets + manifest.fonts
+        let records = manifest.assets + manifest.fonts + (manifest.media ?? [])
         var total = 0
+        var mediaTotal = 0
         for record in records {
             do {
                 let data = try assetData(record, directory: directory)
-                total += data.count
+                if record.isMedia { mediaTotal += data.count } else { total += data.count }
                 assets[record.id] = PrototypeSavedAsset(
                     id: record.id, mediaType: record.mediaType, isFont: record.isFont,
+                    isMedia: record.isMedia,
                     sha256: record.sha256, data: data
                 )
             } catch let SavedReadError.asset(kind, detail) {
@@ -180,7 +197,8 @@ struct PrototypeSavedLayoutReader {
                     assetId: record.id, kind: .unreadable, detail: "Cannot read asset bytes"
                 ))
             }
-            guard total <= limits.maxTotalBytes else { throw SavedReadError.invalid("Verified total exceeds cap") }
+            guard total <= limits.maxTotalBytes, mediaTotal <= limits.maxMediaTotalBytes
+            else { throw SavedReadError.invalid("Verified total exceeds cap") }
         }
         var references = Set<String>()
         spec.root.collectAssets(into: &references)
@@ -200,7 +218,8 @@ struct PrototypeSavedLayoutReader {
         let folder = url.deletingLastPathComponent()
         // Reject intermediate symlinks too, even when the leaf is an ordinary file.
         if files.exists(folder) { try requireDirectory(folder) }
-        let cap = record.isFont ? limits.maxFontBytes : limits.maxImageBytes
+        let cap = record.isMedia ? PrototypeMediaFiles.cap(record.mediaType)
+            : record.isFont ? limits.maxFontBytes : limits.maxImageBytes
         let data = try boundedData(url, cap: cap)
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard hash == record.sha256 else { throw SavedReadError.asset(.hashMismatch, "SHA-256 differs") }

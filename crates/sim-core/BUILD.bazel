@@ -10,6 +10,7 @@ simee_library(
     deps = [
         "//crates/emu-proto:simee-emu-proto",
         "//crates/sim-a11y:simee-a11y",
+        "//crates/sim-png:simee-png",
         "//crates/sim-trace:simee-trace",
     ],
     test_data = [

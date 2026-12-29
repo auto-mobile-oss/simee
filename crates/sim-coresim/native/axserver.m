@@ -10,7 +10,7 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
-//   {"op":"observe","springboard":<pid>,"wait_ms":<n>} -> {"t":"observe", ...} (below)
+//   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
@@ -18,6 +18,7 @@
 //   {"op":"act","ax":<identity>,"action":<n>[,"value":v][,"custom":<name>]}
 //                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
 //                     (Acting, below)
+//   {"op":"point","ax":<identity>} -> {"t":"point","at":[x,y]|null} (Acting, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     and {"t":"event","type":"announcement","text":..,"pid":..,"bundle":..,"ms":<n>}
@@ -46,7 +47,9 @@
 // each app on screen: RunningBoard's applications holding FrontBoard's visibility endowment (simee
 // links axserver.entitlements, com.apple.runningboard.process-state, into __TEXT,__entitlements; the
 // reads themselves need no entitlement), else the apps AXSpringBoardServer names as focused (iOS
-// 26.5 answers; 27.2's list is empty). The keyboard is in the app's own tree and SpringBoard's
+// 26.5 answers; 27.2's list is empty; the other platforms have no such method). The same program,
+// built for its SDK, reads tvOS, watchOS and visionOS (#2522): "springboard" is then that platform's
+// shell (PineBoard, Carousel, SurfBoard) and "springboard_bundle" its bundle id. The keyboard is in the app's own tree and SpringBoard's
 // alerts are in SpringBoard's. A node owned by another process (a web view's
 // WebContent, a remote view service) is an AXRemoteElement leaf: it is read with one more call and
 // its tree hung under it, once per remote element (its own tree holds a placeholder back to the host).
@@ -54,7 +57,7 @@
 // Before a read it turns ApplicationAccessibility on when it is off (a process answers only once its
 // accessibility server is loaded, and keeps it after); until then reads fail with
 // kAXErrorServerNotFound (-25215), and for a few seconds after with -25218, so a read is retried until
-// `wait_ms` has passed. An answer's "enabled_app_accessibility" says whether that read turned it on.
+// `wait_ms` has passed (a web view's process that does not answer: by reading its app again). An answer's "enabled_app_accessibility" says whether that read turned it on.
 // When the helper turned it on, it turns it back off when it exits (stdin's EOF, or the listener
 // closing), so the device is left as it was found; a device that had it on keeps it on, unless it
 // was watched (below).
@@ -125,7 +128,8 @@
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
 //                  "error":string|null,"tree":node|null,
-//                  "truncated":["max_nodes"|"max_depth"|"max_remote_reads"] (left out when no cap was hit)}]}
+//                  "truncated":["max_depth"|"max_nodes"|"max_remote_reads"], sorted, (left out when no cap was hit)}],
+//    "card_hits":[{"cards":[<identifier>],"context":<n>}] (what shows at points of SpringBoard's cards, cardHits)}
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
@@ -144,6 +148,7 @@
 #import <fcntl.h>
 #import <sys/file.h>
 #import <sys/socket.h>
+#import <sys/sysctl.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <sys/un.h>
@@ -167,14 +172,23 @@ static int (*PerformAction)(AXUIElementRef, int);
 // Acting's: optional, so a runtime without them still observes (`act` answers unavailable).
 static int (*PerformActionWithValue)(AXUIElementRef, int, CFTypeRef);
 static int (*CopyAttributeValue)(AXUIElementRef, int, CFTypeRef *);
+// Hit testing's (cardHits): optional, so a runtime without them gives no hits.
+static int (*CopyParameterized)(AXUIElementRef, int, CFTypeRef, CFTypeRef *);
+static CFTypeRef (*ValueCreate)(int, const void *);
 // The elements the last observe read, by identity (only `observe` and `act` touch it, under
 // gRequestLock).
 static NSMutableDictionary<NSString *, id> *gElements;
 static Boolean (*AutomationEnabled)(void);
 static void (*SetAutomationEnabled)(Boolean);
+// The processes behind a remote element that gave no answer within a whole read's wait (an iPad's
+// menu bar service, idle while SpringBoard keeps its view): asked once per read until they answer,
+// or every read would take the whole wait. Under the request lock, as gElements.
+static NSMutableSet<NSNumber *> *gSilent;
 static id gFramework;
 static NSDictionary *gOptions;
 static const char *gSocketPath;
+// Whether AXSpringBoardServer can name the focused apps (iOS only).
+static BOOL gFocusedApps;
 // Whether this helper turned ApplicationAccessibility on (it turns it off again when it exits).
 static volatile BOOL gEnabledByUs;
 // Automation mode: whether the helper asserts it, and the switches as the helper found them (read
@@ -196,10 +210,12 @@ enum {
     A_TYPE = 5058, A_AUTOMATION = 5063,
 };
 // kAXValueTypeCGRect.
-static const int AX_VALUE_RECT = 3;
+static const int AX_VALUE_POINT = 1, AX_VALUE_RECT = 3;
 // The most remote subtrees one process's read follows, and the most nodes it keeps.
 static NSString *const VISIBILITY = @"com.apple.frontboard.visibility";
 static const NSUInteger MAX_REMOTE_READS = 32, MAX_NODES = 50000, MAX_DEPTH = 256;
+// How long a remote element is asked before the app it was found in is read again.
+static const double REMOTE_WAIT_MS = 300;
 
 static double now_ms(void) {
     static mach_timebase_info_data_t tb;
@@ -210,6 +226,14 @@ static double now_ms(void) {
 static int unavailable(NSString *what) {
     printf("unavailable: %s\n", what.UTF8String);
     return 69;
+}
+
+// Whether RunningBoard's classes can say which apps are on screen (visibleApps).
+static BOOL runningBoardAnswers(void) {
+    return [NSClassFromString(@"RBSProcessPredicate") respondsToSelector:@selector(predicateMatchingProcessTypeApplication)] &&
+           [NSClassFromString(@"RBSProcessStateDescriptor") respondsToSelector:@selector(descriptor)] &&
+           [NSClassFromString(@"RBSConnection") respondsToSelector:@selector(sharedInstance)] &&
+           [NSClassFromString(@"RBSConnection") instancesRespondToSelector:@selector(statesForPredicate:withDescriptor:error:)];
 }
 
 // Loads what a read needs; nil, or what is missing.
@@ -236,6 +260,8 @@ static NSString *load(void) {
     PerformAction = dlsym(RTLD_DEFAULT, "AXUIElementPerformAction");
     PerformActionWithValue = dlsym(RTLD_DEFAULT, "AXUIElementPerformActionWithValue");
     CopyAttributeValue = dlsym(RTLD_DEFAULT, "AXUIElementCopyAttributeValue");
+    CopyParameterized = dlsym(RTLD_DEFAULT, "AXUIElementCopyParameterizedAttributeValue");
+    ValueCreate = dlsym(RTLD_DEFAULT, "AXValueCreate");
     AutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSAutomationEnabled");
     SetAutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSSetAutomationEnabled");
     if (!CreateAppElement) return @"_AXUIElementCreateAppElementWithPid";
@@ -248,9 +274,10 @@ static NSString *load(void) {
     gFramework = ((id(*)(id, SEL))objc_msgSend)([fw alloc], @selector(initForRemoteAccess));
     if (!gFramework) return @"XCTAccessibilityFramework initForRemoteAccess";
     Class server = NSClassFromString(@"AXSpringBoardServer");
-    if (!server || ![server respondsToSelector:@selector(server)] ||
-        ![server instancesRespondToSelector:@selector(focusedApps)])
-        return @"AXSpringBoardServer focusedApps";
+    // Only the fallback for a runtime whose RunningBoard can't be asked (visibleApps): tvOS, watchOS
+    // and visionOS have no focusedApps, and their RunningBoard answers.
+    gFocusedApps = [server respondsToSelector:@selector(server)] && [server instancesRespondToSelector:@selector(focusedApps)];
+    if (!gFocusedApps && !runningBoardAnswers()) return @"RBSConnection statesForPredicate: and AXSpringBoardServer focusedApps";
     // XCTest's own options: its request object's parameters (the attribute numbers it derives
     // from the element snapshot's attribute names) with every bound open. `{}` reads nothing.
     Class snapshot = NSClassFromString(@"XCElementSnapshot"), request = NSClassFromString(@"XCTElementSnapshotRequest"),
@@ -316,9 +343,15 @@ static NSString *identity(AXUIElementRef el) {
 }
 
 // The AX error behind a read's error: XCTest's domain (code 5) carries it as "accessibility-error".
+// tvOS 26.5's carries only the message ("Error kAXErrorServerNotFound getting snapshot for ..."), so
+// the errors a read is retried on are told by name there.
 static NSInteger axCode(NSError *e) {
     id ax = e.userInfo[@"accessibility-error"];
-    return [ax respondsToSelector:@selector(integerValue)] ? [ax integerValue] : e.code;
+    if ([ax respondsToSelector:@selector(integerValue)]) return [ax integerValue];
+    NSString *said = e.localizedDescription;
+    if ([said containsString:@"kAXErrorServerNotFound"]) return -25215;
+    if ([said containsString:@"kAXErrorCannotComplete"]) return -25204;
+    return e.code;
 }
 
 static NSString *describe(NSError *e) {
@@ -343,16 +376,33 @@ typedef struct {
     NSMutableSet *seen;
     NSUInteger remoteReads, nodes;
     double deadline;
+    // A remote element's process didn't answer yet: the tree is read again from the app (readProcess).
+    BOOL unanswered;
     // A cap the walk hit: nodes left out (MAX_NODES, MAX_DEPTH) or remote elements left unread (MAX_REMOTE_READS).
     BOOL hitNodes, hitDepth, hitRemote;
 } Walk;
 
 static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NSUInteger depth);
 
+// Whether `pid` is one of the daemons whose windows hold only the pointer or a drag's previews. They
+// have no accessibility server, so a read that asks them waits for its whole deadline: a helper's
+// first read took 8 s on every iPad whose pointer had been used.
+static BOOL drawsOnlyThePointer(pid_t pid) {
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    struct kinfo_proc info = {0};
+    size_t size = sizeof info;
+    if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size < sizeof info) return NO;
+    return !strcmp(info.kp_proc.p_comm, "pointeruid") || !strcmp(info.kp_proc.p_comm, "druid");
+}
+
 // The node a remote element is, with the tree its own process answers hung under it.
 static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, Walk *w, NSUInteger depth) {
     NSString *key = identity(el);
     if ([w->seen containsObject:key]) {
+        node[@"remote"] = @YES;
+        return;
+    }
+    if (drawsOnlyThePointer(pid)) {
         node[@"remote"] = @YES;
         return;
     }
@@ -365,10 +415,21 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
     w->remoteReads++;
     NSError *error = nil;
     id sub = snapshotOf(el, &error);
-    while (!sub && retryable(error) && now_ms() < w->deadline) {
+    if (!gSilent) gSilent = [NSMutableSet set];
+    BOOL silent = [gSilent containsObject:@(pid)];
+    // An element taken before its process loaded its accessibility server never answers, however long
+    // it is asked, while one from a fresh read of the app does at once (Safari's page after a launch,
+    // #4903): so it is asked briefly, then the app is read again.
+    double until = MIN(now_ms() + REMOTE_WAIT_MS, w->deadline);
+    while (!sub && !silent && retryable(error) && now_ms() < until) {
         usleep(100 * 1000);
         error = nil;
         sub = snapshotOf(el, &error);
+    }
+    if (sub) [gSilent removeObject:@(pid)];
+    else if (retryable(error) && !silent) {
+        if (now_ms() < w->deadline) w->unanswered = YES;
+        else [gSilent addObject:@(pid)];
     }
     if (![sub isKindOfClass:NSDictionary.class]) {
         node[@"remote"] = @YES;
@@ -461,23 +522,29 @@ static NSDictionary *readProcess(pid_t pid, NSString *bundle, NSString *role, do
     NSError *error = nil;
     id snap = nil;
     int attempts = 0;
-    for (;;) {
-        attempts++;
-        error = nil;
-        snap = snapshotOf(el, &error);
-        if (snap || !retryable(error) || now_ms() >= deadline) break;
-        usleep(200 * 1000);
-    }
-    Walk w = {[NSMutableSet set], 0, 0, deadline, NO, NO, NO};
-    NSMutableDictionary *tree = [snap isKindOfClass:NSDictionary.class] ? convert(snap, pid, &w, 0) : nil;
+    Walk w;
+    NSMutableDictionary *tree = nil;
+    do {
+        for (;;) {
+            attempts++;
+            error = nil;
+            snap = snapshotOf(el, &error);
+            if (snap || !retryable(error) || now_ms() >= deadline) break;
+            usleep(200 * 1000);
+        }
+        w = (Walk){[NSMutableSet set], 0, 0, deadline, NO, NO, NO, NO};
+        NSMutableDictionary *read = [snap isKindOfClass:NSDictionary.class] ? convert(snap, pid, &w, 0) : nil;
+        // A read again that fails keeps the tree before it, which lacks only the remote part.
+        if (read || !tree) tree = read;
+    } while (w.unanswered && now_ms() < deadline);
     CFRelease(el);
     out[@"attempts"] = @(attempts);
     if (tree) out[@"tree"] = tree;
     else out[@"error"] = describe(error);
-    // The caps this read hit, named as AutoMobile's truncation reasons (`max_depth`) and in its style.
+    // The caps this read hit, named as AutoMobile's truncation reasons (`max_depth`) and sorted as it sends them.
     NSMutableArray *cut = [NSMutableArray array];
-    if (w.hitNodes) [cut addObject:@"max_nodes"];
     if (w.hitDepth) [cut addObject:@"max_depth"];
+    if (w.hitNodes) [cut addObject:@"max_nodes"];
     if (w.hitRemote) [cut addObject:@"max_remote_reads"];
     if (cut.count) out[@"truncated"] = cut;
     out[@"ms"] = @(now_ms() - t0);
@@ -492,8 +559,7 @@ static NSArray<NSDictionary *> *visibleApps(void) {
     Class pred = NSClassFromString(@"RBSProcessPredicate"), desc = NSClassFromString(@"RBSProcessStateDescriptor"),
           conn = NSClassFromString(@"RBSConnection");
     SEL states = @selector(statesForPredicate:withDescriptor:error:);
-    if ([pred respondsToSelector:@selector(predicateMatchingProcessTypeApplication)] && [desc respondsToSelector:@selector(descriptor)] &&
-        [conn respondsToSelector:@selector(sharedInstance)] && [conn instancesRespondToSelector:states]) {
+    if (runningBoardAnswers()) {
         id p = ((id(*)(id, SEL))objc_msgSend)(pred, @selector(predicateMatchingProcessTypeApplication));
         id d = ((id(*)(id, SEL))objc_msgSend)(desc, @selector(descriptor));
         NSError *error = nil;
@@ -516,6 +582,7 @@ static NSArray<NSDictionary *> *visibleApps(void) {
         }
         if (found) return out;
     }
+    if (!gFocusedApps) return out;
     id server = ((id(*)(id, SEL))objc_msgSend)(NSClassFromString(@"AXSpringBoardServer"), @selector(server));
     NSArray *apps = ((id(*)(id, SEL))objc_msgSend)(server, @selector(focusedApps));
     for (id app in [apps isKindOfClass:NSArray.class] ? apps : @[]) {
@@ -527,9 +594,13 @@ static NSArray<NSDictionary *> *visibleApps(void) {
     return out;
 }
 
+// Whether apps were running when this helper turned ApplicationAccessibility on, and none was read since.
+static BOOL gLabelsLoading;
+
 // Turns ApplicationAccessibility on when it is off; whether it did.
 static BOOL ensureEnabled(void) {
     if (AppAxEnabled()) return NO;
+    gLabelsLoading = YES;
     // Marked first, so a stop that lands between the two still turns it back off.
     gEnabledByUs = YES;
     SetAppAxEnabled(1);
@@ -539,27 +610,123 @@ static BOOL ensureEnabled(void) {
 static void reassert(void);
 static BOOL automationOn(void);
 
+// How long after ApplicationAccessibility goes on a running app outside iOS may still answer its tree with
+// no labels: its accessibility bundle loads after its server answers (HeadBoard on tvOS 26.5 named
+// its cells 0.3 to 0.5 s later, three runs of three; iOS's apps don't answer until then, and are retried).
+static const useconds_t LABELS_LOAD_US = 700 * 1000;
+
+// How many times one observe lists the apps on screen: each time but the first only after a read.
+static const int MAX_LISTS = 4;
+
+// XCTest's kAXXCParameterizedAttributeContextIdForPoint: the window context drawn at a screen point.
+static const int CONTEXT_AT_POINT = 91506;
+// The points tried across and down each card, and the most asked about for one card.
+enum { CARD_GRID = 5, CARD_ALONE = 4, CARD_SHARED = 2 };
+
+// The cards of SpringBoard's switcher under `node` (sim_a11y's ios_windows): the app windows on an iPad.
+static void collectCards(NSDictionary *node, NSMutableArray<NSDictionary *> *out) {
+    NSString *name = text(node[@"identifier"]);
+    if ([name hasPrefix:@"card:"] && [node[@"frame"] count] == 4) [out addObject:node];
+    for (NSDictionary *child in node[@"children"]) collectCards(child, out);
+}
+
+static CGRect cardBox(NSDictionary *card) {
+    NSArray<NSNumber *> *f = card[@"frame"];
+    return (CGRect){{f[0].doubleValue, f[1].doubleValue}, {f[2].doubleValue, f[3].doubleValue}};
+}
+
+static BOOL inside(CGRect r, CGPoint p) {
+    return p.x >= r.origin.x && p.x < r.origin.x + r.size.width && p.y >= r.origin.y && p.y < r.origin.y + r.size.height;
+}
+
+// Which window shows at points of the cards of an app with several (#4745): each hit names the
+// cards the point is in and the context drawn there. Two windows of one size can't be told apart
+// otherwise: an app gives each from (0, 0) and says nothing of its scene.
+static NSArray<NSDictionary *> *cardHits(NSDictionary *home) {
+    NSMutableArray<NSDictionary *> *cards = [NSMutableArray array], *hits = [NSMutableArray array];
+    if (!CopyParameterized || !ValueCreate || !SystemWide || ![home[@"tree"] isKindOfClass:NSDictionary.class]) return hits;
+    collectCards(home[@"tree"], cards);
+    NSCountedSet<NSString *> *apps = [NSCountedSet set];
+    NSString *(^app)(NSDictionary *) = ^(NSDictionary *card) { return [card[@"identifier"] componentsSeparatedByString:@":sceneID:"][0]; };
+    for (NSDictionary *card in cards) [apps addObject:app(card)];
+    AXUIElementRef screen = NULL;
+    for (NSDictionary *card in cards) {
+        if ([apps countForObject:app(card)] < 2) continue;
+        if (!screen && !(screen = SystemWide())) break;
+        CGRect box = cardBox(card);
+        int alone = 0, shared = 0;
+        for (int i = 0; i < CARD_GRID * CARD_GRID; i++) {
+            CGPoint p = {box.origin.x + box.size.width * (i % CARD_GRID + 0.5) / CARD_GRID,
+                         box.origin.y + box.size.height * (i / CARD_GRID + 0.5) / CARD_GRID};
+            NSMutableArray<NSString *> *in = [NSMutableArray array];
+            for (NSDictionary *other in cards)
+                if (inside(cardBox(other), p)) [in addObject:other[@"identifier"]];
+            int *tried = in.count == 1 ? &alone : &shared;
+            if (*tried >= (in.count == 1 ? CARD_ALONE : CARD_SHARED)) continue;
+            ++*tried;
+            CFTypeRef at = ValueCreate(AX_VALUE_POINT, &p), found = NULL;
+            if (!at) continue;
+            if (CopyParameterized(screen, CONTEXT_AT_POINT, at, &found) == 0 && found) {
+                NSNumber *context = number((__bridge id)found);
+                if (context.unsignedIntValue) [hits addObject:@{@"cards": in, @"context": context}];
+            }
+            if (found) CFRelease(found);
+            CFRelease(at);
+        }
+    }
+    if (screen) CFRelease(screen);
+    return hits;
+}
+
 static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
     reassert();
     BOOL enabledNow = ensureEnabled();
+#if !TARGET_OS_IOS
+    if (gLabelsLoading) {
+        gLabelsLoading = NO;
+        // The first read starts the bundles loading; what it says is thrown away.
+        for (NSDictionary *app in visibleApps()) readProcess([app[@"pid"] intValue], app[@"bundle"], @"app", deadline);
+        usleep(LABELS_LOAD_US);
+    }
+#endif
     gElements = [NSMutableDictionary dictionary];
-    NSMutableArray *processes = [NSMutableArray array];
-    NSMutableSet *done = [NSMutableSet set];
     NSNumber *sb = number(req[@"springboard"]);
-    if (sb.intValue > 0) {
-        [done addObject:sb];
-        [processes addObject:readProcess(sb.intValue, @"com.apple.springboard", @"springboard", deadline)];
+    NSString *shell = text(req[@"springboard_bundle"]);
+    if (!shell) shell = @"com.apple.springboard";
+    NSDictionary *home = sb.intValue > 0 ? readProcess(sb.intValue, shell, @"springboard", deadline) : nil;
+    // The apps are listed again once they are read (#4849): a new app's accessibility server loads
+    // for about 4 s, and by then the app it replaced has left the screen. Its tree is dropped, an app
+    // that came since is read, and SpringBoard, read before all that, is read again.
+    NSMutableDictionary<NSNumber *, NSDictionary *> *read = [NSMutableDictionary dictionary];
+    NSMutableArray *apps = nil;
+    BOOL again = NO;
+    for (int pass = 0; pass < MAX_LISTS; pass++) {
+        apps = [NSMutableArray array];
+        NSMutableSet *listed = [NSMutableSet set];
+        BOOL fresh = NO;
+        for (NSDictionary *app in visibleApps()) {
+            NSNumber *pid = app[@"pid"];
+            if (pid.intValue <= 0 || [pid isEqual:sb] || [listed containsObject:pid]) continue;
+            [listed addObject:pid];
+            NSDictionary *tree = read[pid];
+            if (!tree) {
+                fresh = YES;
+                tree = read[pid] = readProcess(pid.intValue, app[@"bundle"], @"app", deadline);
+                again = again || [number(tree[@"attempts"]) intValue] > 1;
+            }
+            [apps addObject:tree];
+        }
+        again = again || listed.count != read.count || (pass > 0 && fresh);
+        if (!fresh) break;
     }
-    for (NSDictionary *app in visibleApps()) {
-        NSNumber *pid = app[@"pid"];
-        if (pid.intValue <= 0 || [done containsObject:pid]) continue;
-        [done addObject:pid];
-        [processes addObject:readProcess(pid.intValue, app[@"bundle"], @"app", deadline)];
-    }
-    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
+    if (home && again) home = readProcess(sb.intValue, shell, @"springboard", deadline);
+    NSMutableArray *processes = [NSMutableArray array];
+    if (home) [processes addObject:home];
+    [processes addObjectsFromArray:apps];
+    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"card_hits": cardHits(home), @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
 }
 
@@ -610,6 +777,30 @@ static NSDictionary *act(NSDictionary *req) {
     int rc = value && value != NSNull.null ? PerformActionWithValue(ref, action.intValue, (__bridge CFTypeRef)value)
                                            : PerformAction(ref, action.intValue);
     return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc)};
+}
+
+static const int ATTRIBUTE_FRAME = 2003, ATTRIBUTE_ACTIVATION_POINT = 2007;
+
+// Where an app wants the element of the last read pressed (its accessibilityActivationPoint, its
+// box's center unless it says otherwise), as parts of its box from its top left, so the host places
+// it in the box as it reads it. Null when there is none inside the box.
+static NSDictionary *point(NSDictionary *req) {
+    NSString *ax = [req[@"ax"] isKindOfClass:NSString.class] ? req[@"ax"] : nil;
+    id el = ax ? gElements[ax] : nil;
+    if (!el) return @{@"t": @"error", @"code": @"stale", @"message": @"the last read holds no such element: observe again"};
+    id at = NSNull.null;
+    CFTypeRef f = NULL, p = NULL;
+    CGRect r;
+    CGPoint q;
+    if (CopyAttributeValue && ValueGetValue && CopyAttributeValue((__bridge AXUIElementRef)el, ATTRIBUTE_FRAME, &f) == 0 && f &&
+        CopyAttributeValue((__bridge AXUIElementRef)el, ATTRIBUTE_ACTIVATION_POINT, &p) == 0 && p &&
+        ValueGetValue(f, AX_VALUE_RECT, &r) && ValueGetValue(p, AX_VALUE_POINT, &q) && r.size.width > 0 &&
+        r.size.height > 0 && isfinite(r.size.width) && isfinite(r.size.height) && q.x >= r.origin.x && q.y >= r.origin.y &&
+        q.x <= r.origin.x + r.size.width && q.y <= r.origin.y + r.size.height)
+        at = @[@((q.x - r.origin.x) / r.size.width), @((q.y - r.origin.y) / r.size.height)];
+    if (f) CFRelease(f);
+    if (p) CFRelease(p);
+    return @{@"t": @"point", @"at": at};
 }
 
 // ---- Watching ------------------------------------------------------------------------------
@@ -665,6 +856,8 @@ static void reassert(void) {
             gTurnedOff = YES;
             recordTurnedOff();
         }
+        // Automation mode turns ApplicationAccessibility on with it.
+        if (!AppAxEnabled()) gLabelsLoading = YES;
         SetAutomationEnabled(1);
     }
 }
@@ -779,6 +972,22 @@ static int setSwitches(const char *a, const char *b) {
     return 0;
 }
 
+// The bundle of the app on screen with this pid, or nil. An announcement's answer is kept for a second:
+// an app that announces in a burst (a timer, a list being read out) asks RunningBoard once, not once
+// each. Only the observer's thread calls it.
+static NSString *announcerBundle(pid_t pid) {
+    static pid_t askedPid;
+    static double askedAt;
+    static NSString *found;
+    if (pid == askedPid && now_ms() - askedAt < 1000) return found;
+    found = nil;
+    for (NSDictionary *app in visibleApps())
+        if ([app[@"pid"] isEqual:@(pid)]) found = app[@"bundle"];
+    askedPid = pid;
+    askedAt = now_ms();
+    return found;
+}
+
 // One notification, on the observer's thread.
 static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef info, void *context) {
     @autoreleasepool {
@@ -814,8 +1023,8 @@ static void onNote(AXObserverRef observer, AXUIElementRef el, int n, CFTypeRef i
             if (said) msg[@"text"] = said;
             if (pid > 0) {
                 msg[@"pid"] = @(pid);
-                for (NSDictionary *app in visibleApps())
-                    if ([app[@"pid"] isEqual:@(pid)] && app[@"bundle"]) msg[@"bundle"] = app[@"bundle"];
+                NSString *bundle = announcerBundle(pid);
+                if (bundle) msg[@"bundle"] = bundle;
             }
         } else {
             msg = [@{@"t": @"trigger", @"n": @(n), @"ms": @(now_ms())} mutableCopy];
@@ -1142,6 +1351,7 @@ static void serve(int fd) {
             else if ([op isEqual:@"settle"]) msg = settle(req);
             else if ([op isEqual:@"automation"]) msg = automation(req);
             else if ([op isEqual:@"act"]) msg = act(req);
+            else if ([op isEqual:@"point"]) msg = point(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;

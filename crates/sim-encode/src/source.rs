@@ -101,13 +101,16 @@ impl IosSource {
         let signal = Arc::new(Signal::default());
         let s = signal.clone();
         let watch = if no_callback() {
-            eprintln!("simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed");
+            sim_core::serve_log::info(
+                "sim_encode",
+                "simee: SIMEE_ENCODE_NO_CALLBACK is set; no frame callback, following the surface seed",
+            );
             None
         } else {
             match display.watch_frames(move || s.post(Instant::now())) {
                 Ok(w) => Some(w),
                 Err(e) => {
-                    eprintln!("simee: no frame callback ({e}); following the surface seed");
+                    sim_core::serve_log::info("sim_encode", &format!("simee: no frame callback ({e}); following the surface seed"));
                     None
                 }
             }
@@ -214,7 +217,10 @@ impl Source for AndroidSource {
                     Err(e) => {
                         // One that can't be wrapped goes back (dropped), and the stream goes on
                         // with pixels from the next frame; the last picture stands until then.
-                        eprintln!("simee: an emulator surface can't be encoded ({e}); taking frames as pixels");
+                        sim_core::serve_log::info(
+                            "sim_encode",
+                            &format!("simee: an emulator surface can't be encoded ({e}); taking frames as pixels"),
+                        );
                         self.reader.stop_surfaces();
                         return Ok(self.current.as_ref());
                     }

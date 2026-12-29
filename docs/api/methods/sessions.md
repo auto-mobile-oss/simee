@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `host`
-- **Parameters:** `all?`
+- **Parameters:** `session?, owner?:str, label?:str, state?(open|closed|failed), device?, all?`
 
-The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). Recovery runs first: a lapsed lease closes its session, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device
+The broker's open sessions (#3434), each as `session_open` returned it. `session` picks one by its id, open or ended (#5467; `session_not_found` when the broker has none of that id), and `owner`, `label`, `state` and `device` those that match exactly (#5516; `label` ending in `*` matches what it starts, `owner` the client's or the lease's); `state: closed` or `failed` lists ended ones. An ended session also has what its `session_close` answered (released, reset, clean, reset_reason, ...). `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device

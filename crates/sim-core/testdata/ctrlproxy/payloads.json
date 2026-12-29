@@ -359,6 +359,77 @@
  {
   "test": "WebSocketRequestApplicationsTest.kt",
   "json": {
+   "type": "put_prototype_media_item",
+   "requestId": "p",
+   "id": "draft",
+   "upload": "up",
+   "name": "a.png"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "list_prototype_media",
+   "requestId": "l",
+   "id": "draft"
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "read_prototype_media",
+   "requestId": "r",
+   "id": "draft",
+   "item": "media:1/thumb",
+   "offset": 1048576
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "remove_prototype_media",
+   "requestId": "d",
+   "id": "draft",
+   "items": [
+    "media:1"
+   ]
+  },
+  "accepted": true
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "put_prototype_media_item",
+   "requestId": "r",
+   "id": "draft"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "read_prototype_media",
+   "requestId": "r",
+   "id": "draft",
+   "item": "media:1"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
+   "type": "remove_prototype_media",
+   "requestId": "r",
+   "id": "draft"
+  },
+  "accepted": false
+ },
+ {
+  "test": "WebSocketRequestApplicationsTest.kt",
+  "json": {
    "type": "put_prototype_asset_begin",
    "requestId": "r",
    "id": "a",

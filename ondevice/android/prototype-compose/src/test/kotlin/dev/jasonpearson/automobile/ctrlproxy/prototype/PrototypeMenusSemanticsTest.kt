@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.test.*
@@ -19,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class PrototypeMenusSemanticsTest {
@@ -87,6 +89,77 @@ class PrototypeMenusSemanticsTest {
       .assertIsNotEnabled()
       .assertHasNoClickAction()
     compose.onNodeWithTag("menu.1").assertDoesNotExist()
+  }
+
+  private fun contextMenu() =
+    PrototypeContextMenuNode(
+      testTag = "photo",
+      child = PrototypeTextNode(testTag = "body", text = "Lake"),
+      items =
+        listOf(
+          PrototypeMenuEntry("Go", onTap = go),
+          PrototypeMenuDivider,
+          PrototypeMenuEntry("Unavailable", enabled = false),
+        ),
+    )
+
+  @Test
+  fun `a long press opens a context menu and an entry closes it`() {
+    show(contextMenu())
+    compose.onNodeWithTag("photo.0").assertDoesNotExist()
+    compose.onNodeWithTag("photo").performTouchInput { longClick() }
+    compose.onNodeWithTag("photo.2").assertIsNotEnabled().assertHasNoClickAction()
+    compose.onNodeWithTag("photo.0").assertTextEquals("Go").performClick()
+    compose.onNodeWithTag("photo.0").assertDoesNotExist()
+    assertEquals(listOf(PrototypeInteraction.Tap(go)), interactions)
+  }
+
+  @Test
+  fun `a tap leaves a context menu closed and outside dismisses an open one`() {
+    show(contextMenu())
+    compose.onNodeWithTag("photo").performTouchInput { click() }
+    compose.onNodeWithTag("photo.0").assertDoesNotExist()
+    compose.onNodeWithTag("photo").performSemanticsAction(SemanticsActions.OnLongClick)
+    compose.onNodeWithTag("photo.0").assertExists()
+    compose.onNodeWithTag("photo:outside").performClick()
+    compose.onNodeWithTag("photo.0").assertDoesNotExist()
+    assertTrue(interactions.isEmpty())
+  }
+
+  private fun popover() =
+    PrototypePopoverNode(
+      testTag = "details",
+      openWhen = condition,
+      child = PrototypeTextNode(testTag = "body", text = "Taken in May"),
+    )
+
+  @Test
+  fun `a popover is a sheet at the bottom of a narrow window`() {
+    show(popover())
+    val window = compose.onNodeWithTag("details:outside").getBoundsInRoot()
+    assertEquals(window.bottom, compose.onNodeWithTag("details").getBoundsInRoot().bottom)
+    compose.onNodeWithTag("body").performTouchInput { click() }
+    assertTrue(interactions.isEmpty())
+    compose.onNodeWithTag("details:outside").performTouchInput { click(topCenter) }
+    assertEquals(listOf(PrototypeInteraction.SheetDismiss(condition)), interactions)
+  }
+
+  @Test
+  @Config(qualifiers = "w900dp-h700dp")
+  fun `a popover sits beside its parent in a wide window`() {
+    show(popover())
+    val parent = compose.onNodeWithTag("parent", useUnmergedTree = true).getBoundsInRoot()
+    val surface = compose.onNodeWithTag("details").getBoundsInRoot()
+    assertEquals(parent.bottom.value, surface.top.value, 1f)
+    compose.onNodeWithTag("details:outside").performTouchInput { click(bottomRight) }
+    assertEquals(listOf(PrototypeInteraction.SheetDismiss(condition)), interactions)
+  }
+
+  @Test
+  fun `a closed popover shows nothing`() {
+    show(popover(), open = false)
+    compose.onNodeWithTag("details").assertDoesNotExist()
+    compose.onNodeWithTag("body").assertDoesNotExist()
   }
 
   @Test

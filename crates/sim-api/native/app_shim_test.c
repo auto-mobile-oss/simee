@@ -49,7 +49,9 @@ static void parsing(void) {
     CHECK(parse_text("source tone\n", &s) != 0, "no header");
     CHECK(parse_text("simee-mic 1\n", &s) != 0, "no source");
     CHECK(parse_text("simee-mic 1\nsource noise\n", &s) != 0, "unknown source");
-    CHECK(parse_text("simee-mic 1\nsource tone\ngain 1.5\n", &s) != 0, "gain");
+    CHECK(parse_text("simee-mic 1\nsource tone\ngain 10.5\n", &s) != 0, "gain");
+    CHECK(parse_text("simee-mic 1\nsource file\nloop 0\ndelay_ms 250\nduration_ms 900\npcm /x.f32\nfrom /a b.wav\n", &s) == 0, "play");
+    CHECK(s.once && s.delay_ms == 250 && s.duration_ms == 900 && strcmp(s.pcm_path, "/x.f32") == 0, "play fields");
     CHECK(parse_text("simee-mic 1\nsource tone\nhz 0\n", &s) != 0, "hz 0");
     CHECK(parse_text("simee-mic 1\nsource file\n", &s) != 0, "file without pcm");
 }
@@ -140,6 +142,23 @@ static void file(void) {
     for (int i = 0; i < 10; i++) {
         CHECK(fabsf(out[i] - want[i]) < 1e-6f, "file sample %d: %f, want %f", i, out[i], want[i]);
     }
+    // Once: the last sample falls to silence, and stays there.
+    s.once = true;
+    s.gain = 2.0f;
+    simee_mic_fill(&s, &f, 0, 10, &b, &size, 1);
+    CHECK(out[2] == 1.0f && out[6] == -1.0f && out[7] == -1.0f && out[8] == 0.0f && out[9] == 0.0f, "once, clipped: %f %f %f", out[6], out[7], out[8]);
+    // 250 ms is two frames at 8 Hz: the file starts there and plays for 500 ms, four frames.
+    s.once = false;
+    s.gain = 1.0f;
+    s.delay_ms = 250;
+    s.duration_ms = 500;
+    simee_mic_fill(&s, &f, 0, 10, &b, &size, 1);
+    const float late[10] = {0.0f, 0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 10; i++) {
+        CHECK(fabsf(out[i] - late[i]) < 1e-6f, "delayed sample %d: %f, want %f", i, out[i], late[i]);
+    }
+    s.delay_ms = 0;
+    s.duration_ms = 0;
     // Unmapped samples are silence, never a read through NULL.
     s.pcm = NULL;
     simee_mic_fill(&s, &f, 0, 10, &b, &size, 1);
@@ -164,7 +183,7 @@ int main(int argc, char **argv) {
             perror(argv[2]);
             return 2;
         }
-        char text[2048];
+        char text[4096];
         size_t n = fread(text, 1, sizeof(text), fp);
         fclose(fp);
         struct simee_mic_source s;
@@ -172,7 +191,8 @@ int main(int argc, char **argv) {
             printf("invalid\n");
             return 0;
         }
-        printf("mode=%d hz=%g gain=%g rate=%u pcm=%s\n", s.mode, s.hz, (double)s.gain, s.pcm_rate, s.pcm_path);
+        printf("mode=%d hz=%g gain=%g rate=%u once=%d delay=%llu duration=%llu pcm=%s\n", s.mode, s.hz, (double)s.gain, s.pcm_rate,
+               s.once, (unsigned long long)s.delay_ms, (unsigned long long)s.duration_ms, s.pcm_path);
         return 0;
     }
     parsing();

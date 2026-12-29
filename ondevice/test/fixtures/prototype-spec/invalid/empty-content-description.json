@@ -1,8 +1,0 @@
-{
-  "spec": {
-    "id": "content-description",
-    "window": { "placement": { "type": "fullscreen" } },
-    "root": { "type": "text", "text": "x", "contentDescription": "" }
-  },
-  "expectedPath": "root.contentDescription"
-}

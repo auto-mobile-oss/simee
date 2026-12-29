@@ -62,7 +62,7 @@ pub struct Check {
     pub channel_from: ChannelFrom,
     /// The newest revision in those channels for the host; `None` when unknown.
     pub newest: Option<Download>,
-    /// What the package is licensed under, with its text, when the manifest says.
+    /// What `newest` is licensed under, with its text, when the manifest says.
     pub license: Option<License>,
     pub reason: Option<String>,
 }
@@ -83,12 +83,12 @@ pub fn compare(path: &str, installed: Option<Revision>, marker: Option<&str>, se
         check.reason = Some("no repository manifest lists it (obsolete, or the manifest that carries it isn't cached)".into());
         return check;
     }
-    check.license = listed.iter().find_map(|m| m.license_of(path)).cloned();
     let Some(newest) = listed.iter().filter_map(|m| m.resolve_in(path, host, followed).ok()).max_by_key(|d| d.revision) else {
         check.reason =
             Some(format!("no {host} archive in the {} channel{}", followed.join(", "), if followed.len() > 1 { "s" } else { "" }));
         return check;
     };
+    check.license = listed.iter().find_map(|m| m.license_of(&newest)).cloned();
     let Some(have) = installed else {
         check.newest = Some(newest);
         check.reason = Some("its installed revision can't be read".into());
@@ -253,8 +253,7 @@ mod tests {
 
     #[test]
     fn gathering_reads_the_cache_and_reports_what_is_missing() {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-gather-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("emu-sdk-gather");
         let mut sdk = Sdk::new(&dir).expect("sdk");
         sdk.quiet = true;
         sdk.offline = true;
@@ -270,6 +269,5 @@ mod tests {
         assert_eq!(g.manifests.len(), 1);
         assert_eq!(g.errors.len(), 1, "the site list isn't cached: {:?}", g.errors);
         assert!(g.oldest().is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -126,67 +126,52 @@ rc=$?
 check "any other check reason keeps the run out (exit 4)" \
   "$([ "$rc" = 4 ] && [ ! -s "$work/thermal.out" ] && grep -q 'thermal pressure' "$work/thermal.err" && echo ok || echo no)"
 
-# The stock arm: android-boot.sh's result, emu against the pinned SDK emulator in the same job.
-stock() { # file, rounds, sdk cold boot, emu cold boot, noisy measure entry (or empty)
-  cat >"$1" <<JSON
-{"record": {"rounds": $2, "cores": 4, "load1_start": ${STOCKLOAD:-1.0}, "noisy": [${5:+\"$5\"}], "publishable": false,
-   "not_publishable": ["the quiet gate did not run (disabled (--no-quiet-gate))"$([ "$2" -lt 3 ] && echo ', "1 round (publishing needs 3 or more, and --quick is a smoke test)"')]},
- "medians": {"emu": {"cold: launch until sys.boot_completed, s": $4},
-             "SDK emulator": {"cold: launch until sys.boot_completed, s": $3}}}
+# The stock emulator is an arm of the same result, a control.
+srec() { # name, run, sdk boot, emu boot, the arm whose boot is noisy (or empty)
+  cat >"$work/$1.json" <<JSON
+{"runner": {"cpu_model": "Xeon S"},
+ "record": {"rounds": 5, "cores": 4, "load1_start": 1.0, "publishable": false,
+   "not_publishable": ["the quiet gate did not run (disabled (--no-quiet-gate))"],
+   "noisy": [${5:+"\"cold boot: launch until sys.boot_completed, s ($5) IQR/p50 0.30 over its budget 0.10\""}]},
+ "medians": {"emu-native": {"cold boot: launch until sys.boot_completed, s": $4, "disk read, MiB/s": ${DISK:-900}},
+             "SDK emulator": {"cold boot: launch until sys.boot_completed, s": $3}}}
 JSON
-}
-srec() { # name, run, sdk boot, emu boot, rounds, noisy
-  result "$work/$1.json" "Xeon S" 30 0
-  stock "$work/$1-stock.json" "${5:-3}" "$3" "$4" "${6:-}"
-  python3 -I "$py" record "$work/$1.json" --stock "$work/$1-stock.json" --run "r/$2" --sha 0123456789ab
+  python3 -I "$py" record "$work/$1.json" --run "r/$2" --sha 0123456789ab
 }
 : >"$work/hs.jsonl"
 for i in 1 2 3; do srec "s$i" "5$i" 28 25 >>"$work/hs.jsonl"; done
-check "the stock arm's medians are recorded as 'stock arm: <arm>'" \
-  "$(grep -q '"stock arm: SDK emulator"' "$work/hs.jsonl" && grep -q '"stock arm: emu"' "$work/hs.jsonl" && echo ok || echo no)"
 srec sdkslow 60 56 25 >"$work/sdkslow.json"
 python3 -I "$py" compare "$work/hs.jsonl" "$work/sdkslow.json" >"$work/out_sdk.txt"
 rc=$?
 check "the SDK emulator is a control: twice as slow is a note, not a regression" \
-  "$([ "$rc" = 0 ] && grep -q "control: the pinned SDK emulator's cold: launch until sys.boot_completed, s was 56 against a baseline of 28 (+100%)" "$work/out_sdk.txt" && echo ok || echo no)"
-srec emuslow 61 28 40 >"$work/emuslow.json"
-python3 -I "$py" compare "$work/hs.jsonl" "$work/emuslow.json" >"$work/out_semu.txt"
+  "$([ "$rc" = 0 ] && grep -q "control: the pinned SDK emulator's cold boot: launch until sys.boot_completed, s was 56 against a baseline of 28 (+100%)" "$work/out_sdk.txt" && echo ok || echo no)"
+srec sdknoisy 61 28 40 "SDK emulator" >"$work/sdknoisy.json"
+python3 -I "$py" compare "$work/hs.jsonl" "$work/sdknoisy.json" >"$work/out_sdkn.txt"
 rc=$?
-check "emu slower in the stock arm regresses" \
-  "$([ "$rc" = 3 ] && grep -q '| stock arm: emu | cold: launch until sys.boot_completed, s | 25.00 | 40.00 |' "$work/out_semu.txt" && echo ok || echo no)"
-srec emunoisy 62 28 40 3 "cold: launch until sys.boot_completed, s (emu) IQR/p50 0.30 over its budget 0.10" >"$work/emunoisy.json"
-check "a noisy stock-arm measure is not compared" "$(ok python3 -I "$py" compare "$work/hs.jsonl" "$work/emunoisy.json")"
-srec few 63 28 40 1 >"$work/stockfew.json"
-python3 -I "$py" compare "$work/hs.jsonl" "$work/stockfew.json" >"$work/out_sfew.txt"
+check "a noisy SDK emulator doesn't hide emu's regression in the same measure" \
+  "$([ "$rc" = 3 ] && grep -q '| emu-native | cold boot: launch until sys.boot_completed, s | 25.00 | 40.00 |' "$work/out_sdkn.txt" && echo ok || echo no)"
+srec emunoisy 62 28 40 emu-native >"$work/emunoisy.json"
+check "emu's own noisy measure is not compared" "$(ok python3 -I "$py" compare "$work/hs.jsonl" "$work/emunoisy.json")"
+DISK=2000 srec disk 63 28 25 >"$work/disk.json"
+check "a rate (MiB/s) that went up is not a regression" "$(ok python3 -I "$py" compare "$work/hs.jsonl" "$work/disk.json")"
+
+# A measure noisy in a baseline run is skipped as a baseline value: two later runs with a boot of
+# 100 s marked noisy leave the three quiet ones (25 s) as the baseline.
+cp "$work/hs.jsonl" "$work/hn.jsonl"
+for i in 4 5; do srec "n$i" "7$i" 28 100 emu-native >>"$work/hn.jsonl"; done
+python3 -I "$py" compare "$work/hn.jsonl" "$work/sdknoisy.json" >"$work/out_hn.txt"
 rc=$?
-check "a 1-round stock arm is left out of the record and the report says why" \
-  "$([ "$rc" = 0 ] && grep -q '"stock_left_out"' "$work/stockfew.json" && ! grep -q '"stock arm: emu"' "$work/stockfew.json" && grep -q 'stock arm not recorded' "$work/out_sfew.txt" && echo ok || echo no)"
-python3 -I "$py" record "$work/s1.json" --stock "$work/none.json" --run r/64 --sha 0123456789ab >"$work/nostock.json" 2>/dev/null
-check "a missing stock result is left out, not fatal" \
-  "$(grep -q '"stock_left_out": "unreadable' "$work/nostock.json" && echo ok || echo no)"
+check "a measure noisy in a baseline run is skipped when forming the baseline" \
+  "$([ "$rc" = 3 ] && grep -q '| 25.00 | 40.00 |' "$work/out_hn.txt" && echo ok || echo no)"
 
-STOCKLOAD=5 srec loaded 65 28 40 >"$work/loaded.json"
-check "a stock arm that started on a loaded runner is left out, with the load as the reason" \
-  "$(grep -q '"stock_left_out": "1-minute load 5 at the start' "$work/loaded.json" && ! grep -q '"stock arm: emu"' "$work/loaded.json" && echo ok || echo no)"
-
-# A measure noisy in a baseline run is skipped as a baseline value: three baselines hold a stock
-# emu boot of 100 s marked noisy, so only the three quiet ones (25 s) form the baseline.
-: >"$work/hn.jsonl"
-for i in 1 2 3; do srec "n$i" "7$i" 28 25 >>"$work/hn.jsonl"; done
-for i in 4 5; do
-  srec "n$i" "7$i" 28 100 3 "cold: launch until sys.boot_completed, s (emu) IQR/p50 0.30 over its budget 0.10" >>"$work/hn.jsonl"
-done
-srec nnew 79 28 40 >"$work/nnew.json"
-python3 -I "$py" compare "$work/hn.jsonl" "$work/nnew.json" >"$work/out_hn.txt"
-rc=$?
-check "a stock measure noisy in a baseline run is skipped when forming the baseline" \
-  "$([ "$rc" = 3 ] && grep -q '| stock arm: emu | cold: launch until sys.boot_completed, s | 25.00 | 40.00 |' "$work/out_hn.txt" && echo ok || echo no)"
-
-python3 -I "$py" record "$work/s1.json" --run r/80 --sha 0123456789ab >"$work/absent.json" 2>/dev/null
-python3 -I "$py" record "$work/s1.json" --stock-missing "the stock step failed" --run r/81 --sha 0123456789ab >"$work/absent2.json" 2>/dev/null
-python3 -I "$py" compare "$work/hs.jsonl" "$work/absent.json" >"$work/out_abs.txt"
-check "an absent stock arm is recorded and the report says so" \
-  "$(grep -q '"stock_left_out": "no result file"' "$work/absent.json" && grep -q 'stock arm not recorded: no result file' "$work/out_abs.txt" && grep -q '"stock_left_out": "the stock step failed"' "$work/absent2.json" && echo ok || echo no)"
+# Records from before the stock emulator was an arm of this benchmark hold `stock arm:` series.
+{
+  cat "$work/hs.jsonl"
+  printf '{"cpu_model": "Xeon S", "run": "old", "rounds": 5, "load1_start": 1.0, "cpus": 4, "stock_noisy": ["stock arm: emu: warm: adb shell echo, s"], "medians": {"stock arm: emu": {"cold: launch until sys.boot_completed, s": 9}}}\n'
+} >"$work/ho.jsonl"
+srec after 64 28 25 >"$work/after.json"
+check "a record with the ended 'stock arm:' series is read, and its numbers are no baseline" \
+  "$(ok python3 -I "$py" compare "$work/ho.jsonl" "$work/after.json")"
 
 # N straight skips raise the noise alert; a quiet run resets the count.
 : >"$work/hz.jsonl"

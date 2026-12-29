@@ -7,7 +7,11 @@
 //                     "suite tests=N passed=P failed=F ms=X" (X: the tests alone, in-process)
 //
 // The tests stay inside what host ART runs today with layoutlib's natives (docs/research/host-art.md
-// section 9): no text measuring, no SQLite, no Binder.
+// section 9): no Binder.
+import android.app.Application;
+import android.content.pm.ApplicationInfo;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -16,12 +20,16 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
 import android.text.SpannableStringBuilder;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.StyleSpan;
 import android.util.ArrayMap;
@@ -31,11 +39,14 @@ import android.util.LongSparseArray;
 import android.util.LruCache;
 import android.util.Patterns;
 import android.util.SparseArray;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -141,6 +152,39 @@ public class Suite {
       check(Patterns.WEB_URL.matcher("https://example.com/x").matches(), "url");
       eq("aGVsbG8gc2ltZWU=", Base64.encodeToString("hello simee".getBytes(), Base64.NO_WRAP));
     }
+
+    // Sizes depend on the fonts, which differ between the two arms: only what holds for any.
+    public void testMeasureAndWrap() throws Exception {
+      TextPaint p = new TextPaint();
+      p.setTextSize(20);
+      float one = p.measureText("hello world");
+      check(one > 20 && p.measureText("hello world hello world") > 2 * one, "one line measures " + one);
+      String text = "hello world hello world";
+      StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), p, (int) Math.ceil(one));
+      boolean set = setApplication();
+      StaticLayout l = b.build();
+      if (set) set(Class.forName("android.app.ActivityThread"), "sCurrentActivityThread", null, null);
+      eq(2, l.getLineCount());
+      eq(12, l.getLineStart(1));
+      check(l.getHeight() > 20, "height " + l.getHeight());
+    }
+  }
+
+  public static class DatabaseTests {
+    public void testInMemory() {
+      SQLiteDatabase db = SQLiteDatabase.create(null);
+      db.execSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+      db.beginTransaction();
+      for (int i = 0; i < 200; i++) db.execSQL("INSERT INTO t (name) VALUES (?)", new Object[] {"n" + i});
+      db.setTransactionSuccessful();
+      db.endTransaction();
+      try (Cursor c = db.rawQuery("SELECT id, name FROM t WHERE name = ?", new String[] {"n41"})) {
+        check(c.moveToFirst(), "a row");
+        eq(42, c.getInt(0));
+        eq("n41", c.getString(1));
+      }
+      db.close();
+    }
   }
 
   public static class CollectionTests {
@@ -238,12 +282,49 @@ public class Suite {
   }
 
   static final Class<?>[] CLASSES = {
-    UriTests.class, ParcelTests.class, JsonTests.class, TextTests.class, CollectionTests.class,
-    GraphicsTests.class, LooperTests.class,
+    UriTests.class, ParcelTests.class, JsonTests.class, TextTests.class, DatabaseTests.class,
+    CollectionTests.class, GraphicsTests.class, LooperTests.class,
   };
+
+  // An app gets the system fonts as its process starts. A bare app_process has none, and measuring
+  // text ends it, so this does what Typeface.loadPreinstalledSystemFontMap does, but from fonts.xml:
+  // the shell user may not read font_fallback.xml. On host ART, lib.sh has loaded them by now.
+  static void loadSystemFonts() throws Exception {
+    Class<?> fonts = Class.forName("android.graphics.fonts.SystemFonts"), config = Class.forName("android.text.FontConfig");
+    Object c = fonts.getMethod("getSystemPreinstalledFontConfigFromLegacyXml").invoke(null);
+    Object fallback = fonts.getMethod("buildSystemFallback", config).invoke(null, c);
+    Object faces = fonts.getMethod("buildSystemTypefaces", config, Map.class).invoke(null, c, fallback);
+    Typeface.class.getMethod("setSystemFontMap", Map.class).invoke(null, faces);
+  }
+
+  // Android 15 reads the target SDK of the process's application for every line it breaks, so a
+  // StaticLayout fails without one, on a device too. This is the least that answers; only while the
+  // layout is built, since SQLite asks an application it finds for its settings.
+  static boolean setApplication() throws Exception {
+    Class<?> thread = Class.forName("android.app.ActivityThread");
+    if (thread.getMethod("currentApplication").invoke(null) != null) return false;
+    if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
+    ApplicationInfo info = new ApplicationInfo();
+    info.targetSdkVersion = Build.VERSION.SDK_INT;
+    Constructor<?> create = thread.getDeclaredConstructor();
+    create.setAccessible(true);
+    Object current = create.newInstance();
+    set(thread, "mInitialApplication", current, new Application() {
+      @Override public ApplicationInfo getApplicationInfo() { return info; }
+    });
+    set(thread, "sCurrentActivityThread", null, current);
+    return true;
+  }
+
+  static void set(Class<?> c, String field, Object on, Object value) throws Exception {
+    Field f = c.getDeclaredField(field);
+    f.setAccessible(true);
+    f.set(on, value);
+  }
 
   public static void main(String[] args) throws Exception {
     int repeat = args.length > 0 ? Integer.parseInt(args[0]) : 1;
+    if (Typeface.DEFAULT == null) loadSystemFonts();
     int tests = 0, passed = 0;
     List<String> failures = new ArrayList<>();
     long t0 = System.nanoTime();

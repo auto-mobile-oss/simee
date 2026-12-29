@@ -40,7 +40,7 @@ export DEBIAN_FRONTEND=noninteractive
 # Exact tool versions CI pins (ci.yml's taiki-e/install-action lines), so local results match CI.
 SHELLCHECK_V=0.12.0
 SHFMT_V=3.14.1
-TYPOS_V=1.52.2
+TYPOS_V=1.53.0
 # The same two CI installs (ci.yml's `tool:` lines; repo-rules.toml's nextest and llvm-cov rules keep them equal).
 NEXTEST_V=0.9.152
 LLVM_COV_V=0.9.2

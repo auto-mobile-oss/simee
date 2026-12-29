@@ -11,9 +11,10 @@ use std::time::SystemTime;
 /// The environment variable that names the cache directory.
 pub const ENV: &str = "SIMEE_SDK_CACHE";
 
-/// The cache directory the environment names, if any.
+/// The cache directory the environment names, if any: [`ENV`], else `sdk` in the kept downloads
+/// (`SIMEE_DOWNLOAD_DIR`, #5611).
 pub fn from_env() -> Option<PathBuf> {
-    std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(ENV).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| sim_core::dirs::download_dir("sdk"))
 }
 
 /// Where the archive with `sha1` lives in `cache`.
@@ -113,15 +114,12 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-sdk-cache-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch");
-        dir
+    fn scratch(name: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-sdk-cache-{name}"))
     }
 
     fn sha(bytes: &[u8]) -> String {
-        sha1_smol::Sha1::from(bytes).digest().to_string()
+        crate::sha1_hex(bytes)
     }
 
     #[test]
@@ -132,7 +130,6 @@ mod tests {
         assert_eq!(lookup(&cache, &sha(b"archive"), 7).expect("lookup"), Lookup::Miss);
         store(&cache, &sha(b"archive"), &src).expect("store");
         assert_eq!(lookup(&cache, &sha(b"archive"), 7).expect("lookup"), Lookup::Hit(entry(&cache, &sha(b"archive"))));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -147,7 +144,6 @@ mod tests {
         std::fs::write(entry(&cache, &want), b"archivf").expect("write");
         assert_eq!(lookup(&cache, &want, 7).expect("sha1"), Lookup::Evicted);
         assert!(!entry(&cache, &want).exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -165,7 +161,6 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&cache).expect("dir").flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, [std::ffi::OsString::from(&want)], "no temporary file is left");
         assert_eq!(lookup(&cache, &want, bytes.len() as u64).expect("lookup"), Lookup::Hit(entry(&cache, &want)));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -186,6 +181,5 @@ mod tests {
         assert!(cache.join(".tmp-1-1").exists(), "a writer's temporary file stays");
         assert_eq!(evict_to(&cache, 0).expect("evict"), 20);
         assert_eq!(evict_to(&dir.join("none"), 0).expect("absent"), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

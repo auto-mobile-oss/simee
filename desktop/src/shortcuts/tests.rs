@@ -29,7 +29,7 @@ fn label(rt: &Runtime<State>, key: &str) -> String {
 
 /// Whether the element `key` is announced as disabled.
 fn disabled(rt: &Runtime<State>, key: &str) -> bool {
-    fn node(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+    fn node(v: &rune::rune_json::Value, key: &str) -> Option<rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v.clone());
         }

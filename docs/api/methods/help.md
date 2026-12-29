@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `host`
-- **Parameters:** none
+- **Parameters:** `errors?`
 
-List methods with the platforms each supports
+List methods with the platforms each supports. `errors: true` lists the error codes instead: [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry

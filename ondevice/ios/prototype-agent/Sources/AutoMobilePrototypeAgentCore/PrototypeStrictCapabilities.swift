@@ -6,7 +6,8 @@ enum PrototypeStrictCapabilities {
     /// Fields whose names are free-form: the contract declares every field with these names as a record.
     static let freeFormMaps: Set<String> = ["headers", "query", "params", "args"]
 
-    static func required(_ spec: [String: JSONValue], includeAgentGates: Bool = false) -> Set<String> {
+    static func required(_ authored: [String: JSONValue], includeAgentGates: Bool = false) -> Set<String> {
+        let spec = PrototypeBottomAccessory.placed(spec: authored)
         var result = PrototypePlatformValidator.backendCapabilities(spec)
         // Array requirements name capabilities directly; the object form declares platform needs below.
         result.formUnion(PrototypePlatformValidator.capabilities(spec["requires"]))
@@ -19,7 +20,7 @@ enum PrototypeStrictCapabilities {
             if tokens == ["notifications", "authorization"] { authorizationRead = true }
             else { fullNotifications = true }
         }
-        if PrototypeContractValidator.locatedActionTypes(.object(spec)).contains("hideKeyboard") {
+        if PrototypeContractValidator.locatedActionTypes(.object(authored)).contains("hideKeyboard") {
             need("hide_keyboard")
         }
         if includeAgentGates {
@@ -46,6 +47,9 @@ enum PrototypeStrictCapabilities {
         if PrototypeMediaQueue.queued(spec) { need("platform_media_queue") }
         let derived = spec["derive"]?.objectFields ?? [:]
         if derived.values.contains(where: { $0.objectFields?["collection"] != nil }) { need("derive") }
+        if derived.values.contains(where: {
+            PrototypeCollection.readsFirst($0.objectFields?["reduce"]?.objectFields)
+        }) { need("derive_first") }
         if derived.values
             .contains(where: { $0.objectFields?["collection"] == nil || $0.objectFields?["format"] != nil })
         {
@@ -101,6 +105,8 @@ enum PrototypeStrictCapabilities {
             if PrototypeM3Expressive.required(fields) { result.insert(PrototypeM3Expressive.capability) }
             let type = fields["type"]?.stringValue ?? ""
             if type.isEmpty, let pointer = fields["platform"]?.stringValue { platformRead(pointer) }
+            if type == "setState",
+               let pointer = fields["value"]?.objectFields?["platform"]?.stringValue { platformRead(pointer) }
             if PrototypeDerivedValidator.requiresCapability(fields) { need("derive") }
             if PrototypeStringConditions.uses(fields) { need("string_conditions") }
             let types = [
@@ -114,6 +120,8 @@ enum PrototypeStrictCapabilities {
                 "chart": "chart",
                 "list": "lazy_list",
                 "menu": "menus",
+                "contextMenu": "context_menu",
+                "popover": "context_menu",
                 "tooltip": "tooltip",
                 "drawer": "drawer",
                 "adaptive": "adaptive",

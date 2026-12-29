@@ -1,6 +1,6 @@
 load("//bazel/android:defs.bzl", "android_jvm_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_jvm_module(
     junit_platform = True,
     # sourceSets.main.resources: three contracts from ondevice/schemas, at the jar's root.

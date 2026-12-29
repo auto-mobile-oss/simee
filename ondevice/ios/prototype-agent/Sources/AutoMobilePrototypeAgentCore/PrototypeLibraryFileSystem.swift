@@ -72,6 +72,14 @@ struct PrototypeLibraryDiskFileSystem: PrototypeLibraryFileSystem {
         guard let size = attributes[.size] as? NSNumber, size.int64Value > 0, size.int64Value <= Int64(cap) else {
             throw PrototypeLibraryReadFailure(kind: .oversized, message: "Empty file or byte cap exceeded")
         }
+        // A saved prototype's files are written once and replaced whole, so a large one is mapped, not copied.
+        if size.intValue > PrototypeSavedLayoutLimits().maxImageBytes {
+            let mapped = try Data(contentsOf: path, options: .alwaysMapped)
+            guard mapped.count <= cap else {
+                throw PrototypeLibraryReadFailure(kind: .oversized, message: "Empty file or byte cap exceeded")
+            }
+            return mapped
+        }
         let handle = try FileHandle(forReadingFrom: path)
         defer { try? handle.close() }
         let bytes = try handle.read(upToCount: cap + 1) ?? Data()

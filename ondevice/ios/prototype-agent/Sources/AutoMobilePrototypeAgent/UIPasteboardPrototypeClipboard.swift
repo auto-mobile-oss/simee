@@ -52,6 +52,7 @@
                 permissionAuthorities: FrameworkPrototypePermissionAuthority.hostAuthorities(),
                 biometric: LAContextPrototypeBiometricSource(),
                 secureStorage: KeychainPrototypeSecureValueStore(),
+                share: UIKitShareSheet(),
                 notifications: notifications,
                 webView: webView
             )

@@ -642,13 +642,12 @@ fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
 /// `tooling setup`: the plan, one yes for all of it, then the run.
 fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
     let SetupArgs { xcode, runtimes, select, platform, api, tag, accept_android_sdk_license, plan, plan_token, json } = a;
-    let mut params = if platform.as_deref() == Some("android") {
+    let android = platform.as_deref() == Some("android");
+    let mut params = if android {
         if xcode.is_some() || !runtimes.is_empty() || select {
             anyhow::bail!("`--xcode`, `--runtime` and `--select` are Apple's: Android's setup takes `--api` and `--tag`");
         }
-        let mut p = json!({"platform": "android", "api": api, "tag": tag});
-        crate::license_cli::param(&mut p, accept_android_sdk_license);
-        p
+        json!({"platform": "android", "api": api, "tag": tag})
     } else {
         let mut p = json!({"xcode": xcode, "select": select});
         if let Some(platform) = platform {
@@ -693,6 +692,10 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
         }
     };
     params["plan_token"] = json!(token);
+    // Only the run downloads: `tooling_setup_plan` takes no acceptance.
+    if android {
+        license::param(&mut params, accept_android_sdk_license);
+    }
     let r = call("tooling_setup", params)?;
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -1595,6 +1598,91 @@ mod tests {
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("hypervisor  feature_off"), "{text}");
         assert!(text.contains("stopped (needs_restart): restart Windows, then repeat"), "{text}");
+    }
+
+    /// The calls of `setup --platform android` with a yes, each checked against the method's own parameters.
+    fn android_setup_calls(accept: bool, plan_token: Option<&str>) -> Vec<(String, Value)> {
+        let mut calls = Vec::new();
+        let args = SetupArgs {
+            xcode: None,
+            runtimes: Vec::new(),
+            select: false,
+            platform: Some("android".into()),
+            api: None,
+            tag: None,
+            accept_android_sdk_license: accept,
+            plan: false,
+            plan_token: plan_token.map(str::to_owned),
+            json: false,
+        };
+        run(
+            ToolingCmd::Setup(args),
+            &mut |m, p| {
+                sim_api::check_known(m, &p).expect("parameters the method takes");
+                calls.push((m.to_owned(), p));
+                Ok(if m == "tooling_setup_plan" {
+                    setup_plan_reply()
+                } else {
+                    json!({"status": "complete", "results": [], "log": "/s/log.jsonl"})
+                })
+            },
+            &mut Vec::new(),
+            &mut |_| Ok(Some(true)),
+        )
+        .expect("run");
+        calls
+    }
+
+    /// Only the run takes the license's acceptance: the plan has no such parameter and refuses it.
+    fn assert_only_the_run_accepts(calls: &[(String, Value)]) {
+        let methods: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["tooling_setup_plan", "tooling_setup"]);
+        assert!(calls[0].1.get("accept_android_sdk_license").is_none(), "{}", calls[0].1);
+        assert_eq!(calls[1].1["accept_android_sdk_license"], true);
+    }
+
+    #[test]
+    fn setup_accepts_the_license_by_flag_for_the_run_alone() {
+        assert_only_the_run_accepts(&android_setup_calls(true, None));
+        // A run of a plan reviewed earlier is that one call.
+        let run = android_setup_calls(true, Some("0123456789abcdef"));
+        assert_eq!((run.len(), run[0].0.as_str()), (1, "tooling_setup"));
+        assert_eq!(run[0].1["accept_android_sdk_license"], true);
+    }
+
+    const LICENSE_CHILD: &str = "SIMEE_TEST_SETUP_LICENSE_CHILD";
+
+    /// Runs this module's `test` again in a process of its own, whose environment has the license
+    /// variable as `accepted`, or not at all: the environment is the whole process's.
+    fn in_a_child(test: &str, accepted: Option<&str>) {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        child.args(["--exact", &format!("tooling_cli::tests::{test}"), "--nocapture"]).env(LICENSE_CHILD, "1");
+        match accepted {
+            Some(value) => child.env("SIMEE_ACCEPT_ANDROID_SDK_LICENSE", value),
+            None => child.env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE"),
+        };
+        let out = child.output().expect("run the child");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn setup_accepts_the_license_by_variable_for_the_run_alone() {
+        if std::env::var_os(LICENSE_CHILD).is_none() {
+            return in_a_child("setup_accepts_the_license_by_variable_for_the_run_alone", Some("1"));
+        }
+        assert_only_the_run_accepts(&android_setup_calls(false, None));
+    }
+
+    /// A yes to the plan is no yes to the license.
+    #[test]
+    fn setup_accepts_no_license_without_the_flag_or_the_variable() {
+        if std::env::var_os(LICENSE_CHILD).is_none() {
+            return in_a_child("setup_accepts_no_license_without_the_flag_or_the_variable", None);
+        }
+        let calls = android_setup_calls(false, None);
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|(_, p)| p.get("accept_android_sdk_license").is_none()), "{calls:?}");
     }
 
     #[test]

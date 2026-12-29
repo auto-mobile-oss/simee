@@ -10,6 +10,10 @@
 //! device (not running, no adb, a device it refuses), the answer is what emu wrote to the AVD's
 //! state directory: the console's critical lines and the logcat file, the last boot's too.
 //!
+//! A running device whose emu writes no such file (one started by hand, or by another tool, without
+//! `-logcat-output`; the stock emulator) is asked for its own log instead, as `backend` asks it
+//! (#4754): what the file holds, if there is one, is another boot's.
+//!
 //! With a filter (`bundle_id`, `tag`, or a `min_level` other than info) a running device answers
 //! from one `logcat -d` over adb, filtered in the guest: an app by its uid (`--uid`) from API 31,
 //! on API 30 (whose logcat has no `--uid`) by the uid column of `-v uid` here, by its running
@@ -51,7 +55,7 @@ const SILENT_RETRY: Duration = Duration::from_secs(30);
 const FIRST_LINE: Duration = Duration::from_millis(1_500);
 
 /// How many lines a regex read scans before the regex and `lines` cut them: all a window holds.
-const SCAN_ALL: usize = 1 << 24;
+pub(crate) const SCAN_ALL: usize = 1 << 24;
 
 /// Lines `logs` answers when `lines` isn't given.
 const DEFAULT_LINES: u64 = 1_000;
@@ -73,8 +77,8 @@ pub(crate) struct Options {
 pub(crate) struct Filters {
     /// The app (package) whose lines are kept.
     pub app: Option<String>,
-    /// The one tag whose lines are kept.
-    pub tag: Option<String>,
+    /// The tags whose lines are kept; none keeps every tag's.
+    pub tags: Vec<String>,
     /// The least priority kept: logcat's letter, `V D I W E F` (default `I`, what the unfiltered
     /// answer keeps).
     pub min_level: char,
@@ -83,15 +87,15 @@ pub(crate) struct Filters {
 impl Filters {
     /// Whether these keep less than the unfiltered answer does.
     pub fn any(&self) -> bool {
-        self.app.is_some() || self.tag.is_some() || self.min_level != DEFAULT_LEVEL
+        self.app.is_some() || !self.tags.is_empty() || self.min_level != DEFAULT_LEVEL
     }
 
-    /// The logcat filter spec: the tag at the level and nothing else, or every tag at the level.
+    /// The logcat filter spec: the tags at the level and nothing else, or every tag at the level.
     fn spec(&self) -> Vec<String> {
-        match &self.tag {
-            Some(tag) => vec![format!("{tag}:{}", self.min_level), "*:S".to_owned()],
-            None => vec![format!("*:{}", self.min_level)],
+        if self.tags.is_empty() {
+            return vec![format!("*:{}", self.min_level)];
         }
+        self.tags.iter().map(|tag| format!("{tag}:{}", self.min_level)).chain(["*:S".to_owned()]).collect()
     }
 }
 
@@ -136,19 +140,17 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     };
     let lines = usize::try_from(lines).unwrap_or(usize::MAX);
     let app = str_param(p, "bundle_id").map(|a| sim_android::apps::package_name(a).map(str::to_owned)).transpose()?;
-    let tag = match str_param(p, "tag") {
-        // logcat's filter spec splits rules at whitespace and a tag from its level at `:`.
-        Some(t) if t.is_empty() || t.contains(|c: char| c == ':' || c == ',' || c.is_whitespace()) || t == "*" => {
-            return Err(format!("tag must be one logcat tag, with no `:`, `,` or spaces (not `{t}`)"));
-        }
-        t => t.map(str::to_owned),
-    };
+    let tags: Vec<String> = str_param(p, "tag").map_or_else(Vec::new, |t| t.split(',').map(|t| t.trim().to_owned()).collect());
+    // logcat's filter spec splits rules at whitespace and a tag from its level at `:`.
+    if let Some(t) = tags.iter().find(|t| t.is_empty() || t.contains(|c: char| c == ':' || c.is_whitespace()) || *t == "*") {
+        return Err(format!("tag must be logcat tags, comma-separated, with no `:` or spaces in one (not `{t}`)"));
+    }
     let min_level = match str_param(p, "min_level") {
         None => DEFAULT_LEVEL,
         Some(l) => level(l)
             .ok_or_else(|| format!("min_level must be verbose, debug, info, warn, error or fatal (or V, D, I, W, E, F; not `{l}`)"))?,
     };
-    Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tag, min_level } })
+    Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tags, min_level } })
 }
 
 /// `logs` for the device `d`: the console's critical lines (at most a quarter of `lines`), then
@@ -158,8 +160,33 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     if routed(p)? {
         return device_read(android, d, p, re.as_ref());
     }
+    let asked = options(p)?;
+    if !asked.stream && !asked.filters.any() && d.running.as_ref().is_some_and(|r| !writes_file(android, d, r)) {
+        // The file has no window either: without `last`, the newest lines however old they are.
+        let mut from = p.clone();
+        if p.get("last").is_none_or(Value::is_null) {
+            from["since"] = json!(1);
+        }
+        return device_read(android, d, &from, re.as_ref());
+    }
     let (lines, backend) = unrouted(android, d, p, re.as_ref())?;
     Ok(unrouted_result(lines, backend))
+}
+
+/// Whether the emulator `r` that runs `d` writes the guest's logcat to the file `logs` reads: its
+/// command line says so (`Device::boot` passes `-logcat-output`). An emu that advertises no command
+/// line is taken at its file.
+fn writes_file(android: &Android, d: &sim_android::Device, r: &emu_avd::Running) -> bool {
+    let Some(file) = d.avd.as_ref().map(|a| emu_avd::state_dir(&a.dir).join(sim_android::LOGCAT_FILE)) else { return false };
+    let named = |words: &[String]| {
+        let given = words.iter().position(|w| w.trim_start_matches('-') == "logcat-output").and_then(|i| words.get(i + 1));
+        given.is_some_and(|g| std::path::Path::new(g) == file)
+    };
+    match android.instance_command_line(r) {
+        _ if !r.simee => false,
+        Some((words, sim_core::relaunch::Source::Advertised)) => named(&words),
+        _ => file.exists(),
+    }
 }
 
 /// The routed read's shape for a call that named no backend: the lines, the default buffers it
@@ -255,6 +282,21 @@ fn kept(all: &[String], q: &Query, re: Option<&LinePattern>, pids: Option<&[i32]
     keep(matched, &q.filters, pids, q.lines)
 }
 
+/// The first API level whose logd empties a buffer on `clear` whoever reads it.
+const CLEARS_ALL_API: u32 = 31;
+
+/// What a `clear` leaves on an `api` device. Before Android 12, logd keeps the 3 s before the oldest
+/// reader's place, and the emulator's images always run one (`logcat -Q`): measured on API 30, every
+/// clear left the last 3 s of lines, on both paths and as root.
+fn clear_warning(q: &Query, api: u32) -> Option<String> {
+    (q.clear && api < CLEARS_ALL_API).then(|| {
+        format!(
+            "Android before API {CLEARS_ALL_API} can keep the last 3 seconds of lines through a clear, while anything on the device reads its log: \
+             give `since` the device's time at the clear to read only newer ones"
+        )
+    })
+}
+
 /// A routed read on `d`: native, simee's guest agent reading logd's sockets (API 30+, the agent's
 /// floor), or stock, `adb logcat -d -b ..` (`-c` to clear). The result is [`result`]'s, with
 /// `backend_used`.
@@ -263,7 +305,7 @@ fn device_read(android: &Android, d: &sim_android::Device, p: &Value, re: Option
     if d.running.is_none() {
         return Err(format!("{} isn't running: backend, buffer, since and clear read the running device's log", d.info.name));
     }
-    crate::backend::run(
+    let mut out = crate::backend::run(
         "logs",
         sim_core::platform::Platform::Android,
         p,
@@ -285,7 +327,13 @@ fn device_read(android: &Android, d: &sim_android::Device, p: &Value, re: Option
             },
             |_: &mut (), adb| run_stock(&adb, &q, re),
         ),
-    )
+    )?;
+    if q.clear
+        && let Some(w) = d.api_level(android).and_then(|api| clear_warning(&q, api))
+    {
+        out["warning"] = json!(w);
+    }
+    Ok(out)
 }
 
 /// The native path: one `logs` request of the guest agent, its entries printed as logcat's
@@ -974,45 +1022,67 @@ pub(crate) fn logs_watch(android: &Android, d: &sim_android::Device, p: &Value) 
     watch(&adb, p, WATCH_POLL)
 }
 
-fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::log_feed::{Cursor, page};
-    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+/// What `logs_watch` reads from its parameters: where to start, how long to wait and the filters.
+/// Read before the device's clock is, so a bad call is refused alike before and after an unpark
+/// ([`crate::android::EARLY`]).
+pub(crate) fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cursor>, Duration, Filters), String> {
+    let cursor = str_param(p, "cursor").map(sim_core::log_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
     }
     .min(WATCH_MAX_WAIT);
-    let filters = options(p)?.filters;
-    let deadline = Instant::now() + wait;
-    let (year, now) = guest_now(sh)?;
+    Ok((cursor, wait, options(p)?.filters))
+}
+
+fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::log_feed::{Cursor, Start, page};
+    let (cursor, wait, filters) = watch_request(p)?;
+    let began = Instant::now();
+    let deadline = began + wait;
+    let (year, now, boot) = guest_now(sh)?;
     let today = (year, month_day(&now).0, month_day(&now).1);
-    let mut from = cursor;
+    let first = cursor.is_none();
+    let known = cursor.as_ref().map(|c| c.boot.clone()).unwrap_or_default();
+    let mut from = cursor.map_or(Start::Now, |c| c.start(&boot, &now));
     loop {
-        let got = page(&watch_read(sh, &filters, from.as_ref(), today)?, from.as_ref(), WATCH_LINES);
-        // Without a cursor the first call only says where the log stands; a wait there would watch for nothing.
-        let started = from.is_none();
+        let lines = watch_read(sh, &filters, &from, today)?;
+        let got = page(&lines, &from, WATCH_LINES, (&now, began.elapsed()));
+        // Without a cursor the first call only says where the log stands; a wait there would watch
+        // for nothing. After a reboot or a clock set back, that is the news.
+        let anew = !matches!(from, Start::After(_));
         let at = Instant::now();
-        if started || !got.lines.is_empty() || at >= deadline {
+        if anew || !got.lines.is_empty() || at >= deadline {
             // An empty log has no stamp to stand at: the guest's clock is where it stands.
-            let cursor = got.cursor.or(from).unwrap_or(Cursor { time: now, seen: 0 });
+            let mut cursor = got.cursor.unwrap_or(Cursor { time: now, seen: 0, boot: String::new() });
+            cursor.boot = if boot.is_empty() { known } else { boot };
             let more = got.lines.len() == WATCH_LINES;
             let mut out = json!({"cursor": cursor.encode(), "lines": got.lines});
             if more {
                 out["more"] = Value::Bool(true);
             }
+            if anew && !first {
+                out["missed"] = Value::Bool(true);
+            }
+            if matches!(from, Start::Oldest) {
+                out["rebooted"] = Value::Bool(true);
+            }
             return Ok(out);
         }
-        from = got.cursor;
+        from = got.cursor.map_or(from, Start::After);
         sleep(poll.min(deadline - at));
     }
 }
 
-/// The guest's year and its clock as a logcat stamp (`MM-DD HH:MM:SS.000`).
-fn guest_now(sh: &impl Shell) -> Result<(u32, String), String> {
-    let out = sh.run("date", &["+%Y %m-%d %H:%M:%S".to_owned()])?;
-    let bad = || format!("the guest's `date` printed {:?}, not `<year> <MM-DD> <HH:MM:SS>`", out.trim());
-    let (year, rest) = out.trim().split_once(' ').ok_or_else(bad)?;
-    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000")))
+/// The guest's year, its clock as a logcat stamp (`MM-DD HH:MM:SS.000`) and its boot id (empty when it
+/// can't be read), in one command.
+fn guest_now(sh: &impl Shell) -> Result<(u32, String, String), String> {
+    let script = format!("date '+%Y %m-%d %H:%M:%S'; cat {} 2>/dev/null; :", sim_android::inspect::BOOT_ID);
+    let out = sh.run("sh", &["-c".to_owned(), script])?;
+    let (date, boot) = out.trim().split_once('\n').unwrap_or((out.trim(), ""));
+    let bad = || format!("the guest's `date` printed {date:?}, not `<year> <MM-DD> <HH:MM:SS>`");
+    let (year, rest) = date.trim().split_once(' ').ok_or_else(bad)?;
+    Ok((year.parse().map_err(|_| bad())?, format!("{rest}.000"), sim_core::log_feed::boot_id(boot).to_owned()))
 }
 
 fn month_day(stamp: &str) -> (u32, u32) {
@@ -1020,23 +1090,20 @@ fn month_day(stamp: &str) -> (u32, u32) {
     (n(0..2), n(3..5))
 }
 
-/// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), or
-/// the newest [`WATCH_START`] lines without one. Filtered as `logs` filters (an app by uid, or on
+/// One `logcat -d` in the guest: from the cursor's time (`-T`, which repeats the lines at it), the
+/// newest [`WATCH_START`] lines to see where the log stands, or all it holds after a reboot. Filtered as `logs` filters (an app by uid, or on
 /// API 30 by the uid column).
-fn watch_read(
-    sh: &impl Shell,
-    filters: &Filters,
-    from: Option<&sim_core::log_feed::Cursor>,
-    today: (u32, u32, u32),
-) -> Result<Vec<String>, String> {
+fn watch_read(sh: &impl Shell, filters: &Filters, from: &sim_core::log_feed::Start, today: (u32, u32, u32)) -> Result<Vec<String>, String> {
+    use sim_core::log_feed::Start;
     let mut args = match from {
-        Some(c) => vec![
+        Start::After(c) => vec![
             "-c".to_owned(),
             r#"t=$1; shift; exec logcat -d -v threadtime -T "$t" "$@""#.to_owned(),
             "sh".to_owned(),
             c.since_arg(today),
         ],
-        None => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime -t "$@""#.to_owned(), "sh".to_owned(), WATCH_START.to_string()],
+        Start::Now => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime -t "$@""#.to_owned(), "sh".to_owned(), WATCH_START.to_string()],
+        Start::Oldest => vec!["-c".to_owned(), r#"exec logcat -d -v threadtime "$@""#.to_owned(), "sh".to_owned()],
     };
     let app = filters.app.as_deref().map(|app| app_filter(sh, app, &mut args)).transpose()?.unwrap_or(AppKeep::Guest);
     args.extend(filters.spec());

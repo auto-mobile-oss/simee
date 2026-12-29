@@ -70,6 +70,29 @@ pub fn read_to_string_rewritten(path: &std::path::Path) -> std::io::Result<Strin
     retry_denied(attempts, || std::fs::read_to_string(path))
 }
 
+/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
+/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
+/// closing our descriptor alone leaves the lock held until that `exec`, and a lock taken again
+/// right after sees "busy" though its owner is gone (#4637). An explicit unlock releases it for
+/// every copy, on every path out of the scope, a panic included. On Windows (`LockFileEx`) the
+/// same call applies. Use it for a lock taken and released within the process, not for one meant
+/// to be inherited by a child or held for the life of the process.
+#[derive(Debug)]
+pub struct Unlocking(pub std::fs::File);
+
+impl std::ops::Deref for Unlocking {
+    type Target = std::fs::File;
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Unlocking {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Makes `link` a symbolic link to `target` (`symlink(2)`). Windows answers `Unsupported`: its
 /// links are typed (file or directory) and need a privilege, and nothing there calls this yet
 /// (an iOS clone's links are retargeted on macOS only).
@@ -281,6 +304,22 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn unlocking_releases_the_lock_for_a_copy_of_the_descriptor_that_stays_open() {
+        let path = std::env::temp_dir().join(format!("simee-unlocking-{}.lock", std::process::id()));
+        let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).expect("open");
+        let held = Unlocking(open());
+        held.try_lock().expect("taken");
+        // What a forked child holds until it execs: another descriptor of the same open file.
+        let copy = held.try_clone().expect("dup");
+        let other = open();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "held while the guard lives");
+        drop(held);
+        assert!(other.try_lock().is_ok(), "freed by the guard, not by the copy's close");
+        drop(copy);
+        std::fs::remove_file(&path).ok();
+    }
 
     #[test]
     fn a_denied_read_is_retried_until_it_succeeds_or_runs_out() {

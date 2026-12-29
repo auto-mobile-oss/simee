@@ -243,7 +243,7 @@ the answer is bad.
   machine, median of 3, under the quiet-host protocol.
 - **M3, Activities (size L, needs a decision, #4487).** In-process fake services, `ActivityThread` bring-up
   without zygote, an Activity laid out and drawn to a bitmap with CPU Skia, observe and gestures
-  over it. Decision before starting: is this worth it next to snapshot-restored `emu`?
+  over it. Proved on 2026-12-26 (section 12); whether to build the tier is still to be decided.
 - **M4, mek (size S, #4488).** A mek function that runs `host_test` on Fly machines, the runtime cached in
   the fetch phase.
 
@@ -319,9 +319,15 @@ Four things it takes, each handled by `framework-smoke.sh`:
    take `(JNIEnv*, jclass, …)`. ART calls a `@CriticalNative` method without those two, and the
    first `Matrix.setScale` segfaults. `uncritical.py` repoints those methods (261 in API 35's
    `framework.jar`) at the dex's existing `{@FastNative}` annotation set, which keeps the JNI
-   arguments. Its core natives (`Parcel`) are real `@CriticalNative` and stay so.
-4. `SystemProperties` lives in the lib's memory; the probe sets the image's `build.prop` (99
-   properties) after loading it.
+   arguments. Of its core natives, `ApkAssets`, `XmlBlock`, `SystemProperties` and `MotionEvent`
+   (but for `nativeGetSurfaceRotation`) are plain JNI too **[verified 2026-12-24]**, in the method
+   tables of 15.0.1 (`ApkAssets` excepted, not looked at) and 16.0.1. `Parcel`'s are real
+   `@CriticalNative` in 15.0.1 and plain in 16.0.1; `lib.sh` tries which.
+4. `SystemProperties` lives in the lib's memory, and `JNI_OnLoad` derives
+   `ro.product.cpu.abilist` from it once, for good. It asks Java for `graphics_native_classes`
+   after registering `SystemProperties` and before deriving the list, so the probe answers that
+   question with a `Properties` that first sets the image's `build.prop`. (Until 2026-12-24 it was
+   set after loading, the list stayed empty and `Build.<clinit>` threw.)
 
 **With layoutlib 15.0.1, API 35 image, host ART 15** (all three from the Android 15 era):
 
@@ -329,7 +335,7 @@ Four things it takes, each handled by `framework-smoke.sh`:
 |---|---|
 | Framework classes | 45,830 of 46,196 initialize (99.2%), class pass 3.9 s |
 | Works | `Log`, `SystemClock`, `SystemProperties`, `Looper.prepare`, `Parcel` round trip, `Matrix`, `Path.computeBounds`, `Bitmap.createBitmap`/`setPixel`/`getPixel`, `Canvas.drawColor` into a bitmap (CPU Skia) |
-| Fails | `Paint.measureText` crashes (no fonts loaded: `/system/fonts` and `fonts.xml` aren't set up); `SQLiteDatabase` and 104 framework classes fail in `Build.<clinit>`: the lib derives `ro.product.cpu.abilist` as empty at load, before `build.prop` is set, and a `ro.` property can't be set twice |
+| Failed until 2026-12-24 (#4519) | `Paint.measureText` crashed and `SQLiteDatabase` and 104 framework classes failed in `Build.<clinit>`. `lib.sh` now gives `Typeface` layoutlib's own fonts and the lib the image's `build.prop` while it loads (above), so text measures and wraps and SQLite opens an in-memory database |
 | Still missing natives (44 reached) | `Binder`, `BinderProxy`, `BinderInternal`, `SurfaceControl`, `InputChannel`, `DisplayEventReceiver`, `HwBinder`, GLES/EGL, `AudioSystem`, and the per-module JNI libraries (`libmedia_jni`, `libframework-connectivity-jni`, …) |
 | A release APK | EasterEgg (Compose, R8-minified) from the same image: 2,639 of 2,648 classes initialize in 199 ms; the 9 failures are a missing main looper (2 coroutine dispatchers), `Build`, an AndroidX native library and 3 optional window-extension classes |
 
@@ -367,6 +373,12 @@ Android 16 branch. So both platforms come from one build: simee's own host ART, 
 AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
 QEMU fork is.
 
+Since 2026-12-25 the sources, simee's changes to them, the build scripts and the releases are in their
+own repository, [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art) (owner decision), so that
+each release has its complete source beside it, as the GPL 2.0 of libcore's OpenJDK code asks. The
+build's notes are in its [build/README.md](https://github.com/auto-mobile-oss/host-art/blob/main/build/README.md).
+Paths named `patches/` or `scripts/host-art/build` below and in older issues are from before the move.
+
 **What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
 
 - Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
@@ -381,7 +393,8 @@ QEMU fork is.
   trampoline and `BuildNativeCallFrameStateMachine`
   (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
   AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
-  the stack, so this state machine needs an Apple variant in stage 1, not later.
+  the stack, so this state machine needs an Apple variant in stage 1, not later
+  (done; until it, `Bitmap.getPixels` left its array untouched).
 
 **Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
 `libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
@@ -414,3 +427,144 @@ stage 1; and for the JIT, `MAP_JIT` pages with `pthread_jit_write_protect_np`.
 (yearly, plus QPRs when the framework needs them), built on the owner's Mac runner and on Linux,
 with `host-art-tests.sh` as the gate on both. Fetching the source needs `android.googlesource.com`
 in the cloud environment's allowed hosts; building and testing the macOS stages needs a Mac.
+
+## 11. M2 results: `host_test` (#4486)
+
+`host_test` ([host-test.md](../host-test.md)) is the method this plan's M2 describes: the runner in
+dex, results in instrumentation's shape, the pinned runtime fetched through `emu-sdk`, Linux x86_64
+only. Before it was built, the plan's own question was measured by hand on 2026-12-20 (a 4-vCPU Xeon
+2.2 GHz cloud VM, 16 GB, no quiet-host gate: smoke numbers, not benchmark rows; the claim waits in
+[benchmarks-pending.md](../benchmarks-pending.md)). Everything here is **[verified]**.
+
+Two modules of `ondevice/android`, their test classes compiled by Gradle as usual and the whole
+test runtime classpath through D8 (R8 9.6.3, `--min-api 35`), run on R8's host ART 15 by a JUnit
+runner of the method's own. Gradle: a warm daemon, configuration cache on, compile up to date,
+`./gradlew <task> --rerun`, median of 3; host ART a fresh process each run, median of 3.
+
+| Module | Tests | Ran on host ART | Passed | Failed | Gradle, Xeon VM | Host ART, Xeon VM |
+|---|---|---|---|---|---|---|
+| `playground:demos` (Android library, JUnit 4, API 35 framework and layoutlib on the boot classpath) | 19 | 19 | 19 | 0 | 6 s | 1.6 s |
+| `protocol` (pure JVM, Jupiter, 121 classes) | 16,789 | 16,623 | 16,602 (+1 assumption failure) | 0 | 76 s (two forks) | 144 s (one process), 76 s (two) |
+
+The same `protocol` tests on another machine, GitHub's hosted 4-vCPU runner (2 physical cores),
+2026-12-23, also not quiet-gated ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51363586515)).
+The two machines' times are not comparable with each other:
+
+| `protocol` on the GitHub runner | Time |
+|---|---|
+| Host ART, one process | 22-23 s |
+| Host ART, two processes | 13-14 s |
+| Host ART, three processes | 14-15 s |
+| Host ART, four processes | 15 s |
+| Gradle, warm | 26-28 s |
+
+A process past the physical cores gained nothing there, so `host_test`'s `jobs` defaults to them.
+
+- **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
+  class holding a method named for a backtick test with a comma in it. No test failed on the
+  runtime itself. (Since #4694 such names are changed before D8 sees them, and those tests run:
+  [host-test.md](../host-test.md).)
+- **Faster where it is for.** A small test of the Android runtime starts and finishes in a
+  process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
+  6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the
+  VM two processes tie Gradle's two forks (76 s each) and one is slower (144 s); on the GitHub
+  runner one process and two are both quicker than the warm task, whose time includes Gradle's own.
+- **Not for Robolectric's tests.** 333 of the 969 test files (2,879 of 7,683 tests) of
+  `ondevice/android` run under Robolectric; what they call is listed in
+  [host-test.md](../host-test.md#not-yet).
+- **A dex is not a class file.** ART loads dex, so a JUnit engine finds its services only if the
+  jars' `META-INF/services` files travel with the dex (D8 drops them); `test-dex.py` merges them.
+
+## 12. M3 proof: an Activity on host ART (#4487)
+
+It works, on Linux x86_64 and on a Mac. The playground app's unmodified debug APK starts, draws and
+takes taps in one host process: no emulator, no hypervisor, no device. Measured 2026-12-26;
+everything here is **[verified]** unless tagged.
+
+| | Linux x86_64 | Mac, Apple silicon |
+|---|---|---|
+| Runtime | ART 15, API 35 framework, layoutlib 15.0.1 | ART 16, API 36 framework, layoutlib 16.0.1 |
+| `AppCompatProbeActivity` | draws, counts each tap | draws, counts each tap |
+| `MainActivity` (Compose) | draws; Next, Skip and "Continue as Guest" lead to the main screen | the same |
+| Screens dumped as `uiautomator` does | simee's own reader reads them | simee's own reader reads them |
+| `Application` created | 1.8 s | 1.1 s |
+| Activity resumed | 1.9 s | 1.2 s |
+| Whole process, one tap | 4.7 s | 3.8 s |
+| Peak memory | 349 MB | 462 MB |
+
+Smoke times, median of 3, on a Fly machine with 2 CPUs and no `/dev/kvm` and on a busy Mac: not
+benchmark rows, and not comparable with each other. 0.7 to 1 s of each start goes to finding and stubbing
+natives, which a real tier would do once, and 1.5 s before the first picture and 0.5 s per tap is a
+fixed wait.
+
+**How it works.** One Kotlin file and one small C library, on the runtime and natives `host_test`
+already uses:
+
+- **Services.** Proxies in `ServiceManager`'s cache answer for the system's AIDL services, put there before
+  the APK's manifest is parsed. Few answers had to be written, mostly for packages, displays and windows.
+  A call without one gets a default (0, null, an empty list) and is logged: 38 methods on the longest path.
+- **Natives.** 3,300 framework natives that nothing registers (3,866 on the Mac) are found by their entry
+  point and given a function that does nothing.
+- **Start.** `ActivityThread.attach`, `handleBindApplication`, then launch, start and resume, called by
+  reflection as an activity manager's transaction would.
+- **Drawing.** Android's own `HardwareRenderer` into an `ImageReader`. A software canvas also works, but
+  not for an app that uses `RuntimeShader`.
+- **Input.** A `MotionEvent` through the window's own input stages.
+
+**What broke on the way**, for whoever builds the real thing:
+
+- `Choreographer` compares `SystemClock` with `System.nanoTime()`. On the Mac the two were 54 days apart,
+  so no frame ever came due. Both must read one clock.
+- layoutlib 15.0.1 ends the process in `SystemProperties.find()` and in `ApkAssets.nativeIsUpToDate`. Both need
+  a native of their own.
+- Framework classes load JNI libraries by name (`stats_jni`, `media_jni`, two of connectivity's). The
+  loader finds stand-ins on `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, never through `java.library.path`.
+- Destroying a `HardwareRenderer` while a ripple runs crashes layoutlib 16.0.1. Keep one for the process.
+
+**What it doesn't show.** One app, of simee's own. No service, broadcast, WebView, video, camera or app
+with native libraries was tried. Section 13 adds a second Activity, dialogs, typing and a comparison
+with an emulator. A stubbed native can hide a failure: the app is told that something worked.
+The fakes follow private framework classes, so each Android release needs its own check.
+
+**What a real tier needs** **[inferred]**: the fakes as a maintained module with a test per API level;
+an error, not a default, where an app depends on an answer nobody wrote; `observe`, taps and
+screenshots behind simee's methods; frame timing ([#4517](https://github.com/auto-mobile-oss/simee/issues/4517));
+and the same screens compared with an emulator's. Robolectric's tests ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692))
+need the same services and natives.
+
+The code is on the research branch
+[`bench/host-activity`](https://github.com/auto-mobile-oss/simee/tree/bench/host-activity/scripts/host-art/activity),
+which is never merged.
+
+## 13. A live session on host ART, compared with an emulator (#4487)
+
+One host process now stays up and answers `observe`, taps, long presses, swipes, text, back and
+screenshots. The same 18 steps ran on host ART and on simee's API 35 emulator, one after the other on one
+Linux x86_64 runner ([run 52039730044](https://github.com/auto-mobile-oss/simee/actions/runs/52039730044),
+2026-12-26). They also pass on a Mac with API 36. **[verified]** unless tagged.
+
+| Screens | Named nodes | Size and position | Pictures, without the system bars |
+|---|---|---|---|
+| 11 screens before the first swipe: onboarding, login, settings, a bottom sheet, demos, back | the same | every node compared has the same size; median offset 0 px | at most 0.28% of pixels off by more than 16 of 255 |
+| After 3 swipes, and a menu opened there | nearly the same: the list stands 75 to 143 px further along on host ART | the same but for 2 nodes at an edge | not comparable |
+| A form, a focused field, typed text | the same but for one at the lower edge | the same size; median offset 0 px | the form matches; then the emulator shows its keyboard and host ART has none |
+
+"Compared" means a name used once on both sides. `observe` took 6 to 14 ms on host ART. Through
+`uiautomator dump` on the emulator it took about 2 s, which is that tool's time and not `simee observe`'s.
+
+**What it took**, beyond section 12:
+
+- **An activity stack** behind `activity_task`: start, finish, results, back, new intents. Permission requests are
+  granted without a dialog, and a share sheet goes to the app's own match.
+- **Window layout**: each window's gravity, size and parent, the system bars' insets, dimming, focus, and which
+  window a touch reaches.
+- **Drawing every frame.** A window with no surface is never drawn, and Compose finishes a scroll's layout in the draw
+  pass. Until each dirty window was recorded every frame, `observe` described the screen before the scroll.
+- **An accessibility service that is on.** Compose posts its node updates only then, 100 ms after a change.
+- **On API 35**, `AssetManager.openNonAssetFd` throws the wrong exception, and an app's own fonts are silently
+  replaced. It has to be a `FileNotFoundException`; the font is then read as a stream.
+- **The light** `ThreadedRenderer` sets: without it nothing casts a shadow.
+
+**Still open.** Swipes end further along than on the emulator. There is no on-screen keyboard, so nothing resizes
+for one and back doesn't close one. Services and broadcasts get default answers. Only one app was tried, and it is
+simee's own.

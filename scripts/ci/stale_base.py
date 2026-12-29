@@ -14,8 +14,10 @@ failure it didn't cause, and "Re-run failed jobs" tests the same broken base aga
                           the workflow's token starts no CI, so the branch is not updated here.
 
 The unit compared is a job name without its matrix values, plus the steps that failed in it (a
-clippy step failing in `linux` is not main's failing test step). Where both runs have `failed test`
-annotations the failures must also share a test. Main's state at a commit is the verdict of main's
+clippy step failing in `linux` is not main's failing test step). `failed test` annotations
+(scripts/ci/slow-tests.py) come first: a test that failed in both runs is a match whatever its job and step
+are called (main runs most tests in `linux-coverage`, a pull request in `linux`), and a job whose tests are
+named on both sides with none in common is not one, unless GitHub could have cut a shared one. Main's state at a commit is the verdict of main's
 first finished run that included that commit (runs are coalesced).
 
 Env: REPO, GH_TOKEN, WORKFLOW (default ci.yml); explain: RUN_ID (the PR run); refresh: RUN_ID (the
@@ -28,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 LABEL = "red-from-main"
 LABEL_COLOR = "b60205"
@@ -39,6 +42,8 @@ PER_PAGE = 100
 MAX_PAGES = 10  # a listing is read this many pages deep: 1000 commits, runs or comments
 VERDICTS = ("success", "failure")
 FAILED = ("failure", "timed_out")
+MAX_NOTES = 10  # GitHub keeps this many errors of a step: that many tests may not be all of them
+LOCK_WAITS = (0, 2, 10)  # seconds before each try at locking a conversation again
 AGGREGATE = "ci-ok"  # the job that reports the others; never compared
 
 
@@ -155,23 +160,34 @@ def failures(gh, run_id):
     return out
 
 
+def may_hide_shared(a, b):
+    """Whether two lists of failed tests with none in common could still share one that GitHub cut.
+    slow-tests.py sorts a list before GitHub cuts it, so only a test after the last one kept can be
+    missing: one in the other list, or, with both cut, one in neither."""
+    cut_a, cut_b = len(a) >= MAX_NOTES, len(b) >= MAX_NOTES
+    return (cut_a and cut_b) or (cut_a and max(b) > max(a)) or (cut_b and max(a) > max(b))
+
+
 def shared(mine, theirs):
-    """The failures of `mine` that `theirs` has too: {job: tests in both}. A job matches only
-    through evidence: a failed step both name, and a failed test both name. Where either side
-    names no steps (or no tests) that evidence is missing and the job name alone decides."""
+    """The failures of `mine` that `theirs` has too: {job: tests in both}. A test that failed in both
+    runs is a match in any job and step. Otherwise the job must be the same one. Where both sides
+    name tests it is not a match, unless a shared one could have been cut (may_hide_shared). Else a
+    failed step both name decides, and where either side names no steps the job name alone."""
     out = {}
+    their_tests = set().union(*(f.tests for f in theirs.values()))
     for job, a in mine.items():
+        both = a.tests & their_tests
+        if both:
+            out[job] = both
+            continue
         b = theirs.get(job)
         if b is None:
             continue
+        if a.tests and b.tests and not may_hide_shared(a.tests, b.tests):
+            continue
         if a.steps and b.steps and not a.steps & b.steps:
             continue
-        if a.tests and b.tests:
-            both = a.tests & b.tests
-            if both:
-                out[job] = both
-        else:
-            out[job] = set()
+        out[job] = set()
     return out
 
 
@@ -216,15 +232,36 @@ def sticky_body(found, issue):
     return "\n".join(lines)
 
 
+def write_comment(gh, number, method, path, body):
+    """Comment on a pull request. They are locked (lock-conversations.yml), and GitHub refuses a workflow's
+    comment on a locked conversation, so it is unlocked for the moment that takes and locked again, whether
+    or not the comment was taken."""
+    lock = f"issues/{number}/lock"
+    gh.write("DELETE", lock, {})
+    try:
+        return gh.write(method, path, {"body": body})
+    finally:
+        for wait in LOCK_WAITS:
+            time.sleep(wait)
+            try:
+                if gh.write("PUT", lock, {}):
+                    break
+            except subprocess.TimeoutExpired as e:
+                log(f"PUT {lock}: {e}")
+        else:
+            log(f"#{number} stays unlocked until the daily run of lock-conversations.yml")
+
+
 def upsert_comment(gh, number, body, marker):
     """Update the PR's comment carrying `marker`, or add one. Returns what was done."""
     comments = gh.get_all(f"issues/{number}/comments?per_page={PER_PAGE}")
     mine = next((c for c in comments if marker in c.get("body", "")), None)
     if mine is None:
-        return "commented" if gh.write("POST", f"issues/{number}/comments", {"body": body}) else "comment failed"
+        return "commented" if write_comment(gh, number, "POST", f"issues/{number}/comments", body) else "comment failed"
     if mine["body"] == body:
         return "comment unchanged"
-    return "comment updated" if gh.write("PATCH", f"issues/comments/{mine['id']}", {"body": body}) else "comment failed"
+    done = write_comment(gh, number, "PATCH", f"issues/comments/{mine['id']}", body)
+    return "comment updated" if done else "comment failed"
 
 
 def ensure_label(gh):

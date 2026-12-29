@@ -1,20 +1,20 @@
 # Bazel pilot
 
-A pilot of a second build next to Cargo. It covers `simee` and `simee-api` and the 31 workspace
-crates they build on for x86_64 Linux: 33 crates, each library's unit tests and `simee`'s binary
+A pilot of a second build next to Cargo. It covers `simee`, `simee-api`, `simee-whep-tests` and
+the workspace crates they build on for x86_64 Linux, each library's unit tests and `simee`'s binary
 tests. The question is whether Bazel and
 [grotz](https://github.com/tinkworks/grotz) make simee's CI faster. grotz is a remote cache and
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
 
 ```bash
 bazel test //crates/... //apps/...                 # the unit tests, on this machine
-bazel test --config=rbe //crates/... //apps/...    # the same, compiled and run on grotz (Linux x86_64)
+bazel test --config=rbe-rust //crates/... //apps/... # the same, compiled and run on grotz (Linux x86_64)
 scripts/bazel-gen.py                               # rewrite the BUILD files after a Cargo change
 ```
 
-`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe`
-needs a Linux x86_64 client. From a Mac, the test that runs locally (below) can't use the Linux
-tools that grotz built.
+`bazelisk`, or any `bazel` that reads `.bazelversion`, is the only thing to install. `--config=rbe-rust`
+needs a Linux x86_64 client for all of it. From a Mac, the test that runs locally (below) can't use the Linux
+tools that grotz built: leave it out, as `scripts/rust-grotz-test.sh` does.
 
 ## Using grotz
 
@@ -29,10 +29,70 @@ build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/<laptop|ci>
 build:rbe --remote_executor=grpcs://<app>.fly.dev
 ```
 
+`scripts/ondevice-build.sh` also reads these four lines from `~/.config/simee/grotz.bazelrc` (mode 600), so one
+file serves every checkout and worktree on a machine. A `user.bazelrc` in the checkout comes first.
+
 CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
 or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
-of `ci-ok`. Its summary gives Bazel's time and Cargo's for the same tests. Without the secrets, for
-example on a fork's pull request, Bazel builds on the runner with no cache.
+of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
+also run `cargo test` on the same crates and put Cargo's time beside Bazel's, so main keeps the
+comparison; a pull request skips that step (it took 334 s after `bazel test`'s 222 s on 2026-12-20,
+so the check finished 3 to 4 minutes after `ci-ok`). Nothing else reads the comparison on a pull
+request. Without the secrets, for example on a fork's pull request, Bazel builds on the runner with
+no cache.
+
+Before its first test the job spent 65 of its 160 s fetching (2026-12-26, two pull requests). So main keeps in
+GitHub's cache what Bazel fetches, unpacked (the rules, the crates' sources, the Rust toolchain, whose `sha256s` in
+`MODULE.bazel` make that possible) with `MODULE.bazel.lock`, and pull requests start from it. The job also hides the
+runner's Swift compiler, which rules_swift asks for its abilities for 23 s though nothing here uses it, and checks the
+BUILD files beside `bazel test`, not before it. In tinkworks/rust-build the first two took the job from 84 s to 27 s.
+
+### When grotz stops answering
+
+On 2026-12-27, between 07:40 and 08:11 UTC, simee's grotz stopped answering three times, 8 to 10 minutes each, while
+six or more `ondevice-android` jobs overlapped. Every job stopped in the same minutes ("18 actions, 0 running"), and
+took 24 to 42 minutes instead of 2 to 15. The machine was idle: no CPU, disk or network traffic, and about 160 calls
+open. It answered again when Bazel gave up on those calls, after the 10 minutes `.bazelrc` allowed. More or bigger
+machines don't help with that. The known cause was fixed in grotz on 2026-12-28 (16:28 UTC).
+
+Because of those stops `--config=cache` then allowed a cache call only 60 s, Bazel's default. That cut off downloads of large files on
+slow lines: 16 reads on 2026-12-28, the slowest at 0.66 MB/s, where the largest files seen (about 360 MB) need about 9
+minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answering again, that can hold a build for up to 10
+minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
+the time an action runs. Bazel fails a build whose first call, for the server's capabilities, is never answered.
+
+### Rust tests from a Mac
+
+```bash
+scripts/rust-grotz-test.sh          # the full unit tests on grotz, or here with cargo when grotz fails
+scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
+```
+
+Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
+tests ran and what it left out: the packages Bazel doesn't build (the emulator's, mostly), the integration tests, clippy and
+all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
+
+Measured on 2026-12-28 from a busy Mac, once each:
+
+| Changed | grotz, tests included | `cargo` here, compiling only |
+| --- | --- | --- |
+| Shared code | 147 s | 19 to 46 s |
+| Only the CLI | 32 to 36 s | 11 s |
+| Everything | 308 s | 368 s on two cores |
+
+The tests of the same packages then took `cargo` 1,071 to 1,285 s on one core; more cores weren't measured. Results are shared
+with CI: a Mac's first run found 726 of its 730 steps in grotz's cache.
+
+### Backtraces from grotz
+
+`--config=rbe-rust` links programs without symbol names, because grotz's cache is full and they are much of it. A full
+build stores 2.25 GB with it and 3.10 GB without, the programs 1.10 GB and 1.95 GB (2026-12-28, the same 1,537 files;
+all 44 test targets pass both ways). A test that panics on grotz still prints its message with file and line, but its
+backtrace has no function names. To see them, run the test here:
+
+```bash
+RUST_BACKTRACE=1 cargo test -p <crate> <test name>
+```
 
 ## What it covers
 
@@ -44,8 +104,8 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   `Cargo.lock` through crate_universe, and `MODULE.bazel` names the toolchain that
   `rust-toolchain.toml` pins. The two workspace build scripts (`simee-encode`, `simee`) do nothing
   on Linux, so Bazel doesn't run them.
-- **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates
-  (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
+- **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates on main
+  and on a manual run (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
   `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
@@ -89,7 +149,7 @@ tests, features other than the workspace's resolution, doctests (off in the work
 ## On-device iOS
 
 Bazel builds `ondevice/ios` too: CtrlProxy's XCTest runner in its four variants, the placeholder
-fixture, and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
+fixture, AutoMobile's five fixture apps (`ondevice/ios/FIXTURES.md`), and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
 it through `scripts/ondevice-build.sh --bazel --test ios` on the self-hosted Mac, with its output base in
 `$RUNNER_WORKSPACE/simee-ci.noindex/bazel` beside the runner's Cargo state, so it outlives a run and
 counts toward the same cap (the job's `HOME` is emptied after every job). xcodegen and `xcodebuild` stay: they make the `.xctestrun` that `ctrlproxy` reads,
@@ -108,6 +168,7 @@ average of 13 to 21 from other work), each the whole `--test ios` run:
 
 ```bash
 scripts/ondevice-build.sh --bazel --test ios       # every app, UI-test bundle and Mac test
+scripts/ondevice-build.sh ios:fixtures            # the fixture apps, copied to ondevice/out/ios/fixtures
 bazel build //ondevice/ios/control-proxy:CtrlProxyUITests   # one variant: the iPhone runner and its host
 bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests on the Mac
 ```
@@ -127,7 +188,7 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   `Package.swift` (the libraries, `AXBridge`, and one `swift_test` per test target) and
   `project.yml` (each variant's host app and UI-test bundle, with the same bundle IDs, deployment
   targets and source lists). `sdk-wire/BUILD.bazel` and `ondevice/ios/BUILD.bazel` (the placeholder)
-  do the same for theirs. A runner's sources build only inside its bundle, which sets the platform
+  do the same for theirs, and `prototype-agent/BUILD.bazel` for the prototype agent's core and its tests. A runner's sources build only inside its bundle, which sets the platform
   (`target_compatible_with`), so `bazel build //ondevice/ios/...` skips them on the Mac.
 - **Mac tests as SwiftPM runs them.** `mac_swift_test` (`ondevice/ios/bazel/swift.bzl`) defines
   `SWIFT_PACKAGE`, gives a test the files it reads at the paths its `#filePath` expects (the
@@ -135,6 +196,10 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   paths to the build's Xcode: rules_swift finds XCTest through `xcode-select`, which names the
   Command Line Tools on simee's self-hosted Mac. `CtrlProxyTests` gets the `Bundle.module` SwiftPM
   generates from `ondevice/ios/bazel/CtrlProxyTestsBundle.swift`.
+- **The fixture apps build only here** (#2488): no xcodegen project, so a GitHub-hosted Mac and
+  `post-merge-mac.yml` skip them. The default compilation mode defines `DEBUG`, which the playground's
+  storage fixtures need. The playground compiles a Metal shader, so its Xcode needs the Metal Toolchain
+  (`xcodebuild -downloadComponent metalToolchain`).
 - **UI tests build, never run here.** The UI-test targets carry the `simulator` tag, and the script
   passes `--test_tag_filters=-simulator`: they need a booted simulator and simee's harness, as with
   `build-for-testing`.
@@ -142,19 +207,20 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   visionOS UI-test bundle rule lacks the platform constraint attributes its unit-test rule has, so
   analysis fails before it can tell its CPU.
 
-Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with `swiftc` and the
+Not covered by Bazel: the prototype agent's dylib (`ios:prototype-agent` builds it with `swiftc` and the
 Metal toolchain as before) and the `.xctestrun` files.
 ## On-device Android
 
-Bazel also builds `ondevice/android`, the Gradle build of CtrlProxy, the SDK and the fixture apps,
-and CI's `ondevice-android` job uses it. Gradle stays the build for Android Studio and for
-`scripts/ondevice-build.sh` without `--bazel`; the two read the same sources.
+Bazel builds `ondevice/android`: CtrlProxy, the SDK and the fixture apps. `scripts/ondevice-build.sh`
+and CI's `ondevice-android` job use nothing else. There is no Gradle build: #4732 removed it
+("What went with Gradle" below).
 
 ```bash
-bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
+bazel build --config=android //ondevice/android:apks             # the 11 debug APKs CI uploads
 bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
-scripts/ondevice-build.sh --bazel --test android     # CI's job: the APKs, copied with Gradle's names, and the tests
-scripts/ondevice-bazel-pin.py                        # after a dependency change in Gradle: re-pin Maven
+scripts/ondevice-build.sh --test android             # CI's job: the APKs, copied to ondevice/out/android, and the tests
+scripts/ondevice-bazel-pin.py com.squareup.okhttp3:okhttp:5.5.1   # bump (or add) a Maven artifact and re-pin
+scripts/ondevice-bazel-pin.py --check                # the pins, their lock and the BUILD files agree
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
@@ -162,52 +228,142 @@ It needs no Android SDK installed: `@androidsdk` downloads platform 37.1 and bui
 from Google, each checked against a pinned sha256 (`bazel/android/sdk.bzl`, #4430), on macOS and
 Linux. `ANDROID_HOME` is not read, so every machine, and a remote executor, runs the same actions on
 the same SDK. Bazel also brings its own JDK 21, Kotlin and Maven artifacts. `--config=android`
-turns the SDK on and picks platform 37.1, Gradle's compileSdk; without it `@androidsdk` is empty,
+turns the SDK on and picks platform 37.1, the compileSdk; without it `@androidsdk` is empty,
 so a build of the Rust targets doesn't download it. To bump a package, change its url and sha256 in
 `bazel/android/sdk.bzl` (its docstring says where they come from).
 
 - **Rules.** `ondevice/android/android.MODULE.bazel`, which the root `MODULE.bazel` includes:
   rules_android 0.8.3, rules_jvm_external 7.3, rules_robolectric 4.18.1 and rules_kotlin 2.5.0
-  with Kotlin 2.5.0 (language and API 2.3, JVM target 21, as the Gradle build). rules_kotlin's
+  with Kotlin 2.5.0 (language and API 2.3, JVM target 21). rules_kotlin's
   release has the Build Tools API but not incremental compilation in its worker, so the module
   pins rules_kotlin's 2.5.0 line at a commit that adds it (`archive_override`).
+  Lambdas compile to `invokedynamic`, kotlinc's own default, where rules_kotlin's is a class each;
+  D8 turns them into classes again, so an APK's size barely changes (at most 0.07% over the ten here).
 - **Workers.** `.bazelrc` runs Kotlin and Java compiles in multiplexed persistent workers, as many
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
   only what Kotlin's incremental compiler says changed.
-- **Maven from Gradle.** `scripts/ondevice-bazel-pin.py` runs Gradle with
-  `ondevice/android/bazel/resolved-deps.init.gradle`, takes the highest version of each artifact
-  any module's debug or unit-test classpath resolves, and writes `ondevice/android/maven.MODULE.bazel`;
-  `maven_install.json` is the lock. Kotlin Multiplatform roots point at their `-android` variant
-  (their `-jvm` one for test libraries such as MockK), since Bazel reads POMs, not Gradle's module
-  metadata. `--check` fails when Gradle's versions moved.
+- **On grotz, from Linux or a Mac** (#4431, #4433). With grotz's address on the machine ("Using grotz"),
+  `scripts/ondevice-build.sh android` compiles and tests there with `--config=rbe-android`; only Bazel's own server
+  runs here. That config makes every tool Linux's: the platform tools run on (`--host_platform`), the JDK and the
+  Android build tools (`SIMEE_ANDROID_SDK_TOOLS=linux`, `bazel/android/sdk.bzl`). `SIMEE_GROTZ=off` builds here, a
+  `--config=cache` or `rbe` in `BAZEL_FLAGS` replaces the choice, and when grotz fails or can't be reached the script builds here by itself. The
+  release key's signing always runs here. By hand: `bazel --bazelrc=$HOME/.config/simee/grotz.bazelrc build --config=android --config=rbe-android //ondevice/android:apks`.
+  Every APK and all tests, on 2026-12-28, each once: nothing cached 703 s from a Mac (`--jobs=64`), and 1,043 s from a GitHub runner
+  with `--jobs=32`; nothing changed 55 s; control-proxy changed 341 s (both from that runner).
+- **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
+  BUILD files name and every one those need, each at one version for the whole build.
+  `maven_install.json` is its lock. To bump one, or every one a BOM names, run
+  `scripts/ondevice-bazel-pin.py GROUP:ARTIFACT:VERSION...` (`androidx.compose:compose-bom:VERSION`).
+  It reads the artifacts' own module files and POMs, raises each artifact to the
+  highest version anything asks for, as Gradle does, adds what a new version needs, drops what
+  nothing reaches, says who asked for each change, and has Bazel write the lock (about 7 minutes:
+  Coursier is slow on a graph this size). To add an artifact, name it in the BUILD file and in
+  the command. A version edited by hand misses what the new version needs. Kotlin Multiplatform
+  roots point at their `-android` variant (their `-jvm` one for test libraries such as MockK), since
+  Bazel reads POMs. `--check` is offline and part of CI's script tests
+  (`scripts/test-ondevice-bazel-pin.sh`): it fails when the lock or a BUILD file disagrees with the list.
+  Checked against Gradle's own resolution before that build went (2026-12-23), for today's versions and for a trial bump of
+  Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
+  ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
+  their siblings; Gradle resolved each module alone, where they don't meet, at 2.6.2 and 1.0.0.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages, and the
+  templates of stamped apps carry the same list with the license texts as `assets/licenses.txt` (#5713).
+  Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
+  and each app's `notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  those files when it re-pins. An app's build fails when its file isn't exactly what the app packages,
+  when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
+  read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
+  `SPDX`. A POM doesn't say what a native library was built from, or that a project's own files name
+  another license: `WITHIN` in the same file lists those for an artifact and the version they were read
+  at, and the build fails when the version moves, until they are read again. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
-  A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
-  version from `Cargo.toml`, as `ondevice-build.sh` passes Gradle.
+  An APK's `versionName` is simee's
+  version from `Cargo.toml`.
 - **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
-  since they read files beside it by relative path. JVM modules run on the JUnit Platform
-  (`bazel/android/testing/ShardedTestRunner.java`); Android modules run under Robolectric on the SDKs
-  their tests ask for. The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
-  `manual`. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
+  since they read files beside it by relative path. One runner on the JUnit Platform runs them all
+  (`bazel/android/testing/ModuleTestRunner.kt`), Android modules under Robolectric on the SDKs
+  their tests ask for; `--test_filter` is a regular expression over `package.Class#method`. `simee
+  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). Ten modules' tests run in CI (`scripts/ondevice-build.sh`); the others' `:tests` are
+  `manual`. The runner's own test, `//bazel/android/testing:runner_test`, runs with them. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
   test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
   rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
   `android.jar` made as the Android Gradle plugin makes it (`bazel/android/testing/MockableJar.java`:
   methods throw, or return defaults where the module sets `unitTests.isReturnDefaultValues`). An
   app module's tests use the app's manifest, as Gradle's do.
+- **Tests as dex.** `:tests_dex` (`manual`) is the same tests for host ART, which `simee host-test` builds
+  (#4732): `host_art_dex.bzl` splits the runtime classpath of the module's JVM test into the test classes,
+  the workspace's own code and the libraries, and `HostArtDexer.kt` dexes each in an action of its own with the R8 rules_android
+  pins, the names a dex can't hold changed first (`DexNames.kt`, with ASM). It leaves out and lists the classes D8 still refuses. Its test, `//bazel/android/testing:host_art_dexer_test`,
+  runs with the runner's.
 - **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
   namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and
   ProtoViewer's pseudolocales (`bazel/android/pseudolocalize.py`, en-XA and ar-XB as aapt2 writes
-  them) and AboutLibraries notices (copied from Gradle's build by the pin script) are generated as
-  Gradle's plugins do. The only known difference: the template app has no baseline profile.
-- **Patches.** `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
+  them) are generated as Gradle's plugins do. An APK has its libraries' native code for all four ABIs (`//bazel/android`'s
+  platforms, with the compiler-less C++ toolchains of `bazel/android/cc`: nothing here compiles C++ for
+  Android), and an app that says it isn't debuggable stays so.
+- **Compared with Gradle's.** The 10 debug APKs both ways on 2026-12-23: the same application IDs,
+  versions, SDK levels, permissions, components and manifest but for one attribute, and the same assets
+  and native libraries. What differs, none of it changing what an app does: `extractNativeLibs` isn't set, so
+  Android unpacks the native libraries as it installs; Kotlin is 2.5.0, not 2.4.21; one version of each
+  library serves every app, so a fixture can have a newer one than Gradle gave it alone; Java's desugared
+  library is in the dex; AndroidX's `META-INF/*.version` files are left out; the template app
+  has no baseline profile. **The debug key is Bazel's, the same on every machine**, where Gradle's was each
+  machine's `~/.android/debug.keystore`: uninstall an APK Gradle built before installing one of these.
+- **Release key.** With a whole release keystore configured, as Gradle read it (`RELEASE_KEYSTORE_PATH`,
+  `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, in the environment or a
+  `gradle.properties`), `scripts/ondevice-build.sh` signs CtrlProxy and the playground with it after the
+  build. The key never enters a Bazel action or cache; a plain `bazel build` has the debug key.
+- **Patches.** `bazel/rules_android-debuggable-manifest-value.patch` keeps an app whose
+  `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
+  `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
-  Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
-  friend paths into two modules, as control-proxy's tests do under Gradle.
-- **CI.** The job restores Bazel's repository cache, then builds and tests with `--config=cache`:
+  Gradle allows); `bazel/rules_android-r8-memory.patch` gives R8 a 2 GB heap, not 8, and tells
+  Bazel what it takes ("Memory on a 16 GB machine" below); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  friend paths into two modules, as control-proxy's tests do.
+- **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
+  prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
+  module or a library it must not, however deep: ProtoViewer must stay free of CtrlProxy's accessibility and
+  input code and of Media3 (#4078), and CtrlProxy of MapLibre (#4098), for three. Each module's `dependency_boundary` lists what it may have (`bazel/android/boundary.bzl`); the `map` template's names the HTTP artifacts it may package because MapLibre is built on them (#4684), and fails too when one of them is no longer there.
+- **Switches for the tests.** `--test_arg=--jvm_flag=-Dname=value` sets a system property in the test's JVM
+  and `--test_env=NAME=value` an environment variable. A test that writes to the checkout also needs
+  `--strategy=TestRunner=local` (outside Bazel's sandbox) and an absolute path.
+- **What went with Gradle** (#4732). Nothing in simee used these, and Bazel doesn't do them: minified
+  (R8) release builds and the check of what R8 keeps, ProtoViewer's Play bundle, generated baseline
+  profiles, the package that stamps a prototype into the template app, Maven publishing and its API check
+  (`apiCheck`, for #2490), detekt and Android lint. The ProGuard rules, the `api/*.api` files and
+  `baseline-prof.txt` are kept for a port; commit f6ba2c6eb is the last with the Gradle side.
+- **Android Studio** can't open `ondevice/android` as a project any more. Google's Bazel plugin for it is
+  untried here.
+- **CI.** The job builds and tests on grotz (`--config=rbe-android`), and on the runner when grotz fails or the
+  pull request comes from a fork, with no Actions cache for what Bazel
+  downloads ([build.md](build.md#the-on-device-repository-cache-2026-12-23)):
   grotz caches every action, so a pull request recompiles and retests only the modules its change
-  reaches. The actions run on the runner; now that the SDK is an input like any other, running them
-  on grotz is an experiment to measure (#4431). A warm run is about 5,600 cache lookups, so the
+  reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **mek reads what grotz built.** A cached result is found only by a build whose actions are the same to the letter: platform, CPU name in
+  output paths, shell. `--config=grotz-keys` sets those without sending any work to grotz; `rbe-android` includes it, and mek's
+  `ondevice-android` builds with it on its own machines. Without it mek found only what builds from before `rbe-android` had left there, and built
+  about 540 steps in workers itself. With it, a client that built nothing on grotz got 7,368 results from the cache and missed only 28 C++ tools, which
+  a Mac can't compile (2026-12-28, once, on a Mac).
+- **Memory on a 16 GB machine.** Bazel starts as many local actions as fit two thirds of the machine's memory, by what each says it
+  takes. rules_android starts R8 with an 8 GB heap and says nothing (Bazel then counts 250 MB), and a test that says nothing
+  counts 100 MB. So the kernel killed R8 on mek's machines. A patch (`bazel/rules_android-r8-memory.patch`) now gives R8 a 2 GB heap and counts 2.5 GB;
+  each Android test process counts 2 GB (`resources:memory` in `bazel/android/defs.bzl`; they took 1.1 to 2.2 GB). R8 on the bigger
+  template app, 8 processors, 2026-12-28, once each: 3.7 GB at its peak with an 8 GB heap, 2.2 GB with 2 GB, 1.5 GB with 1 GB, the same
+  `classes.dex` every time, in 50 to 69 s.
+  Bazel's server and its persistent workers aren't counted at all. In a clean build and test of everything `ondevice-android` covers
+  (8 jobs, 2026-12-28, once, on a Mac) the workers together reached 31 GB: desugaring 14.7, dexing 5.4, Kotlin 5.0, resources 6.8 and Java
+  1.7 at their peaks. So `--config=ci` plans with half of the machine, closes the largest workers above 5 GB together
+  (`--experimental_total_worker_memory_limit_mb`); a local build keeps Bazel's defaults. `bazel/rules_android-tool-heaps.patch` lowers the heaps
+  everywhere: 1.5 GB for desugar (it started with 8) and the dex builder (it had no limit), 2 GB for D8 (8). In a build of the playground app the largest
+  desugar process went from 3.0 to 1.2 GB and the largest dex builder from 4.1 to 1.3 GB (2026-12-28, once each). A worker's heap can't be set with
+  `--worker_extra_flag`: the launcher passes `--jvm_flag` on to the program when it follows `--persistent_worker`.
+- **Places on grotz.** A grotz machine runs 16 actions at once and shares its 16 cores among them, however many
+  threads each has. An Android module's tests ask for two of those places (`min-cores` in `bazel/android/defs.bzl`): each
+  JVM kept 1.0 to 2.0 cores busy (nine test processes one at a time on a Mac, 2026-12-28, once each). Set only `min-cores`: `max-cores` needs
+  cgroups v2, which grotz's machines lack. grotz honors it: 24 actions that sleep 10 s took 23 s, and 71 s
+  with `min-cores` 8 (2026-12-28, once each).

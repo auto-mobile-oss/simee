@@ -1,0 +1,14 @@
+Found by: groups a_page_isnt_dirty_before_its_store
+Found by: x86run/groups a_check_that_can_not_pass_leaves_for_the_block_without_groups
+
+--- a/crates/emu-x86gen/src/mem.rs
++++ b/crates/emu-x86gen/src/mem.rs
+@@ -437,7 +437,7 @@ impl Gen<'_> {
+         self.asm.template([0x41, 0x81, 0xe2, 0xff, 0x0f, 0, 0, 0x41, 0x81, 0xfa, 0, 0, 0, 0, 0x0f, 0x87, 0, 0, 0, 0], [(10, limit)]);
+         let crosses = self.asm.here() - 4;
+         self.recorded_point();
+-        self.call_miss(m.place, m.access);
++        self.call_miss(m.place, Access { write: m.span.write, ..m.access });
+         m.place.with(m.low).address(&mut self.asm);
+         let fails = self.passes(kept, m.span);
+         self.asm.jmp_back(m.done);

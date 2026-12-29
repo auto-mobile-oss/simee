@@ -60,6 +60,10 @@ use sim_netshape::proxy::Proxy;
 /// Shaping proxies, one per device (an iOS UDID, or `android:<avd>`), owned by this process.
 static PROXIES: Mutex<Option<HashMap<String, Proxy>>> = Mutex::new(None);
 
+/// Why `fail` is refused while inspecting: apps then reach only the proxy.
+pub(crate) const FAIL_INSPECTED: &str = "`network_shape` can't fail connections while network_inspect is on: apps connect to its proxy, not \
+     to their servers. Turn it off, or use a `network_mock` rule's `fail` (timeout, tls)";
+
 /// The proxies `network_inspect` started rather than `network_shape`: turning inspection off
 /// stops them and points the device away.
 static OWNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -130,10 +134,14 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
 /// one's client port against the device's `connections`, read (a socket scan) only when some open
 /// connection is still unnamed. A socket is open while its tunnel runs, so this is when it can
 /// match; the flow copies the owner from its connection when it is logged. `connections` answers
-/// `None` when the scan failed. A flow logged before
+/// `None` when the scan failed. `app` is the app a process belongs to. A flow logged before
 /// any listing named its connection stays unnamed.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>) {
+pub(crate) fn attribute(
+    key: &str,
+    connections: impl FnOnce() -> Option<Vec<sim_debug::net::Connection>>,
+    app: impl Fn(i32) -> Option<String>,
+) {
     let Some((port, pending)) = with_proxies(|m| m.get(key).map(|px| (px.port, px.pending_owners()))) else { return };
     if pending.is_empty() {
         return;
@@ -142,8 +150,14 @@ pub(crate) fn attribute(key: &str, connections: impl FnOnce() -> Option<Vec<sim_
     let Some(connections) = connections() else { return };
     let ports: Vec<u16> = pending.iter().map(|(_, p)| *p).collect();
     let found = sim_debug::net::owners(&ports, port, &connections);
-    let owners: Vec<(u64, i32, String)> =
-        pending.iter().zip(found).filter_map(|((seq, _), o)| o.map(|o| (*seq, o.pid, o.process))).collect();
+    // One process often has many connections: its app is looked up once.
+    let mut apps = std::collections::HashMap::new();
+    let mut owner = |o: sim_debug::net::Owner| sim_netshape::proxy::FlowOwner {
+        bundle_id: apps.entry(o.pid).or_insert_with(|| app(o.pid)).clone(),
+        pid: o.pid,
+        process: o.process,
+    };
+    let owners: Vec<_> = pending.iter().zip(found).filter_map(|((id, _), o)| o.map(|o| (*id, owner(o)))).collect();
     if !owners.is_empty() {
         with_proxies(|m| {
             if let Some(px) = m.get(key) {
@@ -170,11 +184,8 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     let page = crate::params::opt_bool(p, "page")?.unwrap_or(false);
     let seq = crate::params::opt_u64(p, "seq");
     let after = crate::params::opt_u64(p, "frames_after");
-    let text = |k: &str| p.get(k).filter(|v| !v.is_null()).map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned));
-    let filter = sim_netshape::flowpage::Filter {
-        host: text("host").map(|v| v.ok_or("host must be a non-empty string")).transpose()?,
-        process: text("process").map(|v| v.ok_or("process must be a non-empty string")).transpose()?,
-    };
+    let filter = flow_filter(p)?;
+    let limit = whole_from_one(p, "limit")?.unwrap_or(usize::MAX);
     if bodies && !reveal {
         return Err("`bodies: true` returns decrypted bodies, which may hold secrets: pass `reveal: true` with it (an MCP client \
                     confirms that)"
@@ -183,7 +194,9 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let (window, flows) = px.read_flows(seq, since, if seq.is_some() { reveal } else { bodies });
-        let flows: Vec<sim_netshape::proxy::Flow> = flows.into_iter().filter(|f| filter.keeps(f)).collect();
+        let mut flows: Vec<sim_netshape::proxy::Flow> = flows.into_iter().filter(|f| filter.keeps(f)).collect();
+        // The newest ones.
+        flows.drain(..flows.len().saturating_sub(limit));
         let mut flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };
         for f in &mut flows {
             f.ws_cursor(after);
@@ -206,6 +219,52 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
             .into();
             out["note"] = why.into();
         }
+        Ok(out)
+    })
+}
+
+/// A count from 1, or `None` when it isn't given.
+fn whole_from_one(p: &Value, key: &str) -> Result<Option<usize>, String> {
+    let read = |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
+    p.get(key).filter(|v| !v.is_null()).map(|v| read(v).ok_or_else(|| format!("`{key}` is a count from 1, not {v}"))).transpose()
+}
+
+/// The flows a listing or a summary keeps: `host`, `process`, `bundle_id`, `method`, `status` and `min_ms`.
+fn flow_filter(p: &Value) -> Result<sim_netshape::flowpage::Filter, String> {
+    let text = |k: &str| {
+        let read = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        p.get(k).filter(|v| !v.is_null()).map(|v| read(v).ok_or_else(|| format!("{k} must be a non-empty string"))).transpose()
+    };
+    let status = match text("status")? {
+        None => None,
+        Some(s) => Some(
+            sim_netshape::flowpage::Status::parse(&s)
+                .ok_or_else(|| format!("status is one (\"404\"), a class (\"5xx\") or \"failed\", not `{s}`"))?,
+        ),
+    };
+    Ok(sim_netshape::flowpage::Filter {
+        host: text("host")?,
+        process: text("process")?,
+        bundle_id: text("bundle_id")?,
+        method: text("method")?,
+        status,
+        min_ms: crate::params::opt_u64(p, "min_ms"),
+    })
+}
+
+/// `network_stats` for the proxy at `key` (#4782): its log summed by host and endpoint. `dropped` is
+/// what fell out of the log after `since`, which the sums miss.
+pub(crate) fn stats(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
+    let since = crate::params::opt_u64(p, "since").unwrap_or(0);
+    let filter = flow_filter(p)?;
+    let min_requests = whole_from_one(p, "min_requests")?.unwrap_or(1);
+    with_proxies(|m| {
+        let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        let (window, flows) = px.read_flows(None, since, false);
+        let kept = flows.iter().filter(|f| filter.keeps(f));
+        let mut out = serde_json::to_value(sim_netshape::flowstats::stats(kept, min_requests)).map_err(|e| e.to_string())?;
+        out["next_seq"] = window.next.into();
+        out["dropped"] = window.dropped_since(since).into();
         Ok(out)
     })
 }
@@ -253,7 +312,8 @@ pub(crate) fn replay(key: &str, p: &Value, missing: &str) -> Result<Value, Strin
     let o = replay_options(p)?;
     let seq = crate::params::opt_u64(p, "flow")
         .ok_or("missing number parameter `flow`: the seq of the request to send again (network_flows lists them)")?;
-    let (port, flow) = with_proxies(|m| m.get(key).map(|px| (px.port, px.flow(seq)))).ok_or_else(|| missing.to_owned())?;
+    let (port, flow, replays) =
+        with_proxies(|m| m.get(key).map(|px| (px.port, px.flow(seq), px.replays()))).ok_or_else(|| missing.to_owned())?;
     let flow = flow.ok_or_else(|| format!("no flow {seq} in the device's log (it keeps the newest 500; network_flows lists them)"))?;
     let req = sim_netshape::replay::Request::from_flow(&flow)?;
     let opts = sim_netshape::replay::Options {
@@ -265,9 +325,18 @@ pub(crate) fn replay(key: &str, p: &Value, missing: &str) -> Result<Value, Strin
             _ => None,
         },
     };
-    let got = sim_netshape::replay::send(port, &req, &opts);
-    Ok(replay_json(seq, &req, &got, o.reveal))
+    let mut from = None;
+    let got = sim_netshape::replay::send_from(port, &req, &opts, &mut |ours| {
+        replays.begin(ours, seq);
+        from = Some(ours);
+    });
+    let mut out = replay_json(seq, &req, &got, o.reveal);
+    out["new_flow"] = json!(from.and_then(|ours| replays.end(ours, REPLAY_LOGGED)));
+    Ok(out)
 }
+
+/// How long a replay waits for the proxy to log it, once it has the answer.
+const REPLAY_LOGGED: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `network_replay`'s options: what it reveals, the body bytes it keeps, and how long it waits.
 #[derive(Debug, PartialEq, Eq)]
@@ -446,7 +515,8 @@ pub(crate) fn mocks(key: &str, missing: &str) -> Result<Value, String> {
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let (rules, file, error) = px.mocks();
-        Ok(json!({"rules": rules.rules, "file": file, "error": error, "inspecting": px.inspecting()}))
+        let hits: Vec<Value> = rules.hits().into_iter().map(|(id, hits, ended)| json!({"id": id, "hits": hits, "ended": ended})).collect();
+        Ok(json!({"rules": rules.rules, "hits": hits, "file": file, "error": error, "inspecting": px.inspecting()}))
     })
 }
 
@@ -455,89 +525,6 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
     let record = record_path(key)?;
     let name = record.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
     Ok(dir()?.join("mocks").join(name))
-}
-
-/// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
-/// a file already at `path` is replaced, never written through with its own (wider) mode, and
-/// a reader never sees half a file. `value` is serialized straight into the file; the result is
-/// the file's size. With `replace: false` a file already at `path` is refused (`already exists`),
-/// never renamed over, even when it appears while this one is written. Windows has no creation
-/// modes ([`sim_core::hostfs`]): there the file has the access its directory gives new files.
-pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize, replace: bool) -> Result<u64, String> {
-    write_file_owner_only(path, replace, |w| serde_json::to_writer_pretty(w, value).map_err(std::io::Error::from))
-}
-
-/// [`write_owner_only`] for bytes already built.
-pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<u64, String> {
-    write_file_owner_only(path, replace, |w| std::io::Write::write_all(w, bytes))
-}
-
-/// A temp name beside `path` no other call in any process uses: pid and a per-process counter.
-/// Open it with `create_new` and never delete one first, so concurrent writers to one `path`
-/// can't touch each other's half-written file.
-pub(crate) fn temp_beside(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
-    name.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    Ok(path.with_file_name(name))
-}
-
-/// Puts the finished `tmp` at `path`: renamed over what is there, or with `replace: false` linked
-/// there (which fails if anything is, atomically) and `tmp` removed.
-pub(crate) fn publish(tmp: &std::path::Path, path: &std::path::Path, replace: bool) -> std::io::Result<()> {
-    if replace {
-        return std::fs::rename(tmp, path);
-    }
-    std::fs::hard_link(tmp, path)?;
-    let _ = std::fs::remove_file(tmp);
-    Ok(())
-}
-
-/// Refuses an existing `path` for a write that must not replace it.
-pub(crate) fn refuse_existing(path: &std::path::Path, replace: bool) -> Result<(), String> {
-    if !replace && path.symlink_metadata().is_ok() {
-        return Err(format!("{} already exists: pick another name, or pass `replace: true`", path.display()));
-    }
-    Ok(())
-}
-
-/// Writes `path` (readable by its owner only) through `fill`, beside it first and renamed over it
-/// when whole: an error leaves nothing at `path`. Its size.
-pub(crate) fn write_file_owner_only(
-    path: &std::path::Path,
-    replace: bool,
-    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
-) -> Result<u64, String> {
-    use sim_core::hostfs::OpenOptionsExt as _;
-    use std::io::Write as _;
-    if path.is_dir() {
-        return Err(format!("{} is a directory: name the file to write", path.display()));
-    }
-    refuse_existing(path, replace)?;
-    let tmp = temp_beside(path)?;
-    let done = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|f| {
-            let mut w = std::io::BufWriter::new(f);
-            fill(&mut w)?;
-            w.flush()?;
-            let f = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
-            f.sync_all()?;
-            f.metadata().map(|m| m.len())
-        })
-        .and_then(|len| publish(&tmp, path, replace).map(|()| len));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done.map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists if !replace => {
-            format!("{} already exists: pick another name, or pass `replace: true`", path.display())
-        }
-        _ => format!("writing {}: {e}", path.display()),
-    })
 }
 
 /// Stops inspecting on `key`'s proxy (its decrypted connections close, its bodies and its mock
@@ -725,6 +712,7 @@ pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
     }
 }
 
+use sim_api_core::owner_files::write_owner_only;
 pub(crate) use sim_api_core::process::alive;
 
 /// When process `pid` started, as `ps -o lstart=` prints it (the C locale, so it reads the same
@@ -874,7 +862,11 @@ mod on {
 
     /// What a result says of the CA: never its key.
     pub(crate) fn ca_info(ca: &Ca) -> Value {
-        json!({"subject": ca.subject(), "sha256": ca.sha256(), "not_after": ca.not_after(), "certificate": ca.cert_path()})
+        // `label` and `subject` (the whole distinguished name) as `inspect_ca` and `certs` say them.
+        let subject = sim_core::cert::Cert::parse(ca.pem().as_bytes()).map_or_else(|_| format!("CN={}", ca.subject()), |c| c.subject);
+        json!({
+            "label": ca.subject(), "subject": subject, "sha256": ca.sha256(), "not_after": ca.not_after(), "certificate": ca.cert_path()
+        })
     }
 
     /// Starts inspecting on `key`'s proxy (which must be running) with `ca`, keeping `limit`
@@ -882,7 +874,7 @@ mod on {
     pub(crate) fn start(key: &str, ca: Arc<Ca>, limit: usize) -> Result<(), String> {
         super::with_proxies(|m| {
             let px = m.get(key).ok_or("no shaping proxy for this device")?;
-            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit))));
+            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit).failing_untrusted(key.starts_with("android:")))));
             Ok(())
         })
     }
@@ -1278,8 +1270,10 @@ pub(crate) mod tests {
         let shown = super::replay("replay", &json!({"flow": 1, "reveal": true}), "none").expect("replay");
         assert_eq!(shown["response_headers"][0], json!(["Set-Cookie", "sid=x"]));
         assert_eq!(shown["response_body"]["data"], "pong auth=true", "sent with the captured credentials");
-        // The replay itself went through the proxy: its log has it.
-        assert!(super::with_proxies(|m| m["replay"].flows().len()) >= 2);
+        // The replays went through the proxy: its log has each, marked, and the answers name them.
+        let flows = super::with_proxies(|m| m["replay"].flows());
+        assert_eq!(flows.iter().map(|f| f.replay_of).collect::<Vec<_>>(), [None, None, Some(1), Some(1)]);
+        assert_eq!((&out["new_flow"], &shown["new_flow"]), (&json!(flows[2].seq), &json!(flows[3].seq)));
         let err = |p: serde_json::Value| super::replay("replay", &p, "no proxy").expect_err("refused");
         assert!(err(json!({"flow": 2})).contains("tunnel"));
         assert!(err(json!({"flow": 99})).contains("no flow 99"));

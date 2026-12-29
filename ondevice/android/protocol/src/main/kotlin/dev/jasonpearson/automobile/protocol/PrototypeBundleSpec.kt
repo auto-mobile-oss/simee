@@ -7,6 +7,7 @@ import kotlinx.serialization.json.*
 internal data class PrototypeBundleReferences(
   val images: Set<String>,
   val fonts: Set<String>,
+  val media: Set<String>,
   val spec: JsonObject,
   val context: PrototypeStateChecks.Context,
 )
@@ -67,7 +68,9 @@ internal object PrototypeBundleSpec {
     for (action in context.actions) {
       if (text(action.value["type"]) == "request") addUploadAssets(action.value["body"], images)
     }
-    return PrototypeBundleReferences(images, fonts, spec, context)
+    val players = PrototypeMediaReferences.of(spec)
+    images.addAll(players.images)
+    return PrototypeBundleReferences(images, fonts, players.media, spec, context)
   }
 
   private fun addShareImages(
@@ -90,9 +93,15 @@ internal object PrototypeBundleSpec {
 
   // Reuse protocol's structural node traversal; opaque data/state/action bodies are not nodes.
   fun nodes(spec: JsonObject): Sequence<JsonObject> =
-    (spec["root"] as? JsonObject)
-      ?.let { PrototypePatchNodes.tree(it, emptyList(), "root").map { entry -> entry.node } }
-      .orEmpty()
+    (spec["root"] as? JsonObject)?.let(::tree).orEmpty()
+
+  // iOS draws a bar's accessory, so a bundle carries its files; Android only has to accept them.
+  private fun tree(root: JsonObject): Sequence<JsonObject> =
+    PrototypePatchNodes.tree(root, emptyList(), "root").flatMap { entry ->
+      val accessory = (entry.node["ios"] as? JsonObject)?.get("bottomAccessory") as? JsonObject
+      sequenceOf(entry.node) +
+        accessory?.takeIf { text(entry.node["type"]) in setOf("tabBar", "bottomNav") }?.let(::tree).orEmpty()
+    }
 
   private fun addUploadAssets(value: JsonElement?, images: MutableSet<String>) {
     val body = value as? JsonObject ?: return
@@ -102,16 +111,10 @@ internal object PrototypeBundleSpec {
     for (file in files) text((file as? JsonObject)?.get("asset"))?.let { images.add(it) }
   }
 
-  private val REPEAT_PLACEHOLDER = Regex("""\{[^{}]+\}""")
-
   private fun addImage(value: JsonElement?, images: MutableSet<String>) {
     // A `media:` id is minted on the device and a placeholder is a template (#14192): neither is an
     // asset the bundle carries.
-    text(value)
-      ?.takeUnless {
-        PrototypeAssetContract.isMediaId(it) || REPEAT_PLACEHOLDER.containsMatchIn(it)
-      }
-      ?.let { images.add(it) }
+    text(value)?.takeIf(PrototypeMediaReferences::isSupplied)?.let { images.add(it) }
     if (value is JsonObject) {
       addImage(value["light"], images)
       addImage(value["dark"], images)

@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use sim_png::strips;
+
 use crate::frame::Frame;
 
 /// What identifies a surface's contents without reading them.
@@ -38,8 +40,11 @@ pub trait Source {
 /// An encoded screenshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shot {
+    /// The image's own size.
     pub width: u32,
     pub height: u32,
+    /// The size of the surface it was read from, before any turn or resize.
+    pub surface: (u32, u32),
     pub bytes: Arc<Vec<u8>>,
     /// Answered from the cache: nothing was encoded.
     pub cached: bool,
@@ -126,7 +131,7 @@ impl<K: PartialEq + Clone> ShotCache<K> {
         bytes: Vec<u8>,
         replaces: impl Fn(&K, &K) -> bool,
     ) -> Shot {
-        let shot = Shot { width, height, bytes: Arc::new(bytes), cached: false };
+        let shot = Shot { width, height, surface: (ticket.stamp.width, ticket.stamp.height), bytes: Arc::new(bytes), cached: false };
         self.entries.retain(|e| e.ticket.key != ticket.key && !replaces(&e.ticket.key, &ticket.key));
         self.entries.push(Entry { ticket, shot: shot.clone() });
         shot
@@ -159,51 +164,124 @@ impl<K: PartialEq + Clone> ShotCache<K> {
     }
 }
 
-/// A 64-bit hash of `height` rows of `row` bytes each, `stride` bytes apart: the bytes past each
-/// row's pixels don't count. `None` when `bytes` is too short. Four independent xxHash64-style
-/// lanes: a 1206x2622 BGRA surface (12.6 MB) took 0.76 ms in memory on an Apple silicon host
-/// (`hash_speed`; not yet measured on a live surface). It is not cryptographic: it tells a frame
-/// from the one before it, of the same size.
-pub fn hash_rows(bytes: &[u8], row: usize, height: usize, stride: usize) -> Option<u64> {
-    const P1: u64 = 0x9e37_79b1_85eb_ca87;
-    const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
-    const P3: u64 = 0x1656_67b1_9e37_79f9;
-    const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+const P1: u64 = 0x9e37_79b1_85eb_ca87;
+const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
+const P3: u64 = 0x1656_67b1_9e37_79f9;
+const P4: u64 = 0x85eb_ca77_c2b2_ae63;
+
+/// Four independent xxHash64-style lanes over rows of bytes. It is not cryptographic: it tells a
+/// frame from the one before it, of the same size.
+struct Lanes([u64; 4]);
+
+impl Lanes {
+    fn new() -> Self {
+        Self([P1.wrapping_add(P2), P2, 0, P1.wrapping_neg()])
+    }
+
+    #[inline(always)]
     fn round(acc: u64, word: &[u8; 8]) -> u64 {
         acc.wrapping_add(u64::from_le_bytes(*word).wrapping_mul(P2)).rotate_left(31).wrapping_mul(P1)
     }
-    let fits = height == 0 || stride.checked_mul(height - 1).and_then(|n| n.checked_add(row)).is_some_and(|n| bytes.len() >= n);
-    if stride < row || !fits {
-        return None;
-    }
-    let mut lanes = [P1.wrapping_add(P2), P2, 0, P1.wrapping_neg()];
-    for y in 0..height {
-        let (blocks, rest) = bytes[y * stride..y * stride + row].as_chunks::<32>();
+
+    #[inline(always)]
+    fn row(&mut self, row: &[u8]) {
+        let mut lanes = self.0;
+        let (blocks, rest) = row.as_chunks::<32>();
         for block in blocks {
-            let words = block.as_chunks::<8>().0;
-            for (lane, word) in lanes.iter_mut().zip(words) {
-                *lane = round(*lane, word);
+            for (lane, word) in lanes.iter_mut().zip(block.as_chunks::<8>().0) {
+                *lane = Self::round(*lane, word);
             }
         }
         let (words, tail) = rest.as_chunks::<8>();
         for (lane, word) in lanes.iter_mut().zip(words) {
-            *lane = round(*lane, word);
+            *lane = Self::round(*lane, word);
         }
         if !tail.is_empty() {
             let mut word = [0u8; 8];
             word[..tail.len()].copy_from_slice(tail);
-            lanes[3] = round(lanes[3], &word);
+            lanes[3] = Self::round(lanes[3], &word);
         }
+        self.0 = lanes;
     }
-    let [a, b, c, d] = lanes;
-    let mut h = a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
-    h = (h ^ (row as u64).wrapping_mul(P3)).wrapping_mul(P1) ^ (height as u64).wrapping_mul(P4);
-    // xxHash64's avalanche.
-    h ^= h >> 33;
-    h = h.wrapping_mul(P2);
-    h ^= h >> 29;
-    h = h.wrapping_mul(P3);
-    Some(h ^ (h >> 32))
+
+    /// The hash of `height` rows of `row` bytes.
+    fn finish(self, row: usize, height: usize) -> u64 {
+        let [a, b, c, d] = self.0;
+        let mut h = a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
+        h = (h ^ (row as u64).wrapping_mul(P3)).wrapping_mul(P1) ^ (height as u64).wrapping_mul(P4);
+        // xxHash64's avalanche.
+        h ^= h >> 33;
+        h = h.wrapping_mul(P2);
+        h ^= h >> 29;
+        h = h.wrapping_mul(P3);
+        h ^ (h >> 32)
+    }
+}
+
+/// The strips' hashes, top first, as one: a single strip's is the picture's.
+fn joined(hashes: &[u64], row: usize) -> u64 {
+    if let [one] = hashes {
+        return *one;
+    }
+    let bytes: Vec<u8> = hashes.iter().flat_map(|h| h.to_le_bytes()).collect();
+    let mut all = Lanes::new();
+    all.row(&bytes);
+    all.finish(row, hashes.len())
+}
+
+/// A 64-bit hash of `height` rows of `row` bytes each, `stride` bytes apart: the bytes past each
+/// row's pixels don't count. `None` when `bytes` is too short. A large picture is hashed in strips on
+/// several threads ([`strips`]); how it is cut depends on its size alone, so the hash does too.
+pub fn hash_rows(bytes: &[u8], row: usize, height: usize, stride: usize) -> Option<u64> {
+    let rows = strips::rows_per_strip(row / 4, height);
+    let cut = cut(bytes, row, height, stride, rows)?;
+    let hashes = strips::each(cut, strips::threads(), |strip| {
+        let (mut lanes, mut height) = (Lanes::new(), 0);
+        for bytes in strip.chunks(stride.max(1)) {
+            lanes.row(&bytes[..row]);
+            height += 1;
+        }
+        lanes.finish(row, height)
+    });
+    Some(joined(&hashes, row))
+}
+
+/// A BGRA framebuffer as tightly packed opaque RGBA (as [`crate::pixels::bgra_to_rgba`]) and the
+/// [`hash_rows`] of its own bytes, both from one read of each row: the framebuffer is locked
+/// meanwhile, and at 12.6 MB for a phone the reading is most of the work (#2739).
+pub fn rgba_and_hash(bgra: &[u8], width: usize, height: usize, stride: usize) -> Option<(Vec<u8>, u64)> {
+    let row = width.checked_mul(4)?;
+    let rows = strips::rows_per_strip(width, height);
+    let cut = cut(bgra, row, height, stride, rows)?;
+    // A zeroed Vec this size comes straight from the allocator's zeroed pages: no fill pass.
+    let mut rgba = vec![0u8; row.checked_mul(height)?];
+    if row == 0 {
+        return Some((rgba, hash_rows(bgra, row, height, stride)?));
+    }
+    let jobs = cut.into_iter().zip(rgba.chunks_mut(rows * row)).collect();
+    let hashes = strips::each(jobs, strips::threads(), |(strip, out): (&[u8], &mut [u8])| {
+        let mut lanes = Lanes::new();
+        for (from, to) in strip.chunks(stride).zip(out.chunks_exact_mut(row)) {
+            let from = &from[..row];
+            lanes.row(from);
+            for (to, p) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                *to = [p[2], p[1], p[0], 0xff];
+            }
+        }
+        lanes.finish(row, out.len() / row)
+    });
+    Some((rgba, joined(&hashes, row)))
+}
+
+/// `height` rows of `row` bytes, `stride` apart, as strips of `rows` rows: each ends with its last
+/// row's pixels or later. `None` when `bytes` is too short; empty for no rows.
+fn cut(bytes: &[u8], row: usize, height: usize, stride: usize, rows: usize) -> Option<Vec<&[u8]>> {
+    let end = if height == 0 { 0 } else { stride.checked_mul(height - 1)?.checked_add(row)? };
+    if stride < row {
+        return None;
+    }
+    let bytes = bytes.get(..end)?;
+    Some((0..height).step_by(rows).map(|y| &bytes[y * stride..end.min((y + rows).saturating_mul(stride))]).collect())
 }
 
 #[cfg(test)]
@@ -441,7 +519,10 @@ mod tests {
         let second = cache.get(MAIN, 0, &mut d, encode_png).expect("second");
         assert_eq!((*first.bytes).clone(), direct);
         assert_eq!((*second.bytes).clone(), direct);
-        assert_eq!((first.width, first.height), (2, 1));
+        assert_eq!((first.width, first.height, first.surface), (2, 1, (2, 1)));
+        // An image smaller than its surface still says how big that was (#5152).
+        let Ok(Lookup::Miss(_, ticket)) = cache.lookup((0, "small"), 0, &mut d) else { panic!("nothing kept") };
+        assert_eq!(cache.store(ticket, 1, 1, vec![0]).surface, (2, 1));
     }
 
     #[test]
@@ -471,22 +552,66 @@ mod tests {
         assert_ne!(hash_rows(&base, 76, 1, 77), h, "the row length counts");
     }
 
-    /// What a hash of an iPhone 17 Pro's surface costs (1206x2622 BGRA, 4864 bytes a row): the price
-    /// of a moved seed on a still screen. `cargo test --release -p simee-core --lib hash_speed --
+    /// #2739: a phone's screen is cut in strips, and converted in the read that hashes it.
+    #[test]
+    fn a_picture_read_in_strips_is_the_same_picture_and_every_strip_counts() {
+        for (w, h, pad) in [(601usize, 1201usize, 12usize), (640, 1200, 0), (33, 5, 8), (1, 1, 0), (4, 0, 0)] {
+            let stride = w * 4 + pad;
+            // The last row ends with its pixels, as short as a surface may be.
+            let len = (stride * h).saturating_sub(pad);
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let (rgba, hash) = rgba_and_hash(&bytes, w, h, stride).expect("fits");
+            assert_eq!(Some(rgba), crate::pixels::bgra_to_rgba(&bytes, w, h, stride), "{w}x{h}");
+            assert_eq!(Some(hash), hash_rows(&bytes, w * 4, h, stride), "{w}x{h}");
+            for y in (0..h).step_by(97) {
+                let mut changed = bytes.clone();
+                changed[y * stride + w * 2] ^= 1;
+                assert_ne!(rgba_and_hash(&changed, w, h, stride).expect("fits").1, hash, "{w}x{h} row {y}");
+                assert_ne!(hash_rows(&changed, w * 4, h, stride), Some(hash), "{w}x{h} row {y}");
+            }
+            if h > 0 {
+                assert_eq!(rgba_and_hash(&bytes[..len - 1], w, h, stride), None, "too short");
+            }
+            assert_eq!(rgba_and_hash(&bytes, w, h, w * 4 - 1), None, "rows overlap");
+        }
+        // Two strips that change places are another picture.
+        let (w, h) = (512usize, 512usize);
+        let (top, bottom) = (vec![1u8; w * h * 2], vec![2u8; w * h * 2]);
+        let hash = |a: &[u8], b: &[u8]| hash_rows(&[a, b].concat(), w * 4, h, w * 4);
+        assert_eq!(strips::rows_per_strip(w, h), h / 2);
+        assert_ne!(hash(&top, &bottom), hash(&bottom, &top));
+        assert_eq!(rgba_and_hash(&[], usize::MAX, 2, 8), None);
+    }
+
+    /// What reading an iPhone 17 Pro's surface costs (1206x2622 BGRA, 4864 bytes a row): a hash is the
+    /// price of a moved seed on a still screen, a hash and a conversion that of a changed one. `cargo test --release -p simee-core --lib hash_speed --
     /// --ignored --nocapture`.
     #[test]
     #[ignore = "a timing, not a check"]
     fn hash_speed() {
         let (w, h, stride) = (1206usize, 2622usize, 4864usize);
         let bytes: Vec<u8> = (0..stride * h).map(|i| (i * 31 % 251) as u8).collect();
-        let best = (0..20)
-            .map(|_| {
-                let t = std::time::Instant::now();
-                std::hint::black_box(hash_rows(std::hint::black_box(&bytes), w * 4, h, stride));
-                t.elapsed()
-            })
-            .min()
-            .expect("runs");
-        eprintln!("hash_rows of a 1206x2622 BGRA surface, best of 20: {best:?}");
+        let time = |name: &str, run: &dyn Fn(&[u8])| {
+            let mut took: Vec<_> = (0..40)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    run(std::hint::black_box(&bytes));
+                    t.elapsed()
+                })
+                .collect();
+            took.sort_unstable();
+            eprintln!("{name}: best {:?}, median {:?} of 40", took[0], took[20]);
+        };
+        time("hash_rows", &|b| {
+            std::hint::black_box(hash_rows(b, w * 4, h, stride));
+        });
+        time("rgba_and_hash", &|b| {
+            std::hint::black_box(rgba_and_hash(b, w, h, stride));
+        });
+        time("one thread, two passes", &|b| {
+            let mut lanes = Lanes::new();
+            b.chunks(stride).for_each(|r| lanes.row(&r[..w * 4]));
+            std::hint::black_box((lanes.finish(w * 4, h), crate::pixels::bgra_to_rgba(b, w, h, stride)));
+        });
     }
 }

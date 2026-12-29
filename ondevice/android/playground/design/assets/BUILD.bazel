@@ -1,6 +1,16 @@
 load("//bazel/android:defs.bzl", "android_lib_module")
 
-# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+# docs/bazel.md "On-device Android".
 android_lib_module(
     package = "dev.jasonpearson.automobile.design.assets",
+)
+
+# What design/system's tests check is there.
+filegroup(
+    name = "font_files",
+    srcs = [
+        "licenses/ShantellSans-OFL.txt",
+        "src/main/res/font/shantell_sans.ttf",
+    ],
+    visibility = ["//ondevice/android/playground/design/system:__pkg__"],
 )

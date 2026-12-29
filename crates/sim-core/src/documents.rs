@@ -261,6 +261,20 @@ pub fn classify(name: &str, head: &[u8]) -> Result<Format, String> {
     }
 }
 
+/// The format name and MIME type of the file `name` with first bytes `head`, for a place that takes
+/// any file (#5589): a document or a photo or video whose bytes must be what its name says, or
+/// `other` for a name that says neither.
+pub fn classify_any(name: &str, head: &[u8]) -> Result<(&'static str, &'static str), String> {
+    let ext = extension(name);
+    if ext.and_then(Format::from_extension).is_some() {
+        return classify(name, head).map(|f| (f.name(), f.mime()));
+    }
+    if ext.and_then(crate::media::Format::from_extension).is_some() {
+        return crate::media::classify(name, head).map(|m| (m.format.name(), m.format.mime()));
+    }
+    Ok(("other", "application/octet-stream"))
+}
+
 /// Where a call puts its files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
@@ -335,6 +349,23 @@ mod tests {
         v[..5].copy_from_slice(b"a.txt");
         v[257..262].copy_from_slice(b"ustar");
         v
+    }
+
+    #[test]
+    fn any_file_is_taken_but_not_one_whose_bytes_deny_its_name() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+        let mp4 = b"\0\0\0\x18ftypisom\0\0\x02\0";
+        assert_eq!(classify_any("a.JPG", &jpeg), Ok(("jpeg", "image/jpeg")));
+        assert_eq!(classify_any("a.mp4", mp4), Ok(("mp4", "video/mp4")));
+        assert_eq!(classify_any("a.pdf", b"%PDF-1.7"), Ok(("pdf", "application/pdf")));
+        for name in ["a.sketch", "Makefile", ".hidden"] {
+            assert_eq!(classify_any(name, &[1, 2, 3]), Ok(("other", "application/octet-stream")), "{name}");
+        }
+        assert!(classify_any("a.jpg", mp4).expect_err("a video").contains("bytes are an MP4 video"));
+        assert!(classify_any("a.png", b"hello").expect_err("text").contains("a.png"));
+        assert!(classify_any("a.pdf", &jpeg).expect_err("a photo").contains("a PDF"));
+        // Without the option a photo is still `add_media`'s.
+        assert!(classify("a.jpg", &jpeg).expect_err("a photo").contains("`add_media`"));
     }
 
     #[test]

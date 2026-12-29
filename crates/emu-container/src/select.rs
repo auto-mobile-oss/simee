@@ -1,5 +1,5 @@
 //! Which backend runs an Android guest on a Linux host (#210): KVM first; then the container,
-//! only on a host without usable KVM that has what a container needs; then TCG software mode.
+//! only on a host without usable KVM that has what a container needs; then software mode.
 //! `-backend kvm|container|tcg` overrides the order, and then the answer is that backend or the
 //! reason it can't run: an explicit request never falls back to another.
 //!
@@ -18,7 +18,7 @@ pub enum Backend {
     Kvm,
     /// Android's userspace in a container on the host kernel.
     Container,
-    /// QEMU's TCG software mode.
+    /// Software mode: the guest's CPU is emulated, on x86-64 by simee's own.
     Tcg,
 }
 
@@ -150,7 +150,7 @@ fn host_abi(host: &str) -> &'static str {
 }
 
 /// [`select`] with the container's facts read from `view`. `kvm` and `tcg` come from the caller,
-/// which already knows how: `emu_kvm::open()` and creating a VM for KVM, a new enough QEMU for TCG.
+/// which already knows how: `emu_kvm::open()` and creating a VM for KVM, `emu_vmm::hv::x86::soft_usable()` for software mode.
 pub fn select_on(view: &dyn HostView, want: Option<Backend>, abi: &str, kvm: Availability, tcg: Availability) -> Result<Selection, Error> {
     // The probe reads a few files; skip it when the choice can't need it.
     let container = if want.is_none_or(|b| b == Backend::Container) && !(want.is_none() && kvm.is_ok()) {

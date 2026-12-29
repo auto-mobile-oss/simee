@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
 use sim_core::device::{
-    PrivacyAction, PrivacyState, location_client_key, location_state, privacy_service, privacy_service_name, tcc_services, tcc_state,
-    unknown_privacy_service,
+    PrivacyAction, PrivacyState, location_client_key, location_state, privacy_granted, privacy_service, privacy_service_name, tcc_services,
+    tcc_state, unknown_privacy_service,
 };
 use sim_coresim::Device;
 
@@ -120,13 +120,18 @@ fn serve(device: &Device, p: &Value, stock: bool) -> Result<Value, String> {
             _ => break states,
         }
     };
-    Ok(json!({
-        "bundle_id": bundle,
-        "service": name,
-        "action": action.as_str(),
-        "granted": action == PrivacyAction::Grant,
-        "states": states,
-    }))
+    Ok(answer(bundle, name, action, states, super::is_installed(device, bundle)))
+}
+
+/// `privacy`'s answer. TCC keeps a row for an app that isn't there, and `simctl privacy` takes one, so
+/// a permission can be set before the install; `installed: false` says that is what happened.
+fn answer(bundle: &str, name: &str, action: PrivacyAction, states: Map<String, Value>, installed: Option<bool>) -> Value {
+    let granted = privacy_granted(action, states.values().filter_map(|s| s["state"].as_str()));
+    let mut v = json!({"bundle_id": bundle, "service": name, "action": action.as_str(), "granted": granted, "states": states});
+    if installed == Some(false) {
+        v["installed"] = json!(false);
+    }
+    v
 }
 
 /// The `simctl privacy` verb for `action` (deny is revoke: TCC's `denied`).
@@ -246,6 +251,24 @@ mod tests {
         )]);
         std::fs::write(d.join("Library/Caches/locationd/clients.plist"), plist::encode(&clients).expect("encode")).expect("write");
         d
+    }
+
+    #[test]
+    fn a_read_says_granted_when_it_is_and_names_an_app_that_is_not_installed() {
+        let d = device("granted");
+        let read = |service: &str| {
+            let states = read_states(&d, "com.example.app", service).expect("states");
+            answer("com.example.app", "x", PrivacyAction::Read, states, Some(true))
+        };
+        assert_eq!(read("kTCCServiceCamera")["granted"], true);
+        assert_eq!(read("kTCCServicePhotos")["granted"], false);
+        assert_eq!(read("kTCCServiceMicrophone")["granted"], false, "never asked");
+        assert_eq!(read(ALL)["granted"], false, "not every service is");
+        assert!(read(ALL).get("installed").is_none());
+        let states = read_states(&d, "com.example.app", "kTCCServiceCamera").expect("states");
+        let v = answer("com.example.app", "camera", PrivacyAction::Reset, states, Some(false));
+        assert_eq!((v["granted"].clone(), v["installed"].clone()), (json!(false), json!(false)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -1,0 +1,811 @@
+{
+  "cases": [
+    {
+      "name": "nothing goes back to the device",
+      "event": "ble.adapter",
+      "data": {}
+    },
+    {
+      "name": "state alone",
+      "event": "ble.adapter",
+      "data": {
+        "state": "off"
+      }
+    },
+    {
+      "name": "whole peripherals",
+      "event": "ble.adapter",
+      "data": {
+        "state": "on",
+        "peripherals": [
+          {
+            "id": "hr-1",
+            "name": "Polar H10",
+            "rssi": -52,
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["notify"]
+                  },
+                  {
+                    "uuid": "2A39",
+                    "properties": ["write"]
+                  }
+                ]
+              },
+              {
+                "uuid": "0000180F-0000-1000-8000-00805F9B34FB",
+                "characteristics": [
+                  {
+                    "uuid": "2A19",
+                    "properties": ["read", "indicate"],
+                    "value": "5A"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "lamp",
+            "name": "Lamp",
+            "rssi": -40,
+            "services": [
+              {
+                "uuid": "A1B2C3D4-0000-4000-8000-000000000001",
+                "characteristics": [
+                  {
+                    "uuid": "A1B2C3D4-0000-4000-8000-000000000002",
+                    "properties": ["read", "write_no_response"],
+                    "value": "6f6666"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "tag",
+            "name": "Tag",
+            "connectable": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unknown key",
+      "event": "ble.adapter",
+      "data": {
+        "power": 1,
+        "mode": 2
+      },
+      "error": "ble.adapter has no mode, power; it takes peripherals, state"
+    },
+    {
+      "name": "an unknown state",
+      "event": "ble.adapter",
+      "data": {
+        "state": "unsupported"
+      },
+      "error": "state must be on, off or unauthorized"
+    },
+    {
+      "name": "a null state",
+      "event": "ble.adapter",
+      "data": {
+        "state": null
+      },
+      "error": "state must be on, off or unauthorized"
+    },
+    {
+      "name": "peripherals not a list",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": {}
+      },
+      "error": "peripherals must be a list of at most 8"
+    },
+    {
+      "name": "too many peripherals",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d0",
+            "name": "D"
+          },
+          {
+            "id": "d1",
+            "name": "D"
+          },
+          {
+            "id": "d2",
+            "name": "D"
+          },
+          {
+            "id": "d3",
+            "name": "D"
+          },
+          {
+            "id": "d4",
+            "name": "D"
+          },
+          {
+            "id": "d5",
+            "name": "D"
+          },
+          {
+            "id": "d6",
+            "name": "D"
+          },
+          {
+            "id": "d7",
+            "name": "D"
+          },
+          {
+            "id": "d8",
+            "name": "D"
+          }
+        ]
+      },
+      "error": "peripherals must be a list of at most 8"
+    },
+    {
+      "name": "a peripheral not an object",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": ["d"]
+      },
+      "error": "peripherals[0] must be an object"
+    },
+    {
+      "name": "a peripheral's unknown key",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "address": "F0"
+          }
+        ]
+      },
+      "error": "peripherals[0] has no address; it takes connectable, id, name, rssi, services"
+    },
+    {
+      "name": "no id",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "name": "D"
+          }
+        ]
+      },
+      "error": "peripherals[0].id must be 1 to 64 characters"
+    },
+    {
+      "name": "an empty id",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "",
+            "name": "D"
+          }
+        ]
+      },
+      "error": "peripherals[0].id must be 1 to 64 characters"
+    },
+    {
+      "name": "an id of 64 characters",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+            "name": "D"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an id of 65 characters",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "name": "D"
+          }
+        ]
+      },
+      "error": "peripherals[0].id must be 1 to 64 characters"
+    },
+    {
+      "name": "an id given twice",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D"
+          },
+          {
+            "id": "d",
+            "name": "D"
+          }
+        ]
+      },
+      "error": "peripherals[1].id is given twice"
+    },
+    {
+      "name": "no name",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d"
+          }
+        ]
+      },
+      "error": "peripherals[0].name must be 1 to 29 bytes"
+    },
+    {
+      "name": "a name of 29 bytes",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a name of 30 bytes",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+          }
+        ]
+      },
+      "error": "peripherals[0].name must be 1 to 29 bytes"
+    },
+    {
+      "name": "the weakest signal",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "rssi": -127
+          }
+        ]
+      }
+    },
+    {
+      "name": "a signal out of range",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "rssi": 21
+          }
+        ]
+      },
+      "error": "peripherals[0].rssi must be a whole number from -127 to 20"
+    },
+    {
+      "name": "a signal between numbers",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "rssi": -50.5
+          }
+        ]
+      },
+      "error": "peripherals[0].rssi must be a whole number from -127 to 20"
+    },
+    {
+      "name": "a signal as text",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "rssi": "-50"
+          }
+        ]
+      },
+      "error": "peripherals[0].rssi must be a whole number from -127 to 20"
+    },
+    {
+      "name": "connectable not a boolean",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "connectable": "yes"
+          }
+        ]
+      },
+      "error": "peripherals[0].connectable must be true or false"
+    },
+    {
+      "name": "too many services",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "1800"
+              },
+              {
+                "uuid": "1801"
+              },
+              {
+                "uuid": "1802"
+              },
+              {
+                "uuid": "1803"
+              },
+              {
+                "uuid": "1804"
+              },
+              {
+                "uuid": "1805"
+              },
+              {
+                "uuid": "1806"
+              },
+              {
+                "uuid": "1807"
+              },
+              {
+                "uuid": "1808"
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services must be a list of at most 8"
+    },
+    {
+      "name": "a service not an object",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": ["180D"]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0] must be an object"
+    },
+    {
+      "name": "a service's unknown key",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "id": "180D"
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0] has no id; it takes characteristics, uuid"
+    },
+    {
+      "name": "a service not a UUID",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180"
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].uuid must be a UUID of 4 or 8 hex digits, or 8-4-4-4-12"
+    },
+    {
+      "name": "a service given twice in two forms",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D"
+              },
+              {
+                "uuid": "0000180d-0000-1000-8000-00805f9b34fb"
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[1].uuid is given twice"
+    },
+    {
+      "name": "too many characteristics",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A00",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A01",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A02",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A03",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A04",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A05",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A06",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A07",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A08",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A09",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0A",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0B",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0C",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0D",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0E",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A0F",
+                    "properties": ["read"]
+                  },
+                  {
+                    "uuid": "2A10",
+                    "properties": ["read"]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics must be a list of at most 16"
+    },
+    {
+      "name": "a characteristic's unknown key",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["read"],
+                    "handle": 3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics[0] has no handle; it takes properties, uuid, value"
+    },
+    {
+      "name": "a characteristic in two services",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["read"]
+                  }
+                ]
+              },
+              {
+                "uuid": "180F",
+                "characteristics": [
+                  {
+                    "uuid": "00002a37",
+                    "properties": ["read"]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[1].characteristics[0].uuid is given twice"
+    },
+    {
+      "name": "no properties",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics[0].properties must name some of read, write, write_no_response, notify, indicate"
+    },
+    {
+      "name": "an unknown property",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["broadcast"]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics[0].properties must name some of read, write, write_no_response, notify, indicate"
+    },
+    {
+      "name": "half a byte",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["read"],
+                    "value": "5"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics[0].value must be hex, at most 512 bytes"
+    },
+    {
+      "name": "a value of 512 bytes",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["read"],
+                    "value": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a value of 513 bytes",
+      "event": "ble.adapter",
+      "data": {
+        "peripherals": [
+          {
+            "id": "d",
+            "name": "D",
+            "services": [
+              {
+                "uuid": "180D",
+                "characteristics": [
+                  {
+                    "uuid": "2A37",
+                    "properties": ["read"],
+                    "value": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "peripherals[0].services[0].characteristics[0].value must be hex, at most 512 bytes"
+    },
+    {
+      "name": "a whole notification",
+      "event": "ble.notification",
+      "data": {
+        "device": "hr-1",
+        "characteristic": "2a37",
+        "value": "0048"
+      }
+    },
+    {
+      "name": "a notification's unknown key",
+      "event": "ble.notification",
+      "data": {
+        "device": "hr-1",
+        "characteristic": "2a37",
+        "value": "0048",
+        "service": "180D"
+      },
+      "error": "ble.notification has no service; it takes characteristic, device, value"
+    },
+    {
+      "name": "a notification of no device",
+      "event": "ble.notification",
+      "data": {
+        "characteristic": "2a37",
+        "value": "0048"
+      },
+      "error": "device must be 1 to 64 characters"
+    },
+    {
+      "name": "a notification of no characteristic",
+      "event": "ble.notification",
+      "data": {
+        "device": "d",
+        "value": "0048"
+      },
+      "error": "characteristic must be a UUID of 4 or 8 hex digits, or 8-4-4-4-12"
+    },
+    {
+      "name": "a notification of no value",
+      "event": "ble.notification",
+      "data": {
+        "device": "d",
+        "characteristic": "2A37"
+      },
+      "error": "value must be hex, at most 512 bytes"
+    },
+    {
+      "name": "a notification with text",
+      "event": "ble.notification",
+      "data": {
+        "device": "d",
+        "characteristic": "2A37",
+        "value": "72 bpm"
+      },
+      "error": "value must be hex, at most 512 bytes"
+    },
+    {
+      "name": "a lost link",
+      "event": "ble.connection",
+      "data": {
+        "device": "hr-1",
+        "connection": "disconnected"
+      }
+    },
+    {
+      "name": "a link made by the host",
+      "event": "ble.connection",
+      "data": {
+        "device": "hr-1",
+        "connection": "connected"
+      },
+      "error": "connection must be disconnected"
+    },
+    {
+      "name": "an empty connection event",
+      "event": "ble.connection",
+      "data": {},
+      "error": "device must be 1 to 64 characters"
+    }
+  ]
+}

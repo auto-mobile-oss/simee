@@ -5,24 +5,46 @@ protocol BatteryMonitoringControl: AnyObject {
     var isEnabled: Bool { get set }
 }
 
-/// Restores the host's setting after a matched start/stop, including repeated calls.
+/// The one holder of the host's setting, shared by every scope over the same control: the first
+/// start saves the setting and turns monitoring on, the last stop restores it.
 @MainActor
-final class BatteryMonitoringScope {
+final class BatteryMonitoringOwner {
     private let control: any BatteryMonitoringControl
-    private var priorValue: Bool?
+    private var holders = 0
+    private var priorValue = false
 
     init(control: any BatteryMonitoringControl) { self.control = control }
 
-    func start() {
-        guard priorValue == nil else { return }
-        priorValue = control.isEnabled
+    fileprivate func retain() {
+        if holders == 0 { priorValue = control.isEnabled }
+        holders += 1
         control.isEnabled = true
     }
 
+    fileprivate func release() {
+        holders -= 1
+        if holders == 0 { control.isEnabled = priorValue }
+    }
+}
+
+/// One source's hold on battery monitoring; repeated starts and stops count once.
+@MainActor
+final class BatteryMonitoringScope {
+    private let owner: BatteryMonitoringOwner
+    private var held = false
+
+    init(owner: BatteryMonitoringOwner) { self.owner = owner }
+
+    func start() {
+        guard !held else { return }
+        held = true
+        owner.retain()
+    }
+
     func stop() {
-        guard let priorValue else { return }
-        control.isEnabled = priorValue
-        self.priorValue = nil
+        guard held else { return }
+        held = false
+        owner.release()
     }
 }
 

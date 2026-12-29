@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
+use sim_android::synthetic_display::{BLUE, ORANGE};
 use simee_whep_tests::Rig;
-use simee_whep_tests::display::{BLUE, ORANGE};
 use simee_whep_tests::publish::Options;
 use simee_whep_tests::timeline::{self, Timeline, color_distance, epoch_ms};
 use simee_whep_tests::viewer::{Snapshot, Viewer};

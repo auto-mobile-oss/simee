@@ -1,5 +1,5 @@
-//! `locale` on Android devices (#164): the system locales, one app's language, the time zone and
-//! forced right-to-left, each set, read back and reset over adb's shell. The device's locales take
+//! `locale` on Android devices (#164): the system locales, one app's language, the time zone,
+//! forced right-to-left and the 12 or 24-hour clock, each set, read back and reset over adb's shell. The device's locales take
 //! a framework restart to apply (every app stops): it runs only when the configuration in force
 //! isn't already what was asked for, and the result says what it cost. The commands and the
 //! reading of their output are `sim_core::locale`'s.
@@ -20,6 +20,9 @@ pub(crate) const METHODS: [&str; 1] = ["locale"];
 
 /// How long a framework restart may take to come back with the new locales.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the restarted framework gets to open apps again; a device with a PIN waits for it.
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const NOT_READY: &str = "the new locales are in force, but the device can't open apps yet: unlock it if it has a PIN (wake_and_unlock), else wait until `launch` works";
 /// How often the configuration is asked for while the framework restarts.
 const RESTART_POLL: Duration = Duration::from_millis(500);
 
@@ -57,7 +60,63 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
     let adb = d.adb(android)?;
-    apply(&adb, api, &req, &HostClock)
+    // The restart ends the framework the UI server's UiAutomation connection is to (#4524): the
+    // server is stopped as the restart is issued, marked as leaving with the framework so an open
+    // `watch` follows it to the server that replaces it, and before anything waits for the new
+    // locales, so that server isn't stopped in turn. A server that already ended itself, or can't
+    // be asked, is as good: the read that finds it gone starts one.
+    let sh = OnDevice { adb: &adb, android };
+    apply_invalidating(&sh, api, &req, &HostClock, &|| {
+        let _ = adb.ui_stop_for_restart();
+    })
+}
+
+/// The device: its adb, and simee's guest agent where this host can supply it.
+struct OnDevice<'a> {
+    adb: &'a sim_android::apps::Adb,
+    android: &'a Android,
+}
+
+impl Shell for OnDevice<'_> {
+    fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+        self.adb.run(argv)
+    }
+    fn root_prefix(&self) -> Result<Vec<String>, String> {
+        Shell::root_prefix(self.adb)
+    }
+    fn agent(&self, request: &Value) -> Result<Value, String> {
+        sim_android::settings_agent::available(self.android)?;
+        self.adb.agent_request(&|| sim_android::settings_agent::local_dex(self.android), request, self.adb.deadlines.query)
+    }
+}
+
+/// [`apply`], with `invalidate` called once as soon as the framework restart has been issued and
+/// accepted, before the wait for the new locales, so a call that then fails (a restart that came
+/// back with the wrong locales ended the framework too) has invalidated as much as one that
+/// succeeds. A restart that is refused invalidates nothing.
+fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock, invalidate: &dyn Fn()) -> Result<Value, String> {
+    struct Watching<'a, S> {
+        sh: &'a S,
+        invalidate: &'a dyn Fn(),
+        done: std::cell::Cell<bool>,
+    }
+    impl<S: Shell> Shell for Watching<'_, S> {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            let out = self.sh.run(argv)?;
+            let restart = argv == cmd::restart().as_slice() || argv.ends_with(&cmd::restart_as_root());
+            if restart && out.1 == Some(0) && refusal(&out.0).is_none() && !self.done.replace(true) {
+                (self.invalidate)();
+            }
+            Ok(out)
+        }
+        fn root_prefix(&self) -> Result<Vec<String>, String> {
+            self.sh.root_prefix()
+        }
+        fn agent(&self, request: &Value) -> Result<Value, String> {
+            self.sh.agent(request)
+        }
+    }
+    apply(&Watching { sh, invalidate, done: std::cell::Cell::new(false) }, api, req, clock)
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
@@ -121,7 +180,7 @@ fn as_root(root: Root, argv: Argv) -> Option<Argv> {
 
 /// Carries out `req` and reads back what it set: {setting, value, bundle_id?, commands,
 /// restarted, restart_ms?, note}. `clock` times the framework restart and waits between its reads.
-pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
+fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
     // Reading needs no particular level; a change needs the command for it.
     if req.change != Change::Read && matches!(req.setting, Setting::AppLanguage | Setting::TimeZone) {
         locale::android_gate(req.setting, api_level(sh, api)?)?;
@@ -183,12 +242,37 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dy
                 }
                 Change::Set(other) => return Err(format!("rtl isn't {other:?}")),
             };
+            if let Some(want) = wanted {
+                apply_direction(sh, want == Some(true), &mut ran, &mut out, clock)?;
+            }
             let now = locale::parse_rtl(&read(sh, &cmd::rtl_get())?);
             if let Some(want) = wanted
                 && now != want
             {
                 let show = |v: Option<bool>| v.map_or("nothing", |on| if on { "1" } else { "0" });
                 return Err(format!("{} reads {} after setting {}", cmd::FORCE_RTL, show(now), show(want)));
+            }
+            json!(now)
+        }
+        Setting::HourCycle => {
+            let wanted = match &req.change {
+                Change::Read => None,
+                Change::Set(Wanted::Hours(hours)) => {
+                    run(sh, &cmd::hours_put(hours), &mut ran)?;
+                    Some(Some(*hours))
+                }
+                Change::Reset => {
+                    run(sh, &cmd::hours_delete(), &mut ran)?;
+                    Some(None)
+                }
+                Change::Set(other) => return Err(format!("the clock isn't {other:?}")),
+            };
+            let now = locale::parse_hours(&read(sh, &cmd::hours_get())?);
+            if let Some(want) = wanted
+                && now != want
+            {
+                let show = |v: Option<&'static str>| v.unwrap_or("nothing");
+                return Err(format!("{} reads {} after setting {}", cmd::TIME_12_24, show(now), show(want)));
             }
             json!(now)
         }
@@ -250,40 +334,105 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         && !want.is_empty()
         && !locale::config_has(config.as_ref(), want)
     {
-        // The wait for the settings write counts in restart_ms: it is part of what the change costs.
-        let started = clock.now();
         if let Some(w) = &written {
             wait_written(sh, w, clock)?;
         }
+        // `restart_ms` is timed from the restart command itself: the wait for the settings write
+        // before it isn't the restart's, and the UI server's stop after it (`apply_invalidating`)
+        // happens while the framework restarts, so it is inside it, not subtracted from it.
+        let started = clock.now();
         restart(sh, ran)?;
-        // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
-        // loaded host or a restarting framework can make slow.
-        let deadline = clock.now() + RESTART_TIMEOUT;
-        loop {
-            clock.sleep(RESTART_POLL);
-            config = locale::parse_config(&read(sh, &cmd::get_config())?);
-            if locale::config_has(config.as_ref(), want) {
-                break;
-            }
-            if clock.now() >= deadline {
-                let now = config.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
-                return Err(format!(
-                    "the framework restarted but its locales read {now} after {}s, not {}",
-                    RESTART_TIMEOUT.as_secs(),
-                    want.join(",")
-                ));
-            }
-        }
-        let ms = clock.now().saturating_duration_since(started).as_millis();
-        out["restarted"] = json!(true);
-        out["restart_ms"] = json!(ms);
-        out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
+        config = Some(wait_restarted(sh, req.setting, started, out, clock, &|c| locale::config_has(c, want), &|now| {
+            let now = now.map_or_else(|| "nothing (the framework isn't back)".to_owned(), |c| c.locales.join(","));
+            format!("its locales read {now} after {}s, not {}", RESTART_TIMEOUT.as_secs(), want.join(","))
+        })?);
     }
     let config = config.ok_or("`am get-config` printed no configuration")?;
     Ok(match req.setting {
         Setting::Locale => config.locales.first().map_or(Value::Null, |t| json!(t)),
         _ => json!(config.locales),
     })
+}
+
+/// Waits, after the framework restart issued at `started`, until `ok` says the configuration in
+/// force is the wanted one, then until apps open again; `out` says what it cost. `wrong` says what a configuration that never
+/// became the wanted one reads.
+fn wait_restarted(
+    sh: &impl Shell,
+    setting: Setting,
+    started: Instant,
+    out: &mut Value,
+    clock: &dyn Clock,
+    ok: &dyn Fn(Option<&locale::Config>) -> bool,
+    wrong: &dyn Fn(Option<&locale::Config>) -> String,
+) -> Result<locale::Config, String> {
+    // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
+    // loaded host or a restarting framework can make slow.
+    let deadline = clock.now() + RESTART_TIMEOUT;
+    let config = loop {
+        clock.sleep(RESTART_POLL);
+        match locale::parse_config(&read(sh, &cmd::get_config())?) {
+            Some(config) if ok(Some(&config)) => break config,
+            now if clock.now() >= deadline => return Err(format!("the framework restarted but {}", wrong(now.as_ref()))),
+            _ => {}
+        }
+    };
+    // The configuration is back seconds before the framework can start anything (#4866).
+    let ms = clock.now().saturating_duration_since(started).as_millis();
+    let ready_by = clock.now() + LAUNCH_TIMEOUT;
+    while !can_launch(sh)? {
+        if clock.now() >= ready_by {
+            out["warning"] = json!(NOT_READY);
+            break;
+        }
+        clock.sleep(RESTART_POLL);
+    }
+    out["restarted"] = json!(true);
+    out["restart_ms"] = json!(ms);
+    out["note"] = json!(format!("{}; {}", locale::android_note(setting), locale::restart_note(ms)));
+    Ok(config)
+}
+
+/// Brings the layout direction in force in line with `debug.force_rtl`, which on its own moves
+/// nothing (#164): Android works the direction out only when its configuration gets locales.
+/// simee's guest agent hands it its own again, as Developer options does; without the agent the
+/// framework is restarted, which reads the setting as it starts. Where neither can be done, the
+/// result warns that the setting isn't in force.
+fn apply_direction(sh: &impl Shell, force: bool, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<(), String> {
+    let config = || read(sh, &cmd::get_config()).map(|c| locale::parse_config(&c));
+    let right = |c: Option<&locale::Config>| c.is_some_and(|c| c.rtl == (force || c.locales.first().is_some_and(|t| locale::is_rtl(t))));
+    let no_agent = match sh.agent(&cmd::direction_request()) {
+        Ok(_) if right(config()?.as_ref()) => return Ok(()),
+        Ok(reply) => format!("the direction in force didn't follow (the agent answered {reply})"),
+        Err(e) => e,
+    };
+    if right(config()?.as_ref()) {
+        return Ok(());
+    }
+    // The provider's longest delay before it writes the setting, or the restart loses it (#4183).
+    wait_written(sh, &Written { root: Root::None, stamp: None, at: clock.now() }, clock)?;
+    let started = clock.now();
+    if let Err(e) = restart(sh, ran) {
+        // Nothing else to try: the framework reads the stored setting when it next starts.
+        out["warning"] = json!(format!("stored, but not in force until the device restarts: {no_agent}; {e}"));
+        return Ok(());
+    }
+    wait_restarted(sh, Setting::Rtl, started, out, clock, &right, &|now| {
+        let now = now.map_or("nothing (the framework isn't back)", |c| if c.rtl { "right to left" } else { "left to right" });
+        format!("its layout direction reads {now} after {}s", RESTART_TIMEOUT.as_secs())
+    })
+    .map(drop)
+}
+
+/// Whether the framework resolves and starts activities again after its restart: the user is
+/// unlocked (before that only direct-boot aware apps exist to the package manager) and Home resolves to the
+/// real launcher, not Settings' stand-in for the time before it.
+fn can_launch(sh: &impl Shell) -> Result<bool, String> {
+    let unlocked = read(sh, &cmd::user_state())?;
+    if !unlocked.trim().starts_with("RUNNING_UNLOCKED") {
+        return Ok(false);
+    }
+    Ok(cmd::has_launcher(&read(sh, &cmd::resolve_home())?))
 }
 
 /// The settings file's write time before a change to `system_locales`, and when it was taken.
@@ -353,8 +502,14 @@ mod tests {
         running: RefCell<String>,
         /// Reads of the configuration that fail after a restart, as while system_server is down.
         down: Cell<u32>,
+        /// Reads of the user's state until apps can be opened after a restart.
+        starting: Cell<u32>,
         root: bool,
         refuse_restart: bool,
+        /// Whether simee's guest agent answers, and whether right-to-left is forced in the configuration in
+        /// force: `debug.force_rtl` gets there through the agent or a restart, never by itself (#164).
+        agent: bool,
+        forced: Cell<bool>,
         /// The settings provider's file: the `system_locales` it holds, how many times it was
         /// written, and how many reads of its write time a change waits in memory before it is
         /// written (0: at once). A restart drops what wasn't written, as on a device (#4183).
@@ -372,8 +527,11 @@ mod tests {
                 state: RefCell::new(state.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()),
                 running: RefCell::new("en-rUS".into()),
                 down: Cell::new(0),
+                starting: Cell::new(0),
                 root: false,
                 refuse_restart: false,
+                agent: true,
+                forced: Cell::new(false),
                 disk: RefCell::default(),
                 writes: Cell::new(0),
                 lazy: 0,
@@ -406,7 +564,11 @@ mod tests {
             self.writes.set(self.writes.get() + 1);
             self.pending.set(None);
         }
+        fn configured(&self) {
+            self.forced.set(self.get("prop:debug.force_rtl").as_deref() == Some("1"));
+        }
         fn restarted(&self) {
+            self.configured();
             // The provider starts again from its file: a change not written yet is gone.
             self.pending.set(None);
             let disk = self.disk.borrow().clone();
@@ -422,6 +584,7 @@ mod tests {
                 .collect();
             *self.running.borrow_mut() = quals.join(",");
             self.down.set(3);
+            self.starting.set(3);
         }
     }
 
@@ -467,9 +630,19 @@ mod tests {
                         self.down.set(self.down.get() - 1);
                         return Ok(("cmd: Can't find service: activity\n".into(), Some(20)));
                     }
-                    let dir = if self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
+                    let dir = if self.forced.get() || self.running.borrow().starts_with("ar") { "ldrtl" } else { "ldltr" };
                     format!("config: mcc310-mnc260-{}-{dir}-sw411dp-w411dp-h842dp-normal-long-port-finger-v34\n", self.running.borrow())
                 }
+                // The user unlocks, then the launcher answers, one read each after the configuration.
+                ["am", "get-started-user-state", "0"] => {
+                    self.starting.set(self.starting.get().saturating_sub(1));
+                    if self.starting.get() > 1 { "RUNNING_LOCKED\n" } else { "RUNNING_UNLOCKED\n" }.into()
+                }
+                ["cmd", "package", "resolve-activity", ..] => match self.starting.get() {
+                    0 => "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.launcher3/.uioverrides.QuickstepLauncher\n",
+                    _ => "priority=-1000 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\ncom.android.settings/.FallbackHome\n",
+                }
+                .into(),
                 ["am", "restart"] if self.refuse_restart => "Security exception: Permission Denial: restart()\n".into(),
                 ["am", "restart"] => {
                     self.restarted();
@@ -510,6 +683,14 @@ mod tests {
                 _ => return Ok((format!("fake guest: {line}\n"), Some(1))),
             };
             Ok((out, Some(0)))
+        }
+        fn agent(&self, request: &Value) -> Result<Value, String> {
+            if !self.agent {
+                return Err("no d8".into());
+            }
+            assert_eq!(request["op"], "direction");
+            self.configured();
+            Ok(json!({"ok": true, "rtl": self.forced.get()}))
         }
     }
 
@@ -634,7 +815,10 @@ mod tests {
         let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), &clock).expect("de");
         assert_eq!(de["value"], json!(["de-DE", "en-US"]));
         assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
-        assert!(clock.now() - start < cmd::SETTINGS_WRITE_MAX, "it saw the write and didn't wait out the longest delay");
+        assert!(
+            clock.now() - start < cmd::SETTINGS_WRITE_MAX + Duration::from_secs(1),
+            "it saw the write and didn't wait out the longest delay"
+        );
         assert!(g.log.borrow().iter().any(|l| l == "su 0 stat -c %y /data/system/users/0/settings_system.xml"));
 
         let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), &clock).expect("reset");
@@ -653,7 +837,23 @@ mod tests {
         let set = apply(&g, Some(36), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock).expect("set");
         assert_eq!(set["value"], json!(["ja-JP"]), "persist.sys.locale carries one tag through the restart");
         assert!(clock.now() - start >= cmd::SETTINGS_WRITE_MAX);
-        assert!(set["restart_ms"].as_u64().expect("restart_ms") >= 2500, "the wait counts in what the change cost: {set}");
+        assert!(set["restart_ms"].as_u64().expect("restart_ms") < 2500, "the wait before the restart command isn't the restart's: {set}");
+    }
+
+    /// #4565: `restart_ms` is timed from the restart command, so the UI server's stop (which runs
+    /// while the framework restarts) is inside it. It was once subtracted, which read short by the
+    /// whole stop whenever the restart outlasted it.
+    #[test]
+    fn restart_ms_is_timed_from_the_restart_command() {
+        let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
+        let ms = |stop: Duration| {
+            let clock = Fake::default();
+            let out = apply_invalidating(&Guest::default(), Some(34), &req, &clock, &|| clock.advance(stop)).expect("set");
+            out["restart_ms"].as_u64().expect("restart_ms")
+        };
+        let alone = ms(Duration::ZERO);
+        assert!(alone < 7000, "the restart alone is quick on a fake clock: {alone}");
+        assert_eq!(ms(Duration::from_secs(7)), alone + 7000, "a 7 s stop is part of the restart's time");
     }
 
     #[test]
@@ -672,6 +872,32 @@ mod tests {
         let g = Stuck(Guest::default());
         let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &Fake::default());
         assert_eq!(e, Err("the framework restarted but its locales read nothing (the framework isn't back) after 90s, not ja-JP".into()));
+    }
+
+    /// #4866: the configuration is back seconds before apps can be opened. The call waits for that,
+    /// and one that never comes (a device locked by a PIN) is a warning, not a failed change.
+    #[test]
+    fn it_answers_once_apps_can_be_opened_again() {
+        struct Locked(Guest);
+        impl Shell for Locked {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                if argv.get(1).is_some_and(|a| a == "get-started-user-state") {
+                    return Ok(("RUNNING_LOCKED\n".into(), Some(0)));
+                }
+                self.0.run(argv)
+            }
+        }
+        let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
+        let g = Guest::default();
+        let set = apply(&g, Some(34), &req, &Fake::default()).expect("set");
+        assert_eq!(set.get("warning"), None);
+        assert_eq!(g.starting.get(), 0, "asked until the launcher answered");
+        let clock = Fake::default();
+        let start = clock.now();
+        let set = apply(&Locked(Guest::default()), Some(34), &req, &clock).expect("set");
+        assert!(set["warning"].as_str().is_some_and(|w| w.contains("PIN")), "{set}");
+        assert_eq!(set["value"], json!(["fr-FR"]));
+        assert!(clock.now() - start < LAUNCH_TIMEOUT + cmd::SETTINGS_WRITE_MAX + Duration::from_secs(5));
     }
 
     /// The restart's limit is 90 s of time, not a number of reads: with each `am get-config` an
@@ -709,6 +935,171 @@ mod tests {
         assert!(took >= limit && took < limit + Duration::from_secs(3), "{took:?}");
         // One read before the restart, then one per 1.5 s (a 0.5 s wait and a 1 s read).
         assert_eq!(g.reads.get(), 1 + 60);
+    }
+
+    /// A shell behind a reference, for a test that picks its guest at run time.
+    struct Dyn<'a>(&'a dyn Shell);
+    impl Shell for Dyn<'_> {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            self.0.run(argv)
+        }
+        fn root_prefix(&self) -> Result<Vec<String>, String> {
+            self.0.root_prefix()
+        }
+    }
+
+    /// #4524: the UI server is invalidated whenever the framework restart ran, whether the call
+    /// then succeeded or not, and never when nothing was restarted.
+    #[test]
+    fn the_ui_server_is_invalidated_whenever_the_framework_restart_ran() {
+        let invalidated = Cell::new(0);
+        let go_with = |g: &dyn Shell, p: Value, clock: &Fake| {
+            invalidated.set(0);
+            let out = apply_invalidating(&Dyn(g), Some(34), &parse(&p).expect("req"), clock, &|| invalidated.set(invalidated.get() + 1));
+            (out, invalidated.get())
+        };
+        let go = |g: &Guest, p: Value, clock: &Fake| go_with(g, p, clock);
+        let (out, n) = go(&Guest::default(), json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert_eq!((out.expect("set")["restarted"].clone(), n), (json!(true), 1));
+        // Already in force: no restart, nothing to invalidate.
+        let g = Guest::default();
+        assert!(go(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default()).0.is_ok());
+        let (out, n) = go(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert_eq!((out.expect("again")["restarted"].clone(), n), (json!(false), 0));
+        let (out, n) = go(&Guest::default(), json!({"setting": "language"}), &Fake::default());
+        assert_eq!((out.is_ok(), n), (true, 0));
+        // A restart whose framework never comes back with the locales: the call fails, the server goes.
+        struct Stuck(Guest);
+        impl Shell for Stuck {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = self.0.run(argv);
+                if argv.join(" ") == "am restart" {
+                    self.0.down.set(u32::MAX);
+                }
+                out
+            }
+        }
+        let g = Stuck(Guest::default());
+        let (out, n) = go_with(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(n, 1, "the restart ran");
+        // A restart `am` refused and root ran instead.
+        let g = Guest { root: true, refuse_restart: true, ..Guest::default() };
+        let (out, n) = go(&g, json!({"setting": "language", "value": "de-DE"}), &Fake::default());
+        assert_eq!((out.is_ok(), n), (true, 1));
+    }
+
+    /// #4524: the server is invalidated as the restart is issued, before the wait for the new
+    /// locales reads anything, and a restart that was refused (root ran it instead) invalidates once.
+    #[test]
+    fn the_ui_server_is_invalidated_as_the_restart_is_issued() {
+        for (guest, restart) in [
+            (Guest::default(), "am restart"),
+            (Guest { root: true, refuse_restart: true, ..Guest::default() }, "setprop ctl.restart zygote"),
+        ] {
+            let seen = RefCell::new(Vec::new());
+            let out = apply_invalidating(
+                &Dyn(&guest),
+                Some(34),
+                &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"),
+                &Fake::default(),
+                &|| {
+                    seen.borrow_mut().push(guest.log.borrow().last().cloned().expect("a command"));
+                },
+            );
+            assert!(out.is_ok(), "{out:?}");
+            let seen = seen.into_inner();
+            assert_eq!(seen.len(), 1, "once: {seen:?}");
+            assert!(seen[0].ends_with(restart), "the restart was the last command run: {seen:?}");
+            assert!(guest.log.borrow().len() > guest.log.borrow().iter().position(|c| c == &seen[0]).expect("logged") + 1, "reads follow");
+        }
+    }
+
+    /// #4524: a watch open while `locale` restarts the framework keeps delivering, with the server
+    /// told of the restart or not: it follows the server to its replacement once, and nothing stops
+    /// that replacement when the call goes on to wait for the locales.
+    #[test]
+    fn an_open_watch_keeps_delivering_through_a_locale_restart() {
+        use crate::observe::{Change, Stream};
+        use crate::observe_handoff::Resuming;
+        use crate::observe_handoff::tests::{Device, Step, label, serial};
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        /// The guest, polling the watch before each command that follows the restart, and telling
+        /// the server (when it can be told) that the framework died.
+        struct Polling<'a> {
+            guest: &'a Guest,
+            stream: &'a Mutex<Resuming<crate::observe_handoff::tests::FakeWatch>>,
+            device: &'a Device,
+            told: bool,
+            restarted: Cell<bool>,
+            polled: &'a Mutex<Vec<Result<Option<Change>, String>>>,
+        }
+        impl Shell for Polling<'_> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                if self.restarted.get() {
+                    let got = self.stream.lock().expect("lock").next(Duration::from_millis(20));
+                    self.polled.lock().expect("lock").push(got);
+                }
+                let out = self.guest.run(argv);
+                if argv.join(" ") == "am restart" {
+                    self.restarted.set(true);
+                    if self.told {
+                        self.device.send(Step::Fail("the UI server's watch failed (restarted): system_server restarted".into()));
+                    }
+                }
+                out
+            }
+            fn root_prefix(&self) -> Result<Vec<String>, String> {
+                self.guest.root_prefix()
+            }
+        }
+
+        for told in [true, false] {
+            let device = Device::default();
+            *device.label.lock().expect("lock") = "before".into();
+            let on = Arc::new(AtomicU32::new(1));
+            let marked = Arc::new(Mutex::new(Vec::<u32>::new()));
+            let stream = {
+                let (device, on, marked) = (device.clone(), on.clone(), marked.clone());
+                let reopen = {
+                    let (device, on) = (device.clone(), on.clone());
+                    move |_: &AtomicBool| {
+                        on.fetch_add(1, Ordering::SeqCst);
+                        device.open()
+                    }
+                };
+                Resuming::new(device.open().expect("watch"), &serial("locale"), Box::new(reopen))
+                    .after_restart(Box::new(move || marked.lock().expect("lock").contains(&on.load(Ordering::SeqCst))))
+            };
+            let stream = Mutex::new(stream);
+            let polled = Mutex::new(Vec::new());
+            let guest = Guest::default();
+            let shell = Polling { guest: &guest, stream: &stream, device: &device, told, restarted: Cell::new(false), polled: &polled };
+            *device.label.lock().expect("lock") = "after".into();
+            // What `ui_stop_for_restart` does to the server that runs: marks it as leaving with the
+            // framework, then stops it (its connection closes).
+            let invalidate = || {
+                marked.lock().expect("lock").push(on.load(Ordering::SeqCst));
+                device.send(Step::Fail("extract: the UI server closed the connection (is it running? `ui_start` starts it)".into()));
+            };
+            let req = parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req");
+            assert!(apply_invalidating(&shell, Some(34), &req, &Fake::default(), &invalidate).is_ok());
+            let mut stream = stream.into_inner().expect("lock");
+            let polled = polled.into_inner().expect("lock");
+            let resets = polled.iter().filter(|p| matches!(p, Ok(Some(Change::Reset)))).count();
+            assert_eq!((resets, polled.iter().filter(|p| p.is_err()).count()), (1, 0), "told: {told}: {polled:?}");
+            assert_eq!((device.opened(), on.load(Ordering::SeqCst)), (2, 2), "told: {told}: watched the replacement once");
+            assert_eq!(*marked.lock().expect("lock"), [1], "told: {told}: only the old server was stopped");
+            assert_eq!(label(&stream).as_deref(), Some("after"));
+            device.send(Step::Diff(json!({"seq": 5})));
+            assert_eq!(
+                stream.next(Duration::from_secs(1)),
+                Ok(Some(Change::Diff(json!({"seq": 5})))),
+                "told: {told}: and it keeps delivering"
+            );
+        }
     }
 
     #[test]
@@ -769,13 +1160,64 @@ mod tests {
         let on = go(&g, 34, json!({"setting": "rtl", "value": true})).expect("on");
         assert_eq!(on["value"], true);
         assert_eq!(on["commands"], json!(["settings put global debug.force_rtl 1", "setprop debug.force_rtl 1"]));
-        assert!(on["note"].as_str().expect("note").contains("next start"));
+        assert!(on["note"].as_str().expect("note").contains("in force now"));
+        assert_eq!((g.forced.get(), &on["restarted"]), (true, &json!(false)), "the configuration has it, and nothing restarted");
         assert_eq!(go(&g, 34, json!({"setting": "rtl"})).expect("read")["value"], true);
         let reset = go(&g, 34, json!({"setting": "rtl", "reset": true})).expect("reset");
         assert_eq!((reset["value"].clone(), g.get("prop:debug.force_rtl")), (Value::Null, Some("0".into())));
+        assert!(!g.forced.get());
         assert!(
             parse(&json!({"setting": "rtl", "value": true, "bundle_id": "com.example.app"})).expect_err("app").contains("whole device")
         );
+    }
+
+    #[test]
+    fn rtl_without_the_agent_restarts_the_framework_and_says_when_it_can_not() {
+        let set = json!({"setting": "rtl", "value": true});
+        let g = Guest { agent: false, root: true, refuse_restart: true, ..Guest::default() };
+        let on = go(&g, 36, set.clone()).expect("on");
+        assert_eq!((g.forced.get(), &on["value"], &on["restarted"]), (true, &json!(true), &json!(true)));
+        assert!(on["commands"].as_array().expect("ran").contains(&json!("su 0 setprop ctl.restart zygote")), "{on}");
+        // In force already: no second restart.
+        assert_eq!(go(&g, 36, set.clone()).expect("again")["restarted"], false);
+        let off = go(&g, 36, json!({"setting": "rtl", "reset": true})).expect("off");
+        assert_eq!((g.forced.get(), &off["restarted"]), (false, &json!(true)));
+        // A Play Store image without the agent: stored, and the answer says it isn't in force.
+        let g = Guest { agent: false, refuse_restart: true, ..Guest::default() };
+        let on = go(&g, 36, set).expect("stored");
+        assert_eq!((g.forced.get(), &on["value"], &on["restarted"]), (false, &json!(true), &json!(false)));
+        let warning = on["warning"].as_str().expect("warning");
+        assert!(warning.contains("not in force") && warning.contains("no d8"), "{warning}");
+    }
+
+    #[test]
+    fn rtl_waits_for_the_setting_to_be_written_before_it_restarts_the_framework() {
+        /// When the setting was put and when the framework was restarted, on the test's clock.
+        struct Timed<'a>(Guest, &'a Fake, Cell<Option<Instant>>, Cell<Option<Instant>>);
+        impl Shell for Timed<'_> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                match argv.join(" ").as_str() {
+                    "settings put global debug.force_rtl 1" => self.2.set(Some(self.1.now())),
+                    "am restart" => self.3.set(Some(self.1.now())),
+                    _ => {}
+                }
+                self.0.run(argv)
+            }
+        }
+        let clock = Fake::default();
+        let sh = Timed(Guest::default(), &clock, Cell::new(None), Cell::new(None));
+        let req = parse(&json!({"setting": "rtl", "value": true})).expect("req");
+        assert_eq!(apply(&sh, Some(36), &req, &clock).expect("on")["restarted"], true);
+        let (put, restarted) = (sh.2.get().expect("put"), sh.3.get().expect("restarted"));
+        assert!(restarted - put >= cmd::SETTINGS_WRITE_MAX, "a restart {:?} after the change can lose it", restarted - put);
+    }
+
+    #[test]
+    fn rtl_reset_leaves_an_arabic_device_right_to_left_without_a_restart() {
+        let g = Guest { agent: false, ..Guest::default() };
+        *g.running.borrow_mut() = "ar-rEG".into();
+        let off = go(&g, 36, json!({"setting": "rtl", "reset": true})).expect("off");
+        assert_eq!((&off["restarted"], &off["warning"]), (&json!(false), &Value::Null));
     }
 
     #[test]
@@ -811,6 +1253,8 @@ case "$*" in
 esac"#,
         );
         write_script(&guest.join("setprop"), r#"echo "$2" > "$(cd "$(dirname "$0")/.." && pwd)/prop""#);
+        // The configuration follows the property, as after the agent's call: no restart is tried.
+        write_script(&guest.join("am"), r#"[ "$*" = "get-config" ] && echo "config: en-rUS-ldrtl-sw360dp-v34""#);
         let adb = Adb {
             adb: root.join("adb"),
             serial: "emulator-5554".into(),

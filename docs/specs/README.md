@@ -1,7 +1,7 @@
 # Specifications
 
-Formal models of simee's concurrency design, checked with [TLC](https://github.com/tlaplus/tlaplus),
-the TLA+ model checker. They model the design, not the code: a passing check says the design as
+Formal models of simee's concurrency design, checked with [tlala](https://github.com/tinkworks/tlala),
+a TLA+ model checker. They model the design, not the code: a passing check says the design as
 written has no counterexample within the bounds below, not that the Rust matches it.
 
 ## BrokerLease
@@ -70,27 +70,21 @@ model the resume budget yet: `BrokerLease.cfg` passes `ReleasedIfMaintainerRecov
 ### Check it
 
 `scripts/check-broker-lease.sh` runs every config above, each against its expected exit code (a
-passing config passes; a seeded-gap config must still fail), about 45 s; `--quick` skips the
-liveness run. It needs a JDK 11 or newer on PATH and fetches TLC through `scripts/tlc-fetch.sh`,
-which pins `tla2tools.jar` to TLC v1.8.0 and checks its SHA-256 on every run (set `TLA2TOOLS` to
-use another jar; the older 1.7.4 and 2.19 jars don't know `-noGenerateSpecTE`). No PR workflow runs
-it: it is a local check when the spec or the broker design changes.
+passing config passes; a seeded-gap config must still fail). It runs
+[tlala](https://github.com/tinkworks/tlala), a checker that answers as TLC does and needs no Java:
+`scripts/tlala-fetch.sh` downloads its binary, pinned by version and SHA-256 (Linux x86_64 and arm64,
+macOS arm64; elsewhere, build tlala and set `TLALA` to it). No PR workflow runs it: it is a local
+check when the spec or the broker design changes.
 
-By hand, each check is one command (`-deadlock` because the call bounds make terminal states
-expected; `-noGenerateSpecTE` stops TLC writing `*_TTrace_*` files when a check fails, as the three
-seeded configs do; `-metadir` keeps its state files out of the tree):
+By hand, each check is one command (`--no-deadlock` because the call bounds make terminal states
+expected):
 
 ```bash
-cd docs/specs
-java -XX:+UseParallelGC -cp "$(../../scripts/tlc-fetch.sh)" tlc2.TLC -deadlock -noGenerateSpecTE \
-  -workers auto -metadir /tmp/tlc -config BrokerLease.cfg BrokerLease.tla
+"$(scripts/tlala-fetch.sh)" check docs/specs/BrokerLease.tla --config docs/specs/BrokerLease.cfg --no-deadlock
 ```
 
 Bounds: 3 clients, 2 calls each, 3 leases.
 
-Last run (TLC 2026.12.06 (rev ee917f6), JRE 21, 4.5 MB jar, Linux x86_64, `-workers auto`, 2026-12-09):
-safety config 1,453,372 states generated (556,474 distinct), depth 37, no error, about 6 s;
-liveness config the same state count, no error, about 26 s.
-
-Last run of `scripts/check-broker-lease.sh` (TLC v1.8.0, JRE 11, Linux, 2026-12-15): every config gave its
-expected result, 44 s in all.
+Last run of `scripts/check-broker-lease.sh` (tlala 0.1.2, M3 Max, macOS, 2026-12-25): every config gave its
+expected result, about 3 s in all. The safety and the liveness config each generated 1,453,372 states (556,474
+distinct), depth 37, no error: the counts of the last run with TLC.

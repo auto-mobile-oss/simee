@@ -17,6 +17,9 @@
 //! 5. Only under `admit` and while no session waits: a lost member is replaced and the pool boots
 //!    up to `warm_min`, never past `max`. A boot never queues ahead of a session.
 //!
+//! A draining pool (`pool_drain`) does none of that: every member not in use is shut down, whatever
+//! the verdict, and one a session holds goes once the session gives it back.
+//!
 //! Quarantined members are left alone and never count toward `warm_min`; they do count toward
 //! `max`, because they still hold a device.
 
@@ -43,13 +46,24 @@ pub struct Pool {
     pub max_uses: u32,
     /// Park idle iOS members under `backoff`.
     pub park: bool,
+    /// Let every member go as it falls idle and boot none.
+    #[serde(default)]
+    pub draining: bool,
 }
 
 impl Pool {
     /// A pool with the design's defaults: `warm_min: 0`, `idle_ttl_s: 1800`, `max_uses: 20`,
     /// `park: true`, no `max`.
     pub fn new(name: impl Into<String>) -> Self {
-        Pool { name: name.into(), warm_min: 0, max: None, idle_ttl_s: DEFAULT_IDLE_TTL_S, max_uses: DEFAULT_MAX_USES, park: true }
+        Pool {
+            name: name.into(),
+            warm_min: 0,
+            max: None,
+            idle_ttl_s: DEFAULT_IDLE_TTL_S,
+            max_uses: DEFAULT_MAX_USES,
+            park: true,
+            draining: false,
+        }
     }
 }
 
@@ -194,6 +208,8 @@ pub enum ShutdownReason {
     Idle,
     /// Shed under `backoff`.
     Backoff,
+    /// The pool is draining.
+    Drain,
 }
 
 /// What the caller should do next. `Boot` goes through `boot_many` with `admission: "refuse"`.
@@ -232,6 +248,17 @@ fn oldest_first(members: &mut [&Member]) {
 
 /// The next actions for one pool. See the module documentation for the rules.
 pub fn plan(pool: &Pool, members: &[Member], verdict: Verdict, waiting_sessions: u32, now: u64) -> Vec<Action> {
+    if pool.draining {
+        let free = |m: &&Member| !matches!(m.state, MemberState::Assigned | MemberState::Quarantined | MemberState::Destroying);
+        return members
+            .iter()
+            .filter(free)
+            .map(|m| match m.lost {
+                true => Action::Retire { id: m.id.clone(), reason: RetireReason::Stale },
+                false => Action::Shutdown { id: m.id.clone(), reason: ShutdownReason::Drain },
+            })
+            .collect();
+    }
     let mut actions = Vec::new();
     let waiting = waiting_sessions as usize;
     let warm_min = pool.warm_min as usize;
@@ -522,6 +549,22 @@ mod tests {
             ]
         );
         assert_eq!(plan(&p, &m, Verdict::Hold, 1, 10), vec![Action::Unpark { id: "a".into() }]);
+    }
+
+    #[test]
+    fn a_draining_pool_lets_every_free_member_go_and_boots_none() {
+        let p = Pool { draining: true, ..pool(3, None) };
+        let mut lost = idle("d", 0);
+        lost.lost = true;
+        let m = [idle("a", 0), st("b", Creating), st("c", Assigned), lost, st("q", Quarantined)];
+        let drained = |id: &str| Action::Shutdown { id: id.into(), reason: ShutdownReason::Drain };
+        let want = vec![drained("a"), drained("b"), Action::Retire { id: "d".into(), reason: RetireReason::Stale }];
+        for verdict in [Verdict::Admit, Verdict::Hold, Verdict::Backoff] {
+            assert_eq!(plan(&p, &m, verdict, 0, 1), want);
+        }
+        // The session gives its device back: the next pass lets it go, and the pool stays empty.
+        assert_eq!(plan(&p, &[idle("c", 1)], Verdict::Admit, 0, 1), vec![drained("c")]);
+        assert!(plan(&p, &[], Verdict::Admit, 0, 2).is_empty());
     }
 
     #[test]

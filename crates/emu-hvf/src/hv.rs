@@ -247,10 +247,13 @@ impl Vm {
     /// Maps `ram` into the guest at its base address, readable, writable and executable.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
         const RWX: u64 = 0b111;
+        if ram.regions().count() != 1 {
+            return Err(Error::Invalid("the arm64 board's RAM has no hole"));
+        }
         // SAFETY: `ram` owns a page-aligned mapping of exactly `len` bytes that outlives the VM
         // mapping as long as callers keep it alive, which `Machine` does (it holds an Arc).
         check("hv_vm_map", unsafe { ffi::hv_vm_map(ram.host_ptr().cast(), ram.base(), ram.len() as usize, RWX) })?;
-        ram.set_hv_mapped(RWX);
+        ram.set_hv_mapped(RWX, u64::from(self.granule_kib) * 1024);
         Ok(())
     }
 
@@ -283,12 +286,31 @@ impl Vm {
         if !(32..1020).contains(&intid) {
             return Err(Error::Invalid("SPI INTID must be in 32..1020"));
         }
-        let g = gic_created()?;
-        let mut v = 0;
-        // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
-        check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16, &mut v) })?;
-        Ok(v)
+        distributor(ffi::GICD_IROUTER32 + ((intid - 32) * 8) as u16)
     }
+
+    /// Whether any of the SPIs `spis`, whole registers of 32, is pending and enabled in the distributor. Callable from any thread.
+    pub fn spi_waits(spis: std::ops::Range<u32>) -> Result<bool> {
+        if spis.start < 32 || spis.end > 1020 || !spis.start.is_multiple_of(32) || !spis.end.is_multiple_of(32) {
+            return Err(Error::Invalid("SPI INTIDs must be in 32..1020, in whole registers of 32"));
+        }
+        for word in spis.start / 32..spis.end / 32 {
+            let at = |reg: u16| distributor(reg + (word * 4) as u16);
+            if at(ffi::GICD_ISPENDR0)? & at(ffi::GICD_ISENABLER0)? != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The distributor's register `reg`.
+fn distributor(reg: u16) -> Result<u64> {
+    let g = gic_created()?;
+    let mut v = 0;
+    // SAFETY: plain FFI call on the process-wide GIC; out-pointer references a live local.
+    check("hv_gic_get_distributor_reg", unsafe { (g.get_distributor_reg)(reg, &mut v) })?;
+    Ok(v)
 }
 
 impl Drop for Vm {

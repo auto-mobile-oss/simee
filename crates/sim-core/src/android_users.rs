@@ -70,9 +70,30 @@ impl User {
     }
 }
 
-/// `pm list users`' rows. An error when none parse, quoting what `pm` printed.
+/// `pm list users`' rows. An error when none parse, quoting what `pm` printed. A `UserInfo{` row
+/// that doesn't parse is skipped; [`parse_list_exact`] is for a caller that can't miss a user.
 pub fn parse_list(out: &str) -> Result<Vec<User>, String> {
     let users: Vec<User> = out.lines().filter_map(parse_row).collect();
+    non_empty(users, out)
+}
+
+/// [`parse_list`] for a caller that must see every user (an app can still be installed for the
+/// one it skipped): a `UserInfo{` row that doesn't parse is an error naming the row.
+pub fn parse_list_exact(out: &str) -> Result<Vec<User>, String> {
+    let mut users = Vec::new();
+    for line in out.lines() {
+        match parse_row(line) {
+            Some(user) => users.push(user),
+            None if line.trim().starts_with("UserInfo{") => {
+                return Err(format!("`pm list users` printed a user row simee can't read: {}", line.trim()));
+            }
+            None => {}
+        }
+    }
+    non_empty(users, out)
+}
+
+fn non_empty(users: Vec<User>, out: &str) -> Result<Vec<User>, String> {
     if users.is_empty() {
         let said = out.trim();
         let said = if said.is_empty() { "nothing" } else { said };
@@ -83,7 +104,8 @@ pub fn parse_list(out: &str) -> Result<Vec<User>, String> {
 
 fn parse_row(line: &str) -> Option<User> {
     let rest = line.trim().strip_prefix("UserInfo{")?;
-    let (inner, after) = rest.split_once('}')?;
+    // A name may hold `}` as well as `:`: the row ends at the last `}`, and `running` follows it.
+    let (inner, after) = rest.rsplit_once('}')?;
     let (id, rest) = inner.split_once(':')?;
     // The flags are after the last colon; a name may have colons of its own.
     let (name, flags) = rest.rsplit_once(':')?;
@@ -143,6 +165,27 @@ mod tests {
 
     /// API 34's output, with a work profile and a user whose name has a colon in it.
     const LIST: &str = "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Work: profile:1030} running\n\tUserInfo{11:Guest:4}\n";
+
+    /// `UserInfo.toString()` prints `UserInfo{id:name:flags}`; `pm list users` adds ` running`.
+    #[test]
+    fn a_name_with_a_closing_brace_is_one_user() {
+        let users = parse_list("Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:a}b:10}\n").expect("list");
+        assert_eq!(
+            users.iter().map(|u| (u.id, u.name.as_str(), u.flags, u.running)).collect::<Vec<_>>(),
+            [(0, "Owner", 0xc13, true), (10, "a}b", 0x10, false)]
+        );
+        assert_eq!(parse_list_exact("\tUserInfo{11:}:4} running\n").expect("list")[0].name, "}");
+    }
+
+    #[test]
+    fn the_exact_list_refuses_a_user_row_it_cannot_read() {
+        let err = parse_list_exact("Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{x:Bad:1}\n").expect_err("unreadable row");
+        assert!(err.contains("UserInfo{x:Bad:1}"), "{err}");
+        // The lenient list keeps skipping it, and other lines are no rows.
+        assert_eq!(parse_list("\tUserInfo{0:Owner:c13}\n\tUserInfo{x:Bad:1}\n").expect("list").len(), 1);
+        assert_eq!(parse_list_exact("Users:\n\tUserInfo{0:Owner:c13}\n").expect("list").len(), 1);
+        assert!(parse_list_exact("Error: x\n").is_err());
+    }
 
     #[test]
     fn rows_have_id_name_flags_and_running() {

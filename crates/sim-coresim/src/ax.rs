@@ -25,10 +25,10 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
-use sim_core::a11y::ax::{AxElement, AxFrame};
+use sim_core::a11y::ax::{AxElement, AxFrame, mark_hidden};
 
 use crate::error::{Error, Result};
-use crate::rt::{self, CGRect, Obj, SendObj};
+use crate::rt::{self, CGPoint, CGRect, Obj, SendObj};
 
 const FRAMEWORK: &str = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation";
 /// How long the device gets to answer one accessibility request.
@@ -209,6 +209,31 @@ fn optional_text(obj: &AnyObject, sel: Sel) -> Option<String> {
     rt::optional_prop(obj, sel).and_then(text_of).filter(|s| !s.is_empty())
 }
 
+/// The translator's number for an element (`translation.objectID`); `None` where it has none.
+fn object_id(element: &AnyObject) -> Option<u64> {
+    let translation = rt::optional_prop(element, sel!(translation))?;
+    // SAFETY: `objectID` takes no arguments and returns NSUInteger (`send_scalar` checks it exists).
+    unsafe { rt::send_scalar::<usize>(&translation, sel!(objectID)) }.map(|id| id as u64)
+}
+
+/// The number of the element drawn at a point (`-objectAtPoint:displayId:bridgeDelegateToken:`),
+/// in the portrait screen's points; `None` where there is none, or no such method.
+fn object_at(translator: &AnyObject, x: f64, y: f64, display: u32, token: &AnyObject) -> Option<u64> {
+    let sel = sel!(objectAtPoint:displayId:bridgeDelegateToken:);
+    if !rt::responds(translator, sel) {
+        return None;
+    }
+    type F = unsafe extern "C" fn(*const AnyObject, Sel, CGPoint, u32, *const AnyObject) -> *mut AnyObject;
+    // SAFETY: the signature is (CGPoint, unsigned int displayId, id bridgeDelegateToken) -> id.
+    let send: F = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+    // SAFETY: the translator responds (checked) and the arguments are live for the call.
+    let raw = unsafe { send(translator, sel, CGPoint { x, y }, display, token) };
+    // SAFETY: the result is nil or an `AXPTranslationObject`.
+    let translation: Obj = unsafe { Retained::retain(raw) }?;
+    // SAFETY: as in `object_id`.
+    unsafe { rt::send_scalar::<usize>(&translation, sel!(objectID)) }.map(|id| id as u64)
+}
+
 /// Reads `element` and what is under it.
 fn read_element(element: &AnyObject, token: &AnyObject, depth: usize, budget: &mut usize) -> AxElement {
     *budget = budget.saturating_sub(1);
@@ -230,6 +255,8 @@ fn read_element(element: &AnyObject, token: &AnyObject, depth: usize, budget: &m
         focused: bool_prop(element, sel!(isAccessibilityFocused)),
         selected: bool_prop(element, sel!(isAccessibilitySelected)),
         actions,
+        object: object_id(element),
+        hidden: false,
         children: Vec::new(),
     };
     let children = if depth < MAX_DEPTH { rt::optional_prop(element, sel!(accessibilityChildren)) } else { None };
@@ -243,7 +270,7 @@ fn read_element(element: &AnyObject, token: &AnyObject, depth: usize, budget: &m
 }
 
 /// The frontmost application's accessibility tree on `device` (a `SimDevice`), `udid` naming it to
-/// the translator.
+/// the translator, with what isn't drawn marked `hidden` ([`mark_hidden`]).
 pub(crate) fn read_tree(device: &Obj, udid: &str, display: u32) -> Result<AxElement> {
     rt::Library::open(FRAMEWORK)?;
     let translator_class = rt::class(c"AXPTranslator")?;
@@ -286,5 +313,7 @@ pub(crate) fn read_tree(device: &Obj, udid: &str, display: u32) -> Result<AxElem
         message: "the translator built no element from the device's answer".into(),
     })?;
     let mut budget = MAX_ELEMENTS;
-    Ok(read_element(&element, &token, 0, &mut budget))
+    let mut tree = read_element(&element, &token, 0, &mut budget);
+    mark_hidden(&mut tree, &mut |x, y| object_at(&translator, x, y, display, &token));
+    Ok(tree)
 }

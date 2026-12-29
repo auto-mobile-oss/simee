@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `settings`
-- **Parameters:** `device; iOS: set?`
+- **Parameters:** `device; iOS: backend?(auto|native|stock), set?`
 
 Remove status bar overrides (Android: leaves demo mode)

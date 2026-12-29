@@ -543,9 +543,63 @@ fn automobile_parsing_matches_its_tests() {
 }
 
 #[test]
+fn a_model_type_is_a_family() {
+    let of = |model: serde_json::Value| {
+        v1(
+            json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model}, "os": {"kind": "omitted"}}),
+        )
+    };
+    for (family, variant, want) in [
+        ("iphone", "standard", "iPhone"),
+        ("iphone", "pro", "iPhone Pro"),
+        ("iphone", "pro-max", "iPhone Pro Max"),
+        ("iphone", "air", "iPhone Air"),
+        ("ipad", "standard", "iPad"),
+        ("ipad", "mini", "iPad mini"),
+        ("ipad", "air", "iPad Air"),
+        ("ipad", "pro", "iPad Pro"),
+        ("duo", "duo", "iPhone Duo"),
+    ] {
+        assert_eq!(of(json!({"family": family, "variant": variant})).unwrap().hardware, Some(Hardware::Family(want.into())));
+    }
+    let sized = of(json!({"family": "ipad", "variant": "pro", "sizeInches": "12.9"})).unwrap();
+    assert_eq!(sized.hardware, Some(Hardware::Family("iPad Pro 12.9-inch".into())));
+    for bad in [
+        json!({"family": "ipad", "variant": "max"}),
+        json!({"family": "ipad"}),
+        json!(null),
+        json!({"family": "iphone", "variant": "pro", "size": 6}),
+    ] {
+        assert_eq!(code(of(bad.clone())), Code::InvalidRequirement, "{bad}");
+    }
+}
+
+#[test]
+fn a_family_is_normalized_matched_and_resolved_to_its_newest() {
+    let n = norm(json!({"platform": "ios", "hardware": {"family": "iphone pro"}, "os": {"major": 27}})).unwrap();
+    assert_eq!((&n.hardware, n.form_factor), (&Hardware::Family("iPhone Pro".into()), F::Phone));
+    assert_eq!(n.matches(&ios_device(Some(PRO), Some(F::Phone), Some("27.1"))), Match::Match);
+    assert_eq!(n.matches(&ios_device(Some(PRO_MAX), Some(F::Phone), Some("27.1"))), Match::Mismatch(Mismatch::Hardware));
+    assert_eq!(n.matches(&ios_device(None, Some(F::Phone), Some("27.1"))), Match::Mismatch(Mismatch::UnknownHardwareMetadata));
+    let none = norm(json!({"platform": "ios", "hardware": {"family": "iPhone Mega"}}));
+    assert_eq!(code(none), Code::UnsupportedHardware);
+}
+
+#[test]
+fn an_api_level_is_androids_and_matched_on_the_image() {
+    let n = norm(json!({"platform": "android", "os": {"api_level_min": 34}})).unwrap();
+    assert_eq!(serde_json::to_value(&n.os).unwrap(), json!({"api_level_min": 34}));
+    let phone = |api| DeviceProfile { form_factor: Some(F::Phone), api_level: api, ..DeviceProfile::new(Platform::Android) };
+    assert_eq!(n.matches(&phone(Some(35))), Match::Match);
+    assert_eq!(n.matches(&phone(Some(33))), Match::Mismatch(Mismatch::Os));
+    assert_eq!(n.matches(&phone(None)), Match::Mismatch(Mismatch::UnknownOsMetadata));
+    let on_ios = Requirement::from_json(&json!({"platform": "ios", "os": {"api_level": 34}}));
+    assert_eq!(on_ios.unwrap_err().code, Code::InvalidRequirement);
+    assert_eq!(code(norm(json!({"platform": "android", "os": {"api_level": 0}}))), Code::InvalidRequirement);
+}
+
+#[test]
 fn what_simee_cannot_spell_is_refused_not_dropped() {
-    let model_type = json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": {"family": "iphone", "variant": "pro"}}, "os": {"kind": "omitted"}});
-    assert_eq!(code(v1(model_type)), Code::UnsupportedHardware);
     let watch = json!({"schemaVersion": 1, "platform": "watchos", "spec": {"runtime": "r", "deviceType": "d"}});
     assert_eq!(code(v1(watch)), Code::UnsupportedHardware);
     let oem = json!({"schemaVersion": 1, "platform": "android", "hardware": {"kind": "omitted"}, "os": {"kind": "omitted"}, "deviceProfile": {"manufacturerProfile": "samsung"}});
@@ -606,18 +660,17 @@ fn parsing_test_original_spelling_is_kept_until_normalization() {
 }
 
 #[test]
-fn parsing_test_model_types_have_no_simee_spelling() {
-    // AutoMobile accepts each of these; simee names the device type (exact) or an archetype.
-    for model_type in [
-        json!({"family": "iphone", "variant": "pro"}),
-        json!({"family": "iphone", "variant": "pro-max"}),
-        json!({"family": "iphone", "variant": "air"}),
-        json!({"family": "ipad", "variant": "air", "sizeInches": "11"}),
-        json!({"family": "ipad", "variant": "air", "sizeInches": "13"}),
-        json!({"family": "duo", "variant": "duo"}),
+fn parsing_test_model_types_are_families() {
+    for (model_type, want) in [
+        (json!({"family": "iphone", "variant": "pro"}), "iPhone Pro"),
+        (json!({"family": "iphone", "variant": "pro-max"}), "iPhone Pro Max"),
+        (json!({"family": "iphone", "variant": "air"}), "iPhone Air"),
+        (json!({"family": "ipad", "variant": "air", "sizeInches": "11"}), "iPad Air 11-inch"),
+        (json!({"family": "ipad", "variant": "air", "sizeInches": "13"}), "iPad Air 13-inch"),
+        (json!({"family": "duo", "variant": "duo"}), "iPhone Duo"),
     ] {
-        let e = v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model_type}, "os": {"kind": "omitted"}})).unwrap_err();
-        assert_eq!(e.code, Code::UnsupportedHardware, "{model_type}");
+        let r = v1(json!({"schemaVersion": 1, "platform": "ios", "hardware": {"kind": "model-type", "modelType": model_type}, "os": {"kind": "omitted"}})).unwrap();
+        assert_eq!(r.hardware, Some(Hardware::Family(want.into())));
     }
 }
 

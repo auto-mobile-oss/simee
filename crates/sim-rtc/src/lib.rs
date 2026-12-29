@@ -25,6 +25,8 @@ pub mod http;
 pub mod publisher;
 pub mod rtp;
 pub mod sdp;
+#[cfg(feature = "tls")]
+mod tls;
 pub mod url;
 pub mod whip;
 
@@ -40,10 +42,12 @@ pub enum Error {
     /// A malformed argument: a URL, a header value, an MTU, a stream that isn't H.264.
     InvalidInput(String),
     /// The endpoint is plaintext `http://` to a host that isn't loopback, and
-    /// [`WhipOptions::allow_insecure_http`] is off: the bearer token and the DTLS fingerprints
-    /// would cross the network in the clear.
+    /// [`WhipOptions::allow_plaintext`] is off or there is a bearer token: the DTLS fingerprints,
+    /// or the token, would cross the network in the clear.
     Insecure(String),
-    /// Something this build can't do: `https://` (no TLS client yet), or no DTLS backend on this
+    /// TLS with an `https://` endpoint failed: its certificate isn't trusted or names another host.
+    Tls(String),
+    /// Something this build can't do: `https://` without the `tls` feature, or no DTLS backend on this
     /// target (Linux without the `rust-crypto` feature).
     Unsupported(String),
     /// The WHIP server answered with an unexpected status.
@@ -77,6 +81,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::InvalidInput(m) => write!(f, "invalid input: {m}"),
             Error::Insecure(m) => write!(f, "refusing plaintext WHIP: {m}"),
+            Error::Tls(m) => write!(f, "TLS: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
             Error::Status { status, method, body } if body.is_empty() => {
                 write!(f, "WHIP {method} answered {status}")

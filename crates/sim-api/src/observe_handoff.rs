@@ -35,6 +35,9 @@ pub const fn wait_limit(start: Duration) -> Duration {
     Duration::from_secs(STOCK_READ.as_secs() + start.as_secs())
 }
 
+/// How long a watch pauses between two tries to watch a framework that is still coming up.
+const RETRY_PAUSE: Duration = Duration::from_millis(500);
+
 /// The hand-offs of each device (by adb serial) in this process: whether one runs, and how many
 /// began.
 #[derive(Default)]
@@ -161,10 +164,12 @@ pub fn reopen_unless_ended<C, W>(
     })
 }
 
-/// A watch that outlives hand-offs of its device ([`released`]): when its stream fails because a
-/// hand-off stopped the server, it waits for the hand-off to end, watches the server again
-/// (`reopen`, which starts it when the hand-off couldn't) and answers [`Change::Reset`] with the
-/// new frame. Any other failure ends it, as before.
+/// A watch that outlives hand-offs of its device ([`released`]) and framework restarts: when its
+/// stream fails because a hand-off stopped the server, it waits for the hand-off to end, watches the
+/// server again (`reopen`, which starts it when the hand-off couldn't) and answers [`Change::Reset`]
+/// with the new frame. The same when the server went away with a framework restart (#4524): it
+/// said `restarted`, or its connection closed and `restarted` says the server left with the
+/// framework ([`Resuming::after_restart`]). Any other failure ends it, as before.
 pub struct Resuming<W> {
     watch: W,
     serial: String,
@@ -172,18 +177,47 @@ pub struct Resuming<W> {
     reopen: Reopen<W>,
     /// Set by the feed when it ends ([`Stream::end_flag`]): no reopen after that.
     ended: Arc<AtomicBool>,
-    /// How long it waits for a hand-off to end ([`wait_limit`]).
+    /// How long it waits for a hand-off to end ([`wait_limit`]), and for a framework that is
+    /// restarting to bring its server back.
     wait: Duration,
+    /// How long it pauses between two tries to watch a framework that is still coming up.
+    pause: Duration,
+    /// Whether a connection that closed was the server leaving with the framework, not stopped by
+    /// another client (the device's `simee-ui.exit`); none: only a `restarted` answer counts.
+    restarted: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl<W: UiWatch> Resuming<W> {
     pub fn new(watch: W, serial: &str, reopen: Reopen<W>) -> Resuming<W> {
-        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen, ended: Arc::default(), wait: WAIT_LIMIT }
+        Resuming {
+            watch,
+            seen: generation(serial),
+            serial: serial.to_owned(),
+            reopen,
+            ended: Arc::default(),
+            wait: WAIT_LIMIT,
+            pause: RETRY_PAUSE,
+            restarted: None,
+        }
+    }
+
+    /// This stream also watching again when its connection closes and `restarted` says the server
+    /// went with a framework restart.
+    pub fn after_restart(mut self, restarted: Box<dyn Fn() -> bool + Send>) -> Self {
+        self.restarted = Some(restarted);
+        self
     }
 
     /// This stream waiting `wait` for a hand-off to end, in place of [`WAIT_LIMIT`].
     pub fn waiting(mut self, wait: Duration) -> Resuming<W> {
         self.wait = wait;
+        self
+    }
+
+    /// This stream pausing `pause` between two tries, in place of [`RETRY_PAUSE`].
+    #[cfg(test)]
+    pub fn pausing(mut self, pause: Duration) -> Resuming<W> {
+        self.pause = pause;
         self
     }
 }
@@ -201,16 +235,76 @@ impl<W: UiWatch> Stream for Resuming<W> {
         match self.watch.next(timeout) {
             Ok(change) => Ok(change),
             Err(e) => {
-                let Some(now) = after(&self.serial, self.seen, self.wait) else { return Err(e) };
+                let handoff = after(&self.serial, self.seen, self.wait);
+                let restarted = handoff.is_none() && self.went_with_framework(&e);
+                let Some(now) = handoff.or(restarted.then_some(self.seen)) else { return Err(e) };
                 if self.ended.load(Ordering::SeqCst) {
                     return Err(e);
                 }
-                self.watch = (self.reopen)(&self.ended)
-                    .map_err(|why| format!("{e}; the UI server didn't come back after the stock path used it: {why}"))?;
+                self.watch = self.reopen_within(&e, restarted)?;
                 self.seen = now;
                 Ok(Some(Change::Reset))
             }
         }
+    }
+}
+
+impl<W: UiWatch> Resuming<W> {
+    /// Watches the device again (`reopen`), and after a framework restart keeps trying for `wait`
+    /// while the framework is still coming up (#4524): the restarted system_server answers a new
+    /// server's connect with a `DeadObjectException` until it is up, and then with no windows for a
+    /// moment. Neither is the screen, so neither is given as the watch's frame. Anything else ends
+    /// the watch at once, and so does the feed ending (a cancel, `observe_stop`): the try in
+    /// progress is cut short through the start's bound.
+    fn reopen_within(&mut self, e: &str, framework: bool) -> Result<W, String> {
+        let after = if framework { "the framework restarted" } else { "the stock path used it" };
+        let deadline = Instant::now() + self.wait;
+        loop {
+            let ended = self.ended.clone();
+            let bound = sim_android::ui::StartBound { deadline, canceled: Box::new(move || ended.load(Ordering::SeqCst)) };
+            let mut empty = false;
+            let last = match sim_android::ui::with_start_bound(bound, || (self.reopen)(&self.ended)) {
+                Ok(watch) if !framework || shows_windows(&watch) => return Ok(watch),
+                Ok(_) => {
+                    empty = true;
+                    "the new server read no windows".to_owned()
+                }
+                Err(why) if framework && sim_android::ui::framework_coming_up(&why) => why,
+                Err(why) => return Err(format!("{e}; the UI server didn't come back after {after}: {why}")),
+            };
+            if self.ended.load(Ordering::SeqCst) {
+                return Err(e.to_owned());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left < self.pause {
+                // A server that stays healthy but shows nothing (the screen is off) is the screen
+                // as it is: out of time, its frame is given as it reads.
+                if empty {
+                    return (self.reopen)(&self.ended).map_err(|why| format!("{e}; the UI server didn't come back after {after}: {why}"));
+                }
+                return Err(format!("{e}; the UI server didn't come back after {after} within {:?}: {last}", self.wait));
+            }
+            // In slices, so a cancel in the gap ends the watch at once.
+            let until = Instant::now() + self.pause;
+            while Instant::now() < until && !self.ended.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(20).min(self.pause));
+            }
+        }
+    }
+}
+
+/// Whether a watch's first frame has a window: a server on a system_server that is still coming up
+/// reads none.
+fn shows_windows<W: UiWatch>(watch: &W) -> bool {
+    watch.frame().observe().map_or(true, |frame| !frame.windows.is_empty())
+}
+
+impl<W> Resuming<W> {
+    /// Whether the failure `e` is the server leaving with a framework restart: it answered
+    /// `restarted`, or its connection closed and the device says it went with the framework.
+    fn went_with_framework(&self, e: &str) -> bool {
+        e.contains(sim_android::ui::RESTARTED)
+            || (sim_android::ui::server_gone(e) && self.restarted.as_ref().is_some_and(|restarted| restarted()))
     }
 }
 
@@ -234,4 +328,4 @@ impl UiWatch for sim_android::ui::Watch {
 
 #[cfg(test)]
 #[path = "observe_handoff_tests.rs"]
-mod tests;
+pub(crate) mod tests;

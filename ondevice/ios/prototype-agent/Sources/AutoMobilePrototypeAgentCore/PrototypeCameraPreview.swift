@@ -17,6 +17,18 @@ enum PrototypeCameraPreview {
         return nodeIds(.init(value: fields, path: "root"))
     }
 
+    static let unsupported = "cameraPreview needs a live camera, which this runtime doesn't have"
+
+    /// Whether patch `ops` put a viewfinder in the tree.
+    static func added(by ops: JSONValue) -> Bool {
+        guard case let .array(ops) = ops else { return false }
+        return ops.contains { op in
+            let fields = op.objectFields ?? [:]
+            // Only `replaceNode` reaches the tree.
+            return fields["node"].map { !ids($0).isEmpty } ?? false
+        }
+    }
+
     private static func nodeIds(_ node: PrototypeLocatedValue) -> Set<String> {
         var found = PrototypeStrictRepeats.children(node.value, path: node.path)
             .reduce(into: Set<String>()) { $0.formUnion(nodeIds($1)) }

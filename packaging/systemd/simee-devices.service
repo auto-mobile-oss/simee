@@ -1,0 +1,19 @@
+# Shuts every simee device down when this unit is stopped: by the machine's own shutdown, by
+# simee-spot.service, or by `systemctl stop simee-devices`. docs/farm.md, "A machine that is taken away".
+[Unit]
+Description=Shut simee's devices down with the machine
+# Stopped after the server, which would otherwise boot its pools' devices again.
+Before=simee-mcp.service simee-serve.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The user the devices run as.
+User=simee
+ExecStart=/bin/true
+# --force: the machine goes, so a device in a session or with a lease is lost if it isn't stopped.
+ExecStop=/usr/local/bin/simee shutdown --all --force --within 90
+TimeoutStopSec=100
+
+[Install]
+WantedBy=multi-user.target

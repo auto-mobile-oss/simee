@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{A11yNode, Bounds, Role, finish, ios_dupes, mark_clipped};
+use super::{A11yNode, Bounds, Role, finish, ios_dupes, ios_windows, mark_clipped};
 
 /// The largest frame either side accepts, 64 MiB (a long web page's tree is a few megabytes).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -67,12 +67,14 @@ pub fn frame_len(header: [u8; 4]) -> Result<usize, String> {
     Ok(len)
 }
 
-/// The `observe` request: SpringBoard's pid (the host knows the device's process tree; the helper
-/// reads the apps on screen itself) and how long to retry a process still loading its server.
-pub fn observe_request(springboard: Option<i32>, wait_ms: u64) -> Vec<u8> {
+/// The `observe` request: the shell's pid and bundle id (SpringBoard, or another platform's
+/// [`SHELLS`]; the host knows the device's process tree, the helper reads the apps on screen itself)
+/// and how long to retry a process still loading its server.
+pub fn observe_request(shell: Option<(i32, &str)>, wait_ms: u64) -> Vec<u8> {
     let mut req = json!({"op": "observe", "wait_ms": wait_ms});
-    if let Some(pid) = springboard {
+    if let Some((pid, bundle)) = shell {
         req["springboard"] = json!(pid);
+        req["springboard_bundle"] = json!(bundle);
     }
     req.to_string().into_bytes()
 }
@@ -197,6 +199,8 @@ struct Answer {
     #[serde(default)]
     processes: Vec<RawProcess>,
     #[serde(default)]
+    card_hits: Vec<CardHit>,
+    #[serde(default)]
     code: Option<String>,
     #[serde(default)]
     message: Option<String>,
@@ -214,7 +218,7 @@ struct RawProcess {
     error: Option<String>,
     #[serde(default)]
     tree: Option<RawNode>,
-    /// The caps the read hit (#4449): `max_nodes`, `max_depth`, `max_remote_reads`.
+    /// The caps the read hit (#4449): `max_depth`, `max_nodes`, `max_remote_reads`, sorted.
     #[serde(default)]
     truncated: Vec<String>,
 }
@@ -275,6 +279,7 @@ pub mod trait_bit {
 mod kind {
     pub const APPLICATION: i64 = 1;
     pub const WINDOW: i64 = 2;
+    pub const SHEET: i64 = 5;
     pub const ALERT: i64 = 7;
     pub const BUTTON: i64 = 9;
     pub const RADIO: i64 = 10;
@@ -397,6 +402,47 @@ pub struct Observation {
     pub automation: Option<bool>,
     /// How long the helper took, in milliseconds.
     pub helper_ms: f64,
+    /// The interface's turn over the read, from who made it (`turn_over_read`); `None` when it
+    /// wasn't asked for or couldn't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+    /// What shows at points of the cards of an app with several windows on an iPad (`ios_windows`).
+    #[serde(skip)]
+    pub card_hits: Vec<CardHit>,
+}
+
+/// The window context drawn at one point of the screen, and the cards of SpringBoard's switcher
+/// (by identifier) the point is in.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CardHit {
+    pub cards: Vec<String>,
+    pub context: u64,
+}
+
+/// The interface's clockwise quarter turns from portrait while the windows were read (#4455).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// The same before and after: the boxes are in that interface's space.
+    Steady(u8),
+    /// It turned meanwhile, to this: the boxes may be in either's.
+    Turning(u8),
+}
+
+impl Turn {
+    /// The turn after the read.
+    pub fn now(self) -> u8 {
+        match self {
+            Turn::Steady(turn) | Turn::Turning(turn) => turn,
+        }
+    }
+}
+
+/// The turn of a read made between two looks at the interface's (`None`: that look failed, and so
+/// nothing is known of the read's).
+pub fn turn_over_read(before: Option<u8>, after: Option<u8>) -> Option<Turn> {
+    let (before, after) = (before?, after?);
+    Some(if before == after { Turn::Steady(after) } else { Turn::Turning(after) })
 }
 
 impl Observation {
@@ -463,8 +509,12 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             windows.push(win);
         }
     }
+    let focus_engine = windows.iter().any(|w| w.bundle_id.as_deref() == Some(PINEBOARD));
     for w in &mut windows {
         name_remote_apps(w, &apps);
+        if focus_engine {
+            engine_focus(w);
+        }
     }
     let focus = focus(&mut windows);
     Observation {
@@ -474,18 +524,18 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         enabled_app_accessibility: answer.enabled_app_accessibility,
         automation: answer.automation,
         helper_ms: answer.ms,
+        turn: None,
+        card_hits: answer.card_hits,
     }
 }
 
-/// The reasons a process's read stopped short (#4449), as the helper named them, each once and in
-/// its order: its windows' roots carry them as `native.truncation`, as Android's reader's frames do.
+/// The reasons a process's read stopped short (#4449), each once and sorted, as AutoMobile sends
+/// its set of reasons: its windows' roots carry them as `native.truncation`, as Android's reader's
+/// frames do.
 fn truncation(reasons: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for r in reasons.iter().filter_map(|r| clean(r)) {
-        if !out.contains(&r) {
-            out.push(r);
-        }
-    }
+    let mut out: Vec<String> = reasons.iter().filter_map(|r| clean(r)).collect();
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -587,7 +637,7 @@ pub fn upright_on(o: &mut Observation, panel: Panel) {
 }
 
 /// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
-fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
+pub(crate) fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
     let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
     let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.width, b.y + b.height);
     match turn % 4 {
@@ -616,7 +666,7 @@ fn name_remote_apps(w: &mut Window, apps: &HashMap<i32, String>) {
     });
 }
 
-fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
+pub(crate) fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
     f(n);
     for c in &mut n.children {
         each_node(c, f);
@@ -668,13 +718,31 @@ fn any(n: &RawNode, pred: &dyn Fn(&RawNode) -> bool) -> bool {
     pred(n) || n.children.iter().any(|c| any(c, pred))
 }
 
-/// A window showing an alert: SpringBoard's alert window, or an alert controller's view anywhere in it.
+/// The views of an alert controller: a node of one of these classes is an alert whatever its
+/// element type says (the recorded location prompt's view is a plain group, type 3).
+const ALERT_VIEW_CLASSES: [&str; 2] = ["_UIAlertControllerView", "_UIAlertControllerPhoneTVMacView"];
+
+/// Whether a node is an alert: an alert element (type 7) or an alert controller's view. The one rule
+/// for "this is an alert", for the window kind ([`WindowKind::Alert`]) and the frame's `screen_identity`
+/// (`ios_identity`, which names it from the node's `native.automation_type` and `native.class`).
+pub(crate) fn is_alert_view(automation_type: Option<i64>, class: Option<&str>) -> bool {
+    automation_type == Some(kind::ALERT) || class.is_some_and(|c| ALERT_VIEW_CLASSES.contains(&c))
+}
+
+/// `is_alert_view`, or an action sheet, for an observed node by its `native` fields.
+pub fn is_alert_node(native: &BTreeMap<String, Value>) -> bool {
+    let kind = native.get("automation_type").and_then(Value::as_i64);
+    is_sheet_type(kind) || is_alert_view(kind, native.get("class").and_then(Value::as_str))
+}
+
+/// Whether a node is an action sheet element (type 5).
+pub(crate) fn is_sheet_type(automation_type: Option<i64>) -> bool {
+    automation_type == Some(kind::SHEET)
+}
+
+/// A window showing an alert: SpringBoard's alert window, or an alert controller's view or a sheet element anywhere in it.
 fn is_alert(w: &RawNode) -> bool {
-    fn class(n: &RawNode) -> &str {
-        n.class.as_deref().unwrap_or("")
-    }
-    class(w) == "SBAlertItemWindow"
-        || any(w, &|n| n.kind == Some(kind::ALERT) || matches!(class(n), "_UIAlertControllerView" | "_UIAlertControllerPhoneTVMacView"))
+    w.class.as_deref() == Some("SBAlertItemWindow") || any(w, &|n| is_alert_view(n.kind, n.class.as_deref()) || is_sheet_type(n.kind))
 }
 
 fn is_keyboard(w: &RawNode) -> bool {
@@ -684,15 +752,78 @@ fn is_keyboard(w: &RawNode) -> bool {
 /// SpringBoard's bundle id: the foreground app when no app is in front (`sim-core`'s `foreground` re-exports it).
 pub const SPRINGBOARD: &str = "com.apple.springboard";
 
-/// The focus: an element being edited (and its window); else an alert window (it takes the
-/// touches); else the first window of the first app on screen; else SpringBoard's first window
+/// Marks the element tvOS's focus engine has focused (#2522): there, native focus is input focus (the
+/// one element the remote's Select presses), unlike iOS, whose web content gives it to anything
+/// ([`node`]). PineBoard's own view of an app's scene has it too while the app does; that is the
+/// app's element's, so a scene view isn't marked.
+fn engine_focus(w: &mut Window) {
+    each_node(&mut w.root, &mut |n| {
+        let has = |name: &str| n.native.get(name).and_then(Value::as_bool) == Some(true);
+        let scene = n.native.get("class").and_then(Value::as_str) == Some("PBApplicationSceneView");
+        if has("native_focus") && !scene {
+            n.focused = Some(true);
+            n.focusable = Some(true);
+        }
+    });
+}
+
+/// tvOS's shell, whose presence in an answer says the device has a focus engine (#2522).
+const PINEBOARD: &str = "com.apple.PineBoard";
+
+/// Each Apple platform's shell, the process that owns the screen around the apps: its process name
+/// and its bundle id. SpringBoard on iOS and iPadOS, PineBoard on tvOS, Carousel on watchOS and
+/// SurfBoard on visionOS (#2522).
+pub const SHELLS: [(&str, &str); 4] =
+    [("SpringBoard", SPRINGBOARD), ("PineBoard", PINEBOARD), ("Carousel", "com.apple.Carousel"), ("SurfBoard", "com.apple.SurfBoard")];
+
+/// The bundle id of the shell whose process is named `process`.
+pub fn shell_of_process(process: &str) -> Option<&'static str> {
+    SHELLS.iter().find(|(name, _)| *name == process).map(|&(_, bundle)| bundle)
+}
+
+/// Whether `bundle_id` is a platform's shell ([`SHELLS`]).
+pub fn is_shell(bundle_id: &str) -> bool {
+    SHELLS.iter().any(|&(_, bundle)| bundle == bundle_id)
+}
+
+/// How far back an app on screen is by what it is: 0 any other app, 1 one that shows the home screen
+/// (tvOS's grid of apps, the watch face, visionOS's Home View), 2 visionOS's controls around the
+/// apps (its Control Center and the bars under windows). A home app stays on screen under an app in
+/// front of it (watchOS and visionOS 27.2), and the controls always are, so each is in front only
+/// when nothing before it is on screen.
+pub fn app_depth(bundle_id: &str) -> u8 {
+    match bundle_id {
+        "com.apple.HeadBoard" | "com.apple.clockface" | "com.apple.RealityLauncher" => 1,
+        "com.apple.RealityHUD" | "com.apple.RealityChrome" | "com.apple.RealityKeyboard" | "com.apple.RealityNotifications" => 2,
+        _ => 0,
+    }
+}
+
+/// Whether SpringBoard shows `w` over the apps, taking every touch: Control Center, whose window is
+/// there only while it is open (iOS 27.2, #4856). Notification Center needs no rule: under it the
+/// app is off the screen.
+pub fn covers_apps(w: &Window) -> bool {
+    w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
+}
+
+/// The focus: Control Center over the apps, with no alert up; an element being edited (and its
+/// window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
-    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref() == Some(SPRINGBOARD);
-    let found = edited
+    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref().is_some_and(is_shell);
+    let app = |depth: u8| {
+        windows
+            .iter()
+            .position(|w| w.kind == WindowKind::Application && w.bundle_id.as_deref().map_or(0, app_depth) == depth)
+            .map(|i| (i, None))
+    };
+    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) { None } else { windows.iter().position(covers_apps) };
+    let found = covering
+        .map(|i| (i, None))
+        .or(edited)
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
-        .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Application).map(|i| (i, None)))
+        .or_else(|| (0..=2).find_map(app))
         .or_else(|| windows.iter().position(springboard).map(|i| (i, None)));
     let (window, key) = found?;
     windows[window].focused = true;
@@ -705,19 +836,34 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
 /// on screen last is taken to be in front. An app that leaves the screen is forgotten, so it is the
 /// newest again when it comes back. An app whose read failed (in [`Observation::errors`]) hasn't
 /// left: it keeps its rank, so it isn't the newest at its next good read. A one-shot read has no
-/// history: the helper's order stands.
+/// history: the helper's order stands. On an iPad SpringBoard names the focused app (`ios_windows`):
+/// that one is in front whatever came last, and is remembered so, and an app live beside it (Split
+/// View) comes before those behind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppOrder {
     /// The pids of the apps on screen at the last read, frontmost first.
     front: Vec<i32>,
+    /// The app a caller has just launched ([`AppOrder::launched`]), until a read shows it.
+    launched: Option<i32>,
 }
 
 impl AppOrder {
+    /// `pid` was just launched, so it is the one in front of the next read that shows it, whatever
+    /// the reads before saw (#4849): the app it replaces stays on screen for about a second, and
+    /// when no read came since that one was opened, both are new here.
+    pub fn launched(&mut self, pid: i32) {
+        self.launched = Some(pid);
+    }
+
     /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
     /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
     /// then the others as they were. SpringBoard's windows keep their places. The focus is found
-    /// again when the order moved, so "the first app's window" is the frontmost app's.
-    pub fn apply(&mut self, o: &mut Observation) {
+    /// again when the order moved, so "the first app's window" is the frontmost app's. An iPad's app
+    /// windows are first put where they are on screen (`ios_windows::arrange`, for an interface turned
+    /// `rotation` clockwise quarter turns from portrait), so `o` is as the helper gave it.
+    pub fn apply(&mut self, o: &mut Observation, rotation: u8) {
+        let read = o.windows.len();
+        let ranks = ios_windows::arrange(o, rotation);
         let mut apps: Vec<i32> = Vec::new();
         for w in &o.windows {
             if w.kind == WindowKind::Application && !apps.contains(&w.pid) {
@@ -727,13 +873,23 @@ impl AppOrder {
         let failed = |pid: &i32| o.errors.iter().any(|e| e.pid == *pid);
         let mut front: Vec<i32> = apps.iter().copied().filter(|p| !self.front.contains(p)).collect();
         front.extend(self.front.iter().copied().filter(|p| apps.contains(p) || failed(p)));
+        if let Some(i) = self.launched.and_then(|pid| front.iter().position(|&p| p == pid)) {
+            front[..=i].rotate_right(1);
+            self.launched = None;
+        }
+        if let Some(i) = ranks.focused().and_then(|pid| front.iter().position(|&p| p == pid)) {
+            front[..=i].rotate_right(1);
+        }
         self.front = front;
-        let rank = |pid: i32| self.front.iter().position(|&p| p == pid);
+        let mut shown = self.front.clone();
+        let depths: BTreeMap<i32, u8> = o.windows.iter().map(|w| (w.pid, w.bundle_id.as_deref().map_or(0, app_depth))).collect();
+        shown.sort_by_key(|&pid| (ranks.of(pid), depths.get(&pid).copied()));
+        let rank = |pid: i32| shown.iter().position(|&p| p == pid);
         let slots: Vec<usize> = (0..o.windows.len()).filter(|&i| rank(o.windows[i].pid).is_some()).collect();
         let mut moved: Vec<(usize, usize)> = slots.iter().map(|&i| (rank(o.windows[i].pid).unwrap_or(usize::MAX), i)).collect();
         // Stable: a process's own windows keep their order.
         moved.sort_by_key(|&(r, _)| r);
-        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) {
+        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) && ranks.focused().is_none() && o.windows.len() == read {
             return;
         }
         let mut old: Vec<Option<Window>> = std::mem::take(&mut o.windows).into_iter().map(Some).collect();
@@ -830,10 +986,11 @@ pub fn role_for(kind: Option<i64>, traits: u64) -> Role {
 /// `<input type=password>`, whose automation type is 0 (a text input beside it lacks the bit).
 pub const SECURE_TRAIT: u64 = 1 << 24;
 
-/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), or the
-/// secure trait a web password input carries.
-pub fn is_secure(automation_type: Option<i64>, traits: u64) -> bool {
-    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0
+/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), the secure
+/// trait a web password input carries, or a class named `SecureTextField` (#4503). The one
+/// definition: the observe read and `set_text`'s field check ask it alike.
+pub fn is_secure(automation_type: Option<i64>, traits: u64, class: Option<&str>) -> bool {
+    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0 || class.is_some_and(|c| c.contains("SecureTextField"))
 }
 
 /// A node's value. A text input the helper read as empty carries `""` (an unreadable one stays
@@ -841,17 +998,38 @@ pub fn is_secure(automation_type: Option<i64>, traits: u64) -> bool {
 /// placeholder out as its value. Text is kept as read, whitespace included. A secure field's value
 /// is one `•` per grapheme and null when empty; empty is decided before masking, so a secure
 /// field showing its placeholder is empty too.
+///
+/// Typed text that equals the placeholder reads empty as well: the helper's `value`, `placeholder` and
+/// `traits` are the same for it as for an empty field, so nothing tells them apart (no capture has a field
+/// typed with its own placeholder; a simulator may show a signal). A limit of the data, documented in
+/// docs/automobile-observe.md.
 fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
     let text = raw.value.as_deref();
     let input = secure || role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
     if !input {
         return text.and_then(clean);
     }
-    let shown = text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v });
     if secure {
-        return shown.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.graphemes(true).count()));
+        return mask_secure(text, raw.placeholder.as_deref());
     }
-    shown.map(str::to_owned)
+    text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v }).map(str::to_owned)
+}
+
+/// The marker a secure field carries in `native.flags`, the same Android's readers use: what a
+/// selector, `set_text`'s field check and the duplicate rule ask for.
+pub fn password_flags() -> Value {
+    json!(["password"])
+}
+
+/// `native.automation_type` of a secure field (`secureTextField`), for a reader that has no traits
+/// or class for [`is_secure`] to ask.
+pub const SECURE_AUTOMATION_TYPE: i64 = kind::SECURE_TEXT_FIELD;
+
+/// A secure field's value as every iOS reader says it: one `•` per grapheme, null when the field is
+/// empty. Empty is decided before masking: a value equal to the placeholder is the placeholder
+/// showing, so that field is empty too.
+pub fn mask_secure(value: Option<&str>, placeholder: Option<&str>) -> Option<String> {
+    value.filter(|v| !v.is_empty() && placeholder != Some(*v)).map(|v| "\u{2022}".repeat(v.graphemes(true).count()))
 }
 
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
@@ -894,7 +1072,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
     n.label = raw.label.as_deref().and_then(clean);
-    let secure = is_secure(raw.kind, traits);
+    let secure = is_secure(raw.kind, traits, raw.class.as_deref());
     n.value = field_value(raw, role, secure);
     n.hint = raw.placeholder.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);
@@ -941,8 +1119,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
         native.insert("automation_type".into(), json!(k));
     }
     if secure {
-        // The same marker Android's readers use (`native.flags` holds `password`).
-        native.insert("flags".into(), json!(["password"]));
+        native.insert("flags".into(), password_flags());
     }
     if let Some(c) = raw.window_context.filter(|&c| c != 0) {
         native.insert("window_context".into(), json!(c));

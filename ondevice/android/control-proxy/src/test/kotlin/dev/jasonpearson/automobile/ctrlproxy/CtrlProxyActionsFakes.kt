@@ -218,6 +218,7 @@ open class NoOpCtrlProxyActions : CtrlProxyActions {
     mimeType: String,
     size: Long,
     sha256: String,
+    item: Boolean,
   ) = Unit
 
   override suspend fun putPrototypeMediaChunk(
@@ -230,6 +231,25 @@ open class NoOpCtrlProxyActions : CtrlProxyActions {
   override suspend fun commitPrototypeMedia(requestId: String?, id: String) = Unit
 
   override suspend fun abortPrototypeMedia(requestId: String?, id: String) = Unit
+
+  override suspend fun putPrototypeMediaItem(
+    requestId: String?,
+    id: String,
+    upload: String,
+    name: String?,
+  ) = Unit
+
+  override suspend fun listPrototypeMedia(requestId: String?, id: String) = Unit
+
+  override suspend fun readPrototypeMedia(
+    requestId: String?,
+    id: String,
+    item: String,
+    offset: Long,
+  ) = Unit
+
+  override suspend fun removePrototypeMedia(requestId: String?, id: String, items: List<String>) =
+    Unit
 
   override suspend fun listPreferenceFiles(requestId: String?, packageName: String) = Unit
 
@@ -592,7 +612,8 @@ class RecordingCtrlProxyActions : CtrlProxyActions {
     mimeType: String,
     size: Long,
     sha256: String,
-  ) = record("beginPrototypeMedia", requestId, id, mimeType, size, sha256)
+    item: Boolean,
+  ) = record("beginPrototypeMedia", requestId, id, mimeType, size, sha256, item)
 
   override suspend fun putPrototypeMediaChunk(
     requestId: String?,
@@ -606,6 +627,26 @@ class RecordingCtrlProxyActions : CtrlProxyActions {
 
   override suspend fun abortPrototypeMedia(requestId: String?, id: String) =
     record("abortPrototypeMedia", requestId, id)
+
+  override suspend fun putPrototypeMediaItem(
+    requestId: String?,
+    id: String,
+    upload: String,
+    name: String?,
+  ) = record("putPrototypeMediaItem", requestId, id, upload, name)
+
+  override suspend fun listPrototypeMedia(requestId: String?, id: String) =
+    record("listPrototypeMedia", requestId, id)
+
+  override suspend fun readPrototypeMedia(
+    requestId: String?,
+    id: String,
+    item: String,
+    offset: Long,
+  ) = record("readPrototypeMedia", requestId, id, item, offset)
+
+  override suspend fun removePrototypeMedia(requestId: String?, id: String, items: List<String>) =
+    record("removePrototypeMedia", requestId, id, items)
 
   override suspend fun listPreferenceFiles(requestId: String?, packageName: String) =
     record("listPreferenceFiles", requestId, packageName)

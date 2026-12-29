@@ -23,11 +23,14 @@ mod hpack;
 mod hub;
 mod image_caches;
 mod journal;
+mod kvm_slots;
 mod lease;
 mod lease_conns;
 mod log_ring;
 mod loss;
 mod mcp_tasks;
+mod native_libs;
+mod native_threads;
 mod perf_store;
 mod pool_plan;
 mod recording_feed;
@@ -39,11 +42,22 @@ mod signpost;
 mod sparse;
 mod state_lock;
 mod transcode;
+mod vcpu_stop;
 mod vhal;
+mod virtio_pci;
 mod ws;
+mod x86_apic_timer;
+mod x86_clocks;
+mod x86_ioapic;
+mod x86_ioapic_refused;
+mod x86_shootdown;
+mod x86_timers;
+mod x86cache;
+mod x86serialize;
+mod x86smp;
 
 fn main() {
-    let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
+    let mut tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
         Box::new(flock::InstanceLockTest),
         Box::new(state_lock::StateLockTest),
         Box::new(redir::RedirTest),
@@ -56,6 +70,25 @@ fn main() {
         Box::new(lease::LeaseTest),
         Box::new(lease_conns::LeaseConnsTest),
         Box::new(audio_ring::AudioRingTest),
+        Box::new(virtio_pci::VirtioPciTest),
+        Box::new(x86_timers::X86TimersTest),
+        Box::new(x86_apic_timer::X86ApicTimerTest),
+        Box::new(x86_ioapic::X86IoapicTest),
+        Box::new(x86_ioapic_refused::X86IoapicRefusedTest),
+        Box::new(x86_clocks::X86ClocksTest),
+        Box::new(kvm_slots::KvmSlotsTest),
+        Box::new(vcpu_stop::VcpuStopTest),
+        Box::new(x86cache::BlocksTest(x86cache::Mix::Links)),
+        Box::new(x86cache::BlocksTest(x86cache::Mix::First)),
+        Box::new(x86cache::BlocksTest(x86cache::Mix::Beside)),
+        Box::new(x86cache::BlocksTest(x86cache::Mix::Copies)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Retire)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::Marks)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::TagInside)),
+        Box::new(x86cache::reads::ReadsTest(x86cache::reads::Focus::HostOffset)),
+        Box::new(x86cache::GraceTest),
+        Box::new(x86smp::SmpTest),
+        Box::new(x86_shootdown::X86ShootdownTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
@@ -83,6 +116,9 @@ fn main() {
         Box::new(bundle::BundleTest),
         Box::new(image_caches::ImageCachesTest),
     ];
+    tests.extend(native_libs::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
+    tests.extend(native_threads::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
+    tests.extend(x86serialize::tests().map(|t| Box::new(t) as Box<dyn tear_host::ErasedTest>));
     if let Err(err) = tear_host::serve_tests(tests) {
         eprintln!("simee-tear: {err}");
         std::process::exit(1);

@@ -1,0 +1,23 @@
+[package]
+name = "simee-emu-elfmath"
+description = "The arithmetic of loading an Android ELF library: segments, relocations and patched arm64 code, proved in Lean with Aeneas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["elf", "loader", "android", "verification"]
+categories = ["emulators", "no-std"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[features]
+# `SOURCES`, this crate's own files as text: `emu-elfload`'s build script compiles them into the library it embeds.
+source = []
+
+[lints]
+workspace = true

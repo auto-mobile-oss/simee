@@ -227,6 +227,13 @@ fn output_of(p: &Value) -> Result<Output, String> {
         Some(name) => Request::parse(name).map_err(|e| e.replace("renderer", "`output.renderer`"))?,
     };
     let (path, frames_dir) = (text("path")?, text("frames_dir")?);
+    if let Some(other) = path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).extension()?.to_str())
+        .filter(|e| !["mp4", "m4v", "mov"].iter().any(|k| k.eq_ignore_ascii_case(e)))
+    {
+        return Err(format!("`output.path` ends in `.{other}`, but a take is written as MP4: name an .mp4 file"));
+    }
     if path.is_none() && frames_dir.is_none() {
         return Err("`output` needs a `path` (an .mp4) or a `frames_dir` (PNGs), or both".into());
     }

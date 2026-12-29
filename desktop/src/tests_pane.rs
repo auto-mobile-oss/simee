@@ -461,6 +461,9 @@ pub fn plan_yaml(plan: &Plan) -> String {
         if s.retries > 0 {
             let _ = writeln!(out, "    retries: {}", s.retries);
         }
+        for (key, written) in &s.late {
+            let _ = writeln!(out, "    {key}: {}", q(written));
+        }
         if let Some(d) = &s.device {
             let _ = writeln!(out, "    device: {}", q(d));
         }

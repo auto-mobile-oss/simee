@@ -20,9 +20,16 @@ doctest = false
 # Off by default so the workspace still lints the Linux target from macOS with no C cross
 # toolchain; without it (and off Apple targets) `Publisher::connect` is `Error::Unsupported`.
 rust-crypto = ["str0m/rust-crypto"]
+# `https` endpoints: rustls on aws-lc-rs (C) with Mozilla's roots, the workspace's one TLS stack.
+# `simee` and the desktop turn it on; without it an `https` URL is `Error::Unsupported`.
+tls = ["dep:rustls", "dep:webpki-roots"]
+# `WhipOptions::test_ca`, the certificate authority of a test's own server. Only tests turn it on.
+testing = []
 
 [dependencies]
+rustls = { workspace = true, optional = true, features = ["tls12"] }
 str0m.workspace = true
+webpki-roots = { workspace = true, optional = true }
 
 # CryptoKit (Security.framework and a Swift shim built by str0m-apple-crypto): no C to build, but
 # its build script runs `xcrun`, so the macOS cross-lint from a host with no Apple SDK
@@ -33,6 +40,10 @@ str0m = { workspace = true, features = ["apple-crypto"] }
 # The tests' fake WHIP server answers with a str0m receiver of its own.
 [dev-dependencies]
 str0m.workspace = true
+
+[[test]]
+name = "https"
+required-features = ["testing", "tls"]
 
 [lints]
 workspace = true

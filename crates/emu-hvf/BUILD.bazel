@@ -6,4 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-hvf",
     crate_name = "emu_hvf",
+    deps = [
+        "//crates/emu-rammap:simee-emu-rammap",
+    ],
 )

@@ -42,20 +42,35 @@ enum class PrototypeBundleErrorCode {
 }
 
 object PrototypeBundleLimits {
-  const val MAX_ENTRIES = 36
-  const val MAX_SPEC_BYTES = 1048576
+  /** `bundle.json`, `spec.json`, and the images and fonts. */
+  const val MAX_PLAIN_ENTRIES = 36
+
+  /** The media files a device holds for one prototype. */
+  val MAX_MEDIA_ENTRIES = PrototypeMediaContract.MAX_PROTOTYPE_MEDIA_ASSET_COUNT
+  val MAX_ENTRIES = MAX_PLAIN_ENTRIES + MAX_MEDIA_ENTRIES
+
+  /** The largest spec a renderer shows ([PrototypeRuntimeBudget.LARGE]). */
+  const val MAX_SPEC_BYTES = 4194304
   const val MAX_MANIFEST_BYTES = 65536
   const val MAX_RATIO = 100
   const val MAX_JSON_DEPTH = 64
-  val MAX_EXPANDED_BYTES =
+
+  /** What everything but media may expand to; media has a total of its own. */
+  val MAX_PLAIN_BYTES =
     PrototypeAssetContract.MAX_PROTOTYPE_ASSET_TOTAL_BYTES + MAX_SPEC_BYTES + MAX_MANIFEST_BYTES
+  val MAX_MEDIA_TOTAL_BYTES = PrototypeMediaContract.MAX_PROTOTYPE_MEDIA_ASSET_TOTAL_BYTES
+  val MAX_EXPANDED_BYTES = MAX_PLAIN_BYTES + MAX_MEDIA_TOTAL_BYTES
   val MAX_COMPRESSED_BYTES = MAX_EXPANDED_BYTES
+
+  internal fun isMedia(name: String): Boolean = name.startsWith("media/")
 
   internal fun entryCap(name: String): Int =
     when {
       name == "spec.json" -> MAX_SPEC_BYTES
       name == "bundle.json" -> MAX_MANIFEST_BYTES
       name.startsWith("fonts/") -> PrototypeAssetContract.MAX_PROTOTYPE_FONT_ASSET_BYTES
+      isMedia(name) && name.endsWith(".vtt") -> PrototypeMediaContract.MAX_PROTOTYPE_VTT_ASSET_BYTES
+      isMedia(name) -> PrototypeMediaContract.MAX_PROTOTYPE_MEDIA_ASSET_BYTES
       else -> PrototypeAssetContract.MAX_PROTOTYPE_ASSET_BYTES
     }
 }
@@ -68,6 +83,8 @@ data class PrototypeBundle(
   val assets: Map<String, PrototypeBundleAsset>,
   val fonts: Map<String, PrototypeBundleAsset>,
   val requires: List<String>,
+  /** Video, audio and captions, read in place from the bundle; empty in a version 1 bundle. */
+  val media: Map<String, PrototypeMediaAsset> = emptyMap(),
 )
 
 sealed interface PrototypeBundleReadResult {

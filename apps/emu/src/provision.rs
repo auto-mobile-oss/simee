@@ -8,11 +8,10 @@ use emu_sdk::{Host, Sdk, renderer};
 
 use crate::args::Opts;
 
-/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
-/// Linux in software mode. KVM on arm64 Linux boots without one so far.
-const BOOTS: bool = cfg!(any(hv_hvf, soft));
-/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs): KVM on arm64 Linux
-/// boots arm64 guests though it needs no renderer ([`BOOTS`]).
+/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, arm64 Linux
+/// with KVM, and x86_64 Linux with it or without.
+const BOOTS: bool = cfg!(boots);
+/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs).
 const HOST_ABI: Option<&str> = if cfg!(soft) {
     Some("x86_64")
 } else if cfg!(any(hv_hvf, hv_kvm)) {
@@ -21,7 +20,7 @@ const HOST_ABI: Option<&str> = if cfg!(soft) {
     None
 };
 const DEFAULT_TAG: &str = "google_apis";
-/// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
+/// The images this host boots: x86_64 Linux runs x86_64 images only.
 const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
@@ -71,7 +70,13 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     let parts: Vec<&str> = sysdir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).take(4).collect();
     let [abi, tag, platform, "system-images"] = parts.as_slice() else { return None };
     let api = platform.strip_prefix("android-").unwrap_or(platform);
-    Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
+    Some(provision_line(api, tag, abi))
+}
+
+/// `emu -provision <api> -tag <tag> -abi <abi>`: the whole command, so that running it again picks the
+/// same system image, not the default one.
+fn provision_line(api: &str, tag: &str, abi: &str) -> String {
+    format!("emu -provision {api} -tag {tag} -abi {abi}")
 }
 
 /// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
@@ -127,6 +132,14 @@ pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
 }
 
 pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
+    // Before anything is downloaded, as a boot refuses before it starts anything.
+    #[cfg(soft)]
+    {
+        crate::software::refuse_qemu().map_err(anyhow::Error::msg)?;
+        if let Err(why) = crate::software::x86_board(opts.accel) {
+            eprintln!("emu: warning: no guest starts here as things are: {why}");
+        }
+    }
     let sdk = sdk(env, opts)?;
     let tag = opts.tag.as_deref().unwrap_or(DEFAULT_TAG);
     let abi = opts.abi.as_deref().unwrap_or(DEFAULT_ABI);
@@ -163,20 +176,11 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         image.clone_from(&d.path);
         install(&sdk, opts, &image, || Ok(d))?;
     }
-    // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
-    // fetched now is fetched by running this again, and a boot says what is missing.
-    if let Err(e) = qemu(&sdk, opts) {
-        eprintln!(
-            "emu: warning: QEMU wasn't installed: {e:#}\nemu: software mode needs one to boot: run `emu -provision {api}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
-        );
-    }
     if !opts.no_renderer {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
         } else {
-            println!(
-                "skipping the renderer: emu renders guests only on Apple silicon and x86_64 Linux (-provision-renderer installs it anyway)"
-            );
+            println!("skipping the renderer: emu renders guests only on Apple silicon and Linux (-provision-renderer installs it anyway)");
         }
     }
 
@@ -189,50 +193,6 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
             crate::create_avd(&env, name, &sysdir, opts)?;
         }
     }
-    Ok(())
-}
-
-/// Software mode's QEMU (#4397): a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
-/// otherwise the pinned prebuilt release of auto-mobile-oss/qemu is fetched, SHA-256 checked, and
-/// installed under the SDK. Where the pin has no archive for this host, a note says to build one:
-/// provisioning the image goes on.
-#[cfg(soft)]
-fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
-    use emu_sdk::qemu;
-    if let Some(q) = crate::software::find_qemu()
-        && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
-    {
-        println!("have QEMU {major}.{minor} ({})", q.display());
-        return Ok(());
-    }
-    // Before a 50 MB download: a binary this host can't load is no use.
-    if let Err(why) = qemu::host_glibc_verdict() {
-        println!("note: {why}");
-        return Ok(());
-    }
-    let pin = qemu::pin()?;
-    let host = Host::current();
-    let Some(asset) = pin.asset_for(host) else {
-        println!("note: {} (release {}, {host})", qemu::UNAVAILABLE, pin.release);
-        return Ok(());
-    };
-    let d = qemu::download(&pin, asset, &qemu::base_url());
-    if opts.dry_run {
-        println!("QEMU: {} {}", pin.qemu, pin.release);
-        println!("  url    {}", d.url);
-        println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
-        println!("  sha256 {}", asset.sha256);
-        println!("  into   {}", qemu::dir(sdk.root(), &pin.release).display());
-        return Ok(());
-    }
-    println!("installing QEMU {} {} ({}, {})", pin.qemu, pin.release, asset.file, emu_sdk::format_size(asset.size));
-    let bin = sdk.install_qemu(&pin, host, &qemu::base_url())?;
-    println!("installed QEMU at {}", bin.display());
-    Ok(())
-}
-
-#[cfg(not(soft))]
-fn qemu(_: &Sdk, _: &Opts) -> Result<()> {
     Ok(())
 }
 
@@ -334,20 +294,38 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         Err(e) => return Err(e),
     }
     // `-provision-renderer` installs the pinned fork release beside Google's (a 2 MB overlay that
-    // changes nothing until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
-    // fork is the source in force. A failure is fatal only then: otherwise Google's still loads.
+    // changes nothing where Google's is the default until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
+    // fork is the source in force. A failure is fatal when nothing else loads, or the fork was asked for by name.
     if (update || fork_wanted)
         && let Err(e) = install_fork(sdk, opts)
     {
-        if fork_wanted {
+        let named = std::env::var(emu_sdk::fork::SOURCE_ENV).ok();
+        if fork_failure_is_fatal(fork_wanted, named.as_deref(), renderer::choose_lenient(sdk.root()).is_some()) {
             return Err(e);
         }
-        eprintln!("emu: the gfxstream fork release wasn't installed: {e:#}; Google's renderer, the default, is unaffected");
+        eprintln!("{}", fork_retry_warning(&format!("{e:#}"), fork_wanted));
     }
     if !opts.dry_run {
         warm_renderer(sdk.root());
     }
     Ok(())
+}
+
+/// Whether a fork release that couldn't be installed ends the provision: only when the fork is the
+/// source in force (`wanted`) and either nothing `usable` is installed or `named` (the text of
+/// `SIMEE_RENDERER_SOURCE`) asks for it. Otherwise the renderer that is there runs.
+fn fork_failure_is_fatal(wanted: bool, named: Option<&str>, usable: bool) -> bool {
+    wanted && (!usable || named.is_some_and(|n| !n.trim().is_empty()))
+}
+
+/// What a provision that goes on without the fork release says.
+fn fork_retry_warning(why: &str, wanted: bool) -> String {
+    let runs = if wanted {
+        "the renderer already installed runs instead (Google's draws with SwiftShader on Linux, which is slower); `emu -provision-renderer` tries again"
+    } else {
+        "Google's renderer, the default, is unaffected"
+    };
+    format!("emu: the gfxstream fork release wasn't installed: {why}; {runs}")
 }
 
 /// Initializes the renderer boots will use once, in a child process: its init compiles ANGLE's
@@ -356,7 +334,12 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
 #[cfg(hv_hvf)]
 fn warm_renderer(root: &std::path::Path) {
     let Some(lib64) = renderer::find_lib64(root) else { return };
-    let (ok, warmed, took) = crate::vkprobe::warm(&lib64);
+    let (mut ok, mut warmed, mut took) = crate::vkprobe::warm(&lib64);
+    // The renderer boots will run instead, when that one doesn't run here.
+    if !ok && let Some(google) = crate::renderer_check::fallback(root, true) {
+        eprintln!("{}", google.notice);
+        (ok, warmed, took) = crate::vkprobe::warm(&google.lib64);
+    }
     if !ok {
         println!("renderer probed in {:.1} s; MoltenVK didn't come up, so boots use lavapipe (software Vulkan)", took.as_secs_f64());
     } else if warmed {
@@ -395,7 +378,7 @@ fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
         println!("  sha256 {}", asset.sha256);
         println!("  over   {} (Google's lib64, the fallback)", fork::overlay_base(root));
         if let Some(a) = lvp_asset {
-            let d = fork::download_of(&lavapipe.release, a, &fork::base_url());
+            let d = fork::download_of(&lavapipe.release, a, &fork::lavapipe_base_url());
             println!("  lavapipe {} (Mesa {}, LLVM {})", lavapipe.release, lavapipe.mesa, lavapipe.llvm);
             println!("    url    {}", d.url);
             println!("    size   {} ({})", d.size, emu_sdk::format_size(d.size));
@@ -413,7 +396,7 @@ fn install_fork(sdk: &Sdk, opts: &Opts) -> Result<()> {
         if let Some(a) = lvp_asset {
             println!("  with lavapipe {} ({}, {})", lavapipe.release, a.file, emu_sdk::format_size(a.size));
         }
-        let i = sdk.install_renderer_fork(&pin, Some(&lavapipe), host, &fork::base_url())?;
+        let i = sdk.install_renderer_fork(&pin, Some((&lavapipe, &fork::lavapipe_base_url())), host, &fork::base_url())?;
         println!("installed renderer fork {} at {} (over {})", pin.release, i.lib64().display(), i.marker.base);
     }
     if let Some(c) = renderer::choose_lenient(root) {
@@ -580,6 +563,34 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    /// GL composition on the fork's renderer needs its window-ops table, which emu writes only into
+    /// a build in `emu_gfxstream::FORK_BUILDS`. A new pin without its row would send API 30 to 34
+    /// guests on macOS back to Vulkan composition, with only a line on stderr (#1542, #2102).
+    #[test]
+    fn the_pinned_fork_release_is_one_whose_window_ops_are_known() {
+        let pin = emu_sdk::fork::pin().expect("pin");
+        let mac = pin.asset_for(emu_sdk::Host::MACOS_ARM64).expect("a macos-arm64 archive");
+        assert!(
+            emu_gfxstream::FORK_BUILDS.iter().any(|b| b.release == pin.release && b.archive_sha256 == mac.sha256),
+            "renderer-pin.txt names {} ({}), which has no row in emu_gfxstream::FORK_BUILDS: check that build as its doc says and add it",
+            pin.release,
+            mac.sha256
+        );
+    }
+
+    #[test]
+    fn a_fork_that_wont_install_ends_the_provision_only_without_another_renderer_or_when_named() {
+        use super::fork_failure_is_fatal as fatal;
+        // Apple silicon and x86_64 Linux, offline: Google's is installed and runs.
+        assert!(!fatal(true, None, true) && !fatal(true, Some(""), true));
+        // arm64 Linux has no other, and SIMEE_RENDERER_SOURCE=fork asked for this one.
+        assert!(fatal(true, None, false) && fatal(true, Some("fork"), true));
+        // Google's is the source in force (SIMEE_RENDERER_SOURCE=prebuilt, or the host's default).
+        assert!(!fatal(false, None, true) && !fatal(false, None, false));
+        let w = super::fork_retry_warning("offline", true);
+        assert!(w.contains("offline") && w.contains("`emu -provision-renderer` tries again"), "{w}");
+    }
+
     #[test]
     fn the_fix_for_a_missing_image_fills_in_api_tag_and_abi() {
         assert_eq!(

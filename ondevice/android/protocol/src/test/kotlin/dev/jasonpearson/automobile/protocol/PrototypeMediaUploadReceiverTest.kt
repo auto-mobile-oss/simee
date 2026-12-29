@@ -308,6 +308,38 @@ class PrototypeMediaUploadReceiverTest {
   }
 
   @Test
+  fun `dropping what was retired leaves later uploads and the ids in use`() {
+    val small = PrototypeMediaLimits(maxCount = 3)
+    val target = newReceiver(files, small, newName = { "f${counter++}" })
+    upload(target, "again", mp4) // f0
+    upload(target, "used", mp4) // f1
+    target.begin("flight", "video/mp4", mp4.size.toLong(), sha256(mp4)) // f2
+    val ticket = target.retire()
+    assertNotNull(target.lookup("again")) // readable until dropped
+    assertIs<PrototypeMediaResult.Stored>(upload(target, "again", mp4)) // f3
+    assertIs<PrototypeMediaResult.Stored>(upload(target, "new", mp4)) // f4, past the caps with f0-f2
+    target.begin("next", "video/mp4", mp4.size.toLong(), sha256(mp4)) // f5
+    target.dropRetired(ticket, inUse = setOf("used"))
+    assertEquals(setOf("f1", "f3", "f4"), files.committed.keys.toSet())
+    assertEquals(setOf("f5"), files.partials.keys.toSet())
+    assertEquals("unknown_upload", rejection(target.chunk("flight", 0, mp4)))
+    assertEquals("count_limit", rejection(upload(target, "more", mp4))) // what stayed counts again
+    target.chunk("next", 0, mp4)
+    assertIs<PrototypeMediaResult.Stored>(target.commit("next"))
+  }
+
+  @Test
+  fun `an upload committed after it was retired is still dropped`() {
+    receiver.begin("clip", "video/mp4", mp4.size.toLong(), sha256(mp4))
+    val ticket = receiver.retire()
+    receiver.chunk("clip", 0, mp4)
+    assertIs<PrototypeMediaResult.Stored>(receiver.commit("clip"))
+    receiver.dropRetired(ticket)
+    assertNull(receiver.lookup("clip"))
+    assertTrue(files.committed.isEmpty())
+  }
+
+  @Test
   fun `directory files publish by rename and discard partial bytes`() {
     val dir = Files.createTempDirectory("media").toFile()
     try {

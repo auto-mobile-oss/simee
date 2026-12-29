@@ -679,8 +679,7 @@ impl Scene {
         }
         let (device, queue) = (f.device, f.queue);
         let clear = f.rt.clear_color();
-        f.ui.set_fade_stops(f.rt.fade_stops());
-        f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+        f.prepare_ui();
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.ready = false;
         let side = &mut self.panes;

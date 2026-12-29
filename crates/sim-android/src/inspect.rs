@@ -107,7 +107,7 @@ fn stack_check(mounts: &str, path: &str) -> String {
 pub const FOREIGN_NOTE: &str = "another mount over the system CA store (not simee's) was left in place: simee unmounts only its own";
 
 /// Where a guest keeps its boot id: new on every boot.
-pub(crate) const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 /// A CA file name as Android's stores spell it: eight hex digits, `.` and a number.
 pub(crate) fn valid_name(name: &str) -> bool {

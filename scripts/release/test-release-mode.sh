@@ -69,11 +69,50 @@ check "a manual run is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 run EVENT=pull_request HEAD_REF=release/1.2.3 FAKE_GH_FAIL=1
 check "a release PR is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
 
+# Which targets each run builds (#5627): a pull request that isn't a release leaves the Macs out.
+targets() { sed -n "s/^$1=//p" <<<"$out" | jq -r '[.[].target] | join(" ")'; }
+linux_windows='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc'
+with_macs() {
+  check "$1 builds both Macs" "$(is test "$(targets build)" = "aarch64-apple-darwin x86_64-apple-darwin $linux_windows")"
+  check "…installs on one" "$(is test "$(targets install)" = "aarch64-apple-darwin $linux_windows")"
+  check "…and says so" "$(is grep -qx 'mac=true' <<<"$out")"
+}
+with_macs "a release PR"
+run EVENT=workflow_dispatch
+with_macs "a manual run"
+echo '[]' >"$work/refs.json"
+run
+with_macs "a release"
+run EVENT=push REF_TYPE=tag REF_NAME=v1.2.3
+with_macs "a pushed tag"
+(
+  cd "$work/repo" || exit 1
+  git init -q . && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one
+  mkdir -p scripts/release && echo x >scripts/release/x.sh && git add -A
+  git -c user.name=t -c user.email=t@example.com commit -qm two
+)
+run EVENT=pull_request HEAD_REF=work/x
+check "another PR that changes the release files is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
+check "…without the Macs" "$(is grep -qx 'mac=false' <<<"$out")"
+check "…that builds the other targets" "$(is test "$(targets build)" = "$linux_windows")"
+check "…and installs them" "$(is test "$(targets install)" = "$linux_windows")"
+
 # The workflow's version step (#4136): it must take the decision from the script, as a statement of
 # its own so a failed lookup stops the step, and not ask the API itself.
 wf="$here/../../.github/workflows/release.yml"
 check "release.yml runs release-mode.sh as its own statement" \
   "$(is grep -qE '^ +decision="\$\(scripts/release/release-mode\.sh\)"$' "$wf")"
+# shellcheck disable=SC2016 # the quotes are Python's
+mac_jobs=$(python3 -c '
+import re, sys
+
+jobs = re.split(r"^  (?=[a-z][a-z-]*:$)", open(sys.argv[1]).read().split("\njobs:\n")[1], flags=re.M)
+for job in jobs:
+    code = re.sub(r"^ *#.*$", "", job, flags=re.M)
+    if re.search(r"(runs-on|os): macos", code) and "needs.version.outputs.mac ==" not in code:
+        print(job.split(":")[0])
+' "$wf") || mac_jobs="python3 failed"
+check "release.yml: every job on a Mac runner waits for the script's answer" "$(is test -z "$mac_jobs")"
 check "…and no longer asks GitHub for the tag itself" "$(is test -z "$(grep -E 'gh api .*git/ref/tags' "$wf")")"
 check "…and has no mode=release fallback after a failed command" "$(is test -z "$(grep -E '^ +else$' -A1 "$wf" | grep -E '^ +mode=release$')")"
 

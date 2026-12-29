@@ -64,6 +64,8 @@ windows.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# `convert`'s test that every CPU decodes a JPEG to the same pixels makes its picture here.
+jpeg-encoder.workspace = true
 
 # FFI boundary: `unsafe` is denied crate-wide and allowed only in the three host modules
 # (`src/avf.rs`, AVFoundation; `src/mf.rs`, Media Foundation; `src/v4l2.rs`, V4L2 ioctls). Everything else mirrors the workspace

@@ -473,6 +473,34 @@ type Stamp = (u64, std::time::SystemTime);
 #[derive(Default)]
 struct ReportCache {
     seen: std::collections::HashMap<String, std::collections::HashMap<PathBuf, (Stamp, bool)>>,
+    /// Each device's last whole listing, for [`listing`].
+    last: std::collections::HashMap<String, Listing>,
+}
+
+/// One device's reports, as a look at every file in the directory gave them.
+struct Listing {
+    /// The directory's own time then: a file added, renamed or removed moves it.
+    dir: std::time::SystemTime,
+    at: std::time::SystemTime,
+    found: Vec<String>,
+}
+
+/// How long after the directory last changed each listing still looks at every file: one that was
+/// just added may still be written to, which doesn't move the directory's time.
+const REPORTS_SETTLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest an unchanged directory's listing is given again before every file is looked at: a
+/// report edited in place, which nothing on macOS does, shows by then.
+const REPORTS_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Listing {
+    /// Whether it still stands at `now`, in a directory whose time is `dir`. A clock set back says
+    /// it doesn't.
+    fn stands(&self, dir: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+        self.dir == dir
+            && self.at.duration_since(dir).is_ok_and(|settled| settled >= REPORTS_SETTLE)
+            && now.duration_since(self.at).is_ok_and(|age| age < REPORTS_RECHECK)
+    }
 }
 
 /// The most devices the cache keeps answers for; past it the others' answers are dropped, so
@@ -485,6 +513,7 @@ impl ReportCache {
     fn holds(&mut self, udid: &str, path: &Path, stamp: Stamp, read: &dyn Fn(&Path) -> bool) -> bool {
         if !self.seen.contains_key(udid) && self.seen.len() >= REPORT_CACHE_DEVICES {
             self.seen.clear();
+            self.last.clear();
         }
         let files = self.seen.entry(udid.to_owned()).or_default();
         if let Some((at, found)) = files.get(path)
@@ -503,6 +532,24 @@ impl ReportCache {
             files.retain(|p, _| listed.contains(p));
         }
     }
+}
+
+/// [`reports_in`] at `now`, or the last one while it stands ([`Listing::stands`]): the failures feed
+/// asks twice a second, and a Mac can keep thousands of reports, each a `stat` (#5160).
+fn listing(dir: &Path, udid: &str, cache: &mut ReportCache, now: std::time::SystemTime, read: &dyn Fn(&Path) -> bool) -> Vec<String> {
+    // Read before the files are: one added meanwhile leaves a newer time for the next call.
+    let changed = fs::metadata(dir).and_then(|m| m.modified()).ok();
+    if let (Some(changed), Some(last)) = (changed, cache.last.get(udid))
+        && last.stands(changed, now)
+    {
+        return last.found.clone();
+    }
+    let found = reports_in(dir, udid, cache, read);
+    match changed {
+        Some(dir) => cache.last.insert(udid.to_owned(), Listing { dir, at: now, found: found.clone() }),
+        None => cache.last.remove(udid),
+    };
+    found
 }
 
 /// The reports in `dir` that mention `udid`, newest first; `read` says whether one file does.
@@ -530,18 +577,78 @@ fn reports_in(dir: &Path, udid: &str, cache: &mut ReportCache, read: &dyn Fn(&Pa
 }
 
 /// Crash reports on the host that belong to the device, newest first. Files already read and
-/// unchanged (path, size and time) aren't read again.
+/// unchanged (path, size and time) aren't read again, nor looked at while their directory stands
+/// unchanged (`listing`).
 pub fn crash_reports(udid: &str) -> Vec<String> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<ReportCache>> = std::sync::OnceLock::new();
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
     let dir = Path::new(&home).join("Library/Logs/DiagnosticReports");
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    reports_in(&dir, udid, &mut cache, &|p| fs::read_to_string(p).is_ok_and(|t| t.contains(udid)))
+    listing(&dir, udid, &mut cache, std::time::SystemTime::now(), &|p| fs::read_to_string(p).is_ok_and(|t| t.contains(udid)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A settled directory's listing is given again without a look at its files; a file added or
+    /// removed shows at once, one edited in place within the recheck.
+    #[test]
+    fn a_settled_report_directory_is_not_looked_through_again() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("sim-debug-listing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let write = |name: &str, text: &str| fs::write(dir.join(name), text).expect("report");
+        let reads = Cell::new(0);
+        let read = |p: &Path| {
+            reads.set(reads.get() + 1);
+            fs::read_to_string(p).is_ok_and(|t| t.contains("UDID"))
+        };
+        let mut cache = ReportCache::default();
+        let names = |found: Vec<String>| -> Vec<String> {
+            let mut v: Vec<String> = found.iter().filter_map(|p| Some(Path::new(p).file_name()?.to_string_lossy().into_owned())).collect();
+            v.sort();
+            v
+        };
+        write("a.ips", "UDID");
+        write("b.ips", "other");
+        let made = fs::metadata(&dir).and_then(|m| m.modified()).expect("time");
+
+        // Just changed: every call looks, so a report still being written is seen growing.
+        let soon = made + Duration::from_secs(1);
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, soon, &read)), ["a.ips"]);
+        write("b.ips", "other, now UDID");
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, soon, &read)), ["a.ips", "b.ips"]);
+
+        // Settled: the same answer without a look, until the recheck.
+        let settled = made + REPORTS_SETTLE;
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, settled, &read)), ["a.ips", "b.ips"]);
+        // Another length: a coarse file clock can give both writes one time.
+        write("b.ips", "edited in place, longer");
+        let before = reads.get();
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, settled + Duration::from_secs(1), &read)), ["a.ips", "b.ips"]);
+        assert_eq!(reads.get(), before, "no file was read");
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, settled + REPORTS_RECHECK, &read)), ["a.ips"]);
+
+        // Another device has its own listing.
+        assert!(listing(&dir, "ELSE", &mut cache, settled + REPORTS_RECHECK, &|_| false).is_empty());
+
+        // A file added or removed moves the directory's time: seen at once.
+        let again = settled + REPORTS_RECHECK + Duration::from_secs(1);
+        std::thread::sleep(Duration::from_millis(20));
+        write("c.ips", "UDID");
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, again, &read)), ["a.ips", "c.ips"]);
+        std::thread::sleep(Duration::from_millis(20));
+        fs::remove_file(dir.join("a.ips")).expect("rm");
+        assert_eq!(names(listing(&dir, "UDID", &mut cache, again, &read)), ["c.ips"]);
+
+        // A clock set back never keeps an old answer.
+        let old = Listing { dir: made, at: settled, found: Vec::new() };
+        assert!(old.stands(made, settled) && !old.stands(made, made) && !old.stands(settled, settled));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn clear_action_keeps_metadata_and_skeleton() {

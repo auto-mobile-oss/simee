@@ -1,0 +1,13 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-emu-elfload",
+    crate_name = "emu_elfload",
+    deps = [
+        "//crates/emu-elfmath:simee-emu-elfmath",
+        "//crates/emu-libset:simee-emu-libset",
+    ],
+)

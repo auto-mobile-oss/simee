@@ -70,6 +70,11 @@ class PrototypeMediaUploadControllerTest {
     )
     val stored = checkNotNull(receiver.file("clip"))
     assertEquals(mp4.toList(), stored.readBytes().toList())
+    val media = checkNotNull(controller.media("clip"))
+    assertEquals("video/mp4", media.mediaType)
+    assertEquals(stored, media.content.file)
+    session = 2
+    assertNull(controller.media("clip"))
   }
 
   @Test

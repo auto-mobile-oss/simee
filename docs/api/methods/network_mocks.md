@@ -7,4 +7,4 @@
 - **MCP toolsets:** `network`
 - **Parameters:** `device; iOS: set?`
 
-The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest edit couldn't be read (the rules before it stay)
+The mock rules the device's proxy follows (network_mock), how many requests each decided and whether its limit or duration_s ended it (hits), the file they come from, and error: why the file's latest edit couldn't be read (the rules before it stay)

@@ -90,7 +90,7 @@ impl Reader for Fake {
         if act.key == "gone" {
             return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
         }
-        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true), held: None })
     }
 
     fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
@@ -103,6 +103,13 @@ impl Reader for Fake {
         Ok(f)
     }
 
+    fn observe_stock_within(&mut self, device: &str, limit: Option<Duration>) -> Result<Value, String> {
+        if let Some(limit) = limit {
+            self.stock.lock().expect("lock").push(json!({"limit_ms": limit.as_millis() as u64}));
+        }
+        self.observe_stock(device)
+    }
+
     fn foreground_package(&mut self, _: &str) -> Option<String> {
         // Each call takes the next answer, the last one for good; the default is the dump's app.
         let mut front = self.front.lock().expect("lock");
@@ -111,12 +118,12 @@ impl Reader for Fake {
 
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.stock.lock().expect("lock").push(act.request());
-        Ok(Acted { accepted: true, offered: Some(false) })
+        Ok(Acted { accepted: true, offered: Some(false), held: None })
     }
 
     fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
         self.acted.lock().expect("lock").push(global.request());
-        Ok(Acted { accepted: true, offered: None })
+        Ok(Acted { accepted: true, offered: None, held: None })
     }
 
     fn watch(&mut self, _: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {
@@ -176,6 +183,28 @@ fn watch(fake: &mut Fake, device: &str, params: Value) -> Value {
 
 fn cursor(answer: &Value) -> String {
     answer["cursor"].as_str().expect("a cursor").to_owned()
+}
+
+/// [`next_frames`] of a view feed: `view` is the params that name it (`view`, `display`).
+fn next_frames_of(fake: &mut Fake, device: &str, at: &str, view: Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut params = json!({"cursor": at, "wait_ms": 500});
+        params.as_object_mut().expect("params").extend(view.as_object().expect("view").clone());
+        let answer = watch(fake, device, params);
+        if !answer["frames"].as_array().expect("frames").is_empty() || Instant::now() > deadline {
+            return answer;
+        }
+    }
+}
+
+/// The (`base_seq`, `seq`) of the one diff in `answer`, which must change no window and nothing else.
+fn only_carry(answer: &Value) -> (u64, u64) {
+    let frames = answer["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 1, "{answer}");
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(frames[0].clone()).expect("a diff");
+    assert!(d.is_empty(), "a carry changes nothing: {answer}");
+    (d.base_seq, d.seq)
 }
 
 /// Polls with `at` until a frame comes (or 5 s pass): the feed's thread takes a change a moment
@@ -794,6 +823,42 @@ fn events_outlive_a_reset_and_a_caller_behind_the_kept_ones_is_told() {
 }
 
 #[test]
+fn a_feed_that_ends_with_unread_events_says_they_were_dropped() {
+    let mut fake = Fake::default();
+    let dev = device("ended-events");
+    let c0 = cursor(&watch(&mut fake, &dev, json!({})));
+    fake.send(Step::Event(ui_event(Kind::Toast, "read", 10)));
+    let read = watch(&mut fake, &dev, json!({"cursor": c0, "wait_ms": 10_000}));
+    assert_eq!(read["events"][0]["text"], "read", "{read}");
+    let c1 = cursor(&read);
+    fake.send(Step::Event(ui_event(Kind::Toast, "unread", 9000)));
+    fake.send(Step::Fail("extract: gone".into()));
+    // c1's caller comes back once the feed has ended.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        let a = watch(&mut fake, &dev, json!({"cursor": c1}));
+        if a["ended"] == true || Instant::now() > deadline {
+            break a;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((&end["ended"], &end["events_dropped"], &end["events"]), (&json!(true), &json!(true), &json!([])), "{end}");
+    assert_eq!(watch(&mut fake, &dev, json!({"cursor": c1}))["events_dropped"], true, "from then on");
+
+    // The feed itself, for a caller that waited on it, and one that had read them all.
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = cursor(&feed.poll(None, Duration::ZERO, &Kind::ALL));
+    feed.state().event(ui_event(Kind::Toast, "one", 10));
+    let c1 = cursor(&feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL));
+    let end = feed.end(None);
+    let behind = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    assert_eq!((&behind["ended"], &behind["events_dropped"]), (&json!(true), &json!(true)), "{behind}");
+    let level = feed.poll(Some(&c1), Duration::ZERO, &Kind::ALL);
+    assert_eq!((&level["ended"], level.get("events_dropped")), (&json!(true), None), "{level}");
+    assert!(end.lost_events(Some(&c0)) && !end.lost_events(Some(&c1)) && !end.lost_events(None));
+}
+
+#[test]
 fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
     let mut fake = Fake::default();
     let dev = device("reset");
@@ -1203,19 +1268,16 @@ fn feed_push_poll_bench() {
 }
 
 #[test]
-fn the_ios_reader_names_the_real_reason_on_a_watch() {
-    let rt = "com.apple.CoreSimulator.SimRuntime";
-    let why = check_ios_reader_runtime(&format!("{rt}.watchOS-27-2")).expect_err("watchOS");
-    assert!(why.starts_with("unsupported: native observation isn't built for watchOS"), "{why}");
+fn the_ios_reader_names_the_real_reason_on_a_runtime_it_does_not_know() {
+    let why = check_ios_reader_runtime("com.apple.CoreSimulator.SimRuntime.bridgeOS-9-0").expect_err("bridgeOS");
+    assert!(why.starts_with("unsupported: native observation isn't built for bridgeOS"), "{why}");
     assert!(!why.contains("network shaping"), "{why}");
-    let vision = check_ios_reader_runtime(&format!("{rt}.xrOS-2-0")).expect_err("xrOS");
-    assert!(vision.contains("xrOS"), "{vision}");
 }
 
 #[test]
-fn the_ios_reader_still_runs_on_ios_and_tvos() {
+fn the_ios_reader_runs_on_every_apple_simulator_platform() {
     let rt = "com.apple.CoreSimulator.SimRuntime";
-    for name in ["iOS-27-2", "tvOS-26-5"] {
+    for name in ["iOS-27-2", "tvOS-26-5", "watchOS-27-2", "xrOS-27-2"] {
         assert_eq!(check_ios_reader_runtime(&format!("{rt}.{name}")), Ok(()));
     }
 }
@@ -1301,15 +1363,72 @@ fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
     assert!(e.contains("display 4") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
 }
 
+/// #4552: AutoMobile's `display: "all"`, one frame for each display.
+#[test]
+fn the_automobile_view_of_every_display_is_a_frame_for_each() {
+    let mut fake = Fake::default();
+    let mut two = gboard();
+    let mut display = two["displays"][0].clone();
+    display["id"] = json!(2);
+    two["displays"].as_array_mut().expect("displays").push(display);
+    let mut window = two["windows"].as_array().expect("windows").iter().find(|w| w["id"] == 22).expect("Chrome's window").clone();
+    (window["id"], window["display"], window["focused"], window["active"]) = (json!(40), json!(2), json!(false), json!(false));
+    window["hash"] = json!(sim_a11y::wire::window_hash(&window));
+    two["windows"].as_array_mut().expect("windows").push(window);
+    *fake.screen.lock().expect("lock") = Some(two);
+    let mut all = observe(&mut fake, json!({"view": "automobile", "display": "all"}));
+    let others = all.as_object_mut().expect("a frame").remove("other_displays").expect("the other displays");
+    assert_eq!(all, observe(&mut fake, json!({"view": "automobile"})), "the active display's is the answer itself");
+    let [second] = others.as_array().expect("a list").as_slice() else { panic!("{others}") };
+    assert_eq!((ids(second), &second["view"]["display"]), (vec![40], &json!(2)));
+    assert_eq!(*second, observe(&mut fake, json!({"view": "automobile", "display": 2})));
+    sim_a11y::wire::Frame::new(second).expect("a frame").verify().expect("its windows hash as written");
+    // One display: nothing beside it.
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    assert_eq!(observe(&mut fake, json!({"view": "automobile", "display": "all"}))["other_displays"], json!([]));
+}
+
+/// #5457: on iOS, AutoMobile's iOS hierarchy, on `observe` and as a feed of its own; `raw` stays the default.
+#[test]
+fn ios_answers_the_automobile_view_on_observe_and_watch() {
+    let of = |text: &str| serde_json::from_str::<Value>(text).expect("json");
+    let before = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5.json"));
+    let after = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5-search.json"));
+    let mut fake = Fake::default();
+    let dev = device("ios-view");
+    let view = json!({"view": "automobile"});
+    let ask = |fake: &mut Fake, method: &str, p: Value| call(fake, Platform::Ios, &dev, method, &p).unwrap_or_else(|e| panic!("{e}"));
+    *fake.screen.lock().expect("lock") = Some(before.clone());
+    let raw = ask(&mut fake, "observe", json!({}));
+    assert!(raw.get("view").is_none() && !raw.to_string().contains("\"$\""), "the frame as read");
+    let seen = ask(&mut fake, "observe", view.clone());
+    assert_eq!(seen["view"], json!({"name": "automobile", "display": 0, "api": null}));
+    let text = seen["windows"].to_string();
+    assert!(text.contains(r#""class":"UISearchBar""#), "{text}");
+
+    *fake.first.lock().expect("lock") = Some(before);
+    let started = ask(&mut fake, "watch", view.clone());
+    let mut held = sim_a11y::wire::Frame::new(&started["frames"][0]).expect("a frame");
+    fake.send(Step::Diff(diff(2), after.clone()));
+    let next = ask(&mut fake, "watch", json!({"view": "automobile", "cursor": cursor(&started), "wait_ms": 5000}));
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(next["frames"][0].clone()).expect("a diff");
+    held.apply(&d).expect("leads from the view held");
+    held.verify().expect("and its hashes hold");
+    assert_eq!(held.to_value()["windows"], sim_a11y::ios_automobile::view(&after).expect("view")["windows"]);
+    ask(&mut fake, "observe_stop", json!({}));
+}
+
 #[test]
 fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     let mut fake = Fake::default();
     for (platform, method, params, says) in [
         (Platform::Android, "observe", json!({"view": "tree"}), "`raw` or `automobile`"),
-        (Platform::Ios, "observe", json!({"view": "automobile"}), "Android's"),
-        (Platform::Android, "observe", json!({"display": 0}), "picks the display of `view: automobile`"),
-        (Platform::Android, "watch", json!({"display": 1}), "picks the display"),
+        (Platform::Ios, "observe", json!({"display": 0}), "`display` is Android's"),
+        (Platform::Ios, "watch", json!({"display": "all"}), "`display` is Android's"),
+        (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),
         (Platform::Android, "observe", json!({"view": "automobile", "display": "main"}), "`display`"),
+        (Platform::Android, "watch", json!({"view": "automobile", "display": "all"}), "reads one display"),
+        (Platform::Android, "observe", json!({"view": "automobile", "display": "all", "scope": {"text": "a"}}), "`scope` cuts one frame"),
         (Platform::Android, "watch", json!({"supplement": true}), "`observe`'s"),
         (Platform::Ios, "observe", json!({"supplement": true}), "Android's"),
         (Platform::Android, "observe", json!({"supplement": true, "backend": "stock"}), "the frame is the dump"),
@@ -1317,11 +1436,118 @@ fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
         let e = call(&mut fake, platform, "booted", method, &params).expect_err(&params.to_string());
         assert!(e.contains(says), "{params}: {e}");
     }
-    assert_eq!(
-        view_args(&json!({"view": "automobile", "display": 2}), Platform::Android, "watch"),
-        Ok(ViewArgs { automobile: Some(2), supplement: false })
-    );
-    assert_eq!(view_args(&json!({"view": null, "supplement": false}), Platform::Android, "observe"), Ok(ViewArgs::default()));
+    let key = |automobile, display| Ok(ViewArgs { view: Some(ViewKey { automobile, display }), supplement: false });
+    let args = |p: Value| view_args(&p, Platform::Android, "watch");
+    assert_eq!(args(json!({"view": "automobile", "display": 2})), key(true, DisplaySel::Id(2)));
+    assert_eq!(args(json!({"display": 1})), key(false, DisplaySel::Id(1)), "a display of the reader's frame");
+    assert_eq!(args(json!({"view": "automobile"})), key(true, DisplaySel::Active), "AutoMobile's capture takes the active display");
+    assert_eq!(args(json!({"display": "active"})), key(false, DisplaySel::Active));
+    // What it was before `display`: none, or every display, is the frame as the reader read it.
+    let plain = Ok(ViewArgs { view: None, supplement: false });
+    assert_eq!(args(json!({"view": null, "supplement": false})), plain);
+    assert_eq!(args(json!({"display": "all"})), plain);
+    assert_eq!(args(json!({"view": "raw"})), plain);
+}
+
+/// Two displays: display 0's app (active, focused) as `screen` has it, display 1's app, and
+/// display 1's keyboard and SystemUI windows, which display 0's read takes too.
+fn two_displays(seq: u64, label: &str, focus_on: i64) -> Value {
+    let mut f = screen(seq, label, 0);
+    let window = |id: i64, kind: &str, app: &str, display: i64, layer: i64| {
+        let button = node(&format!("b{id}"), Some(app), bounds(10, 10, 100, 100), &["clickable"], vec![]);
+        let root = node(&format!("r{id}"), None, bounds(0, 0, 800, 600), &[], vec![button]);
+        let here = focus_on == display && kind == "app";
+        let mut w = json!({"id": id, "kind": kind, "app": app, "bounds": bounds(0, 0, 800, 600), "display": display, "layer": layer,
+                           "active": here, "focused": here, "pip": false, "root": root});
+        w["hash"] = json!(sim_a11y::wire::window_hash(&w));
+        w
+    };
+    f["windows"][0]["focused"] = json!(focus_on == 0);
+    f["windows"][0]["active"] = json!(focus_on == 0);
+    f["windows"][0]["hash"] = json!(sim_a11y::wire::window_hash(&f["windows"][0]));
+    let more = [
+        window(2, "app", "com.other", 1, 0),
+        window(3, "keyboard", "com.google.android.inputmethod.latin", 1, 1),
+        window(4, "status_bar", "com.android.systemui", 1, 2),
+    ];
+    f["windows"].as_array_mut().expect("windows").extend(more);
+    f["displays"].as_array_mut().expect("displays").push(json!({"id": 1, "width": 800, "height": 600, "scale": 2.0, "rotation": 0}));
+    f
+}
+
+#[test]
+fn observe_with_a_display_is_the_frame_cut_to_the_windows_the_display_reads() {
+    let mut fake = Fake::default();
+    *fake.screen.lock().expect("lock") = Some(two_displays(1, "Pay", 0));
+    let all = observe(&mut fake, json!({}));
+    assert_eq!(ids(&all), [1, 2, 3, 4], "no display: every window of every display, as it was");
+    assert_eq!(observe(&mut fake, json!({"display": "all"})), all, "`all` is what none is");
+    // Display 0 has the focus: its windows, and the keyboard and SystemUI windows of display 1.
+    let zero = observe(&mut fake, json!({"display": 0}));
+    assert_eq!(ids(&zero), [1, 3, 4]);
+    assert_eq!(zero["view"], json!({"name": "raw", "display": 0, "api": null}));
+    assert_eq!(zero["primary_window"], json!({"window": 1, "app": "com.example"}));
+    assert_eq!(zero["backend_used"], "native");
+    assert_eq!(zero["windows"][0]["hash"], all["windows"][0]["hash"], "the windows are the reader's, nodes and all");
+    assert!(zero["windows"][0].to_string().contains("\"btn\""), "{zero}");
+    // Display 1: its own windows only.
+    let one = observe(&mut fake, json!({"display": 1}));
+    assert_eq!(ids(&one), [2, 3, 4]);
+    assert_eq!(one["primary_window"], json!({"window": 2, "app": "com.other"}));
+    // `active` is the display AutoMobile's capture takes: 0 with a focused window there, else the focused one.
+    assert_eq!(observe(&mut fake, json!({"display": "active"}))["view"]["display"], 0);
+    *fake.screen.lock().expect("lock") = Some(two_displays(1, "Pay", 1));
+    let active = observe(&mut fake, json!({"display": "active"}));
+    assert_eq!((ids(&active), active["view"]["display"].clone()), (vec![2, 3, 4], json!(1)));
+    // The AutoMobile tree takes it as its display, `active` when none is given.
+    let tree = observe(&mut fake, json!({"view": "automobile"}));
+    assert_eq!(tree["view"]["display"], 1);
+    assert_eq!(tree["view"]["name"], "automobile");
+    // A display the frame has no windows on is a bad parameter.
+    let e = call(&mut fake, Platform::Android, "emulator-5554", "observe", &json!({"display": 7})).expect_err("no display 7");
+    assert!(e.contains("display 7") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
+}
+
+#[test]
+fn a_watch_with_a_display_is_its_own_feed_that_shows_only_that_displays_changes() {
+    let mut fake = Fake::default();
+    let dev = device("display");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    assert_eq!(first["view"], json!({"name": "raw", "display": 1, "api": null}));
+    assert_eq!(ids(&first), [2, 3, 4]);
+    // A change on display 0's window only: nothing this feed shows, but the read it moved the reader to
+    // is carried (a diff with no changes), so a gesture naming this feed's frame names a current read.
+    fake.send(Step::Diff(diff(2), two_displays(2, "Pay now", 0)));
+    let quiet = next_frames_of(&mut fake, &dev, &c, json!({"display": 1}));
+    assert_eq!(only_carry(&quiet), (1, 2), "display 0 changed, this feed shows display 1: {quiet}");
+    // A fresh watch of the same feed starts from the read the reader is on, not the one before it.
+    let fresh = watch(&mut fake, &dev, json!({"display": 1}));
+    assert_eq!(fresh["frames"][0]["seq"], 2, "{fresh}");
+    // The raw feed of the same device shows it.
+    let (_, raw) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({}));
+    assert_eq!(ids(&raw), [1, 2, 3, 4]);
+    assert_eq!(fake.watches(), 2, "one reader watch per view");
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+#[test]
+fn a_watch_of_the_active_display_starts_over_when_the_active_display_moves() {
+    let mut fake = Fake::default();
+    let dev = device("display-active");
+    let params = json!({"display": "active"});
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), params.clone());
+    assert_eq!(first["view"]["display"], 0);
+    fake.send(Step::Diff(diff(2), two_displays(2, "Pay", 1)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let moved = loop {
+        let a = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 500, "display": "active"}));
+        if !a["frames"].as_array().expect("frames").is_empty() || Instant::now() > deadline {
+            break a;
+        }
+    };
+    assert_eq!(moved["reset"], true, "{moved}");
+    assert_eq!((ids(&moved["frames"][0]), moved["frames"][0]["view"]["display"].clone()), (vec![2, 3, 4], json!(1)));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 /// The app window Settings left with no root, under a status bar.
@@ -1339,6 +1565,40 @@ fn dump_of(label: &str) -> Value {
     f["source"] = json!("uiautomator");
     f["windows"][0]["incomplete"] = Value::Null;
     f
+}
+
+/// #4785: the suggestions come from the frame as read, and a `scope` cuts the tree beside them.
+#[test]
+fn suggest_adds_the_likeliest_actions_of_the_whole_screen() {
+    let mut fake = Fake::default();
+    let recorded = RECORDED.lines().nth(3).expect("a frame");
+    *fake.screen.lock().expect("lock") = Some(serde_json::from_str(recorded).expect("json"));
+    let all = observe(&mut fake, json!({"suggest": 50}));
+    let list = all["suggestions"].as_array().expect("a list");
+    assert_eq!((&list[0]["type"], &list[0]["label"], &list[0]["method"]), (&json!("toggle"), &json!("Use location"), &json!("tap")));
+    let cut = observe(&mut fake, json!({"suggest": 2, "scope": {"focus": {"text": "See all"}}}));
+    assert_eq!(cut["suggestions"].as_array().expect("a list")[..], list[..2]);
+    assert!(cut["scope"]["nodes_after"].as_u64() < cut["scope"]["nodes_before"].as_u64(), "{}", cut["scope"]);
+    assert!(observe(&mut fake, json!({})).get("suggestions").is_none());
+    for bad in [json!(0), json!(51), json!("5"), json!(true)] {
+        let e = call(&mut fake, Platform::Android, &device("suggest"), "observe", &json!({"suggest": bad})).expect_err("refused");
+        assert!(e.contains("`suggest`") && e.contains("1 to 50"), "{e}");
+    }
+}
+
+#[test]
+fn stock_timeout_ms_reaches_the_stock_read_and_bad_ones_are_refused() {
+    let mut fake = Fake::default();
+    let stock = |fake: &mut Fake, p: Value| call(fake, Platform::Android, "pixel", "observe", &p);
+    stock(&mut fake, json!({"backend": "stock"})).expect("no limit");
+    stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": 5000})).expect("a limit");
+    assert_eq!(*fake.stock.lock().expect("lock"), [json!("observe"), json!({"limit_ms": 5000}), json!("observe")]);
+    for bad in [json!(0), json!(90_001), json!("5 s"), json!(-1)] {
+        let e = stock(&mut fake, json!({"backend": "stock", "stock_timeout_ms": bad})).expect_err("refused");
+        assert!(e.contains("from 1 to 90000"), "{e}");
+    }
+    let e = call(&mut fake, Platform::Ios, "phone", "observe", &json!({"stock_timeout_ms": 5000})).expect_err("iOS");
+    assert!(e.contains("no stock read"), "{e}");
 }
 
 #[test]
@@ -1399,9 +1659,15 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     held.verify().expect("hashes");
     // The reader's diff moved a wrapper the view prunes: no frame for the caller.
     fake.send(Step::Diff(diff(2), screen(2, "Pay", 5)));
-    let quiet = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 300, "view": "automobile"}));
-    assert!(quiet["frames"].as_array().expect("frames").is_empty(), "nothing the view shows changed: {quiet}");
-    // A label changed: a diff, from the view the caller holds (read 1, not the skipped read 2).
+    let quiet = next_frames_of(&mut fake, &dev, &c, view.clone());
+    // Nothing the view shows changed, so the diff is empty, but it moves the caller to read 2: the
+    // reader's `frame` check vouches for the read it is on, not for read 1.
+    assert_eq!(only_carry(&quiet), (1, 2), "{quiet}");
+    let carry: sim_a11y::wire::DiffFrame = serde_json::from_value(quiet["frames"][0].clone()).expect("a diff");
+    held.apply(&carry).expect("the carry leads from the view held");
+    let fresh = watch(&mut fake, &dev, view.clone());
+    assert_eq!(fresh["frames"][0]["seq"], 2, "a fresh watch starts from the read the reader is on: {fresh}");
+    // A label changed: a diff, from the view the caller holds (read 2, which the carry gave it).
     fake.send(Step::Diff(diff(3), screen(3, "Pay now", 5)));
     let moved = {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1414,7 +1680,7 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     };
     let frames = moved["frames"].as_array().expect("frames");
     assert_eq!(frames.len(), 1, "{moved}");
-    assert_eq!((frames[0]["frame"].clone(), frames[0]["base_seq"].clone(), frames[0]["seq"].clone()), (json!("diff"), json!(1), json!(3)));
+    assert_eq!((frames[0]["frame"].clone(), frames[0]["base_seq"].clone(), frames[0]["seq"].clone()), (json!("diff"), json!(2), json!(3)));
     let d: sim_a11y::wire::DiffFrame = serde_json::from_value(frames[0].clone()).expect("a diff");
     held.apply(&d).expect("the diff leads from the view held");
     held.verify().expect("and its hashes hold");
@@ -1428,6 +1694,224 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     assert_eq!(stopped["stopped"], true);
     let gone = call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
     assert_eq!(gone["watch_ended"], true, "the raw feed was still running");
+}
+
+/// The frames of `answer` as diffs.
+fn diffs_of(answer: &Value) -> Vec<sim_a11y::wire::DiffFrame> {
+    answer["frames"].as_array().expect("frames").iter().map(|f| serde_json::from_value(f.clone()).expect("a diff")).collect()
+}
+
+#[test]
+fn carries_merge_into_one_diff_and_come_before_the_next_real_diff() {
+    let mut fake = Fake::default();
+    let dev = device("carry");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
+    // Six reads that change display 0 only: one diff with no changes for all of them, at the caller's timeout.
+    for seq in 2..=7 {
+        fake.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+    }
+    let carried = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 500, "display": 1}));
+    assert_eq!(only_carry(&carried), (1, 7), "{carried}");
+    held.apply(&diffs_of(&carried)[0]).expect("the carry leads from the view held");
+    // A fresh watch of the feed starts from the read the reader is on.
+    assert_eq!(watch(&mut fake, &dev, json!({"display": 1}))["frames"][0]["seq"], 7);
+    // Another empty read, then a change of display 1 before anyone polls: the carry comes first, and the diff leads from it.
+    fake.send(Step::Diff(diff(8), two_displays(8, "Pay 8", 0)));
+    fake.send(Step::Diff(diff(9), with_pane_title(two_displays(9, "Pay 8", 0), 2, "Other")));
+    let both = next_frames_of(&mut fake, &dev, &cursor(&carried), json!({"display": 1}));
+    let both = diffs_of(&both);
+    assert_eq!(both.iter().map(|d| (d.base_seq, d.seq)).collect::<Vec<_>>(), [(7, 8), (8, 9)]);
+    assert!(both[0].is_empty() && !both[1].is_empty());
+    for d in &both {
+        held.apply(d).expect("each leads from the one before");
+    }
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+/// #4612: one caller's answer gives the empty diff a position, which is no news to another caller
+/// blocked on the same feed. The polling caller answers at once and often while only content outside
+/// the view changes (and events a blocked caller didn't ask for notify it); the blocked one keeps
+/// waiting for its time or a real change, and the diffs each applies lead from the frame it holds.
+#[test]
+fn two_callers_on_one_view_feed_dont_wake_each_other_with_an_empty_diff() {
+    let mut fake = Fake::default();
+    let dev = device("two-callers");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let mut blocked_holds = sim_a11y::wire::Frame::new(&first).expect("frame");
+    let mut polling_holds = sim_a11y::wire::Frame::new(&first).expect("frame");
+    let started = Instant::now();
+    let blocked = {
+        let (mut fake, dev, c) = (fake.clone(), dev.clone(), c.clone());
+        std::thread::spawn(move || {
+            let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 1500, "display": 1, "kinds": ["toast"]}));
+            (answer, started.elapsed())
+        })
+    };
+    let mut at = c.clone();
+    for seq in 2..=7 {
+        // Content outside the view, and an event the blocked caller didn't ask for (it notifies it).
+        fake.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+        fake.send(Step::Event(ui_event(Kind::Announcement, &format!("Copied {seq}"), 1000 * seq)));
+        std::thread::sleep(Duration::from_millis(80));
+        let answer = watch(&mut fake, &dev, json!({"cursor": at, "wait_ms": 20, "display": 1}));
+        for d in diffs_of(&answer) {
+            polling_holds.apply(&d).expect("each diff leads from the frame the polling caller holds");
+        }
+        at = cursor(&answer);
+    }
+    assert!(!blocked.is_finished(), "an empty diff ended the blocked caller's wait after {:?}", started.elapsed());
+    let (answer, took) = blocked.join().expect("the blocked caller");
+    assert!(took >= Duration::from_millis(1400), "woken after {took:?}: {answer}");
+    assert_eq!(answer["events"], json!([]), "it asked for toasts only: {answer}");
+    let got = diffs_of(&answer);
+    assert!(!got.is_empty() && got.iter().all(|d| d.is_empty()), "only what the polling caller settled: {answer}");
+    assert_eq!(got.last().map(|d| d.seq), Some(7), "the answer at its time carries the newer seq: {answer}");
+    for d in &got {
+        blocked_holds.apply(d).expect("each diff leads from the frame the blocked caller holds");
+    }
+    // A real change of the view wakes a blocked caller at once.
+    let blocked = {
+        let (mut fake, dev, c) = (fake.clone(), dev.clone(), cursor(&answer));
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 10_000, "display": 1, "kinds": ["toast"]}));
+            (answer, started.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    fake.send(Step::Diff(diff(8), with_pane_title(two_displays(8, "Pay 7", 0), 2, "Other")));
+    let (real, took) = blocked.join().expect("the blocked caller");
+    assert!(took < Duration::from_secs(5), "{took:?}: {real}");
+    let diffs = diffs_of(&real);
+    assert!(diffs.last().is_some_and(|d| !d.is_empty() && d.seq == 8), "{real}");
+    for d in &diffs {
+        blocked_holds.apply(d).expect("the real diff leads from the frame held");
+    }
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+/// #4612: the merged empty diff names every cause of the reads it stands for, not the first's.
+#[test]
+fn a_merged_carry_keeps_the_causes_of_every_read_it_stands_for() {
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
+    let cause = |source: &str, count: u64| json!({"source": source, "count": count});
+    let carry = |seq: u64, causes: Value| {
+        let mut d = diff(seq);
+        d["causes"] = causes;
+        d
+    };
+    let frame = |seq| Frame::new(&frame(seq, "same")).expect("frame");
+    {
+        let mut state = feed.state();
+        state.carry(carry(2, json!([cause("a", 2), cause("b", 1)])), frame(2));
+        state.carry(carry(3, json!([cause("b", 4), cause("c", 1)])), frame(3));
+        // A read that says nothing of its causes leaves the held ones as they are.
+        state.carry(diff(4), frame(4));
+        let many: Vec<Value> = (0..20).map(|i| cause(&format!("s{i}"), 1)).chain([cause("more", 3)]).collect();
+        state.carry(carry(5, json!(many)), frame(5));
+    }
+    let answer = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    let frames = answer["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 1, "{answer}");
+    assert_eq!(frames[0]["seq"], 5);
+    let causes = frames[0]["causes"].as_array().expect("causes");
+    // a, b (counts added), c, then s0..s12 fill the 16, and the other 7 s's and the 3 `more` are one `more`.
+    assert_eq!(causes.len(), 17, "{causes:?}");
+    assert_eq!((causes[0].clone(), causes[1].clone(), causes[2].clone()), (cause("a", 2), cause("b", 5), cause("c", 1)));
+    assert_eq!(causes[3], cause("s0", 1));
+    assert_eq!(causes[16], cause("more", 10));
+    feed.end(None);
+}
+
+/// The reader's reads are 250 ms apart at the least: a screen that changes outside the view every 300 ms
+/// must not end a blocked watch each time, or a clock ticking would wake a caller every second.
+#[test]
+fn a_busy_screen_outside_the_view_does_not_end_a_blocked_watch_until_its_time_or_a_real_change() {
+    let mut fake = Fake::default();
+    let dev = device("carry-wait");
+    let (c, _) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let sender = fake.clone();
+    let busy = std::thread::spawn(move || {
+        // All within the first quarter of the wait: a loaded host still reads the last one in time.
+        for seq in 2..=6 {
+            std::thread::sleep(Duration::from_millis(100));
+            sender.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+        }
+    });
+    let started = Instant::now();
+    let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 2000, "display": 1}));
+    busy.join().expect("sender");
+    assert!(started.elapsed() >= Duration::from_millis(1900), "woken by an empty diff after {:?}: {answer}", started.elapsed());
+    assert_eq!(only_carry(&answer), (1, 6), "one diff, with the read the reader is on: {answer}");
+    // A real change of the view wakes it at once, whatever the wait.
+    let sender = fake.clone();
+    let change = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        sender.send(Step::Diff(diff(7), with_pane_title(two_displays(7, "Pay", 0), 2, "Other")));
+    });
+    let started = Instant::now();
+    let real = watch(&mut fake, &dev, json!({"cursor": cursor(&answer), "wait_ms": 10_000, "display": 1}));
+    change.join().expect("sender");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    let diffs = diffs_of(&real);
+    assert_eq!(diffs.len(), 1, "{real}");
+    assert_eq!((diffs[0].base_seq, diffs[0].seq, diffs[0].is_empty()), (6, 7, false));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+/// `frame`'s window `id` with `title` as the pane title its app set on the root node, rehashed.
+fn with_pane_title(mut frame: Value, id: i64, title: &str) -> Value {
+    for w in frame["windows"].as_array_mut().expect("windows") {
+        if w["id"] == id {
+            w["root"]["native"]["pane_title"] = json!(title);
+            w["hash"] = json!(sim_a11y::wire::window_hash(w));
+        }
+    }
+    frame
+}
+
+#[test]
+fn observe_of_a_view_says_the_screens_identity_from_the_tree_it_read_and_none_without_a_pane_title() {
+    let mut fake = Fake::default();
+    // Chrome has set no pane title: AutoMobile has no identity then, and so has the frame (null, so a diff can say it went).
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    for params in [json!({"view": "automobile"}), json!({"display": 0})] {
+        let plain = observe(&mut fake, params.clone());
+        assert_eq!(plain["screen_identity"], Value::Null, "{params}");
+        assert!(plain.as_object().expect("a frame").contains_key("screen_identity"), "{params}");
+    }
+    // The foreground app is Chrome, the keyboard's window is Gboard's: only Chrome's pane title names the screen.
+    *fake.screen.lock().expect("lock") = Some(with_pane_title(with_pane_title(gboard(), 22, "New tab"), 15, "Gboard"));
+    for params in [json!({"view": "automobile"}), json!({"display": 0})] {
+        let titled = observe(&mut fake, params.clone());
+        assert_eq!(
+            titled["screen_identity"],
+            json!({"platform": "android", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
+                   "confidence": "medium", "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
+            "{params}"
+        );
+    }
+}
+
+#[test]
+fn a_watch_of_a_view_says_the_identity_in_its_first_frame_and_in_the_diff_that_changes_it() {
+    let mut fake = Fake::default();
+    let dev = device("view-identity");
+    let view = json!({"view": "automobile"});
+    let (c, first) = watch_view(&mut fake, &dev, with_pane_title(screen(1, "Pay", 0), 1, "Checkout"), view.clone());
+    assert_eq!(first["screen_identity"]["components"], json!({"bundle_id": "com.example", "navigation_title": "Checkout"}));
+    let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
+    // The screen changes under the same package: a diff names the new identity.
+    fake.send(Step::Diff(diff(2), with_pane_title(screen(2, "Pay", 0), 1, "Receipt")));
+    let moved = next_frames_view(&mut fake, &dev, &c);
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(moved["frames"][0].clone()).expect("a diff");
+    assert_eq!(d.screen_identity.as_ref().and_then(|i| i.as_ref()).and_then(|i| i.components.navigation_title.as_deref()), Some("Receipt"));
+    held.apply(&d).expect("the diff leads from the view held");
+    assert_eq!(held.to_value()["screen_identity"]["key"], r#"[["package","com.example"],["paneTitle","Receipt"]]"#);
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 #[test]
@@ -1452,4 +1936,31 @@ fn next_frames_view(fake: &mut Fake, dev: &str, at: &str) -> Value {
             return a;
         }
     }
+}
+
+/// Two overlapping views whose draw orders are `(a, b)`.
+fn overlapping(a: u64, b: u64) -> ObserveFrame {
+    let view = |key: &str, order: u64| {
+        json!({"key": key, "role": "button", "label": key, "bounds": {"x": 0, "y": 0, "width": 100, "height": 100},
+               "native": {"drawing-order": order}, "actions": ["click"], "children": []})
+    };
+    let mut f = frame(1, "root");
+    f["windows"][0] = json!({"id": 1, "kind": "app", "app": "com.example", "title": null, "bounds": {"x": 0, "y": 0, "width": 720, "height": 1280},
+                             "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h"});
+    f["windows"][0]["root"] = json!({"key": "root", "role": "group", "label": "", "bounds": {"x": 0, "y": 0, "width": 100, "height": 100},
+                                          "native": {}, "actions": [], "children": [view("a", a), view("b", b)]});
+    ObserveFrame::from_value(&f).expect("frame")
+}
+
+#[test]
+fn a_stock_frame_is_stale_when_two_overlapping_views_swap_their_drawing_order() {
+    // The check compares reads with the draw order kept (#4679)...
+    assert_ne!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(2, 1)));
+    assert_eq!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(1, 2)));
+    // ...while the tap's own judgment (retry_if_no_change) still leaves it out (#4660).
+    let judged = |f: &ObserveFrame| sim_core::act_settle::Snapshot::of(f).fingerprint();
+    assert_eq!(
+        sim_core::act_settle::judge(Some(judged(&overlapping(1, 2))), Some(judged(&overlapping(2, 1)))),
+        sim_core::act_settle::Judgment::Unchanged
+    );
 }

@@ -6,7 +6,9 @@ import Foundation
 // so the renderer and the `simulate_tap` test hook share one implementation.
 
 /// Node types drawn above the whole author tree while their `openWhen` holds, never inline.
-let prototypeModalTypes: Set<String> = ["dialog", "snackbar", "menu", "tooltip", "drawer", "bottomSheet"]
+let prototypeModalTypes: Set<String> = [
+    "dialog", "snackbar", "menu", "popover", "tooltip", "drawer", "bottomSheet",
+]
 
 extension PrototypeNode {
     /// Focus does not change expansion; only the authored boolean state does.
@@ -88,7 +90,7 @@ extension PrototypeNode {
     }
 
     var blocksUnderlyingPage: Bool {
-        ["dialog", "menu", "drawer"].contains(type) || (type == "tooltip" && spotlight != nil)
+        ["dialog", "menu", "popover", "drawer"].contains(type) || (type == "tooltip" && spotlight != nil)
     }
 
     /// How the page and the anchor layer expose their nodes to accessibility under this root.
@@ -126,7 +128,7 @@ extension PrototypeNode {
     }
 
     private func menuTarget(named name: String, state: [String: JSONValue]) -> PrototypeTapTarget? {
-        guard openWhen?.holds(state) ?? false, let index = Int(name), String(index) == name,
+        guard type == "contextMenu" || openWhen?.holds(state) ?? false, let index = Int(name), String(index) == name,
               let menuItems, menuItems.indices.contains(index),
               case let .item(item) = menuItems[index], item.enabled != false else { return nil }
         return .menuItem(self, item)
@@ -145,7 +147,7 @@ extension PrototypeNode {
             return modalButton(named: name).map { .modalButton(self, $0) }
         case "searchBar":
             return indexedButton(named: name, actions: trailingActions).map { .appBarButton($0) }
-        case "menu":
+        case "menu", "contextMenu":
             return menuTarget(named: name, state: state)
         case "textField":
             return name == "trailingIcon" ? trailingIcon.map { .appBarButton($0) } : nil

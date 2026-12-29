@@ -23,6 +23,7 @@ const POLL: Duration = Duration::from_millis(20);
 
 /// Dispatches [`METHODS`].
 pub(crate) fn call(d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    crate::backend::refuse_on_bypass(method, p, "on Android")?;
     match method {
         "clipboard_get" => get(d).map(|text| json!({ "text": text })),
         "clipboard_set" => {

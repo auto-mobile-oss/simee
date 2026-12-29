@@ -12,8 +12,15 @@
 
 use std::time::Duration;
 
-/// The system's ANR timeout for an input event: a stall at or past it is the ANR's to report.
-pub const SYSTEM_ANR_MS: u64 = 5000;
+/// The system's ANR timeout for an input event, before the guest's own multiplier.
+const SYSTEM_ANR_MS: u64 = 5000;
+
+/// The system's ANR timeout for an input event on a guest whose `ro.hw_timeout_multiplier` is
+/// `prop` (unset on most; emu sets it where the CPU is emulated): a stall at or past it is the
+/// ANR's to report.
+pub fn system_anr_ms(prop: &str) -> u64 {
+    SYSTEM_ANR_MS * prop.trim().parse::<u32>().map_or(1, |n| u64::from(n.max(1)))
+}
 /// The least a threshold may be: it sets the poll rate (an adb round trip each), and below it a
 /// normal frame's work would count.
 pub const MIN_THRESHOLD_MS: u64 = 500;
@@ -29,14 +36,15 @@ const PROGRESS_NS: u64 = 1_000_000;
 const BUSY_PERMILLE: u64 = 900;
 
 /// The stall threshold of an Android `hang_watch` call: `None` (no `threshold_ms`) watches the
-/// system's ANR only; a value is at least [`MIN_THRESHOLD_MS`] and under [`SYSTEM_ANR_MS`].
-pub fn threshold(given: Option<i64>) -> Result<Option<u64>, String> {
+/// system's ANR only; a value is at least [`MIN_THRESHOLD_MS`] and under `system_ms`, the guest's
+/// [`system_anr_ms`].
+pub fn threshold(given: Option<i64>, system_ms: u64) -> Result<Option<u64>, String> {
     let Some(ms) = given else { return Ok(None) };
     match u64::try_from(ms) {
         Ok(ms) if ms < MIN_THRESHOLD_MS => Err(format!("threshold_ms must be at least {MIN_THRESHOLD_MS} on Android, got {ms}")),
-        Ok(ms) if ms >= SYSTEM_ANR_MS => Err(format!(
+        Ok(ms) if ms >= system_ms => Err(format!(
             "threshold_ms {ms} isn't under the system's {} s ANR, which `hang_watch` reports without a threshold_ms",
-            SYSTEM_ANR_MS / 1000
+            system_ms / 1000
         )),
         Ok(ms) => Ok(Some(ms)),
         Err(_) => Err(format!("threshold_ms must be at least {MIN_THRESHOLD_MS} on Android, got {ms}")),

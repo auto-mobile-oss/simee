@@ -286,8 +286,8 @@ pub fn lock_path(state: &Path) -> PathBuf {
     setup_dir(state).join("run.lock")
 }
 
-/// Takes the run lock (an OS file lock, released when the file drops), or says who holds it.
-pub(super) fn lock_run(state: &Path) -> Result<std::fs::File, String> {
+/// Takes the run lock (an OS file lock, unlocked explicitly when the guard drops), or says who holds it.
+pub(super) fn lock_run(state: &Path) -> Result<sim_core::hostfs::Unlocking, String> {
     let path = lock_path(state);
     sim_core::perf::private_dir(&setup_dir(state)).map_err(|e| format!("{}: {e}", setup_dir(state).display()))?;
     let f = sim_core::perf::private_file()
@@ -314,7 +314,7 @@ pub(super) fn lock_run(state: &Path) -> Result<std::fs::File, String> {
                      Check it with `ps -g {group}`, stop it with `kill -TERM -- -{group}` (`kill -KILL -- -{group}` if it stays), then repeat this call"
                 ));
             }
-            Ok(f)
+            Ok(sim_core::hostfs::Unlocking(f))
         }
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
             "another `tooling_setup` run is in progress on this host (it holds {}): nothing was run. Wait for it to finish or cancel it, then repeat this call",
@@ -345,6 +345,15 @@ pub fn plan(v: &SetupView, o: &Options) -> Result<Value, String> {
         save_plan(v.state, &token, &o.request, &p);
     }
     Ok(plan_json(&p, &token, &probe))
+}
+
+/// Makes the directory `xcode_install` installs into: `xcodes` refuses one that isn't there (#5612).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn make_directory(s: &Step) -> Result<(), String> {
+    let Some(dir) = (s.id == "xcode_install").then(|| s.argv.iter().skip_while(|a| *a != "--directory").nth(1)).flatten() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make the directory {dir}: {e}"))
 }
 
 /// `tooling_setup`: the reviewed plan, run.

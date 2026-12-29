@@ -25,6 +25,8 @@ fn read(seq: u64) -> Read<'static> {
         device_uptime_ms: 10 * seq,
         rotation: 0,
         rotation_error: None,
+        turning: false,
+        safe_area: None,
     }
 }
 
@@ -216,7 +218,10 @@ fn a_landscape_interface_turns_the_display_and_says_how_far() {
         let v = observe_frame(&o, IPHONE_17, &Read { rotation, ..read(1) });
         let typed = ObserveFrame::from_value(&v).expect("typed");
         let d = &typed.displays[0];
-        assert_eq!(((d.width, d.height, d.rotation), display_size(IPHONE_17, rotation)), ((size.0 as i32, size.1 as i32, rotation), size));
+        assert_eq!(
+            ((d.width, d.height, d.rotation), display_size(IPHONE_17, rotation)),
+            ((size.0 as i32, size.1 as i32, Some(rotation)), size)
+        );
         Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
     }
     // A turn past 3 is the same turn.
@@ -304,7 +309,7 @@ fn errors_and_a_turn_ride_on_a_diff_that_applies() {
 
     let d = b.diff(&c);
     assert!(d.errors.is_none());
-    assert_eq!(d.displays.as_ref().map(|v| (v[0].width, v[0].height, v[0].rotation)), Some((2622, 1206, 1)));
+    assert_eq!(d.displays.as_ref().map(|v| (v[0].width, v[0].height, v[0].rotation)), Some((2622, 1206, Some(1))));
     let mut held = b.clone();
     held.apply(&d).expect("applies");
     assert_eq!(held.to_value(), c.to_value());
@@ -323,4 +328,63 @@ fn a_windows_truncation_reasons_are_on_its_roots_native() {
     let v = frame(&o, 1);
     assert_eq!(v["windows"][0]["root"]["native"]["truncation"], serde_json::json!(["max_nodes"]));
     assert_eq!(v["errors"], serde_json::json!([]));
+}
+
+/// A frame whose boxes were read while the interface turned gives no rotation and says why (#4455).
+#[test]
+fn a_read_the_interface_turned_under_gives_no_rotation() {
+    let v = observe_frame(&observe(KEYBOARD), IPHONE_17, &Read { rotation: 1, turning: true, ..read(1) });
+    assert_eq!(v["displays"][0]["rotation"], Value::Null);
+    let errors = v["errors"].as_array().expect("errors");
+    assert!(errors.iter().any(|e| e["pid"].is_null() && e["error"].as_str().is_some_and(|e| e.contains("turned while it was read"))));
+    let typed = wire::Frame::new(&v).and_then(|f| f.observe()).expect("a frame");
+    assert_eq!(typed.displays[0].rotation, None);
+}
+
+#[test]
+fn a_measured_safe_area_is_the_displays() {
+    let insets = wire::EdgeInsets { top: 186, bottom: 102, left: 0, right: 0 };
+    let area =
+        wire::DisplaySafeArea { source: "measured".into(), insets, cutout: Some(crate::Bounds { x: 415, y: 42, width: 375, height: 110 }) };
+    let v = observe_frame(&observe(KEYBOARD), IPHONE_17, &Read { safe_area: Some(area.clone()), ..read(1) });
+    assert_eq!(v["displays"][0]["safe_area"]["insets"], json!({"top": 186, "bottom": 102, "left": 0, "right": 0}));
+    let typed = wire::Frame::new(&v).and_then(|f| f.observe()).expect("a frame");
+    assert_eq!(typed.displays[0].safe_area, Some(area));
+}
+
+/// #4264: a row scrolled out of its list says `visible: false`, in a frame and in a diff; the hash
+/// doesn't cover it, so a receiver that doesn't know the field still agrees.
+#[test]
+fn a_row_scrolled_out_of_its_list_is_not_visible() {
+    let shown = observe(KEYBOARD);
+    let mut hidden = observe(KEYBOARD);
+    let row = {
+        let mut n = &mut hidden.windows[0].root;
+        while !n.children.is_empty() {
+            n = &mut n.children[0];
+        }
+        n.visible = false;
+        n.id.clone()
+    };
+    let (before, after) = (frame(&shown, 1), frame(&hidden, 2));
+    let not_visible = |v: &Value| -> Vec<String> {
+        let windows = v["windows"].as_array().expect("windows");
+        let all = windows.iter().flat_map(|w| nodes(&w["root"]));
+        all.filter(|n| n.get("visible").is_some()).map(|n| format!("{}={}", n["id"].as_str().expect("id"), n["visible"])).collect()
+    };
+    assert!(not_visible(&before).iter().all(|n| n.ends_with("=false")), "only `false` is sent: {:?}", not_visible(&before));
+    assert!(not_visible(&after).contains(&format!("{row}=false")), "{:?}", not_visible(&after));
+    let hashes = |v: &Value| v["windows"].as_array().expect("windows").iter().map(|w| w["hash"].clone()).collect::<Vec<_>>();
+    assert_eq!(hashes(&before), hashes(&after));
+    let typed = ObserveFrame::from_value(&after).expect("typed");
+    let find = |root: &crate::wire::Node| root.walk().into_iter().find(|n| n.id == row).map(|n| (n.visible, n.to_a11y().visible));
+    assert!(typed.windows.iter().filter_map(|w| w.root.as_ref()).any(|root| find(root) == Some((false, false))));
+
+    let (from, to) = (Frame::new(&before).expect("frame"), Frame::new(&after).expect("frame"));
+    for (a, b) in [(&from, &to), (&to, &from)] {
+        let mut held = a.clone();
+        held.apply(&a.diff(b)).expect("applies");
+        held.verify().expect("hashes agree");
+        assert_eq!(held.diff(b).windows, crate::wire::WindowChanges::default(), "the receiver holds the row as it is now");
+    }
 }

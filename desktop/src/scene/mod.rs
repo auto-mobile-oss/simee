@@ -12,10 +12,8 @@
 //! (`Frame::surface_texture` imports a `NativeSurface`'s texture, but only for the iOS IOSurface;
 //! the backdrop copy serves every device alike, so it stays the one path.)
 //!
-//! Both of Rune's backends draw it: its native Metal backend (macOS's default) has depth
-//! attachments and MSAA resolves since anomalyco/rune#2563 (simee#193), and wgpu's
-//! (`SIMEE_GPU_BACKEND=wgpu`) always had them. With the view off the window draws exactly as
-//! without it.
+//! Rune's own backends draw it (native Metal on macOS, DX12 on Windows, Vulkan on Linux) through
+//! `rune::wgpu`, Rune's GPU API. With the view off the window draws exactly as without it.
 //!
 //! The user moves the camera (#155, [`View`]): a drag beside the drawn screen orbits, ⇧-drag or a
 //! two-finger trackpad drag pans, a mouse wheel, ⌘-scroll or a pinch zooms. A drag that starts on
@@ -1558,7 +1556,14 @@ mod tests {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let dir = std::env::temp_dir();
-        let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let avd = sim_android::Avd {
+            name: "pixel_9".into(),
+            dir: dir.clone(),
+            config: Arc::new(config),
+            sysdir: dir,
+            sdk_root: None,
+            features: Default::default(),
+        };
         let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
         let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
         let held = sim_android::Device { info: off.clone(), avd: Some(avd), load_error: None, running: None };
@@ -2121,6 +2126,18 @@ mod tests {
             }
         }
 
+        /// Waits for the answer to a `fold` that is out, for the next frame to take in. Frames here
+        /// are on the test's clock and answers on the host's: without this, a slow host answers the
+        /// first call after every frame has been drawn, and no other angle goes (#5149).
+        fn answered(rt: &Runtime<State>) {
+            let hinge = &rt.state.scene.hinge;
+            let start = Instant::now();
+            while hinge.throttle.in_flight() && !inbox(&hinge.inbox).replied {
+                assert!(start.elapsed() < Duration::from_secs(5), "the fold call was never answered");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// A foldable scene in 3D on the recording API, its angles going to `device`.
         fn foldable(scene: fn(&mut State), device: &str, android: bool) -> Runtime<State> {
             let mut s = crate::init();
@@ -2199,13 +2216,17 @@ mod tests {
                 x -= 4.0;
                 rt.pointer_move(x, y);
                 rt.frame(1.0 / 60.0);
+                answered(&rt);
             }
             let held = target(&rt);
             let mid = wait_calls(device, 3);
             assert!(mid.iter().all(|p| p["continuous"] == true && p["angle"].is_number() && p.get("posture").is_none()), "{mid:?}");
             assert!(mid.len() <= 1 + (31.0 / 60.0 / hinge::SEND_EVERY).ceil() as usize, "throttled: {} calls", mid.len());
             rt.pointer_up(x, y);
-            run(&mut rt, 1.0);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+                answered(&rt);
+            }
             assert!((target(&rt) - held).abs() < 1e-3, "rests where let go: {} vs {held}", target(&rt));
             let last = calls(device).last().and_then(|p| p["angle"].as_f64()).expect("an angle");
             assert!((last - f64::from(held)).abs() < 1e-3, "the last angle sent is where it rests: {last}");
@@ -2421,8 +2442,8 @@ mod tests {
             rt.frame(1.0 / 60.0);
             wait_calls(device, 1);
             for _ in 0..30 {
+                answered(&rt);
                 rt.frame(1.0 / 60.0);
-                std::thread::sleep(Duration::from_millis(2));
             }
             assert_eq!(wait_calls(device, 2), vec![json!({"device": device, "posture": "closed"}); 2], "the same posture twice");
             assert_eq!(rt.state.status.as_deref(), Some("fold: the display tool is busy"));

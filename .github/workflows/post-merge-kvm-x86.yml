@@ -42,7 +42,7 @@ env:
 jobs:
   # What the KVM fast paths save, on real KVM (x86_64; GitHub's arm64 runners have no /dev/kvm,
   # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
-  # kernel by an ioeventfd. The numbers go to the job summary. scripts/ci-scope.py `check` reads
+  # kernel by an ioeventfd, and an interrupt raised as a message against one through an irqfd. The numbers go to the job summary. scripts/ci-scope.py `check` reads
   # the `-p` crate below (KVM_CRATE).
   kvm-x86:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-x86,'))
@@ -58,5 +58,5 @@ jobs:
       # an entry took.
       - uses: ./.github/actions/enable-kvm
       - run: |
-          cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
-          { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo test --locked --release -p simee-emu-kvm _cost -- --ignored --nocapture | tee bench.txt
+          { echo '### KVM notify and interrupt costs (x86_64 runner)'; echo '```text'; grep _cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

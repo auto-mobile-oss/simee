@@ -23,6 +23,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeTimePickerNode
 import dev.jasonpearson.automobile.protocol.PrototypeValidateOn
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -166,9 +167,10 @@ internal class PrototypeCheckedNodeCache(private val formatter: PrototypeValueFo
     val currentLocale = Locale.getDefault()
     val currentZone = TimeZone.getDefault().id
     val currentDerived = derivedCache.evaluate(spec)
+    // Only an array can be a repeat's source, so a changed count or field rebuilds no row.
     val collectionsChanged = currentDerived.any { (name, value) ->
       spec.derive?.get(name)?.collection != null &&
-        spec.derive?.get(name)?.reduce == null &&
+        (value is JsonArray || derivedValues[name] is JsonArray) &&
         derivedValues[name] !== value
     }
     val environmentChanged = locale != currentLocale || zone != currentZone

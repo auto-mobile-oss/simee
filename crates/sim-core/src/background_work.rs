@@ -14,6 +14,12 @@ use serde::Serialize;
 /// WorkManager's job service: a job that runs it is WorkManager's.
 pub const WORK_MANAGER_JOB_SERVICE: &str = "androidx.work.impl.background.systemjob.SystemJobService";
 
+/// The broadcast WorkManager's `DiagnosticsReceiver` answers by logging its work (2.4 and later).
+pub const DIAGNOSTICS_ACTION: &str = "androidx.work.diagnostics.REQUEST_DIAGNOSTICS";
+
+/// The worker that writes that log.
+const DIAGNOSTICS_WORKER: &str = "androidx.work.impl.workers.DiagnosticsWorker";
+
 /// The longest `operation` text an alarm keeps.
 const OPERATION_MAX: usize = 200;
 
@@ -25,6 +31,10 @@ fn re(pattern: &str) -> Regex {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Job {
     pub job_id: i64,
+    /// The JobScheduler namespace it is in (API 34 and later): WorkManager's jobs are in
+    /// `androidx.work.systemjobscheduler`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub user_id: u32,
     /// The calling uid as the dump prints it (`u0a123`, `1000`): what the queues name a job by.
     #[serde(skip)]
@@ -32,9 +42,11 @@ pub struct Job {
     pub package: String,
     /// The job service, `package/.Class`.
     pub service: String,
-    /// WorkManager schedules it (its service is WorkManager's `SystemJobService`; the worker class
-    /// isn't in the dump).
+    /// WorkManager schedules it (its service is WorkManager's `SystemJobService`).
     pub work_manager: bool,
+    /// Its worker's class, which isn't in the dump: from WorkManager's diagnostics in the log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_class: Option<String>,
     pub periodic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<i64>,
@@ -116,6 +128,7 @@ enum Section {
 }
 
 struct Block {
+    namespace: Option<String>,
     uid: String,
     job_id: i64,
     first_line_service: String,
@@ -142,6 +155,7 @@ fn constraint_names(text: &str) -> Vec<String> {
 /// A job a queue names: where, and by uid and id.
 struct Queued {
     section: Section,
+    namespace: Option<String>,
     uid: String,
     job_id: i64,
 }
@@ -150,12 +164,13 @@ struct Queued {
 /// registered section prints `JOB #<uid>/<id>: <hash> <service>` with a body. The pending queue
 /// prints `Pending #<n>: <hash> #<uid>/<id> <name>` (a `JobStatus.toShortString`), and the active
 /// jobs `Slot #<n>(ID=<id>): ...` with the `JobStatus` on that line or the lines under it; Android
-/// 14's queues name a job by uid and id alone, so those are matched to the registered jobs.
+/// 14's queues name a job by uid and id alone, so those are matched to the registered jobs. A job in
+/// a namespace has it in the `#`'s place, `<namespace>:<uid>/<id>`, and before its service, `@<namespace>@`.
 fn collect_blocks(text: &str) -> (Vec<Block>, Vec<Queued>) {
-    static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"\bJOB #([^/\s]+)/(-?\d+):\s+\S+\s+(\S+)"));
+    static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"\bJOB (?:#|(\S+?):)([^/\s:]+)/(-?\d+):\s+\S+\s+(\S+)"));
     static HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(Registered(?: \d+)? jobs?|Pending queue|Active jobs|Ready queue)\b"));
     static ENTRY_START: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:Pending #\d+|Slot #\d+)"));
-    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"#([^/\s#]+)/(-?\d+)\b"));
+    static ENTRY: LazyLock<Regex> = LazyLock::new(|| re(r"(?:#|\b([^\s:#]+):)(u\d+[a-z]+\d+|\d+)/(-?\d+)\b"));
     let mut blocks: Vec<Block> = Vec::new();
     let mut queued: Vec<Queued> = Vec::new();
     let mut section = Section::Other;
@@ -183,12 +198,17 @@ fn collect_blocks(text: &str) -> (Vec<Block>, Vec<Queued>) {
             waiting = None;
         }
         if let Some(m) = JOB_LINE.captures(line) {
-            let Ok(job_id) = m[2].parse() else { continue };
+            let Ok(job_id) = m[3].parse() else { continue };
+            let namespace = m.get(1).map(|n| n.as_str().to_owned());
             if section == Section::Registered || section == Section::Other {
-                blocks.push(Block { uid: m[1].to_owned(), job_id, first_line_service: m[3].to_owned(), section, body: Vec::new() });
+                let service = match m[4].strip_prefix('@').and_then(|s| s.split_once('@')) {
+                    Some((_, service)) => service.to_owned(),
+                    None => m[4].to_owned(),
+                };
+                blocks.push(Block { namespace, uid: m[2].to_owned(), job_id, first_line_service: service, section, body: Vec::new() });
                 current = Some((blocks.len() - 1, at));
             } else {
-                queued.push(Queued { section, uid: m[1].to_owned(), job_id });
+                queued.push(Queued { section, namespace, uid: m[2].to_owned(), job_id });
             }
             continue;
         }
@@ -198,9 +218,9 @@ fn collect_blocks(text: &str) -> (Vec<Block>, Vec<Queued>) {
             }
             if waiting.is_some()
                 && let Some(m) = ENTRY.captures(line)
-                && let Ok(job_id) = m[2].parse()
+                && let Ok(job_id) = m[3].parse()
             {
-                queued.push(Queued { section, uid: m[1].to_owned(), job_id });
+                queued.push(Queued { section, namespace: m.get(1).map(|n| n.as_str().to_owned()), uid: m[2].to_owned(), job_id });
                 waiting = None;
                 continue;
             }
@@ -275,6 +295,8 @@ fn build_job(b: &Block) -> Job {
     let run = labeled(&b.body, &RUN_TIME);
     Job {
         job_id: b.job_id,
+        namespace: b.namespace.clone(),
+        worker_class: None,
         uid: b.uid.clone(),
         user_id: USER.captures(&b.uid).and_then(|m| m[1].parse().ok()).unwrap_or(0),
         package,
@@ -306,14 +328,15 @@ pub fn parse_jobs(dump: &str, package: Option<&str>) -> Vec<Job> {
         if package.is_some_and(|p| p != job.package) {
             continue;
         }
-        match jobs.iter_mut().find(|j| (&j.uid, j.job_id, &j.package) == (&job.uid, job.job_id, &job.package)) {
+        match jobs.iter_mut().find(|j| (&j.uid, j.job_id, &j.package, &j.namespace) == (&job.uid, job.job_id, &job.package, &job.namespace))
+        {
             Some(known) if block.section == Section::Registered => *known = job,
             Some(_) => {}
             None => jobs.push(job),
         }
     }
     for q in queued {
-        for job in jobs.iter_mut().filter(|j| j.uid == q.uid && j.job_id == q.job_id) {
+        for job in jobs.iter_mut().filter(|j| j.uid == q.uid && j.job_id == q.job_id && j.namespace == q.namespace) {
             match q.section {
                 Section::Pending => job.pending = true,
                 Section::Active => job.running = true,
@@ -397,10 +420,164 @@ pub fn package_arg(name: &str) -> Result<&str, String> {
     if ok { Ok(name) } else { Err(format!("`{name}` isn't a package name (like com.example.app, or android)")) }
 }
 
-/// `cmd jobscheduler run [-f] [-u <user>] <package> <job id>`: the command, its words quoted by
-/// the caller (`package` is a checked package name, so it holds no shell metacharacter).
-pub fn run_command(package: &str, job_id: i64, force: bool) -> String {
-    format!("cmd jobscheduler run{} {package} {job_id}", if force { " -f" } else { "" })
+/// `namespace` if it holds only what a JobScheduler namespace is made of, so no shell metacharacter.
+pub fn namespace_arg(namespace: &str) -> Result<&str, String> {
+    let ok = !namespace.is_empty()
+        && namespace.len() <= 255
+        && !namespace.starts_with('-')
+        && namespace.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':' | '/' | '$'));
+    if ok { Ok(namespace) } else { Err(format!("`{namespace}` isn't a job namespace (like androidx.work.systemjobscheduler)")) }
+}
+
+/// One job to run now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub job_id: i64,
+    pub namespace: Option<String>,
+    pub user_id: Option<u32>,
+}
+
+/// `cmd jobscheduler run [-f] [-u <user>] [-n <namespace>] <package> <job id>`; `package` is a
+/// checked package name, so it holds no shell metacharacter.
+pub fn run_command(package: &str, job: &Target, force: bool) -> Result<String, String> {
+    let mut out = String::from("cmd jobscheduler run");
+    if force {
+        out.push_str(" -f");
+    }
+    if let Some(user) = job.user_id {
+        out.push_str(&format!(" -u {user}"));
+    }
+    if let Some(ns) = &job.namespace {
+        // The namespace is in single quotes, where only a quote could end it.
+        out.push_str(&format!(" -n '{}'", namespace_arg(ns)?));
+    }
+    Ok(format!("{out} {package} {}", job.job_id))
+}
+
+/// Which of `jobs` (one app's) `job_id` names, with the namespace and user the shell must be told.
+/// A job the dump doesn't have is named as asked: the device says it isn't there.
+pub fn target(jobs: &[Job], job_id: i64, namespace: Option<&str>, user: Option<u32>) -> Result<Target, String> {
+    let found: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| j.job_id == job_id)
+        .filter(|j| namespace.is_none_or(|n| j.namespace.as_deref() == Some(n)) && user.is_none_or(|u| j.user_id == u))
+        .collect();
+    match found[..] {
+        [] => Ok(Target { job_id, namespace: namespace.map(str::to_owned), user_id: user }),
+        [job] => Ok(Target { job_id, namespace: job.namespace.clone(), user_id: user.or((job.user_id != 0).then_some(job.user_id)) }),
+        _ => {
+            let which: Vec<String> =
+                found.iter().map(|j| format!("user {}, namespace {}", j.user_id, j.namespace.as_deref().unwrap_or("none"))).collect();
+            Err(format!("the app has {} jobs with id {job_id} ({}): say which with `namespace` or `user`", found.len(), which.join("; ")))
+        }
+    }
+}
+
+/// One piece of WorkManager work, as its `DiagnosticsWorker` logs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Work {
+    pub work_id: String,
+    pub worker: String,
+    /// The job that will run it; none for work that is done or blocked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<i64>,
+    /// ENQUEUED, RUNNING, SUCCEEDED, ...
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_name: Option<String>,
+    pub tags: Vec<String>,
+    /// The uid that logged it.
+    #[serde(skip)]
+    pub uid: Option<u32>,
+}
+
+/// Reads WorkManager's diagnostics from the log, each line with its uid (`-v uid`); `since` is
+/// [`parse_now`]'s. Without it, what the log has already.
+pub fn diagnostics_command(since: Option<&str>) -> String {
+    let since = since.map(|t| format!(" -T {t}")).unwrap_or_default();
+    format!("logcat -d -v brief -v uid{since} -s WM-DiagnosticsWrkr:I DiagnosticsWrkr:I")
+}
+
+/// The device's clock, as `logcat -T` takes it (`1798143723.945`), from `date +%s.%N`.
+pub fn parse_now(text: &str) -> Result<String, String> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match text.trim().split_once('.') {
+        Some((s, ns)) if digits(s) && digits(ns) && ns.len() >= 3 => Ok(format!("{s}.{}", &ns[..3])),
+        _ => Err(format!("the device's clock read as `{}`", text.trim())),
+    }
+}
+
+/// The work in a [`diagnostics_command`] log. A row is `<id>\t <class>\t <job id>\t <state>\t
+/// <unique name>\t <tags>\t`; a later row for the same work replaces an earlier one. The work that
+/// wrote the log isn't the app's, and is left out.
+pub fn parse_work(log: &str) -> Vec<Work> {
+    static ROW: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"^(?:[VDIWEF]/[^(]*\(\s*(?:(\d+):)?\s*\d+\):)?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*\t(.*)$")
+    });
+    let mut out: Vec<Work> = Vec::new();
+    for m in log.lines().filter_map(|l| ROW.captures(l)) {
+        let mut columns = m[3].split('\t').map(str::trim);
+        let mut next = || columns.next().filter(|c| !c.is_empty() && *c != "null");
+        let (Some(worker), job, Some(state), unique, tags) = (next(), next(), next(), next(), next()) else { continue };
+        let work = Work {
+            work_id: m[2].to_owned(),
+            worker: worker.to_owned(),
+            job_id: job.and_then(|j| j.parse().ok()),
+            state: state.to_owned(),
+            unique_name: unique.map(str::to_owned),
+            tags: tags.unwrap_or_default().split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect(),
+            uid: m.get(1).and_then(|u| u.as_str().parse().ok()),
+        };
+        out.retain(|w| w.work_id != work.work_id);
+        out.push(work);
+    }
+    out.retain(|w| w.worker != DIAGNOSTICS_WORKER);
+    out
+}
+
+/// A numeric uid as the job dump prints it: 10136 is `u0a136`.
+fn dump_uid(uid: u32) -> String {
+    let (user, app) = (uid / 100_000, uid % 100_000);
+    if (10_000..20_000).contains(&app) { format!("u{user}a{}", app - 10_000) } else { uid.to_string() }
+}
+
+/// Gives each WorkManager job the worker class the log has for it.
+pub fn name_workers(jobs: &mut [Job], work: &[Work]) {
+    for job in jobs.iter_mut().filter(|j| j.work_manager) {
+        let logged = work.iter().rfind(|w| w.job_id == Some(job.job_id) && w.uid.is_some_and(|u| dump_uid(u) == job.uid));
+        job.worker_class = logged.map(|w| w.worker.clone());
+    }
+}
+
+/// The one job of the work `name` names: a worker's class, its simple name, a tag or a unique name.
+pub fn worker_job<'a>(work: &'a [Work], name: &str) -> Result<(i64, &'a Work), String> {
+    let simple = |class: &str| class.rsplit(['.', '$']).next() == Some(name);
+    let named: Vec<&Work> = work
+        .iter()
+        .filter(|w| w.worker == name || simple(&w.worker) || w.unique_name.as_deref() == Some(name) || w.tags.iter().any(|t| t == name))
+        .collect();
+    let list = |names: Vec<&str>| if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+    if named.is_empty() {
+        let mut known: Vec<&str> = work.iter().map(|w| w.worker.as_str()).collect();
+        known.sort_unstable();
+        known.dedup();
+        return Err(format!("the app has no WorkManager work named `{name}`; its workers: {}", list(known)));
+    }
+    let mut ready: Vec<(i64, &Work)> = named.iter().filter_map(|w| Some((w.job_id?, *w))).collect();
+    ready.sort_by_key(|(id, _)| *id);
+    ready.dedup_by_key(|(id, _)| *id);
+    match ready[..] {
+        [one] => Ok(one),
+        [] => Err(format!(
+            "`{name}` has no job to run (its work is {}): WorkManager schedules one for enqueued work only",
+            list(named.iter().map(|w| w.state.as_str()).collect())
+        )),
+        _ => Err(format!(
+            "`{name}` names {} jobs ({}): run one by its id, or name it by a tag or unique name",
+            ready.len(),
+            ready.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>().join(", ")
+        )),
+    }
 }
 
 /// Why `cmd jobscheduler run` didn't start the job.
@@ -433,8 +610,10 @@ pub fn parse_run(output: &str) -> Result<bool, (RunRefusal, String)> {
     static RUNNING: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bRunning job(\s+\[FORCED\])?"));
     static DENIED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)SecurityException|Permission Denial"));
     static NOT_READY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)not ready|constraint|unsatisf|not satisf|-f\b|force"));
-    static MISSING: LazyLock<Regex> =
-        LazyLock::new(|| re(r"(?i)not found|unknown|no such|doesn't exist|does not exist|no job|can't find|cannot find|invalid"));
+    static MISSING: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?i)not found|unknown|no such|doesn't exist|does not exist|no job|can't find|cannot find|could not find|invalid")
+    });
+    static NO_JOB: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)could not find job"));
     let shown = output.trim();
     if let Some(m) = RUNNING.captures(output) {
         return Ok(m.get(1).is_some());
@@ -443,7 +622,7 @@ pub fn parse_run(output: &str) -> Result<bool, (RunRefusal, String)> {
         (RunRefusal::PermissionDenied, "the shell may not run this job: cmd jobscheduler refused with a permission error")
     } else if NOT_READY.is_match(output) {
         (RunRefusal::NotReady, "the job's constraints are not satisfied; run it with force: true to bypass them")
-    } else if MISSING.is_match(output) && output.to_ascii_lowercase().contains("package") {
+    } else if MISSING.is_match(output) && !NO_JOB.is_match(output) && output.to_ascii_lowercase().contains("package") {
         (RunRefusal::PackageNotFound, "the package is not installed for that user")
     } else if MISSING.is_match(output) {
         (RunRefusal::JobNotFound, "the app has no job with that id; list its jobs first")
@@ -644,8 +823,17 @@ Current Alarm Manager state:
 
     #[test]
     fn the_run_command_forces_only_when_asked() {
-        assert_eq!(run_command("com.example.app", 7, false), "cmd jobscheduler run com.example.app 7");
-        assert_eq!(run_command("com.example.app", -3, true), "cmd jobscheduler run -f com.example.app -3");
+        let job = |job_id, namespace: Option<&str>, user_id| Target { job_id, namespace: namespace.map(str::to_owned), user_id };
+        let command = |j: Target, force| run_command("com.example.app", &j, force);
+        assert_eq!(command(job(7, None, None), false).as_deref(), Ok("cmd jobscheduler run com.example.app 7"));
+        assert_eq!(command(job(-3, None, None), true).as_deref(), Ok("cmd jobscheduler run -f com.example.app -3"));
+        assert_eq!(
+            command(job(5, Some("androidx.work.systemjobscheduler"), Some(10)), false).as_deref(),
+            Ok("cmd jobscheduler run -u 10 -n 'androidx.work.systemjobscheduler' com.example.app 5")
+        );
+        for bad in ["", "a b", "a'; reboot", "-f", "a$(x)"] {
+            assert!(command(job(5, Some(bad), None), false).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -661,9 +849,72 @@ Current Alarm Manager state:
         assert_eq!(why("Job 7 not ready (constraints unsatisfied); use -f to force").0, RunRefusal::NotReady);
         assert_eq!(why("Package com.nope not found").0, RunRefusal::PackageNotFound);
         assert_eq!(why("Job not found").0, RunRefusal::JobNotFound);
+        assert_eq!(why("Could not find job 21 in package com.a.b / user 0").0, RunRefusal::JobNotFound, "API 36's words");
         let other = why("");
         assert_eq!(other.0, RunRefusal::Other);
         assert!(other.1.contains("(no output)"), "{}", other.1);
         assert_eq!(RunRefusal::NotReady.name(), "job_not_ready");
+    }
+
+    /// API 36 (measured): WorkManager's jobs are in a namespace, which stands where the `#` did.
+    const NAMESPACED: &str = "\
+  Registered 2 jobs:
+  JOB androidx.work.systemjobscheduler:u0a136/5: 9404f21 @androidx.work.systemjobscheduler@com.google.android.apps.safetyhub/androidx.work.impl.background.systemjob.SystemJobService
+    u0a136 tag=*job*r/@androidx.work.systemjobscheduler@com.google.android.apps.safetyhub/androidx.work.impl.background.systemjob.SystemJobService
+    Source: uid=u0a136 user=0 pkg=com.google.android.apps.safetyhub
+    JobInfo:
+      Service: com.google.android.apps.safetyhub/androidx.work.impl.background.systemjob.SystemJobService
+  JOB #u0a136/5: c342337 com.google.android.apps.safetyhub/.ScheduledTaskService
+    Source: uid=u0a136 user=0 pkg=com.google.android.apps.safetyhub
+Pending queue:
+  Pending #0: 9404f21 androidx.work.systemjobscheduler:u0a136/5 @androidx.work.systemjobscheduler@com.google.android.apps.safetyhub/x
+Active jobs:
+  Slot #0(ID=1590176): c342337 #u0a136/5 com.google.android.apps.safetyhub/.ScheduledTaskService
+";
+
+    /// WorkManager's diagnostics in the log on API 36, with uids (`-v brief -v uid`).
+    const LOG: &str = "--------- beginning of main\n\
+I/WM-DiagnosticsWrkr(10136: 7009): Recently completed work:\n\
+I/WM-DiagnosticsWrkr(10136: 7009): \n\
+I/WM-DiagnosticsWrkr(10136: 7009):  Id \t Class Name\t Job Id\t State\t Unique Name\t Tags\t\n\
+I/WM-DiagnosticsWrkr(10136: 7009): 1a460175-08cc-4b16-816c-fef9a6f287be\t com.a.Startup\t null\t SUCCEEDED\t once\t com.a.Startup\t\n\
+I/WM-DiagnosticsWrkr(10136: 7009): 716a4778-8737-4712-ac83-9d8a05971d41\t androidx.work.impl.workers.DiagnosticsWorker\t 34\t RUNNING\t \t androidx.work.impl.workers.DiagnosticsWorker\t\n\
+I/WM-DiagnosticsWrkr(10136: 7009): a6f58c17-cc65-4c13-87c1-b9dab378dca6\t com.a.Sync\t 5\t ENQUEUED\t SyncTask\t com.a.Sync,nightly\t\n\
+I/WM-DiagnosticsWrkr(10136: 7009): 36c85714-bccd-48a5-a4b3-abb9226a570d\t com.a.Sync\t 22\t ENQUEUED\t SyncTask1_\t com.a.Sync,hourly\t\n";
+
+    #[test]
+    fn a_namespaced_job_is_listed_beside_the_apps_own_of_the_same_id() {
+        let mut jobs = parse_jobs(NAMESPACED, Some("com.google.android.apps.safetyhub"));
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].namespace.as_deref(), Some("androidx.work.systemjobscheduler"));
+        assert!(jobs[0].work_manager && jobs[0].service.starts_with("com.google"), "{jobs:?}");
+        assert_eq!((jobs[0].pending, jobs[0].running, jobs[1].pending, jobs[1].running), (true, false, false, true));
+        name_workers(&mut jobs, &parse_work(LOG));
+        assert_eq!((jobs[0].worker_class.as_deref(), jobs[1].worker_class.as_deref()), (Some("com.a.Sync"), None));
+
+        let e = target(&jobs, 5, None, None).expect_err("two");
+        assert!(e.contains("2 jobs with id 5") && e.contains("`namespace`"), "{e}");
+        let ns = "androidx.work.systemjobscheduler";
+        assert_eq!(target(&jobs, 5, Some(ns), None), Ok(Target { job_id: 5, namespace: Some(ns.into()), user_id: None }));
+        assert_eq!(target(&jobs[..1], 5, None, None).map(|t| t.namespace), Ok(Some(ns.into())), "found without being told");
+        assert_eq!(target(&jobs, 9, None, None), Ok(Target { job_id: 9, namespace: None, user_id: None }));
+    }
+
+    #[test]
+    fn work_is_read_from_the_log_and_named_by_class_tag_or_unique_name() {
+        let work = parse_work(LOG);
+        assert_eq!(work.iter().map(|w| w.job_id).collect::<Vec<_>>(), [None, Some(5), Some(22)], "the log's own worker isn't the app's");
+        assert_eq!((work[1].tags.len(), work[1].unique_name.as_deref(), work[1].uid), (2, Some("SyncTask"), Some(10_136)));
+        assert_eq!(worker_job(&work, "nightly").map(|(id, _)| id), Ok(5));
+        assert_eq!(worker_job(&work, "SyncTask1_").map(|(id, _)| id), Ok(22));
+        for (name, says) in [("Sync", "names 2 jobs (5, 22)"), ("Startup", "SUCCEEDED"), ("Nope", "com.a.Startup, com.a.Sync")] {
+            let e = worker_job(&work, name).expect_err(name);
+            assert!(e.contains(says), "{e}");
+        }
+        let again = "a6f58c17-cc65-4c13-87c1-b9dab378dca6\t com.a.Sync\t 5\t RUNNING\t null\t com.a.Sync\t";
+        let work = parse_work(&format!("{LOG}{again}"));
+        assert_eq!(work.iter().filter(|w| w.job_id == Some(5)).map(|w| w.state.as_str()).collect::<Vec<_>>(), ["RUNNING"]);
+        assert_eq!(parse_now("1798143723.945709927\n").as_deref(), Ok("1798143723.945"));
+        assert!(parse_now("1798143723.%N").is_err());
     }
 }

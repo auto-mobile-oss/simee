@@ -119,7 +119,7 @@ pub fn lint(spec: &Value) -> Findings {
     let data = RepeatData::new(spec, crate::contract::contract().limits.count("MAX_PROTOTYPE_LIST_ITEMS"));
     let scopes = key_scopes(spec, &data);
     let mut findings = Vec::new();
-    for (path, text) in crate::gates::text_fields(spec) {
+    for (path, text) in crate::gates::text_fields(&crate::tree::Tree::new(spec)) {
         if bound.contains(&path) || !text.contains('{') {
             continue;
         }

@@ -18,7 +18,7 @@
 //! one's `holds`, so the list names the causes.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Seek, SeekFrom};
 
 use super::super::{Reader, pretty, value_size};
 use super::{Index, Kind, LeakPath, Node, Obj, PathStep, Trail, find};
@@ -92,7 +92,7 @@ pub(super) struct Peek<'a, R> {
 /// How deep `mContext` → `mBase` is followed: wrappers nest a few deep, a cycle never ends.
 const CONTEXT_DEPTH: usize = 16;
 
-impl<'a, R: Read + Seek> Peek<'a, R> {
+impl<'a, R: BufRead + Seek> Peek<'a, R> {
     pub(super) fn new(input: &'a mut R, idx: &'a Index, ids: &'a [u64], id_size: u64) -> Self {
         Peek { input, idx, ids, id_size, slots: HashMap::new(), kinds: vec![None; idx.keys.len()] }
     }
@@ -308,7 +308,7 @@ fn id_at(b: &[u8]) -> u64 {
 }
 
 /// Every object whose fields say it is leaked, reachable or not.
-pub(super) fn find_leaks<R: Read + Seek>(peek: &mut Peek<R>) -> Result<Vec<Found>, String> {
+pub(super) fn find_leaks<R: BufRead + Seek>(peek: &mut Peek<R>) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
     for i in 0..peek.idx.objs.len() {
         let o = &peek.idx.objs[i];
@@ -347,7 +347,7 @@ fn root_name(tag: u8) -> &'static str {
 
 /// `trail`, a path from a GC root (empty when none reaches `target`), as a [`LeakPath`]: each step
 /// with the reference that holds it.
-pub(super) fn describe_path<R: Read + Seek>(
+pub(super) fn describe_path<R: BufRead + Seek>(
     peek: &mut Peek<R>,
     root_kind: &HashMap<Node, u8>,
     target: u64,
@@ -376,7 +376,7 @@ pub(super) fn describe_path<R: Read + Seek>(
 
 /// The leaks no other leak holds, most retained first, `top` of them, with their paths; `found` are
 /// the reachable leaks with their trails.
-pub(super) fn report<R: Read + Seek>(
+pub(super) fn report<R: BufRead + Seek>(
     peek: &mut Peek<R>,
     root_kind: &HashMap<Node, u8>,
     found: Vec<(Found, Trail)>,

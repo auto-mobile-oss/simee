@@ -46,6 +46,14 @@ interface PrototypePlatformModule {
   val name: String
   val capability: String
 
+  /**
+   * The capabilities this module supports besides [capability]: of single calls, such as a player's
+   * queue calls, or of what is behind it, such as a map's backend. A call whose capability isn't
+   * here is refused as unsupported.
+   */
+  val callCapabilities: Set<String>
+    get() = emptySet()
+
   fun availability(): PlatformAvailability
 
   suspend fun call(call: PlatformCall): PlatformCallResult
@@ -75,7 +83,8 @@ class PrototypePlatformRegistry(modules: List<PrototypePlatformModule>) {
     require(this.modules.all { it.name.isNotBlank() && '/' !in it.name && '.' !in it.name })
   }
 
-  val capabilities: Set<String> = this.modules.map { it.capability }.toSortedSet()
+  val capabilities: Set<String> =
+    this.modules.flatMap { it.callCapabilities + it.capability }.toSortedSet()
 
   internal fun module(call: String): PrototypePlatformModule? = modules.firstOrNull {
     it.name == call.substringBefore('.')

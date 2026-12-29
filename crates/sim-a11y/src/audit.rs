@@ -300,7 +300,7 @@ fn missing_descriptions(nodes: &[&A11yNode]) -> Vec<Finding> {
         .iter()
         .filter(|n| {
             let interactive = clickable(n) || n.focusable == Some(true) || n.checked.is_some();
-            interactive && !has_own_name(n) && !(clickable(n) && descendant_named(n))
+            interactive && !has_own_name(n) && !(clickable(n) && (descendant_named(n) || only_a_number(n)))
         })
         .map(|n| {
             let kind = class(n).map_or_else(|| n.role.as_str().to_string(), str::to_string);
@@ -312,6 +312,21 @@ fn missing_descriptions(nodes: &[&A11yNode]) -> Vec<Finding> {
 /// A descendant's label says something: a lone glyph ("•") doesn't name a control, any letter does.
 fn descendant_named(n: &A11yNode) -> bool {
     n.children.iter().any(|c| c.label.as_deref().is_some_and(|s| s.chars().any(char::is_alphabetic)) || descendant_named(c))
+}
+
+/// A number is all the control holds: the key of a PIN pad. Beside an icon or another text it is a
+/// badge, which doesn't name the control (#5139, AutoMobile's `isSingleTextControl`).
+fn only_a_number(n: &A11yNode) -> bool {
+    fn walk<'a>(n: &'a A11yNode, texts: &mut Vec<&'a str>) -> bool {
+        n.children.iter().all(|c| {
+            let picture = c.role == Role::Image || class(c).is_some_and(|k| k.contains("Image") || k.contains("Icon"));
+            let said = [c.label.as_deref(), c.value.as_deref()].into_iter().flatten().map(str::trim).find(|s| !s.is_empty());
+            texts.extend(said);
+            !picture && walk(c, texts)
+        })
+    }
+    let mut texts = Vec::new();
+    walk(n, &mut texts) && matches!(texts[..], [one] if one.chars().any(char::is_numeric))
 }
 
 /// `touch-target-too-small`: a clickable element under 44 dp/pt on either side.

@@ -2,6 +2,7 @@ package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.jasonpearson.automobile.protocol.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -264,5 +265,64 @@ class PrototypeForegroundTest {
       prototypeForegroundFromWindows(windows.map { it.copy(active = false) }, own),
     )
     assertNull(prototypeForegroundFromWindows(windows.take(2), own))
+  }
+
+  @Test
+  fun `a system sheet hides the prototype until it is over`() = runTest {
+    controller.show("s", spec())
+    val shown = tracker.around {
+      assertFalse("hidden before the sheet starts", host.isShowing)
+      assertTrue(status().suspended)
+      // Before Android 14 the sheet is the framework's own window, which moves no foreground.
+      tracker.onWindowEvent("android", app)
+      settle()
+      assertFalse(host.isShowing)
+      "shared"
+    }
+    assertEquals("shared", shown)
+    settle()
+    assertFalse("the chosen app may still be opening", host.isShowing)
+    settle()
+    assertTrue(host.isShowing)
+    assertFalse(tracker.suspended)
+    assertEquals(PrototypeScalar.Numeric(3.0), status().state["count"])
+    assertTrue(events.none { it.kind == PrototypeEventKind.DISMISSED })
+  }
+
+  @Test
+  fun `the app chosen in a system sheet keeps the prototype hidden`() = runTest {
+    controller.show("s", spec())
+    tracker.around { tracker.onWindowEvent("com.example.mail", app) }
+    settle()
+    settle()
+    assertFalse(host.isShowing)
+    assertTrue(tracker.suspended)
+    tracker.onWindowEvent("com.example.app", app)
+    settle()
+    assertTrue(host.isShowing)
+  }
+
+  @Test
+  fun `a system sheet hides a prototype that follows no app, and every other window`() = runTest {
+    foreground = null
+    controller.show("s", spec())
+    val other = tracker.fork()
+    tracker.around {
+      assertFalse(host.isShowing)
+      assertTrue(other.suspended)
+    }
+    settle()
+    settle()
+    assertTrue(host.isShowing)
+    assertFalse(other.suspended)
+  }
+
+  @Test
+  fun `a share that is cancelled brings the prototype back at once`() = runTest {
+    controller.show("s", spec())
+    val failed = runCatching { tracker.around { throw CancellationException("ended") } }
+    assertTrue(failed.isFailure)
+    assertTrue(host.isShowing)
+    assertFalse(tracker.suspended)
   }
 }

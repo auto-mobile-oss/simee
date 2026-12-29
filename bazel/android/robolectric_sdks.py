@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The Robolectric SDKs each on-device Android module's tests run on, as Gradle computes them.
+"""The Robolectric SDKs each on-device Android module's tests run on.
 
     python3 bazel/android/robolectric_sdks.py           # print <module> <sdks>
     python3 bazel/android/robolectric_sdks.py --check   # fail if a BUILD.bazel's robolectric_sdks differs
 
-A port of build-logic's RobolectricAndroidAll.moduleSdks: every SDK a test's @Config(sdk = ...)
+Every SDK a test's @Config(sdk = ...)
 names, the sdk= pin of every robolectric.properties under src/test*, and the oldest SDK (24) when
 src/test/resources/robolectric.properties has no pin. Bazel downloads only these android-all jars
 for a module's tests (//bazel/android:defs.bzl, robolectric_sdks).

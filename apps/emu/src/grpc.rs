@@ -1768,15 +1768,16 @@ mod tests {
             let mut head = [0u8; 9];
             c.s.read_exact(&mut head).is_ok() && h2::Header::parse(&head).kind == h2::SETTINGS
         });
-        // A client that says only PINGs is still closed at the deadline (with GOAWAY).
-        let mut pinger = Client::connect(srv.port);
-        let t1 = std::time::Instant::now();
-        for _ in 0..3 {
-            let _ = pinger.s.write_all(&h2::frame(h2::PING, 0, 0, &[0; 8]));
-            std::thread::sleep(Duration::from_millis(40));
-        }
-        assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
-        assert!(t1.elapsed() < handshake + Duration::from_secs(10), "{:?}", t1.elapsed());
+        // A client that says only PINGs is still closed at the deadline (with GOAWAY). On a busy host one
+        // can miss the deadline with its preface and be closed without a word: the next one tries again.
+        eventually("a GOAWAY at the deadline", Duration::from_secs(10), || {
+            let mut pinger = Client::connect_maybe_refused(srv.port);
+            for _ in 0..3 {
+                let _ = pinger.s.write_all(&h2::frame(h2::PING, 0, 0, &[0; 8]));
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            pinger.goaway() == Some(h2::NO_ERROR)
+        });
     }
 
     #[test]

@@ -1,6 +1,92 @@
 //! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
 //! `emu-sparse`.
 
+/// Hands `file`'s writes to the drive, in order with later ones: what a guest's disk flush promises.
+/// macOS' plain fsync leaves the drive free to write them in any order, which a power cut shows;
+/// `F_BARRIERFSYNC` doesn't, and costs far less than emptying the drive's cache (`F_FULLFSYNC`,
+/// std's `sync_all`; #3273 measured both). A volume without barriers gets the plain one.
+pub fn ordered_sync(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is this open file's, and the command takes no argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)) {
+            return Err(e);
+        }
+    }
+    #[cfg(unix)]
+    return rustix::fs::fsync(file).map_err(std::io::Error::from);
+    #[cfg(not(unix))]
+    return file.sync_data();
+}
+
+/// Which start of the host this is: the same until the host restarts, `None` where it can't be told.
+/// What a program wrote before that is still in the host's memory, on the drive or not.
+pub fn host_boot() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let id = {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: a NUL-terminated name; `buf` is `len` writable bytes and `len` is updated to the
+        // bytes written; no new value is set.
+        let rc =
+            unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            return None;
+        }
+        std::str::from_utf8(buf.get(..len)?).ok()?.trim_end_matches('\0').to_string()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let id = String::new();
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// Gives the host the memory this process freed but its allocator still holds, and returns how much
+/// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
+/// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
+/// leaves alone.
+pub fn trim_heap() -> u64 {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let resident = || -> Option<u64> { std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse().ok() };
+        let before = resident();
+        // SAFETY: takes no pointer; it locks each heap in turn, as an allocation does.
+        unsafe { libc::malloc_trim(0) };
+        let pages = before.zip(resident()).map_or(0, |(b, a)| b.saturating_sub(a));
+        pages * rustix::param::page_size() as u64
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    0
+}
+
+/// Heaps glibc may spread this process's threads over. Its default is 8 for each CPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAPS: libc::c_int = 8;
+
+/// Has glibc share 8 heaps between this process's threads, before it starts any. emu and its
+/// renderer run over a hundred threads, new ones each boot, and what one frees stays resident in
+/// its heap between what others still use: with the default 32 heaps of a 4 CPU host, emu grew 2 to
+/// 4 MiB at each reboot with nothing leaked, and not at all with 8. `MALLOC_ARENA_MAX` and a
+/// `GLIBC_TUNABLES` that names it still decide. Does nothing with any other allocator.
+pub fn share_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let chosen = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+            || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.arena_max"));
+        if !chosen {
+            // SAFETY: takes no pointer; it sets a limit the allocator reads when a thread needs a heap.
+            unsafe { libc::mallopt(libc::M_ARENA_MAX, HEAPS) };
+        }
+    }
+}
+
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
 /// every thread at that parent's QoS, which keeps it on efficiency cores.
@@ -499,6 +585,8 @@ pub fn qos() -> Option<Qos> {
 /// Flush what must reach a file before calling it. Windows: `std::process::exit` (emu boots no
 /// guest there).
 pub fn exit_now(code: i32) -> ! {
+    #[cfg(all(unix, simee_profile_training))]
+    write_profile();
     #[cfg(unix)]
     // SAFETY: `_exit` takes a plain integer and never returns; it touches no Rust-owned memory,
     // and skipping destructors and exit handlers is its documented purpose.
@@ -507,6 +595,19 @@ pub fn exit_now(code: i32) -> ! {
     }
     #[cfg(not(unix))]
     std::process::exit(code)
+}
+
+/// Writes the counters of a build with `-Cprofile-generate` to `LLVM_PROFILE_FILE`. The profiler does that in an exit handler,
+/// which [`exit_now`] skips. Only the build that trains a release has this (`scripts/release/pgo.sh`); without
+/// `-Cprofile-generate` it doesn't link.
+#[cfg(all(unix, simee_profile_training))]
+fn write_profile() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> std::ffi::c_int;
+    }
+    // SAFETY: the profiler's runtime, linked in by `-Cprofile-generate`: it takes nothing, and reads only its own counters.
+    let failed = unsafe { __llvm_profile_write_file() };
+    eprintln!("emu: profile {}", if failed == 0 { "written" } else { "not written" });
 }
 
 /// Whether process `pid` exists and hasn't exited.
@@ -781,6 +882,14 @@ mod watch_imp {
 mod tests {
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_start_of_the_host_keeps_its_name() {
+        let id = host_boot().expect("this host says");
+        assert!(id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
+        assert_eq!(host_boot(), Some(id));
+    }
 
     #[test]
     fn foreground_role_applies_and_reads_back() {

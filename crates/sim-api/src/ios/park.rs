@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
 use sim_core::park::{self, Proc, Row, Signal, SignalError};
+use sim_core::platform::Platform;
 
 use super::{Session, Settled, wait_settled};
 use crate::params::{err, opt_bool};
@@ -72,15 +73,21 @@ pub(crate) fn unpark_options(p: &Value) -> Result<(bool, Duration), String> {
     Ok((opt_bool(p, "ready")?.unwrap_or(true), timeout))
 }
 
-/// Whether the call in flight `f` names the device `udid`: by its UDID, else by looking its name
-/// up in its own device set. One that doesn't resolve to a simulator (an AVD's name) doesn't.
+/// Whether the call in flight `f` is on the device `udid`: the device it found, else the one it
+/// names by its UDID, else by looking its name up in its own device set. One that doesn't resolve
+/// to a simulator (an AVD's name) isn't.
 fn names(s: &mut Session, f: &Flight, udid: &str) -> bool {
+    f.is_on(Platform::Ios, udid, |f| named(s, f, udid))
+}
+
+fn named(s: &mut Session, f: &Flight, udid: &str) -> bool {
     if sim_core::device::is_udid(&f.query) {
         return f.query.eq_ignore_ascii_case(udid);
     }
     let set = s.set();
     s.use_set(Ok(f.set.clone()));
-    let named = s.udid(&json!({"device": f.query})).is_ok_and(|u| u.eq_ignore_ascii_case(udid));
+    // Not `Session::udid`: it would say this thread's own call had found that device.
+    let named = s.ctx().is_ok_and(|c| c.resolve(&f.query).is_ok_and(|(_, info)| info.udid.eq_ignore_ascii_case(udid)));
     s.use_set(set);
     named
 }
@@ -193,10 +200,16 @@ pub(super) fn unpark(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// needs it, or continues it, waiting for readiness when the method does. `delete` then shuts it
 /// down, as it may delete only a device that is off. A device that doesn't resolve is left to
 /// the method, which says why.
-pub(crate) fn ensure_unparked(s: &mut Session, query: &str, method: &str, passive: bool) -> Result<Prior, String> {
+pub(crate) fn ensure_unparked(
+    s: &mut Session,
+    query: &str,
+    method: &str,
+    passive: bool,
+    refuse: &dyn Fn() -> Result<(), String>,
+) -> Result<Prior, String> {
     let Ok(udid) = s.udid(&json!({"device": query})) else { return Ok(Prior::Untouched) };
     let Ok(store) = Store::default_store() else { return Ok(Prior::Untouched) };
-    let prior = crate::park::before_call(&mut Kernel, &store, &udid, method, passive)?;
+    let prior = crate::park::before_call(&mut Kernel, &store, &udid, method, passive, refuse)?;
     if let Prior::Unparked { wait } = prior {
         if wait {
             // A device that isn't ready yet is still continued: the method waits on it as it

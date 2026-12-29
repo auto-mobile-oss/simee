@@ -109,7 +109,7 @@ class PrototypeMultiSurfaceTest {
           ),
         foreground = foreground,
         requestScope = cleanupScope,
-        clearAssets = { cleared++ },
+        retireAssets = { PrototypeAssetRelease { cleared++ } },
         hostFactory = { FakePrototypeHost().also { hosts += it } },
         deviceAppearance = deviceAppearance,
         windowOnScreen = PrototypeWindowOnScreen { onScreen(it) },

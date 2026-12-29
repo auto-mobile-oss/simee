@@ -1,10 +1,8 @@
 package dev.jasonpearson.automobile.prototype.appshell
 
 import android.net.LocalServerSocket
-import android.net.LocalSocket
 import android.os.Build
 import android.util.Log
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Collections
 import kotlinx.coroutines.CancellationException
@@ -13,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Android-only abstract-namespace listener; all protocol policy lives in [AppAttachAgent]. */
 internal class AppAttachServer
@@ -23,7 +20,7 @@ private constructor(
   private val scope: CoroutineScope,
   private val io: CoroutineDispatcher,
 ) {
-  private val connections = Collections.synchronizedSet(mutableSetOf<SocketConnection>())
+  private val connections = Collections.synchronizedSet(mutableSetOf<StreamConnection>())
   private var acceptJob: Job? = null
   @Volatile private var closed = false
 
@@ -32,7 +29,8 @@ private constructor(
       scope.launch(io) {
         try {
           while (!closed) {
-            val connection = SocketConnection(listener.accept(), io)
+            val socket = listener.accept()
+            val connection = StreamConnection(socket.inputStream, socket.outputStream, socket, io)
             synchronized(connections) {
               if (closed) connection.close()
               else {
@@ -89,42 +87,6 @@ private constructor(
         Log.w(TAG, "Cannot open attach listener")
         null
       }
-    }
-  }
-}
-
-private class SocketConnection(
-  private val socket: LocalSocket,
-  private val io: CoroutineDispatcher,
-) : AttachConnection {
-  private val input = socket.inputStream.buffered()
-  private val output = socket.outputStream.buffered()
-
-  override suspend fun readLine(maxBytes: Int): String? =
-    withContext(io) {
-      val bytes = ByteArrayOutputStream()
-      var value = input.read()
-      while (value != '\n'.code) {
-        if (value == -1) return@withContext null
-        if (bytes.size() == maxBytes) throw IOException("Attach frame exceeds limit")
-        bytes.write(value)
-        value = input.read()
-      }
-      bytes.toString(Charsets.UTF_8.name()).removeSuffix("\r")
-    }
-
-  override suspend fun write(line: String) =
-    withContext(io) {
-      output.write(line.toByteArray(Charsets.UTF_8))
-      output.write('\n'.code)
-      output.flush()
-    }
-
-  override fun close() {
-    try {
-      socket.close()
-    } catch (_: IOException) {
-      Log.d("PrototypeAppAttach", "Attach peer already closed")
     }
   }
 }

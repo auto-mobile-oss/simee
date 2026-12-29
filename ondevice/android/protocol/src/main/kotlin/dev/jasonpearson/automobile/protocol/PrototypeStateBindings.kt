@@ -20,6 +20,7 @@ internal object PrototypeStateBindings {
       "dialog" to "Dialog",
       "snackbar" to "Snackbar",
       "menu" to "Menu",
+      "popover" to "Popover",
       "tooltip" to "Tooltip",
       "drawer" to "Drawer",
     )

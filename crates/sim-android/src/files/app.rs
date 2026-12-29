@@ -5,7 +5,8 @@
 //! root is refused with the reason, since `userdata` is encrypted on the host and nothing else
 //! can read it. The app's files cross adb as `tar` (the guest's toybox): out through
 //! `exec-out`, in as a temp file the checked [`Adb::write_file`] uploads into the app's own
-//! container (so an upload is verified and can't be redirected), unpacked from there.
+//! container (so an upload is verified and can't be redirected), unpacked from there. The files the
+//! app has are removed after that upload, never before.
 //!
 //! What goes in a bundle passes [`sim_bundle::app::filter`]: no path or link that leaves the
 //! app's files, no caches. An import filters again (the bundle is untrusted), empties the data
@@ -368,18 +369,26 @@ impl Adb {
                     ));
                     continue;
                 }
-                if replace {
-                    self.clear_container(&loc.root, allow)?;
-                }
                 if empty {
+                    if replace {
+                        self.clear_container(&loc.root, allow)?;
+                    }
                     applied.push(name);
                     continue;
                 }
+                // Uploaded beside what the app has, which goes only once the device holds the whole
+                // archive and can read it (#4963): until then a full disk or a lost adb costs nothing.
                 let upload = format!("{}/{UPLOAD}", loc.root.trim_start_matches('/'));
                 self.write_file(&upload, &clean, allow)?;
                 let restore = part_access.is_root() && loc.kind == Kind::Data;
+                let system = if loc.kind == Kind::Data { "! -name lib " } else { "" };
+                let clear = if replace {
+                    format!("find . -mindepth 1 -maxdepth 1 {system}! -name {UPLOAD} -exec rm -rf {{}} + || exit 1; ")
+                } else {
+                    String::new()
+                };
                 let mut script = format!(
-                    "{}; {}; o=$(stat -c '%u:%g' .) || exit 1; tar -xpf ./{UPLOAD}; s=$?; rm -f ./{UPLOAD}; [ $s -eq 0 ] || exit $s",
+                    "{}; {}; o=$(stat -c '%u:%g' .) || exit 1; tar -tf ./{UPLOAD} >/dev/null || {{ rm -f ./{UPLOAD}; exit 1; }}; {clear}tar -xpf ./{UPLOAD}; s=$?; rm -f ./{UPLOAD}; [ $s -eq 0 ] || exit $s",
                     guard(&loc, &loc.root),
                     enter(&shell_quote(&loc.root))
                 );
@@ -603,6 +612,26 @@ mod tests {
         f.fake.install_as(RELEASE);
         let done = f.adb.app_import(files_of(&to), NONE).expect("import of an empty data part");
         assert_eq!(done.applied, vec!["binary", "data"]);
+    }
+
+    /// #4963: the app's data used to be cleared before the archive was on the device.
+    #[test]
+    fn a_failed_upload_leaves_the_apps_data_as_it_was() {
+        for (tag, root) in [("upfailsu", Root::Su), ("upfailadbd", Root::Adbd)] {
+            let f = fixture(tag, root);
+            seed(&f);
+            let to = f.root.join("release.tar");
+            f.adb.app_export(source(), RELEASE, incl(&["data", "external"]), NONE, &to, &Options::default()).expect("export");
+            let data = f.fake.on_device("data/user/0/com.example.release");
+            let external = f.fake.on_device("sdcard/Android/data/com.example.release/files/ext.txt");
+            fs::write(data.join("newer.txt"), b"since the export").expect("newer");
+            f.fake.fail_upload();
+            f.adb.app_import(files_of(&to), NONE).expect_err("the upload fails");
+            assert_eq!(fs::read(data.join("newer.txt")).expect("still there"), b"since the export", "{tag}");
+            assert_eq!(fs::read(data.join("databases/app.db")).expect("still there"), b"SQLite format 3\0rows", "{tag}");
+            assert_eq!(fs::read(&external).expect("still there"), b"external", "{tag}");
+            assert!(!data.join(UPLOAD).exists(), "{tag}: nothing is left of the upload");
+        }
     }
 
     #[test]

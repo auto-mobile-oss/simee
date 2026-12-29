@@ -125,6 +125,12 @@ fn update<T>(state_dir: &Path, f: impl FnOnce(&mut State) -> Result<T, String>) 
     Ok(out)
 }
 
+/// Whether the inventory's renderer item is the one boots use: loaded itself, or under simee's own
+/// renderer, which is laid over it and loads by default on Linux.
+pub fn renderer_in_force(item: &Value) -> bool {
+    item["loaded"] == true || item["under_fork"] == true
+}
+
 /// The ids `tooling_pin` and the lock accept from an inventory: system images, platform-tools and
 /// simee's renderer (once, by its package). The SDK's own `emulator` isn't managed.
 pub fn installed_from(inventory: &Value) -> Installed {
@@ -135,7 +141,7 @@ pub fn installed_from(inventory: &Value) -> Installed {
         match kind {
             "system_image" | "platform_tools" => out.push((id.to_owned(), revision)),
             // The revision emu loads, when one is.
-            "renderer" if i["loaded"] == true => out.push((RENDERER_ID.to_owned(), revision)),
+            "renderer" if renderer_in_force(i) => out.push((RENDERER_ID.to_owned(), revision)),
             "renderer" if !out.iter().any(|(id, _)| id == RENDERER_ID) => out.push((RENDERER_ID.to_owned(), None)),
             _ => {}
         }
@@ -511,5 +517,9 @@ mod tests {
         let mut want = installed();
         want.sort();
         assert_eq!(installed_from(&inv), want);
+        let mut under = inv;
+        under["items"][2]["loaded"] = json!(false);
+        under["items"][2]["under_fork"] = json!(true);
+        assert_eq!(installed_from(&under), want, "simee's renderer laid over it");
     }
 }

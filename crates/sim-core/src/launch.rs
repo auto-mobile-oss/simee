@@ -74,6 +74,15 @@ pub fn intent_params(component: &str, p: &Value) -> Value {
     v
 }
 
+/// Why `package` crashed, from the lines of Android's crash log (`logcat -b crash -v raw`): the last
+/// Java exception (`Process: <package>, PID: n`, then the exception) or native signal (`>>> <package>
+/// <<<`, then `signal 11 (SIGSEGV), …`) of any of its processes.
+pub fn crash_of(log: &str, package: &str) -> Option<String> {
+    let ours = |process: &str| process.strip_prefix(package).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+    let crashes = crate::crash_drain::android_ended(log);
+    crashes.into_iter().rev().find(|c| ours(&c.process) && !c.reason.is_empty()).map(|c| c.reason)
+}
+
 /// How long an iOS `launch` watches the new process by default (#4203): an app that dies in its
 /// first moments (a missing scene configuration) is reported, not given a pid.
 pub const DEFAULT_WAIT_ALIVE_MS: u64 = 100;
@@ -125,6 +134,21 @@ pub fn exited_message(bundle_id: &str, pid: i32, after_ms: u64) -> String {
 mod tests {
     use super::*;
     use crate::intent::Intent;
+
+    #[test]
+    fn the_crash_log_names_the_apps_last_crash() {
+        let java = "FATAL EXCEPTION: main\nProcess: com.example.app, PID: 9\njava.lang.IllegalStateException: no key\n\tat a.b(C.java:1)\n";
+        assert_eq!(crash_of(java, "com.example.app").as_deref(), Some("java.lang.IllegalStateException: no key"));
+        assert_eq!(crash_of(java, "com.example"), None);
+        let native = "*** *** ***\nCmdline: com.example.app:ui\npid: 9, tid: 9, name: ple.app:ui  >>> com.example.app:ui <<<\nuid: 10123\n\
+                      signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0\n";
+        assert_eq!(
+            crash_of(&format!("{java}{native}"), "com.example.app").as_deref(),
+            Some("signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0")
+        );
+        assert_eq!(crash_of("Process: com.example.app, PID: 9\n", "com.example.app"), None);
+        assert_eq!(crash_of("", "com.example.app"), None);
+    }
 
     #[test]
     fn wait_alive_reads_milliseconds() {

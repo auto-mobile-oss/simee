@@ -5,23 +5,30 @@ import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeCaptureSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDeviceAppearance
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDeviceLocale
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMicrophone
 import dev.jasonpearson.automobile.ctrlproxy.prototype.CoroutinePrototypeScheduler
 import dev.jasonpearson.automobile.ctrlproxy.prototype.DefaultPrototypeHost
 import dev.jasonpearson.automobile.ctrlproxy.prototype.OkHttpPrototypeChannelTransport
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAudioRecorderModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdropSupport
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBackdrops
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCaptureModules
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelTransports
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDeviceNetwork
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEventSink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHttpClients
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeInset
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeInjectedMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeLifecycle
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRealtimeConfig
 import dev.jasonpearson.automobile.ctrlproxy.prototype.hasPrototypeTitle
+import dev.jasonpearson.automobile.ctrlproxy.prototype.retirePrototypeUploads
 import dev.jasonpearson.automobile.ctrlproxy.prototype.validatePrototypeShaderUniforms
+import dev.jasonpearson.automobile.prototype.PrototypePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -72,10 +79,8 @@ internal fun CtrlProxy.createPrototypeController(): PrototypeController {
       },
     windowOnScreen = prototypeWindowProbe(),
     displays = prototypeDisplays,
-    clearAssets = {
-      prototypeAssets.clear()
-      prototypeMediaUploadController.clear()
-    },
+    retireAssets = { retirePrototypeUploads(prototypeAssets, prototypeMediaUploadController) },
+    departedMedia = prototypeDeviceMedia::departed,
     hasAsset = { prototypeAssets.lookup(it) != null },
     validateShaders = { validatePrototypeShaderUniforms(it, prototypeAssets::lookup) },
     images = prototypeImages,
@@ -96,6 +101,39 @@ internal fun CtrlProxy.createPrototypeController(): PrototypeController {
     platform = prototypePlatform,
   )
 }
+
+/**
+ * [platform] with the modules whose results are device media items (#4055): a host answers a pick or
+ * a capture with its own files, and a voice note is recorded here or answered the same way.
+ */
+internal fun CtrlProxy.withDeviceMedia(platform: PrototypePlatform) =
+  PrototypePlatform(
+    platform.registry.modules +
+      PrototypeInjectedMediaModule.all { prototypeDeviceMedia.lookup(it) } +
+      PrototypeCaptureModules.retain(
+        listOf(prototypeAudioRecorder()),
+        AndroidPrototypeCaptureSupport(this),
+      ),
+  )
+
+private fun CtrlProxy.prototypeAudioRecorder() =
+  PrototypeAudioRecorderModule(
+    AndroidPrototypeMicrophone(this),
+    prototypeRecordingFiles,
+    keeper = { file, durationMs, prototype, wanted ->
+      prototypeDeviceMedia.keepRecording(
+        file,
+        PrototypeAudioRecorderModule.MIME_TYPE,
+        durationMs,
+        prototype,
+        { id, block -> prototypeController.whileShown(id, block) },
+        wanted,
+      )
+    },
+    lookup = { prototypeDeviceMedia.lookup(it) },
+    // An overlay can't show Android's dialog.
+    denied = "Microphone permission denied: grant android.permission.RECORD_AUDIO to CtrlProxy",
+  )
 
 /** `via: "host"` relays over the host socket; `via: "device"` and remote images use the device. */
 private fun CtrlProxy.prototypeHttpClients() =

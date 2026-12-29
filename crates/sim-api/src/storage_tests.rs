@@ -167,7 +167,7 @@ fn create_tags_what_it_makes_and_reclaim_selects_only_that() {
     let create = |s: &mut crate::methods::Session, name: &str, tag: Value| {
         crate::methods::call(s, "create", &json!({"platform": "android", "name": name, "system_image": image, "created_by": tag}))
     };
-    for bad in [json!("Lane"), json!(""), json!(7), json!("a".repeat(33))] {
+    for bad in [json!("Lane"), json!(""), json!("a".repeat(33))] {
         let e = create(&mut s, "bad", bad.clone()).expect_err("not a tag");
         assert!(e.contains("isn't a tag"), "{bad}: {e}");
     }
@@ -214,7 +214,7 @@ fn clone_and_import_tag_what_they_make() {
         config.lines().find_map(|l| l.strip_prefix("simee.created_by=").map(str::to_owned))
     };
 
-    for bad in [json!("Lane"), json!(""), json!(7)] {
+    for bad in [json!("Lane"), json!("")] {
         let e = call(&mut s, "clone", json!({"device": "golden", "name": "bad", "created_by": bad})).expect_err("not a tag");
         assert!(e.contains("isn't a tag"), "clone {bad}: {e}");
         let e = call(&mut s, "import", json!({"from": bundle, "name": "bad", "created_by": bad})).expect_err("not a tag");

@@ -432,7 +432,7 @@ impl Search<'_> {
 }
 
 /// The swipe that goes `way` across `container` and covers `travel` of it.
-fn plan_move(container: Bounds, way: Direction, travel: f64) -> Move {
+pub fn plan_move(container: Bounds, way: Direction, travel: f64) -> Move {
     let (ux, uy) = way.unit();
     let extent = if way.vertical() { container.height } else { container.width };
     let distance = (f64::from(extent) * travel) as i64;
@@ -473,7 +473,29 @@ fn find(frame: &ObserveFrame, target: &Query, container: Bounds) -> Result<Optio
 
 /// The box a swipe goes across: the node `explicit` selects, else the scrollable
 /// `auto_container` picks, else `fallback` (the last frame's), else the screen.
+///
+/// Only the part a finger can swipe: a list's box may reach past the screen (iOS gives a scroll
+/// view's whole content) or under the status bar, where a swipe opens the notification shade.
 pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>, fallback: Option<Bounds>) -> Result<Bounds, Error> {
+    container_box(frame, way, explicit, fallback).map(|b| swipeable(frame, b))
+}
+
+/// The part of the screen a finger can swipe, for a gesture across no container.
+pub fn screen_area(frame: &ObserveFrame) -> Result<Bounds, Error> {
+    screen_bounds(frame).map(|b| swipeable(frame, b)).ok_or_else(|| Error::Invalid("the observe frame has no display size".into()))
+}
+
+/// `b` inside the screen less its system insets (AutoMobile's `insetSwipeBounds`); inside the screen
+/// when nothing of it is clear of them.
+fn swipeable(frame: &ObserveFrame, b: Bounds) -> Bounds {
+    let (Some(screen), Some(display)) = (screen_bounds(frame), frame.displays.first()) else { return b };
+    let insets =
+        display.insets.as_ref().map(|i| i.system_bars.visible).or(display.safe_area.as_ref().map(|s| s.insets)).unwrap_or_default();
+    let clear = Bounds::from_corners(insets.left, insets.top, screen.width - insets.right, screen.height - insets.bottom);
+    [clear, screen].iter().map(|area| b.intersection(area)).find(|part| part.width > 0 && part.height > 0).unwrap_or(b)
+}
+
+fn container_box(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>, fallback: Option<Bounds>) -> Result<Bounds, Error> {
     if let Some(q) = explicit {
         return match resolve(frame, q, Intent::Inspect) {
             Ok(r) => Ok(r.bounds),
@@ -485,6 +507,11 @@ pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Qu
     Ok(auto_container(frame, way, screen).or(fallback).unwrap_or(screen))
 }
 
+/// Whether `node`'s box is the one a swipe `way` goes across when the call names no container.
+pub(super) fn auto_picks(frame: &ObserveFrame, way: Direction, node: &Node) -> bool {
+    screen_bounds(frame).and_then(|s| auto_container(frame, way, s)).is_some_and(|b| Some(b) == node.bounds)
+}
+
 fn screen_bounds(frame: &ObserveFrame) -> Option<Bounds> {
     let d = frame.displays.first()?;
     Some(Bounds { x: 0, y: 0, width: d.width, height: d.height })
@@ -492,14 +519,14 @@ fn screen_bounds(frame: &ObserveFrame) -> Option<Bounds> {
 
 /// A node a person can scroll: Android's `scrollable` flag or a `scroll` action, an iOS list or
 /// scroll view.
-fn scrollable(node: &Node, ios: bool) -> bool {
+pub(super) fn scrollable(node: &Node, ios: bool) -> bool {
     node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == "scrollable"))
         || node.actions.iter().any(|a| a.starts_with("scroll"))
         || (ios && matches!(node.role, Role::List | Role::ScrollView))
 }
 
 /// The axis a node is known to scroll along, from its orientation or the class names that have one.
-fn known_axis(node: &Node) -> Option<bool> {
+pub(super) fn known_axis(node: &Node) -> Option<bool> {
     if let Some(o) = native_str(node, "orientation") {
         match o.to_ascii_lowercase().as_str() {
             "vertical" => return Some(true),
@@ -567,7 +594,7 @@ fn named(node: &Node, h: &mut impl Hasher) -> bool {
 
 /// A hash of everything on screen, windows and all: two reads of a stopped screen agree, a moving
 /// one doesn't. The frame's own counters (`seq`, the time) are not in it.
-fn fingerprint(frame: &ObserveFrame) -> u64 {
+pub fn fingerprint(frame: &ObserveFrame) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in flatten(frame).iter().filter(|f| f.on_screen) {
         f.window.hash(&mut h);

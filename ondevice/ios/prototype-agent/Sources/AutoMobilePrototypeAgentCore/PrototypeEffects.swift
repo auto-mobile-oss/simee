@@ -89,13 +89,13 @@ enum PrototypeEffects {
     /// The reason a `degradedEffects` entry carries when SwiftUI cannot sample the node's pixels.
     static let platformReason = "platform"
 
-    /// Node types SwiftUI backs with a platform view (UIKit controls, scroll views and the stack's
-    /// marker view), where a `layerEffect` or `distortionEffect` renders a placeholder instead of the
+    /// Node types SwiftUI backs with a platform view (UIKit controls, scroll views, the map, the web
+    /// view and the stack's marker view), where a `layerEffect` or `distortionEffect` renders a placeholder instead of the
     /// content. A descendant with an `id` counts too: the renderer reports its menu bounds through a
     /// UIKit-backed marker view behind it (`PrototypeMenuBoundsReporter`).
     static let platformBackedTypes: Set<String> = [
         "textField", "searchBar", "slider", "select", "datePicker", "timePicker",
-        "scroll", "pager", "carousel", "stack", "dialog",
+        "scroll", "pager", "carousel", "stack", "dialog", "map", "webView",
     ]
 
     // MARK: Parsing

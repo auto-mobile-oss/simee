@@ -42,21 +42,15 @@ pub struct Stat {
     pub stock: &'static str,
 }
 
-/// The four numbers the hero leads with, each a cell of the README's Performance table.
-pub const STATS: [Stat; 4] = [
-    Stat { row: "Cold boot, a new device", side: Side::Android, label: "Android cold boot", stock: "SDK emulator" },
-    Stat { row: "Warm boot", side: Side::Android, label: "Android warm boot", stock: "SDK emulator" },
+/// The numbers the hero leads with, each a cell of the README's Performance table.
+pub const STATS: [Stat; 3] = [
+    Stat { row: "Cold boot, a new device", side: Side::Android, label: "Android cold boot", stock: "SDK emulator, likely software graphics" },
+    Stat { row: "Warm boot", side: Side::Android, label: "Android warm boot", stock: "SDK emulator, likely software graphics" },
     Stat {
         row: "Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`)",
         side: Side::Android,
         label: "Android peak RSS, warm",
-        stock: "SDK emulator",
-    },
-    Stat {
-        row: "Janky frames swiping the launcher, phone",
-        side: Side::Android,
-        label: "Android janky frames, launcher swipe",
-        stock: "SDK emulator",
+        stock: "SDK emulator, likely software graphics",
     },
 ];
 
@@ -83,7 +77,7 @@ pub const FEATURES: [(&str, &str, &str, &str); 6] = [
     (
         "drop-in",
         "A drop-in for the stock tools",
-        "Each device looks like the stock one: `adb`, `adb emu`, `simctl` and your test harnesses drive it unchanged. Android boots unmodified SDK system images, with no Android Studio and no Java.",
+        "Each device looks like the stock one: `adb`, `adb emu`, `simctl` and your test harnesses drive it unchanged. Android boots the SDK's own system images, with no Android Studio and no Java.",
         "/docs/comparison/",
     ),
     (

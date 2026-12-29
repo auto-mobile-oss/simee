@@ -114,14 +114,14 @@ fn report(o: &Outcome) -> String {
 fn can_boot(avd: &Avd) -> Result<(), String> {
     #[cfg(hv_hvf)]
     if avd.is_x86_64() {
-        return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
+        return Err("this host boots arm64 images only (x86_64 needs an x86_64 Linux host)".into());
     }
     #[cfg(hv_kvm)]
     {
         if avd.is_x86_64() {
-            return Err("this host boots arm64 images only (x86_64 needs software mode on x86_64 Linux)".into());
+            return Err("this host boots arm64 images only (x86_64 needs an x86_64 Linux host)".into());
         }
-        let (ok, what) = crate::accel_check();
+        let (ok, what) = crate::accel_check(None);
         if !ok {
             return Err(format!("no way to boot it here: {what}"));
         }
@@ -129,9 +129,9 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
     #[cfg(soft)]
     {
         if !avd.is_x86_64() {
-            return Err("software mode boots x86_64 images only".into());
+            return Err("this host boots x86_64 images only".into());
         }
-        let (ok, what) = crate::software::accel_check();
+        let (ok, what) = crate::software::accel_check(None);
         if !ok {
             return Err(format!("no way to boot it here: {what}"));
         }
@@ -145,14 +145,16 @@ fn can_boot(avd: &Avd) -> Result<(), String> {
     }
 }
 
-/// Why a boot with these graphics facts can't reach `boot completed` (Android's hwcomposer needs
-/// the renderer, #2270), so a golden build would wait out `BOOT_LIMIT` for nothing; None when it can.
+/// Why a golden build shouldn't wait for `boot completed` with these graphics facts: without the
+/// renderer Android never gets there (its hwcomposer needs it, #2270), and under KVM no full boot
+/// has been seen yet, renderer or not, so the build could wait out `BOOT_LIMIT` for nothing. None
+/// when it can go ahead.
 #[cfg(any(boots, test))]
 fn graphics_gap(has_renderer: bool, kvm: bool) -> Option<String> {
     if kvm {
         return Some(
-            "the KVM backend boots without graphics so far (#2239) and Android doesn't finish booting without them (#2270); \
-             -no-golden skips this step"
+            "no Android image has been seen to finish booting on the KVM backend yet (#2239), and this step waits for one to; \
+             -no-golden skips it"
                 .into(),
         );
     }
@@ -592,7 +594,7 @@ mod tests {
         let none = super::graphics_gap(false, false).expect("no renderer refuses");
         assert!(none.contains("emu -provision-renderer") && none.contains("-no-golden"), "{none}");
         let kvm = super::graphics_gap(true, true).expect("kvm refuses");
-        assert!(kvm.contains("-no-golden") && kvm.contains("graphics"), "{kvm}");
+        assert!(kvm.contains("-no-golden") && kvm.contains("#2239"), "{kvm}");
         assert!(super::graphics_gap(false, true).is_some());
     }
 

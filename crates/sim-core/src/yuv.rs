@@ -91,31 +91,48 @@ pub fn from_bgra(bgra: &[u8], width: usize, height: usize, format: CameraFormat,
     for (d, &[b, g, r, _]) in y_plane.iter_mut().zip(pixels) {
         *d = luma(i32::from(r), i32::from(g), i32::from(b));
     }
-    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-    let px = |x: usize, y: usize| {
-        let i = (y.min(height - 1) * width + x.min(width - 1)) * 4;
-        (i32::from(bgra[i + 2]), i32::from(bgra[i + 1]), i32::from(bgra[i]))
-    };
-    let plane = cw * ch;
-    for cy in 0..ch {
-        for cx in 0..cw {
-            let (mut r, mut g, mut b) = (0, 0, 0);
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let (pr, pg, pb) = px(2 * cx + dx, 2 * cy + dy);
-                (r, g, b) = (r + pr, g + pg, b + pb);
+    let cw = width.div_ceil(2);
+    let plane = cw * height.div_ceil(2);
+    // An odd width's rows with their last pixel repeated, so every row below is whole pairs.
+    let mut padded = if width.is_multiple_of(2) { Vec::new() } else { vec![0; cw * 16] };
+    for (cy, pair) in bgra.chunks(width * 8).enumerate() {
+        // An odd height's last row stands for both.
+        let (top, bottom) = pair.split_at(width * 4);
+        let bottom = if bottom.is_empty() { top } else { bottom };
+        let (top, bottom) = if padded.is_empty() {
+            (top, bottom)
+        } else {
+            for (wide, row) in padded.chunks_exact_mut(cw * 8).zip([top, bottom]) {
+                wide[..width * 4].copy_from_slice(row);
+                wide[width * 4..].copy_from_slice(&row[(width - 1) * 4..]);
             }
-            let (u, v) = chroma((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
-            let i = cy * cw + cx;
-            match format {
-                CameraFormat::Nv21 => (uv[2 * i], uv[2 * i + 1]) = (v, u),
-                CameraFormat::Nv12 => (uv[2 * i], uv[2 * i + 1]) = (u, v),
-                CameraFormat::Yv12 => (uv[i], uv[plane + i]) = (v, u),
-                CameraFormat::Yu12 => (uv[i], uv[plane + i]) = (u, v),
-                CameraFormat::Rgb32 => unreachable!("handled above"),
+            padded.split_at(cw * 8)
+        };
+        match format {
+            CameraFormat::Nv21 => chroma_row(top, bottom, uv[cy * cw * 2..][..cw * 2].as_chunks_mut().0.iter_mut().map(|[v, u]| (u, v))),
+            CameraFormat::Nv12 => chroma_row(top, bottom, uv[cy * cw * 2..][..cw * 2].as_chunks_mut().0.iter_mut().map(|[u, v]| (u, v))),
+            CameraFormat::Yv12 | CameraFormat::Yu12 => {
+                let (first, second) = uv.split_at_mut(plane);
+                let (first, second) = (first[cy * cw..][..cw].iter_mut(), second[cy * cw..][..cw].iter_mut());
+                if format == CameraFormat::Yu12 {
+                    chroma_row(top, bottom, first.zip(second));
+                } else {
+                    chroma_row(top, bottom, second.zip(first));
+                }
             }
+            CameraFormat::Rgb32 => unreachable!("handled above"),
         }
     }
     true
+}
+
+/// One row of (U, V) samples from two rows of BGRA with an even number of pixels: a loop of its own
+/// for each layout, with no lookup or choice per sample, so the compiler vectorizes it (#5155).
+fn chroma_row<'a>(top: &[u8], bottom: &[u8], out: impl Iterator<Item = (&'a mut u8, &'a mut u8)>) {
+    for ((p, q), (u, v)) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0).zip(out) {
+        let mean = |c: usize| (i32::from(p[c]) + i32::from(p[c + 4]) + i32::from(q[c]) + i32::from(q[c + 4]) + 2) >> 2;
+        (*u, *v) = chroma(mean(2), mean(1), mean(0));
+    }
 }
 
 /// A converted copy: [`from_bgra`] into a new buffer, or `None` when the sizes don't match.
@@ -205,6 +222,37 @@ mod tests {
             assert!(!from_planes(planes, 3, 3, CameraFormat::Nv21, &mut short));
             let mut out = vec![0; CameraFormat::Nv21.frame_size(4, 3)];
             assert!(!from_planes(planes, 4, 3, CameraFormat::Nv21, &mut out), "planes of another size");
+        }
+    }
+
+    #[test]
+    fn every_sample_is_its_blocks_mean_at_odd_and_even_sizes() {
+        for (w, h) in [(1usize, 1usize), (2, 2), (3, 5), (6, 3), (7, 4), (33, 18), (64, 31), (130, 6)] {
+            let bgra: Vec<u8> = (0..w * h * 4).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            // Each sample by itself, straight from the module's description.
+            let samples: Vec<(u8, u8)> = (0..cw * ch)
+                .map(|i| {
+                    let mean = |c: usize| {
+                        let at = |dx: usize, dy: usize| {
+                            let (x, y) = ((i % cw * 2 + dx).min(w - 1), (i / cw * 2 + dy).min(h - 1));
+                            i32::from(bgra[(y * w + x) * 4 + c])
+                        };
+                        (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4
+                    };
+                    chroma(mean(2), mean(1), mean(0))
+                })
+                .collect();
+            let (us, vs): (Vec<u8>, Vec<u8>) = samples.iter().copied().unzip();
+            for (format, want) in [
+                (CameraFormat::Nv12, samples.iter().flat_map(|&(u, v)| [u, v]).collect()),
+                (CameraFormat::Nv21, samples.iter().flat_map(|&(u, v)| [v, u]).collect()),
+                (CameraFormat::Yu12, [us.clone(), vs.clone()].concat()),
+                (CameraFormat::Yv12, [vs.clone(), us.clone()].concat()),
+            ] {
+                let got = convert(&bgra, w, h, format).expect("sizes match");
+                assert_eq!(got[w * h..], want, "{w}x{h} {format:?}");
+            }
         }
     }
 

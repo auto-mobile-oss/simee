@@ -47,7 +47,10 @@ fn slot(udid: &str) -> Shared {
 
 /// The helper built for `device`'s simulator SDK (cached by its source).
 fn program(device: &Device) -> Result<PathBuf, String> {
-    let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id)?;
+    built(sim_netshape::Sdk::for_runtime(&device.info().runtime_id)?)
+}
+
+pub(crate) fn built(sdk: sim_netshape::Sdk) -> Result<PathBuf, String> {
     sim_netshape::c_tool(sdk, "launchctl-helper", sim_coresim::LAUNCHCTL_SOURCE, &[])
 }
 
