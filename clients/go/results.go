@@ -7933,6 +7933,7 @@ type StreamStatusResult struct {
 	InputNote       *string                        `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                        `json:"lease_expires_in_s"`
 	LeaseTtlS       int64                          `json:"lease_ttl_s"`
+	LevelNote       *string                        `json:"level_note,omitzero"`
 	Name            string                         `json:"name"`
 	Platform        string                         `json:"platform"`
 	Reason          *string                        `json:"reason,omitzero"`
@@ -7976,6 +7977,7 @@ type StreamStopResult struct {
 	InputNote       *string                      `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                      `json:"lease_expires_in_s"`
 	LeaseTtlS       int64                        `json:"lease_ttl_s"`
+	LevelNote       *string                      `json:"level_note,omitzero"`
 	Name            string                       `json:"name"`
 	Platform        string                       `json:"platform"`
 	Reason          *string                      `json:"reason,omitzero"`
@@ -8017,6 +8019,7 @@ type StreamsResultItem struct {
 	InputNote       *string                       `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                       `json:"lease_expires_in_s"`
 	LeaseTtlS       int64                         `json:"lease_ttl_s"`
+	LevelNote       *string                       `json:"level_note,omitzero"`
 	Name            string                        `json:"name"`
 	Platform        string                        `json:"platform"`
 	Reason          *string                       `json:"reason,omitzero"`

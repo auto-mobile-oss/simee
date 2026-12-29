@@ -130,7 +130,7 @@ macro_rules! of_a_character {
     )* };
 }
 of_a_character! {
-    iswalpha, iswalpha_l; iswblank, iswblank_l; iswcntrl, iswcntrl_l; iswdigit, iswdigit_l; iswlower, iswlower_l;
+    iswalnum, iswalnum_l; iswalpha, iswalpha_l; iswblank, iswblank_l; iswcntrl, iswcntrl_l; iswdigit, iswdigit_l; iswlower, iswlower_l;
     iswprint, iswprint_l; iswpunct, iswpunct_l; iswspace, iswspace_l; iswupper, iswupper_l; iswxdigit, iswxdigit_l;
     towlower, towlower_l; towupper, towupper_l;
 }
@@ -160,6 +160,29 @@ fn order(o: std::cmp::Ordering) -> c_int {
 /// `wchar_t` has no sign on Android.
 pub unsafe extern "C" fn wcscoll(a: *const u32, b: *const u32, _: Locale) -> c_int {
     order(unsafe { wide(a).cmp(wide(b)) })
+}
+/// The first difference in up to `n` characters, each made `alike` first. Nothing is read past the end of either.
+unsafe fn compare(a: *const u32, b: *const u32, n: usize, alike: impl Fn(u32) -> u32) -> c_int {
+    for i in 0..n {
+        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
+        let o = alike(x).cmp(&alike(y));
+        if o.is_ne() || x == 0 {
+            return order(o);
+        }
+    }
+    0
+}
+fn small(c: u32) -> u32 {
+    towlower(c, std::ptr::null_mut()) as u32
+}
+pub unsafe extern "C" fn wcsncmp(a: *const u32, b: *const u32, n: usize) -> c_int {
+    unsafe { compare(a, b, n, |c| c) }
+}
+pub unsafe extern "C" fn wcscasecmp(a: *const u32, b: *const u32) -> c_int {
+    unsafe { compare(a, b, usize::MAX, small) }
+}
+pub unsafe extern "C" fn wcsncasecmp(a: *const u32, b: *const u32, n: usize) -> c_int {
+    unsafe { compare(a, b, n, small) }
 }
 pub unsafe extern "C" fn wmemcmp(a: *const u32, b: *const u32, n: usize) -> c_int {
     let differ = (0..n).map(|i| unsafe { (*a.add(i)).cmp(&*b.add(i)) }).find(|o| o.is_ne());
@@ -290,6 +313,10 @@ pub unsafe extern "C" fn mbsnrtowcs(to: *mut u32, from: *mut *const u8, bytes: u
         }
         n
     })
+}
+/// With a state of its own, so a string that ends inside a character is wrong.
+pub unsafe extern "C" fn mbstowcs(to: *mut u32, mut from: *const u8, room: usize) -> usize {
+    unsafe { mbsrtowcs(to, &mut from, room, &mut State::default()) }
 }
 /// The string ends itself.
 pub unsafe extern "C" fn mbsrtowcs(to: *mut u32, from: *mut *const u8, room: usize, state: *mut State) -> usize {

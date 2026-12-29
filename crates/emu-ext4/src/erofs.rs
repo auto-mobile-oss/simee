@@ -20,7 +20,8 @@
 //!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
-//! directories. LZ4-compressed files are read (`zdata`, #2719); chunked files can be listed but not read. Features that change
+//! directories. LZ4-compressed files are read (`zdata`, #2719) and take small edits where they are (#5968); chunked files can be
+//! listed but not read. Features that change
 //! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
 //! refused.
 
@@ -312,6 +313,27 @@ impl<'a> Editor<'a> {
             .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{path}: no {name}")))?;
         entries[i].1 = self.new_inode(path, &old, true, data)?;
         self.rewrite_dir(&parent, entries)
+    }
+
+    /// Puts `edits` (byte in the file, bytes) into the compressed regular file `path` (absolute) where it is, taking no new block:
+    /// the clusters they are in are compressed again, smaller than `mkfs.erofs` does it (#5968). False, and nothing changed, when
+    /// one doesn't fit, or the file isn't compressed that way. Every other name of a hard-linked file sees the change.
+    pub fn edit_in_place(&mut self, path: &str, edits: &[(u64, Vec<u8>)]) -> io::Result<bool> {
+        let ino = self.lookup(path)?;
+        if ino.mode & S_IFMT != S_IFREG || ino.size > MAX_FILE {
+            return Err(bad(format!("{path} is not a regular file of a size this reads")));
+        }
+        if edits.iter().any(|(at, bytes)| at.checked_add(bytes.len() as u64).is_none_or(|end| end > ino.size)) {
+            return Err(bad(format!("{path}: an edit past its end")));
+        }
+        if !matches!(ino.layout(), zdata::LAYOUT_COMPRESSED_FULL | zdata::LAYOUT_COMPRESSED_COMPACT) {
+            return Ok(false);
+        }
+        let Some(clusters) = zdata::edited(self, &ino, edits)? else { return Ok(false) };
+        for (at, bytes) in clusters {
+            self.write_at(at, &bytes)?;
+        }
+        Ok(true)
     }
 
     /// A new regular file holding `data` for the directory `parent`, named `dir` in errors: its inode number.
@@ -691,6 +713,26 @@ pub mod fixture {
         pub meta_in_block0: bool,
         /// Every inode also carries a `security.capability` xattr, after its label.
         pub capability: bool,
+        /// Files of a block or more are compressed with LZ4, two blocks of the file to a cluster of one; one whose blocks
+        /// don't compress to half can't be in it.
+        pub compressed: bool,
+    }
+
+    /// `data` compressed for blocks from `next` on: its map header and full index, and the clusters.
+    fn compress(data: &[u8], next: usize) -> (Vec<u8>, Vec<u8>) {
+        let (mut index, mut clusters) = (vec![0u8; 8], Vec::new());
+        for (k, two) in data.chunks(2 * BLOCK).enumerate() {
+            let block = lz4::smallest(two);
+            clusters.resize((k + 1) * BLOCK - block.len(), 0);
+            clusters.extend(block);
+            // HEAD1 at the start of its cluster, then the one NONHEAD that goes on with it.
+            index.extend([1, 0, 0, 0]);
+            index.extend(((next + k) as u32).to_le_bytes());
+            if two.len() > BLOCK {
+                index.extend([2, 0, 0, 0, 1, 0, 1, 0]);
+            }
+        }
+        (index, clusters)
     }
 
     pub fn image_with(root: Node, size: usize, opts: Opts) -> (Vec<u8>, usize) {
@@ -752,7 +794,17 @@ pub mod fixture {
                 x.push(0);
             }
             let icount = 1 + (x.len() - 12) / 4;
-            let full = data.len() / BLOCK * BLOCK;
+            let compressed = opts.compressed && mode & S_IFMT == S_IFREG && data.len() >= BLOCK;
+            let (layout, size) = (if compressed { zdata::LAYOUT_COMPRESSED_FULL } else { LAYOUT_FLAT_INLINE }, data.len());
+            let data = if compressed {
+                let (index, clusters) = compress(&data, next);
+                // The index is where an inline tail would be, 8-byte aligned.
+                x.resize((32 + x.len()).next_multiple_of(8) - 32, 0);
+                [clusters, index].concat()
+            } else {
+                data
+            };
+            let full = if compressed { size.div_ceil(2 * BLOCK) * BLOCK } else { size / BLOCK * BLOCK };
             let raw = if full > 0 {
                 let at = next;
                 next += full / BLOCK;
@@ -763,11 +815,11 @@ pub mod fixture {
             };
             let at = at_of(i);
             let h = &mut img[at..at + 32];
-            h[0..2].copy_from_slice(&(LAYOUT_FLAT_INLINE << 1).to_le_bytes());
+            h[0..2].copy_from_slice(&(layout << 1).to_le_bytes());
             h[2..4].copy_from_slice(&(icount as u16).to_le_bytes());
             h[4..6].copy_from_slice(&mode.to_le_bytes());
             h[6..8].copy_from_slice(&1u16.to_le_bytes());
-            h[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            h[8..12].copy_from_slice(&(size as u32).to_le_bytes());
             h[16..20].copy_from_slice(&raw.to_le_bytes());
             h[20..24].copy_from_slice(&(i as u32 + 1).to_le_bytes());
             img[at + 32..at + 32 + x.len()].copy_from_slice(&x);
@@ -783,12 +835,14 @@ pub mod fixture {
         sb[16..24].copy_from_slice(&(flat.len() as u64).to_le_bytes());
         sb[36..40].copy_from_slice(&(next as u32).to_le_bytes());
         sb[40..44].copy_from_slice(&u32::from(!opts.meta_in_block0).to_le_bytes());
+        sb[80..84].copy_from_slice(&(if opts.compressed { zdata::INCOMPAT_LZ4_0PADDING } else { 0 }).to_le_bytes());
         let crc = crc32c(!0, &img[SUPERBLOCK..BLOCK]);
         img[SUPERBLOCK + 4..SUPERBLOCK + 8].copy_from_slice(&crc.to_le_bytes());
         (img, next * BLOCK)
     }
 }
 
+mod lz4;
 #[cfg(test)]
 mod tests;
 mod zdata;
