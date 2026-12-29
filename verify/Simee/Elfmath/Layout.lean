@@ -380,10 +380,11 @@ theorem site_spec (w : Words) (k : U64) (hw : w.at.val + 4 * w.count.val ≤ 2 ^
     scalar_tac
 
 /-- `room` never panics, for any count and size. Its pages are whole, begin where the image ends, have
-room for all the pieces, and end within 127 MB of the image's first byte. -/
-theorem room_spec (l : Layout) (count each : U64) :
-    l.room count each ⦃ r => ∀ m, r = some m → m.at = l.span ∧ m.len.val % 16384 = 0 ∧
-      count.val * each.val ≤ m.len.val ∧ (m.len.val = 0 ∨ m.at.val + m.len.val ≤ 133169152) ⦄ := by
+room for all the pieces, and end within 127 MB of `first`, the first instruction that branches there. -/
+theorem room_spec (l : Layout) (first count each : U64) :
+    l.room first count each ⦃ r => ∀ m, r = some m → m.at = l.span ∧ m.len.val % 16384 = 0 ∧
+      count.val * each.val ≤ m.len.val ∧
+      (m.len.val = 0 ∨ m.at.val + m.len.val ≤ first.val + 133169152) ⦄ := by
   unfold Layout.room
   obtain ⟨g, hg, hgv⟩ := reach_ok
   rw [page_eq]
@@ -396,11 +397,17 @@ theorem room_spec (l : Layout) (count each : U64) :
   · simp [h1]
   by_cases h2 : each > 16384#u64
   · simp [h1, h2]
-  by_cases h3 : l.span > g
+  by_cases h3 : first > l.span
   · simp [h1, h2, h3]
+  obtain ⟨b, hb, hbv⟩ := run_ok (U64.sub_spec (x := l.span) (y := first) (by scalar_tac))
+  have hbv' : b.val = l.span.val - first.val := by scalar_tac
+  by_cases h4 : b > g
+  · have h4' : g.val < b.val := by scalar_tac
+    simp [h1, h2, h3, hb, h4']
   have h1' : count.val ≤ 133169152 := by scalar_tac
   have h2' : each.val ≤ 16384 := by scalar_tac
-  have h3' : l.span.val ≤ 133169152 := by scalar_tac
+  have h3' : first.val ≤ l.span.val := by scalar_tac
+  have h4' : b.val ≤ 133169152 := by scalar_tac
   have hmul : count.val * each.val ≤ 133169152 * 16384 := Nat.mul_le_mul h1' h2'
   obtain ⟨m, hm, hmv⟩ := run_ok (U64.mul_spec (x := count) (y := each) (by scalar_tac))
   have hmv' : m.val = count.val * each.val := by simpa using hmv
@@ -414,9 +421,9 @@ theorem room_spec (l : Layout) (count each : U64) :
       unfold page_up
       have : m > MAX_IMAGE := by rw [max_image_eq]; scalar_tac
       simp [this]
-  obtain ⟨w, hw, hwv⟩ := run_ok (U64.sub_spec (x := g) (y := l.span) (by scalar_tac))
-  have hwv' : w.val = g.val - l.span.val := by scalar_tac
-  simp only [h1, h2, h3, ite_false, hm, hu, hw, Aeneas.Std.bind_ok]
+  obtain ⟨w, hw, hwv⟩ := run_ok (U64.sub_spec (x := g) (y := b) (by scalar_tac))
+  have hwv' : w.val = g.val - b.val := by scalar_tac
+  simp only [h1, h2, h3, h4, ite_false, hb, hm, hu, hw, Aeneas.Std.bind_ok]
   by_cases hc : u > w
   · simp [hc]
   · have hc' : u.val ≤ w.val := by scalar_tac
@@ -426,12 +433,12 @@ theorem room_spec (l : Layout) (count each : U64) :
     rw [← hmv']
     exact ⟨rfl, hu1, by omega, Or.inr (by omega)⟩
 
-/-- An instruction of the image and a piece of the room behind it can branch to each other, wherever
-the image is mapped: `branch` never refuses such a pair, in either direction. -/
-theorem room_reach {m : Room} (hat : m.at = l.span)
-    (hr : m.len.val = 0 ∨ m.at.val + m.len.val ≤ 133169152) (src dst : U64) (base x y : Nat)
+/-- An instruction of the image at `first` or after it and a piece of the room behind the image can branch to
+each other, wherever the image is mapped: `branch` never refuses such a pair, in either direction. -/
+theorem room_reach {m : Room} (hat : m.at = l.span) (first : Nat)
+    (hr : m.len.val = 0 ∨ m.at.val + m.len.val ≤ first + 133169152) (src dst : U64) (base x y : Nat)
     (hsrc : src.val = base + x) (hdst : dst.val = base + y) (hb : base % 4 = 0) (hx : x % 4 = 0) (hy : y % 4 = 0)
-    (hxs : x < l.span.val) (hym : m.at.val ≤ y) (hye : y < m.at.val + m.len.val) :
+    (hfx : first ≤ x) (hxs : x < l.span.val) (hym : m.at.val ≤ y) (hye : y < m.at.val + m.len.val) :
     (∃ w, arm64.branch src dst = ok (some w)) ∧ ∃ w, arm64.branch dst src = ok (some w) := by
   rw [hat] at hr hym hye
   constructor
