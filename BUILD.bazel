@@ -113,11 +113,15 @@ filegroup(
 filegroup(
     name = "simee_mcp_repo_files",
     srcs = [
+        "clients/go/enums.go",
         "clients/go/methods.go",
         "clients/go/results.go",
+        "clients/go/schema/schemas.json",
+        "clients/go/table.go",
         "clients/methods.json",
         "clients/python/src/simee/_methods.py",
         "clients/python/src/simee/results.py",
+        "clients/python/src/simee/schemas.json",
         "docs/mcp.md",
     ] + glob(["docs/api/methods/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["ondevice/test/fixtures/prototype-concepts/**"]),
     visibility = ["//crates/sim-mcp:__pkg__"],
