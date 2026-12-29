@@ -224,6 +224,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("notifications", Platform::Ios, Support::All, Support::Missing),
     // What the same list gained and lost after a cursor (#5630).
     ("notifications_watch", Platform::Android, Support::Since(30), Support::All),
+    ("notifications_watch", Platform::Ios, Support::All, Support::Missing),
     ("notification", Platform::Android, Support::All, Support::All),
     ("notification", Platform::Ios, Support::All, Support::Missing),
     ("notification_post", Platform::Android, Support::Since(30), Support::All),
@@ -683,9 +684,7 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet")
-                || (*m, *platform) == ("notifications", Platform::Ios)
-            {
+            if matches!(*m, "wait_for" | "set_ui_state" | "notification" | "share_sheet") {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its
