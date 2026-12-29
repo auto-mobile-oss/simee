@@ -105,10 +105,6 @@ object Natives {
   /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
   @JvmStatic external fun loader(runtime: Class<*>, system: Class<*>, original: Long): Boolean
 
-  /** Whether NativeActivity's and InputQueue's natives are the loader's. */
-  var hasActivities = false
-    private set
-
   /** Whether the loader is there, which also answers what follows. */
   var hasLoader = false
     private set
@@ -140,8 +136,7 @@ object Natives {
     System.load(file.path)
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
     check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
-    // Where the loader has no window or input of its own, an activity in a library ends in an UnsatisfiedLinkError that names its native.
-    hasActivities = activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)
+    check(activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)) { "NativeActivity's natives were not replaced" }
     hasLoader = true
     systemFonts(fonts.path)
     if (gl != null) {

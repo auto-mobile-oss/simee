@@ -6,10 +6,15 @@
 //! compiler Cargo names: on the sources of `emu-elfmath` and `emu-libset` (and, on x86-64 Linux, `emu-x86dec`), which those
 //! crates give out as text (their `SOURCES`: the same in a workspace, a published package and a sandbox), and then on
 //! this crate's. `iced-x86`, which `emu-x86dec` decodes with, is a crate of the registry: Cargo is asked where its
-//! sources are, as there is no text of them to give.
+//! sources are (`cargo metadata`, else the version `Cargo.lock` names in the registry; never the newest found), as there
+//! is no text of them to give.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "src/lock.rs"]
+mod lock;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -63,26 +68,10 @@ fn main() {
 /// `args` gets how to find them.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn decoder(out: &Path, args: &mut Vec<String>) {
-    // Cargo has them in its registry, where it unpacked them for the crates that depend on them (`emu-x86dec`, and `iced-x86`).
-    // A build that has them elsewhere (vendored sources) is asked of Cargo, which can fail where it can't see every crate a
-    // workspace has.
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
-    let in_registry = |name: &str| -> Option<(PathBuf, String)> {
-        let mut found: Vec<(Vec<u64>, PathBuf, String)> = Vec::new();
-        for registry in std::fs::read_dir(home.as_ref()?.join("registry/src")).ok()?.flatten() {
-            for dir in std::fs::read_dir(registry.path()).ok()?.flatten() {
-                let file = dir.file_name().to_string_lossy().into_owned();
-                let Some(version) = file.strip_prefix(&format!("{name}-")).filter(|v| v.starts_with(|c: char| c.is_ascii_digit())) else {
-                    continue;
-                };
-                let key = version.split('.').map(|n| n.parse().unwrap_or(0)).collect();
-                found.push((key, dir.path().join("src/lib.rs"), version.to_owned()));
-            }
-        }
-        found.sort();
-        found.pop().map(|(_, source, version)| (source, version))
-    };
-    let from_cargo = |name: &str| -> (PathBuf, String) {
+    // The version is the one the build locked, never the newest that is unpacked: Cargo says where it is (`cargo metadata`),
+    // which can fail where it can't see every crate a workspace has, and then `Cargo.lock` names it and the registry has that
+    // folder. Where neither can tell, the build stops.
+    let package = |name: &str| -> (PathBuf, String) {
         let metadata = Command::new(get("CARGO"))
             .args(["metadata", "--format-version=1", "--offline", "--filter-platform"])
             .arg(get("TARGET"))
@@ -90,18 +79,37 @@ fn decoder(out: &Path, args: &mut Vec<String>) {
             .arg(Path::new(&get("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
             .output()
             .expect("Cargo starts");
-        assert!(
-            metadata.status.success(),
-            "{name} is in no registry and cargo metadata failed: {}",
-            String::from_utf8_lossy(&metadata.stderr)
-        );
-        let all: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("Cargo's metadata is JSON");
-        let found = all["packages"].as_array().into_iter().flatten().find(|p| p["name"] == name);
-        let found = found.unwrap_or_else(|| panic!("{name} is a dependency"));
-        let manifest = Path::new(found["manifest_path"].as_str().expect("a path"));
-        (manifest.parent().expect("a folder").join("src/lib.rs"), found["version"].as_str().expect("a version").to_owned())
+        if metadata.status.success() {
+            let all: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("Cargo's metadata is JSON");
+            let mut found = all["packages"].as_array().into_iter().flatten().filter(|p| p["name"] == name);
+            if let (Some(found), None) = (found.next(), found.next()) {
+                let manifest = Path::new(found["manifest_path"].as_str().expect("a path"));
+                return (manifest.parent().expect("a folder").join("src/lib.rs"), found["version"].as_str().expect("a version").to_owned());
+            }
+        }
+        let failure = String::from_utf8_lossy(&metadata.stderr).into_owned();
+        let lock = Path::new(&get("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .map(|d| d.join("Cargo.lock"))
+            .find_map(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_default();
+        let version = lock::locked(&lock, name)
+            .unwrap_or_else(|why| panic!("which {name} the build uses can't be told: {why}; cargo metadata said: {failure}"));
+        let home =
+            std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
+        let mut there = Vec::new();
+        for registry in std::fs::read_dir(home.unwrap_or_default().join("registry/src")).into_iter().flatten().flatten() {
+            for dir in std::fs::read_dir(registry.path()).into_iter().flatten().flatten() {
+                let file = dir.file_name().to_string_lossy().into_owned();
+                if let Some(v) = file.strip_prefix(&format!("{name}-")) {
+                    there.push((v.to_owned(), dir.path()));
+                }
+            }
+        }
+        let dir = lock::exact(&there, &version)
+            .unwrap_or_else(|| panic!("{name} {version} (Cargo.lock) is not unpacked in Cargo's registry; cargo metadata said: {failure}"));
+        (dir.join("src/lib.rs"), version)
     };
-    let package = |name: &str| in_registry(name).unwrap_or_else(|| from_cargo(name));
     // The crates are compiled once for an `OUT_DIR`, by name and version.
     let build = |name: &str, edition: &str, features: &[&str], needs: &[(&str, &Path)]| -> PathBuf {
         let (source, version) = package(name);

@@ -23,6 +23,7 @@ which library comes next, and this crate maps, writes and calls.
 - `jni.rs` (the JNI environment a library gets, `RegisterNatives` and `Java_*` functions, `FindClass`)
 - `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
 - `library.rs` (one library, from its file to its functions: read, map, link)
+- `lock.rs` (which version of a crate the build uses: the one `Cargo.lock` names, never the newest unpacked; `build.rs` includes it)
 - `loads.rs` (`Runtime.nativeLoad`: which libraries are loaded, in `emu-libset`'s order, and running their code)
 - `looper.rs` (`ALooper`: a thread's Looper, and the files a library has it watch)
 - `memory.rs` (the image and the pages of code written at run time)

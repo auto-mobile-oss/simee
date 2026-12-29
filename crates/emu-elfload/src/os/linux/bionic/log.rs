@@ -71,7 +71,9 @@ unsafe extern "C" fn assert_with(r: &mut Registers, stack: *const u8) {
     // SAFETY: as the function says: strings that end, or null.
     unsafe {
         if format.is_null() {
-            log(7, &text(tag), &format!("Assertion failed: {}", text(what)));
+            // liblog's: the condition when there is one, else a fixed text.
+            let why = if what.is_null() { "Unspecified assertion failed".to_owned() } else { format!("Assertion failed: {}", text(what)) };
+            log(7, &text(tag), &why);
         } else {
             made(7, tag, format, &mut r.after(stack, 3));
         }
