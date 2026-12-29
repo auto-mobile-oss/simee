@@ -1512,6 +1512,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
     ),
     (
+        "prototype_run",
+        "spec, steps?",
+        "Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, \
+         and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), \
+         {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and \
+         await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: \
+         {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. \
+         What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and \
+         a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps",
+    ),
+    (
         "prototype_stamp",
         "spec, path, platform?(android|ios), template?, label?, icon?, icon_background?, assets?, overwrite?",
         "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
@@ -3286,6 +3297,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend \
          stock is refused as unsupported, as is any other Apple device, which has no remote",
     ),
+    // The screen reader's own navigation (#673).
+    (
+        "screen_reader_nav",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
+         element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
+         as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
+         swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the \
+         first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to \
+         2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the \
+         screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the \
+         element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or \
+         the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
+         the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
+         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
+         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+    ),
     (
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
@@ -4662,6 +4691,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ime_action",
     // Focus moved to an element with the D-pad or Siri Remote (#2522).
     "focus_navigate",
+    // TalkBack and VoiceOver moved with their own gestures (#673).
+    "screen_reader_nav",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
@@ -4736,6 +4767,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "prototype",
     // Writes code from a prototype spec on the host; no device (#2533).
     "prototype_export",
+    // Runs a prototype spec in this process; no device (#4061).
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
@@ -7257,6 +7290,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
         m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
+        // Runs a prototype spec in this process; no device (#4061).
+        m if crate::prototype_run::is_method(m) => crate::prototype_run::call(p),
         m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
         // Shown by an app this host's ART runs (#5769): no device is looked for.
         "prototype" if crate::prototype::host_art::is_named(p) => crate::prototype::host_art::call(p),
@@ -7562,6 +7597,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             let result = crate::focus_navigate::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, method, result)
+        }
+        // The screen reader's gestures (#673): touches, and the UI reader for where its focus is.
+        "screen_reader_nav" => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let result = crate::screen_reader_nav::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
         // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
@@ -11651,7 +11693,7 @@ pub(crate) mod tests {
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
             // An invalid spec, so no app is made and no key.
-            "prototype_stamp" => vec![("spec", json!({"id": 3}))],
+            "prototype_stamp" | "prototype_run" => vec![("spec", json!({"id": 3}))],
             "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![
@@ -11836,6 +11878,10 @@ pub(crate) mod tests {
         (
             "focus_navigate",
             "reads through the device's UI reader, which the shared fake adb can't run: focus_navigate_tests.rs runs it on a fake remote",
+        ),
+        (
+            "screen_reader_nav",
+            "reads through the device's UI reader, which the shared fake adb can't run: screen_reader_nav_tests.rs runs it on a fake form",
         ),
         (
             "ime_action",

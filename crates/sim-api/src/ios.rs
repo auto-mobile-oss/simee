@@ -3963,6 +3963,27 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// The device's own `defaults` (through its helper), `launchctl` and `notifyutil`, as the
+/// accessibility settings run them.
+struct AccessibilityExec<'a>(Option<&'a str>, &'a Device);
+impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
+    fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let out = self.read(argv)?;
+        if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
+    }
+
+    fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let (out, stderr) = if program == "defaults" {
+            run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
+        } else {
+            let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+            (o.stdout, o.stderr)
+        };
+        Ok(format!("{out}{stderr}"))
+    }
+}
+
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
 /// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
 /// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
@@ -3970,24 +3991,6 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
-    struct Defaults<'a>(Option<&'a str>, &'a Device);
-    impl a::Exec for Defaults<'_> {
-        fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let out = self.read(argv)?;
-            if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
-        }
-
-        fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let (program, args) = argv.split_first().ok_or("an empty command")?;
-            let (out, stderr) = if program == "defaults" {
-                run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
-            } else {
-                let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
-                (o.stdout, o.stderr)
-            };
-            Ok(format!("{out}{stderr}"))
-        }
-    }
     if let Some(req) = &req {
         // Refused before the device is asked anything, as on Android.
         a::check(sim_core::platform::Platform::Ios, 0, req)?;
@@ -3995,11 +3998,44 @@ fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibil
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `accessibility` runs the device's own defaults".into());
     }
-    let mut sh = Defaults(set, d);
+    let mut sh = AccessibilityExec(set, d);
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
     }
+}
+
+/// Whether VoiceOver runs on the simulator `p` names now (`screen_reader_nav`, #673).
+pub(crate) fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: a screen reader runs on a booted device".into());
+    }
+    sim_core::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
+}
+
+/// Why the VoiceOver that runs on the simulator `p` names leaves touches to the app, if it may: one
+/// that simee didn't start, on a runtime not known to take them anyway (iOS 27.2 is, #673).
+pub(crate) fn voiceover_ignores_touches(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if sim_core::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
+        || sim_core::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        "VoiceOver was turned on some other way, and on this runtime it may leave simee's touches to the app, so nothing was sent: \
+         `accessibility {voiceover: true}` restarts it to take them"
+            .into(),
+    ))
+}
+
+/// Why the accessibility actions aren't sent on the simulator `p` names, if they aren't
+/// (`sim_a11y::ios_act::runtime_refusal`): `screen_reader_nav`'s activate runs one (#673).
+pub(crate) fn action_refusal(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    s.device(p).map(|d| sim_a11y::ios_act::runtime_refusal(&d.info().runtime_id))
 }
 
 /// The keyboards a simulator lists (`AppleKeyboards`), read from its global preferences on the host's
@@ -4605,9 +4641,8 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     if !matches!(input.pointer.get(boot), Held::Nothing) {
         return Ok(None);
     }
-    let scale = match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll().map(|()| hid.scale())))? {
-        Ok(scale) if scale > 0.0 => scale,
-        Ok(_) => 1.0,
+    match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll()))? {
+        Ok(()) => {}
         Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
         Err(other) => return Err(err(other)),
     };
@@ -4621,7 +4656,9 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     } else {
         (at, dx, dy)
     };
-    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    let per_point = PerPoint::read(input, udid)?;
+    let (across, down) = input.run(udid, true, |hid, screen| Ok(per_point.scale(hid, screen.ok_or("no screen size")?.size())))?;
+    let plan = sim_core::scroll::wheel(dx / across, dy / down);
     if plan.is_empty() {
         return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
     }
@@ -4906,6 +4943,25 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     result
 }
 
+/// What turns an iPad's pixels into the points its pointer moves in: the screen as the device says it
+/// is now (#6017), since Display Zoom changes its size in points ("More Space" makes 820 by 1180
+/// 954 by 1373), else the device type's scale.
+struct PerPoint(Option<sim_a11y::ios_ax::LiveScreen>);
+
+impl PerPoint {
+    /// Only an iPad is asked: nothing else has a pointer.
+    fn read(input: &mut Input, udid: &str) -> Result<Self, String> {
+        let ipad = input.run(udid, false, |hid, _| Ok(hid.form_factor() == Some(FormFactor::Tablet)))?;
+        Ok(Self(if ipad { crate::observe_ios::live_screen(input.set.clone(), udid) } else { None }))
+    }
+
+    /// Pixels per point across and down `screen`, the upright one in pixels.
+    fn scale(&self, hid: &Hid, screen: Size) -> (f64, f64) {
+        let plain = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
+        self.0.and_then(|s| s.pixels_per_point(screen.width as u32, screen.height as u32)).unwrap_or((plain, plain))
+    }
+}
+
 /// [`pointer_on`] holding the device's pointer mark, in the boot the mark was taken in
 /// ([`PointerMark::boot`]): it moves on from where this process left the
 /// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
@@ -4916,6 +4972,7 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
     let boot = mark.boot();
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
+    let per_point = PerPoint::read(input, udid)?;
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
     let last = mark.last();
@@ -4936,9 +4993,9 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         if pressing {
             sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
         }
-        let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
-        let points = Size::new(screen.width / scale, screen.height / scale);
-        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
+        let (across, down) = per_point.scale(hid, screen);
+        let points = Size::new(screen.width / across, screen.height / down);
+        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / across, p.y.clamp(0.0, screen.height) / down);
         let to = in_points(at);
         let mut buttons = match held {
             Held::Down { buttons, .. } => buttons,
@@ -9616,7 +9673,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 90);
+        assert_eq!(slim.disabled.len(), 93);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -9881,7 +9938,8 @@ mod tests {
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
         com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd \
-        com.apple.askpermissiond com.apple.ind com.apple.cdpd";
+        com.apple.askpermissiond com.apple.ind com.apple.cdpd com.apple.appleaccountd com.apple.featureaccessd \
+        com.apple.ManagedSettingsAgent";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -9893,7 +9951,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 90);
+        assert_eq!(jobs.len(), 93);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -9998,29 +10056,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 90, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (90, 90, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 90);
+        assert_eq!(r, Applied { changed: 93, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (93, 93, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 93);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (90, 90, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (93, 93, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 90, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (90, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 93, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (93, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (89, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (92, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -10029,7 +10087,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 90 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
+        // 93 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

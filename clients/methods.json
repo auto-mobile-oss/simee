@@ -20927,6 +20927,161 @@
     },
     {
       "deprecated": null,
+      "description": "Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps",
+      "input_schema": {
+        "properties": {
+          "spec": {
+            "examples": [
+              [
+                "frames.fps p50 >= 55 error",
+                "cpu.pct mean <= 80"
+              ]
+            ],
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
+          },
+          "steps": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "spec"
+        ],
+        "type": "object"
+      },
+      "name": "prototype_run",
+      "output_schema": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "screen": {
+            "properties": {
+              "clock_ms": {
+                "type": "number"
+              },
+              "data": {},
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "conditional": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "testTag": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pages": {
+                "type": "object"
+              },
+              "shown": {
+                "type": "boolean"
+              },
+              "stacks": {
+                "type": "object"
+              },
+              "state": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "shown",
+              "clock_ms",
+              "state",
+              "data",
+              "stacks",
+              "pages",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "done",
+              "step_failed"
+            ],
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "properties": {
+                "clock_ms": {
+                  "type": "number"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "event": {
+                  "type": "object"
+                },
+                "ok": {
+                  "type": "boolean"
+                },
+                "screen": {
+                  "type": "object"
+                },
+                "step": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step",
+                "ok",
+                "clock_ms"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "ok",
+          "steps",
+          "screen"
+        ],
+        "type": "object"
+      },
+      "parameters": "spec, steps?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "debug"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from a template app. The package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images, fonts, video, audio and captions the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and `prototype` drives it. Not yet: https links; on iOS video, audio and background work",
       "input_schema": {
         "properties": {
@@ -42019,6 +42174,139 @@
         "type": "object"
       },
       "parameters": "device, label?, element_id?, text?, content_desc?, resource_id?, direction?(up|down|left|right), max_steps?, settle_ms?, select?, backend?(auto|native|stock); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "input"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to 2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "next",
+              "previous",
+              "activate",
+              "scroll_forward",
+              "scroll_backward",
+              "first"
+            ],
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "via": {
+            "enum": [
+              "gesture",
+              "action"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "screen_reader_nav",
+      "output_schema": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "number"
+          },
+          "focus_error": {
+            "type": "string"
+          },
+          "focused": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "moved": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "moves": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          },
+          "reader": {
+            "enum": [
+              "talkback",
+              "voiceover"
+            ],
+            "type": "string"
+          },
+          "sent": {
+            "type": "number"
+          },
+          "via": {
+            "enum": [
+              "gesture",
+              "action"
+            ],
+            "type": "string"
+          },
+          "visited": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reader",
+          "action",
+          "via",
+          "gesture",
+          "count",
+          "sent",
+          "moves",
+          "moved",
+          "focused"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
       "platforms": [
         "Android",
         "iOS"

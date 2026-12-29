@@ -52,6 +52,7 @@ simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface
 simee focus-navigate TV --label Settings --select   # arrow presses until Settings has focus, then select (Android TV too)
+simee screen-reader next PHONE --count 3             # three swipes right with TalkBack or VoiceOver on, and what it says of each (also on, off, prev, activate)
 simee swipe iPad 1032 2748 1032 1600 --duration 150 --edge bottom   # home (slower: the app switcher)
 simee swipe iPad 1960 4 1960 1200 --edge top # Control Center (top right), Notification Center (top left)
 simee pointer iPad 500 520                   # the iPad's pointer: hover there (pixels)
@@ -170,6 +171,13 @@ what only got a default answer in place of a system, and exits non-zero unless e
 
 ```bash
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
+```
+
+A prototype spec run on this computer with no device ([prototype.md](prototype.md#with-no-device-in-the-host)). It prints each
+step's result and the last screen as JSON, and exits non-zero when a step fails:
+
+```bash
+simee prototype-run spec.json --step '{"tap": "add"}' --step '{"await_event": {"name": "added"}}'
 ```
 
 A prototype spec as an installable app of its own, made with no Android SDK or JDK

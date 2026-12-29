@@ -257,6 +257,12 @@ pub trait Reader: Send {
         let _ = (device, act);
         Err(coded(code::UNSUPPORTED, "iOS node actions run in the iOS accessibility helper"))
     }
+    /// An observe frame whose node with the screen reader's focus is flagged
+    /// (`sim_a11y::screen_reader::FOCUS_FLAG`), and why the focus couldn't be read when it couldn't
+    /// (#673). Android's frames flag it already; iOS asks the elements for it.
+    fn observe_reader(&mut self, device: &str) -> Result<(Value, Option<String>), String> {
+        self.observe(device, Automation::Default).map(|frame| (frame, None))
+    }
     /// The stock path's observe (#2432): one `uiautomator dump` as an observe frame
     /// (`sim_a11y::uiautomator_wire`). Only Android has one.
     fn observe_stock(&mut self, device: &str) -> Result<Value, String> {

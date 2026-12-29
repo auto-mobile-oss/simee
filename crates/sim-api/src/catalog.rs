@@ -68,7 +68,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The software keyboard (#2436): reads, or with `hide` hides it (`call_effect`: a read
         // without); an editor action is input, as `act` is.
         "keyboard" => Set,
-        "ime_action" | "focus_navigate" => Act,
+        "ime_action" | "focus_navigate" | "screen_reader_nav" => Act,
         // The system alert (#3433): reads, or with `press` presses one of its buttons (`call_effect`: a read without).
         "system_alert" => Set,
         // The policy applied around actions (#4471): setting it twice is the same.
@@ -342,6 +342,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        // Runs a spec in this process and keeps nothing (#4061).
+        "prototype_run" => Read,
         // Writes an APK at `path`, and once a key in simee's state; changes nothing on a device (#4050).
         "prototype_stamp" => Act,
         "keyboard_profiles" => Set,
@@ -854,7 +856,7 @@ pub fn group(method: &str) -> Option<Group> {
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
         "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
-        "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
+        "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push"
         | "push_readiness" => Apps,
@@ -916,7 +918,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" | "prototype_export" | "prototype_stamp" => Debug,
+        "prototype" | "prototype_export" | "prototype_run" | "prototype_stamp" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,

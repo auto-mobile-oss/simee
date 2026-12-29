@@ -2644,6 +2644,20 @@ func (c *Client) PrototypeExport(ctx context.Context, params PrototypeExportPara
 	return result, err
 }
 
+// PrototypeRunParams is what Client.PrototypeRun takes.
+type PrototypeRunParams struct {
+	Spec  any              `json:"spec"`
+	Steps []map[string]any `json:"steps,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// PrototypeRun calls `prototype_run`: Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps Platforms: Android, iOS.
+func (c *Client) PrototypeRun(ctx context.Context, params PrototypeRunParams) (result PrototypeRunResult, err error) {
+	err = c.do(ctx, "prototype_run", params, params.Extra, false, &result)
+	return result, err
+}
+
 // PrototypeStampParams is what Client.PrototypeStamp takes.
 type PrototypeStampParams struct {
 	Path           string           `json:"path"`
@@ -6104,6 +6118,27 @@ type FocusNavigateParams struct {
 // FocusNavigate calls `focus_navigate`: Moves D-pad focus to an element, on Android (Android TV above all) and Apple TV: {success, status (focused, max_steps, stuck), steps, path (the elements that held focus, in order), focused_element, selected, message?, blocked_by? (ime, editable), escapes?}. Name the element by at least one of label (its text or description: the whole of it before a part of it, the smallest box first), element_id (its resource id, accessibility identifier or observe node key), text, content_desc (Android) or resource_id; all given must match. It reads the screen, presses the arrow toward the element and reads again (settle_ms, 0-5000, default 200, after each press), up to max_steps presses (1-100, default 30): a focus engine remembers each row's last item and scrolls rows under focus, so nothing is planned ahead. An arrow that leaves focus where it is, or three that bring it no closer, makes it try the others; an element in no read yet is looked for along the row whose labels are like its own, else downward. direction presses that one every time and stops after two that change nothing. On Android a keyboard over the focused field is hidden with Back and a slider or Compose text field left with Tab, once each. Not reaching it is an answer (success: false, and message says why), not an error. select: true presses select once it has focus. Native reads through the device's UI reader (iOS: the first call starts its helper, about 3 s) and presses as `button` does; Android's stock path is `uiautomator dump` and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend stock is refused as unsupported, as is any other Apple device, which has no remote Platforms: Android, iOS.
 func (c *Client) FocusNavigate(ctx context.Context, params FocusNavigateParams) (result FocusNavigateResult, err error) {
 	err = c.do(ctx, "focus_navigate", params, params.Extra, true, &result)
+	return result, err
+}
+
+// ScreenReaderNavParams is what Client.ScreenReaderNav takes.
+type ScreenReaderNavParams struct {
+	// One of "next", "previous", "activate", "scroll_forward", "scroll_backward", "first".
+	Action string `json:"action"`
+	Device string `json:"device"`
+	Count  *int   `json:"count,omitzero"`
+	// One of "ios", "android".
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	// One of "gesture", "action".
+	Via *string `json:"via,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// ScreenReaderNav calls `screen_reader_nav`: Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to 2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack) Platforms: Android, iOS.
+func (c *Client) ScreenReaderNav(ctx context.Context, params ScreenReaderNavParams) (result ScreenReaderNavResult, err error) {
+	err = c.do(ctx, "screen_reader_nav", params, params.Extra, true, &result)
 	return result, err
 }
 

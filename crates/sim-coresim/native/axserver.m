@@ -10,6 +10,8 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
+//   {"op":"screen"} -> {"t":"screen","screen":{"px":[w,h],"pt":[w,h],"scale":n}|null} (mainScreen; not
+//                      behind the request in hand)
 //   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below;
 //                     "screen" is the main display as it is now: mainScreen)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
@@ -20,6 +22,9 @@
 //                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
 //                     (Acting, below)
 //   {"op":"point","ax":<identity>} -> {"t":"point","at":[x,y]|null} (Acting, below)
+//   {"op":"reader_focus","timeout_ms":<n>} -> {"t":"reader_focus","ax":<identity>|null,"hint":string|null,
+//                      "processes":[{"pid":<pid>,"elements":<n>,"answered":<n>,"ax_error":<n>}],"late":bool}
+//                     (The screen reader's focus, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     and {"t":"event","type":"announcement","text":..,"pid":..,"bundle":..,"ms":<n>}
@@ -124,6 +129,14 @@
 // "custom" is performed by its identifier (2021); "offered" says whether there was one, and
 // "custom_actions" lists their names. "accepted" is whether the action's AX error was 0
 // ("ax_error"); it is the app's answer to the action, not proof the screen changed.
+//
+// The screen reader's focus (#673; sim_a11y::screen_reader). `reader_focus` asks each element of
+// the last read whether VoiceOver's focus is on it (attribute 2018, UIKit's
+// accessibilityElementIsFocused, which AXElement's assistiveTechFocused reads) until one says yes,
+// and that one for its accessibility hint (2002). It stops asking after "timeout_ms" ("late"), and
+// asks a process nothing more after its first kAXErrorCannotComplete. Per process, "elements" counts
+// what the read has of it, "answered" those that gave a value, and "ax_error" is the last error of one
+// that didn't. "ax" null is no element having the focus only where every element answered.
 //
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
@@ -833,6 +846,57 @@ static NSDictionary *point(NSDictionary *req) {
     return @{@"t": @"point", @"at": at};
 }
 
+static const int ATTRIBUTE_HINT = 2002, ATTRIBUTE_READER_FOCUSED = 2018, AX_CANNOT_COMPLETE = -25204;
+
+// Which element of the last read has VoiceOver's focus, within `timeout_ms`. A process that is busy
+// (kAXErrorCannotComplete) is asked once: each further element of it would wait as long again.
+static NSDictionary *readerFocus(NSDictionary *req) {
+    if (!CopyAttributeValue)
+        return @{@"t": @"error", @"code": @"unavailable", @"message": @"AXUIElementCopyAttributeValue is missing"};
+    id timeout = req[@"timeout_ms"];
+    if (![timeout isKindOfClass:NSNumber.class])
+        return @{@"t": @"error", @"code": @"bad_request", @"message": @"reader_focus takes timeout_ms, a number"};
+    double end = now_ms() + [timeout doubleValue];
+    NSString *found = nil;
+    BOOL late = NO;
+    NSMutableDictionary<NSNumber *, NSMutableDictionary *> *processes = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *busy = [NSMutableSet set];
+    for (NSString *ax in gElements) {
+        AXUIElementRef el = (__bridge AXUIElementRef)gElements[ax];
+        pid_t pid = 0;
+        PidOf(el, &pid);
+        NSMutableDictionary *p = processes[@(pid)];
+        if (!p) {
+            p = [@{@"pid": @(pid), @"elements": @0, @"answered": @0, @"ax_error": @0} mutableCopy];
+            processes[@(pid)] = p;
+        }
+        p[@"elements"] = @([p[@"elements"] integerValue] + 1);
+        late = late || now_ms() >= end;
+        // Still counted, so the answer says how many weren't asked.
+        if (late || [busy containsObject:@(pid)]) continue;
+        CFTypeRef v = NULL;
+        int rc = CopyAttributeValue(el, ATTRIBUTE_READER_FOCUSED, &v);
+        if (rc != 0) p[@"ax_error"] = @(rc);
+        if (rc == AX_CANNOT_COMPLETE) [busy addObject:@(pid)];
+        if (rc == 0 && v && [(__bridge id)v isKindOfClass:NSNumber.class]) {
+            p[@"answered"] = @([p[@"answered"] integerValue] + 1);
+            if ([(__bridge NSNumber *)v boolValue]) found = ax;
+        }
+        if (v) CFRelease(v);
+        if (found) break;
+    }
+    id hint = NSNull.null;
+    CFTypeRef h = NULL;
+    if (found && CopyAttributeValue((__bridge AXUIElementRef)gElements[found], ATTRIBUTE_HINT, &h) == 0 && h) {
+        id value = (__bridge id)h;
+        // An attributed string where the app set one.
+        if ([value isKindOfClass:NSAttributedString.class]) value = [value string];
+        if ([value isKindOfClass:NSString.class]) hint = [value copy];
+    }
+    if (h) CFRelease(h);
+    return @{@"t": @"reader_focus", @"ax": found ?: (id)NSNull.null, @"hint": hint, @"processes": processes.allValues, @"late": @(late)};
+}
+
 // ---- Watching ------------------------------------------------------------------------------
 
 // The notifications that lead to a read (spike S2): screen changed, layout changed, value changed,
@@ -1369,6 +1433,11 @@ static void serve(int fd) {
                 watchOn(fd);
                 return;
             }
+            // Nor does the screen's size: the pointer is waiting for it.
+            if ([op isEqual:@"screen"]) {
+                if (!answer(fd, @{@"t": @"screen", @"screen": mainScreen() ?: NSNull.null})) return;
+                continue;
+            }
             // CFPreferences is thread safe: a preference doesn't wait behind an observation.
             if ([op isEqual:@"defaults"]) {
                 if (!answer(fd, preferences(req))) return;
@@ -1382,6 +1451,7 @@ static void serve(int fd) {
             else if ([op isEqual:@"automation"]) msg = automation(req);
             else if ([op isEqual:@"act"]) msg = act(req);
             else if ([op isEqual:@"point"]) msg = point(req);
+            else if ([op isEqual:@"reader_focus"]) msg = readerFocus(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;

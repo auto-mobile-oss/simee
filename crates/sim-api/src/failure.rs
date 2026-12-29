@@ -40,6 +40,7 @@ const RULES: &[(&str, Rule)] = &[
     ("screenshot_compare", compare),
     ("screen_compare", compare),
     ("host_app", host_app),
+    ("prototype_run", host_app),
     ("host_test", host_test),
     ("build_app", build_app),
     ("apk_check", apk_check),
@@ -62,7 +63,7 @@ fn build_app(_: &Value, r: &Value) -> Option<String> {
     }
 }
 
-/// `host_app`'s run didn't do all its steps: which one, or how it ended.
+/// `host_app`'s or `prototype_run`'s run didn't do all its steps: which one, or how it ended.
 fn host_app(_: &Value, r: &Value) -> Option<String> {
     (r["ok"] == json!(false)).then(|| r["error"].as_str().unwrap_or("the run didn't finish").to_owned())
 }
