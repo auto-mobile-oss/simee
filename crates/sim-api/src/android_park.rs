@@ -94,7 +94,9 @@ impl Records {
 pub(crate) fn record_in_test(avd: &str) {
     let record =
         Record { avd: avd.into(), pid: i32::MAX, since_s: 1, lead_ns: 0, wall_skew_ms: None, wall_skew_s: None, balloon_before_mib: None };
-    Records::default_records().and_then(|r| r.write(&record)).expect("recorded");
+    let records = Records::default_records().expect("records");
+    std::fs::create_dir_all(&records.dir).expect("the folder that a park's lock makes");
+    records.write(&record).expect("recorded");
 }
 
 /// Whether any Android device is parked, by its record.
