@@ -48,6 +48,8 @@ for EVENT_NAME in pull_request merge_group; do
   check true "host_windows.rs" apps/emu/src/host_windows.rs
   check true "sim-winpipe" crates/sim-winpipe/src/lib.rs
   check true "emu-whpx" crates/emu-whpx/src/lib.rs
+  check true "the file with the line windows-cross-lint can't build" crates/sim-rtc/src/publisher.rs
+  check false "its neighbor" crates/sim-rtc/src/lib.rs
   check true "a windows module" crates/emu-sparse/src/windows.rs
   check true "a windows workflow" .github/workflows/windows.yml
   check true "a windows file beside shared code" crates/sim-core/src/lib.rs scripts/ci/windows-scope.sh
@@ -72,6 +74,15 @@ for EVENT_NAME in pull_request merge_group; do
   unset WINDOWS_LABEL
 done
 unset EVENT_NAME
+
+# That file is the only Rust code behind the cfg windows-cross-lint sets, but for sim-aap's head_unit.rs, which needs a default
+# feature the lint leaves off anyway. Another file here needs a line in windows-scope.sh, or nothing lints it before the merge.
+root=$(cd "$here/../.." && pwd)
+gated=$(cd "$root" && grep -rlE 'cfg.*simee_no_cross_c|not\(simee_no_cross_c' --include='*.rs' crates apps | sort | tr '\n' ' ')
+[[ "$gated" == "crates/sim-aap/tests/head_unit.rs crates/sim-rtc/src/publisher.rs " ]] || {
+  echo "test-windows-scope: Rust files behind simee_no_cross_c are [$gated]" >&2
+  exit 1
+}
 
 : >"$tmp/list"
 [[ "$(bash "$here/windows-scope.sh" "$tmp/list" "$tmp/no-rust")" == windows=true ]] || {
