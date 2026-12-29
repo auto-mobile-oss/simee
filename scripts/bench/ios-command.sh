@@ -3,11 +3,14 @@
 # `simee serve`, `simee` in its own process, and `simctl io screenshot`.
 #
 #   scripts/bench/ios-command.sh [--device-type TYPE] [--runtime ID] [--calls N] [--simee BIN]
-#                                [--rounds N] [--quick] [--out DIR]
+#                                [--settle S] [--rounds N] [--quick] [--out DIR]
 #
-# Creates a simulator, boots it (`simctl bootstatus -b`, headless), waits 30 s for it to quieten,
-# starts its own `simee serve` on a private socket, and then each round runs every arm --calls
-# times (3) in turn, each call a new process timed from spawn to exit:
+# Creates a simulator, boots it (`simctl bootstatus -b`, headless), waits --settle s (120) for it to
+# quieten, starts its own `simee serve` on a private socket, runs one round that isn't recorded, and
+# then each of 5 rounds runs every arm --calls times (150) in turn, each call a new process timed
+# from spawn to exit. A round's value is the median of its calls, and the run is noisy when a
+# measure's rounds differ by more than its budget (docs/research/bench-protocol.md "Many calls in
+# one round"):
 #   screenshot  `simee screenshot <udid> f.png` with SIMEE_SOCKET (forwarded to the server,
 #               SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
 #               `xcrun simctl io <udid> screenshot f.png`
@@ -20,16 +23,18 @@
 #               iPhone 17 that point is the gap between the dock's icons, so nothing changes
 # Then stops the server and deletes the device.
 #
-# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. --quick: one round,
-# 1 call, a 10 s wait.
+# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. About 35 minutes. --quick:
+# one round, 1 call, a 10 s wait.
 # Reproduces docs/benchmarks.md "iOS: simee against simctl" (one screenshot as a command) and
 # docs/farm.md "Forwarding to simee serve".
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 type="iPhone 17"
 runtime=""
-calls=3
-wait_s=30
+calls=150
+settle=120
+BENCH_ROUNDS=5
+BENCH_ROUND_MEDIANS=1
 while [ $# -gt 0 ]; do
   case $1 in
     --device-type)
@@ -44,6 +49,10 @@ while [ $# -gt 0 ]; do
       calls=$2
       shift 2
       ;;
+    --settle)
+      settle=$2
+      shift 2
+      ;;
     --simee)
       BENCH_SIMEE=$2
       shift 2
@@ -56,7 +65,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$BENCH_QUICK" = 1 ] && {
   calls=1
-  wait_s=10
+  settle=10
 }
 ios_env
 runtime=${runtime:-$(ios_runtime)}
@@ -66,15 +75,15 @@ simee_ready
 ios_create "simee-bench-command-$$" "$type" "$runtime"
 udid=$IOS_UDID
 xcrun simctl bootstatus "$udid" -b >/dev/null || bench_die "simctl boot $udid failed"
-sleep "$wait_s"
+sleep "$settle"
 sock_dir
 serve_start "$BENCH_SIMEE" "$SOCK_DIR/s.sock"
 png="$BENCH_WORK/shot.png"
-# Round 0 warms the server and each tool (the server's per-device worker, the HID client) and isn't
-# recorded.
+# Round 0 is a whole round that isn't recorded: it warms the server and each tool (the server's
+# per-device worker, the HID client), and the first round after a boot was the slowest in most runs.
 for BENCH_ROUND in 0 $(seq 1 "$BENCH_ROUNDS"); do
   [ "$BENCH_ROUND" = 0 ] && out=/dev/null || out=$BENCH_SAMPLES
-  python3 -I - "$BENCH_ROUND" "$([ "$BENCH_ROUND" = 0 ] && echo 1 || echo "$calls")" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF'
+  python3 -I - "$BENCH_ROUND" "$calls" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF'
 import os, subprocess, sys, time
 rnd, calls, simee, sock, udid, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
 jpg = png[:-3] + 'jpg'
@@ -117,4 +126,4 @@ for _ in range(calls):
 EOF
   bench_log "round $BENCH_ROUND done"
 done
-bench_finish "simee via simee serve,simee in its own process,simctl" "$type, $runtime, booted headless; each call a new process, timed spawn to exit."
+bench_finish "simee via simee serve,simee in its own process,simctl" "$type, $runtime, booted headless; ${settle} s settle and an unrecorded round first; ${calls} calls a round, each a new process, timed spawn to exit."

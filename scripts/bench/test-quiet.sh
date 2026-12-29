@@ -557,9 +557,10 @@ while [ $# -gt 0 ]; do
   shift "$BENCH_SHIFT"
 done
 bench_start fake
+BENCH_ROUND_MEDIANS=${FAKE_MEDIANS:-0}
 for v in $FAKE_VALUES; do
   BENCH_ROUND=$((BENCH_ROUND + 1))
-  bench_sample a "boot, s" "$v"
+  for call in ${v//,/ }; do bench_sample a "boot, s" "$call"; done # a round's calls: 1,2,3
 done
 bench_finish "" "fake"
 EOF
@@ -615,6 +616,27 @@ r = json.load(open(sys.argv[1]))
 assert r["publishable"] is False and any("no number: boot, s (a) every round exited" in w for w in r["not_publishable"]), r
 print("ok")' "$rec")"
 check "summarize.py check fails it" "$(! python3 -I "$here/summarize.py" check "$rec" >/dev/null && echo ok)"
+
+# One value per round (BENCH_ROUND_MEDIANS): the median of its calls, judged by the rounds' full range.
+wide="8,10,14 8,10.2,14 8,10.1,14 8,10.4,14 8,10,14"
+FAKE_VALUES=$wide FAKE_MEDIANS=1 fake
+check "round medians: calls that scatter pass when the rounds agree, and stay in the result" "$(python3 -I -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+s, c = r["spread"]["a"]["boot, s"], r["calls"]["a"]["boot, s"]
+assert r["record"]["publishable"] is True, r["record"]
+assert s["n"] == 5 and s["p50"] == 10.1 and abs(s["range"] - 0.4) < 1e-9 and r["medians"]["a"]["boot, s"] == 10.1, s
+assert len(r["samples"]) == 15 and len(r["round_medians"]) == 5 and c["n"] == 15 and c["iqr"] == 6 and "noisy" not in c, c
+print("ok")' "${rec%.host.json}.json")"
+check "and the table shows how the calls scatter" "$(has '10.1 (10, 10.2, 10.1, 10.4, 10; middle half of the calls 8-14)' "$out" && echo ok)"
+FAKE_VALUES=${wide//,/ } fake
+check "the same calls judged one by one are noisy" "$(has '"publishable": false' "$(cat "$rec")" && has 'IQR/p50' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="11.6 10.1 10.2 10.1 10.2" FAKE_MEDIANS=1 fake
+check "one slow round is noisy, though the IQR would pass it" "$(has 'boot, s (a) range/p50 0.15 over its budget 0.10' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10 10 10" FAKE_MEDIANS=1 fake
+check "round medians need 5 rounds" "$(has 'has 4 rounds with a number (one value per round needs 5)' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
+FAKE_VALUES="10 10,failed,10 10 10 10" FAKE_MEDIANS=1 fake
+check "a call that failed isn't hidden by its round's median" "$(has '1 of 7 calls gave no number' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"
 
 fake --quick
 check "a --quick run is not publishable" "$(has 'smoke test' "$(cat "$rec")" && has '"publishable": false' "$(cat "$rec")" && echo ok)"

@@ -141,6 +141,48 @@ not quiet), and are meant to be tightened with the quiet-host re-runs of
 `BENCH_NOISE_BUDGET=0.2` replaces every budget, for a run where the host cannot be made quieter; the
 record still says what the gate did.
 
+### Many calls in one round
+
+`ios-command.sh` and `android-command.sh` time a command of 10 to 500 ms many times in each round
+(`BENCH_ROUND_MEDIANS=1`, `summarize.py finish --round-medians 1`). For them:
+
+- a round's value is the median of its calls, and the published number is the median of the rounds,
+- a measure is noisy when the full range of its rounds' values (largest minus smallest, over their
+  median) is over its budget, which stays the one in the table above,
+- the run needs 5 rounds, and one call that failed makes it not publishable,
+- every call stays in the result (`samples`, `calls`), and the table shows their middle half, so how
+  much single calls scatter is still seen.
+
+**Why not every call.** The IQR over all calls says how much one call differs from the next. It stays
+the same with 15 calls or 1,500, so a command of 12 ms whose calls scatter by 3 ms could never pass,
+however well its median is known. The rounds' values say whether the published number comes out the
+same again. This is more lenient about single calls, and stricter about drift: with the IQR a slow
+first round passes, with the full range it doesn't.
+
+**What it rests on.** One run on a quiet M3 Max (2026-12-28, simee 0.6.0, iOS 27.2, 3 rounds of 5 calls;
+not published: 6 of its 11 timings were over their budget). In it, and in three of
+four earlier runs of 3 rounds on busy hosts, the first round after the boot was the slowest for `simee
+screenshot` in its own process (15% over the fastest round on the quiet host). So the settle after the boot is longer, and a whole
+round before the first isn't recorded. That the simulator was still settling is likely, not shown.
+
+**How many calls.** From resampling that run's 15 calls per row, smoothed, 5 rounds: the chance that a
+steady host passes.
+
+| Calls a round | `half-scale JPEG` through the server (the hardest row) | all rows |
+| --- | --- | --- |
+| 20 | 16% | 2% |
+| 60 | 58% | 46% |
+| 120 | 91% | 89% |
+| 150 | 96% | 96% |
+| 200 | 99% | 99% |
+
+With 150 calls, rounds that drift by 15% in all pass at most 7% of the time in any row. 15 calls are few to
+resample from, so the first full run is the real test. Android's fast rows scattered less (IQR 5% of
+the median on a busy host), so 60 calls a round are taken there, not yet tested.
+
+The number of calls, the rounds and the settle are the scripts' defaults, set before a run. Don't
+raise them after seeing a run's numbers to get it published.
+
 ## What is publishable
 
 A result is publishable when it passed the gate (not `--no-quiet-gate` or `--load`), ran three or more rounds

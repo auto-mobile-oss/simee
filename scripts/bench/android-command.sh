@@ -4,13 +4,15 @@
 # emu and against the SDK emulator. ios-command.sh's method on Android.
 #
 #   scripts/bench/android-command.sh [--image DIR] [--arms "emu stock stock-gpu"] [--calls N] [--settle S]
-#                                    [--port N] [--simee BIN] [--rounds N] [--quick] [--out DIR]
+#                                    [--warm-up N] [--port N] [--simee BIN] [--rounds N] [--quick] [--out DIR]
 #
 # One AVD (1080x2400@420, 4 vCPUs, 2 GB), deleted at the end. Every arm boots it once uncounted
 # (first-boot work isn't a screenshot). Each round then warm-boots it under every arm in turn
-# (order alternating), lets it settle --settle s (30), runs one uncounted call of each command,
-# then --calls (3) of each in turn, each a new process timed from spawn to exit with the PNG
-# written to a file:
+# (order alternating), lets it settle --settle s (60), runs --warm-up uncounted calls of each command
+# (20), then --calls (60) of each in turn, each a new process timed from spawn to exit with the PNG
+# written to a file. A round's value is the median of its calls, and the run is noisy when a
+# measure's 5 rounds differ by more than its budget (docs/research/bench-protocol.md "Many calls in
+# one round"):
 #   emu    `simee screenshot <avd> f.png` with SIMEE_SOCKET (forwarded to this run's
 #          `simee serve`, SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
 #          `adb -s emulator-<port> exec-out screencap -p > f.png`; simee's two again as
@@ -24,14 +26,18 @@
 # Each picture's size in KB is recorded too.
 #
 # Defaults: --image system-images/android-36/google_apis/arm64-v8a, --port 5724, --simee and emu
-# this checkout's release builds. --quick: one round, 1 call, --settle 15.
+# this checkout's release builds. --quick: one round, 1 call after 1
+# uncounted, --settle 15.
 # Reproduces docs/benchmarks.md "Screenshot as a command, Android".
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 image=system-images/android-36/google_apis/arm64-v8a
 arms=$(android_arms)
-calls=3
+calls=60
+warm_up=20
 settle=""
+BENCH_ROUNDS=5
+BENCH_ROUND_MEDIANS=1
 port=5724
 while [ $# -gt 0 ]; do
   case $1 in
@@ -51,6 +57,10 @@ while [ $# -gt 0 ]; do
       settle=$2
       shift 2
       ;;
+    --warm-up)
+      warm_up=$2
+      shift 2
+      ;;
     --port)
       port=$2
       shift 2
@@ -67,9 +77,10 @@ while [ $# -gt 0 ]; do
 done
 [ "$BENCH_QUICK" = 1 ] && {
   calls=1
+  warm_up=1
   settle=${settle:-15}
 }
-settle=${settle:-30}
+settle=${settle:-60}
 lcd=1080x2400@420
 android_env
 export ANDROID_HOME
@@ -117,9 +128,9 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       rm -f "$sock"
       serve_start "$BENCH_SIMEE" "$sock"
     fi
-    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" "$(arm_label "$arm")" >>"$BENCH_SAMPLES" <<'EOF'
+    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" "$(arm_label "$arm")" "$warm_up" >>"$BENCH_SAMPLES" <<'EOF'
 import os, subprocess, sys, time
-rnd, calls, arm, simee, sock, avd, adb, serial, png, label = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
+rnd, calls, arm, simee, sock, avd, adb, serial, png, label, warm_up = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
 jpg = png[:-3] + 'jpg'
 half = [simee, 'screenshot', avd, jpg, '--scale', '0.5']
 # The rest of the environment stays as serve_start's server has it: a server answers only a client with the same one.
@@ -156,9 +167,10 @@ def run(env, argv, written):
         print(f'{argv[0]} {argv[1:]}: exit {r.returncode}: {r.stderr.decode().strip()}', file=sys.stderr)
     return ms, size, ok
 
-# One uncounted call of each warms the server's per-device worker and adb's connection.
-for _, _, env, argv, written in arms:
-    run(env, argv, written)
+# Uncounted calls warm the server's per-device worker and adb's connection, and let the boot settle.
+for _ in range(int(warm_up)):
+    for _, _, env, argv, written in arms:
+        run(env, argv, written)
 for _ in range(calls):
     for name, metric, env, argv, written in arms:
         ms, size, ok = run(env, argv, written)
@@ -172,4 +184,4 @@ EOF
   done
 done
 bench_finish "simee via simee serve,simee in its own process,emu: adb screencap,SDK emulator: adb screencap,SDK emulator (-gpu host): adb screencap" \
-  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle; each call a new process, timed spawn to exit, the picture written to a file."
+  "One AVD ($lcd), image $IMAGE_DIR (AVD created ${AVD_MODE:-fresh}), warm boots, ${settle} s settle and ${warm_up} uncounted calls; ${calls} calls a round, each a new process, timed spawn to exit, the picture written to a file."
