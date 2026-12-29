@@ -10,7 +10,7 @@ app="$out/FirstFrame.app"
 mkdir -p "$app"
 xcrun --sdk iphonesimulator swiftc -O -parse-as-library -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$sdk" \
   "$here/FirstFrame.swift" -o "$app/FirstFrame"
-# Shaders built beforehand, as Xcode does: host_app's confined shader compiler can't build them from source in the app.
+# Shaders built beforehand, as Xcode does.
 xcrun --sdk iphonesimulator metal -target air64-apple-ios17.0-simulator "$here/Green.metal" -o "$app/default.metallib"
 cp "$here/Info.plist" "$app/Info.plist"
 codesign -s - -f "$app" >/dev/null 2>&1

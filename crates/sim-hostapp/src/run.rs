@@ -125,6 +125,22 @@ pub fn shader_cache() -> Result<PathBuf> {
     std::fs::canonicalize(&dir).map_err(Error::io(&dir))
 }
 
+/// Metal has the shader compiler keep what it reads of its own headers in the caches of the app that asks, where the compiler
+/// may not write. So that directory is a link to one in the compiler's own folder. The app can point it elsewhere and gains nothing
+/// by it: the kernel goes by where a file really is.
+fn module_cache(run: &Path, compiler_tmp: &Path, bundle: &str) -> Result<()> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    if bundle.starts_with('.') || !bundle.chars().all(plain) {
+        return Ok(()); // no identifier Xcode takes, and this makes directories by it
+    }
+    let (here, there) = (run.join("Library/Caches").join(bundle), compiler_tmp.join("com.apple.metalfe"));
+    for dir in [&here, &there] {
+        std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
+    }
+    let link = here.join("com.apple.metalfe");
+    sim_core::hostfs::symlink(&there, &link).map_err(Error::io(&link))
+}
+
 /// The command of a run whose folders are made under `req.work`.
 fn command(req: &Request<'_>) -> Result<Command> {
     let work = std::fs::canonicalize(req.work).map_err(Error::io(req.work))?;
@@ -133,6 +149,7 @@ fn command(req: &Request<'_>) -> Result<Command> {
     for dir in homes.iter().chain([&control, &compiler_tmp]) {
         std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
     }
+    module_cache(&run, &compiler_tmp, &req.app.bundle.id)?;
     let real = |p: &Path| std::fs::canonicalize(p).map_err(Error::io(p));
     let (library, compiler_library) = (real(&req.native.library)?, real(&req.native.compiler_library)?);
     let paths = Paths {

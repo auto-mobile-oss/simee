@@ -55,6 +55,7 @@ fn go(dir: &Path, script: &str, timeout: Duration) -> Result<Outcome> {
     let native = Native { launcher: bin, library: dir.join("app.dylib"), compiler_library: dir.join("compiler.dylib") };
     let app = check_app(&made_app(dir), "27.2").expect("an app");
     let work = dir.join("work");
+    let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).expect("a work directory");
     run(&Request {
         native: &native,
@@ -88,6 +89,22 @@ echo png > "$RUN/step-1.png"; echo 'exit 0' > "$CONTROL/ended""#;
     assert!(said.contains(" 0 DYLD_ROOT_PATH=/rt") && said.contains("X.app/X"), "{said}");
     assert_eq!((out.end, out.report.started.map(|s| s.pid)), (Some(End::Exit(0)), Some(7)));
     assert_eq!(read_picture(&dir.join("work"), 1).expect("a picture"), b"png\n");
+}
+
+#[test]
+fn the_shader_compilers_cache_is_in_its_own_folder_whatever_the_app_is_called() {
+    let dir = Scratch::new("hostapp-run");
+    go(&dir, "echo 'exit 0' > \"$CONTROL/ended\"", LONG).expect("a run");
+    let link = |work: &Path, id: &str| work.join("run/Library/Caches").join(id).join("com.apple.metalfe");
+    let to = std::fs::read_link(link(&dir.join("work"), "a.b")).expect("a link");
+    assert_eq!(to, std::fs::canonicalize(dir.join("work")).expect("the run's").join("compiler/com.apple.metalfe"));
+    assert!(to.is_dir());
+
+    let other = dir.join("other");
+    for id in ["../../../../out", "..", ".hidden", "a/b", "a b"] {
+        module_cache(&other.join("run"), &other.join("compiler"), id).expect("left out");
+        assert!(!other.exists() && !dir.join("out").exists(), "{id}");
+    }
 }
 
 #[test]
