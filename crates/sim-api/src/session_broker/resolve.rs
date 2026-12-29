@@ -12,8 +12,8 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use super::{
-    Another, Halt, Listed, Look, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place,
-    prepare, refuse, requirement_of,
+    Another, Halt, Listed, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place, prepare,
+    refuse, requirement_of,
 };
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
