@@ -87,6 +87,8 @@ cat "$BENCH_WORK/100.apk" "$BENCH_WORK/1024.apk" "$file" >/dev/null
 
 adb_() { with_timeout "$BENCH_ADB" -s "$serial" "$@"; }
 export BENCH_CALL_TIMEOUT=300
+# Boots here take under 30 s: one that isn't done in 3 minutes is a failed one, and costs the night no more than that.
+export BOOT_TIMEOUT=${BOOT_TIMEOUT:-180}
 # timed ARM NAME CMD...: CMD's seconds, or `failed`.
 timed() {
   local arm=$1 name=$2 t0 took
