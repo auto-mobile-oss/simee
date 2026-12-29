@@ -496,7 +496,11 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         match ctx.catalogs.get(v, &id) {
             Ok(c) if !c.lists(item.os, &item.build) => {
                 let _ = std::fs::remove_dir_all(&dir);
-                return result(&id, "skipped", not_published(c, w, v.native.arch));
+                let mut fields = not_published(c, w, v.native.arch);
+                if !skipped.is_empty() {
+                    fields["native_skipped"] = json!(skipped);
+                }
+                return result(&id, "skipped", fields);
             }
             Err(Miss::Canceled) => return canceled_stage(&dir, item),
             // Not known: xcodebuild answers.

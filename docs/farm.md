@@ -942,15 +942,16 @@ bucket yet** (#6104): stage with a directory as the cache on one host, then copy
 `AWS_SESSION_TOKEN` for temporary ones) when they are set. Otherwise it asks the AWS CLI, version 2,
 with `aws configure export-credentials --format process`, for up to 30 s, so a profile, a sign-in or
 a machine's role works as far as the CLI knows it. simee reads no AWS file and calls no metadata
-endpoint itself. When it finds none, the message says what is missing. Each try is signed anew, so a long
+endpoint itself. The CLI can't ask you anything then, such as a one-time code: sign in with it first. When simee finds no credentials, the message says what is missing. Each try is signed anew, so a long
 download that breaks off goes on where it stopped; when the store answers 400 or 403, simee asks for the credentials once more.
 
-**Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`.
+**Region.** `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `aws configure get region`, then `us-east-1`
+when the CLI is missing or names none; a CLI that doesn't answer in time is an error.
 simee doesn't follow a store's redirect to another region: it says to check the region.
 
 **A compatible store.** Set `SIMEE_RUNTIME_CACHE_ENDPOINT=https://store.example:9000` on the host. It
 is a host's setting and not a call's parameter, so a caller can't choose where signed requests go. It is a scheme, a
-host and a port: `https`, or `http` for this host only, and no link-local address. The bucket goes in the path there; on AWS it goes in the host name, unless it has a dot.
+host and a port: `https`, or `http` for this host only (reached without a proxy), and no link-local address. The bucket goes in the path there; on AWS it goes in the host name, unless it has a dot.
 
 **What the check covers.** The image must have the size and the SHA-256 the cache's own manifest
 gives, because Apple's catalog states no hash. That catches a damaged image or one swapped alone, not someone
@@ -965,7 +966,7 @@ and Apple's catalog are read with the `.curlrc` as before. Addresses go to curl 
 
 **What a stage answers.** `cache` is the cache's address and each item's `source` says what served it. From a bucket the
 item also has `object`, `s3://bucket/key`. When the bucket has no entry, refuses the credentials, or holds an image that
-fails the check, `native_skipped` says why and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
+fails the check, `native_skipped` says why (the CLI prints it as `not used:`) and `source: auto` goes on to Apple's catalog and then `xcodebuild`;
 `source: cache` fails with the same reason. A bad entry is never used and stays in the bucket until someone replaces it there.
 
 ## Queued boots and the ceiling

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -161,17 +161,18 @@ impl Source<'_> {
                 }
             }
             Err(NoAnswer::Canceled) => Err("canceled".into()),
+            Err(NoAnswer::Slow) => Err(format!("no region: the `aws` command didn't answer in {} s; set AWS_REGION", self.limit.as_secs())),
             Err(_) => Ok(DEFAULT_REGION.into()),
         }
     }
 
-    /// Runs the AWS CLI and returns what it printed. Its stderr is dropped.
+    /// Runs the AWS CLI, in a process group of its own, and returns what it printed. Its stderr is dropped.
     fn ask(&self, args: &[&str], canceled: &dyn Fn() -> bool) -> Result<Vec<u8>, NoAnswer> {
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+        let mut command = Command::new(&self.program);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .spawn()
             .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NoAnswer::NotFound } else { NoAnswer::NotRun(e.kind()) })?;
         // Read on a thread: a process the CLI started may keep the pipe open after both are done.
@@ -195,8 +196,7 @@ impl Source<'_> {
                 }
                 Err(e) => NoAnswer::NotRun(e.kind()),
             };
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             return Err(why);
         };
         if !status.success() {
@@ -204,6 +204,16 @@ impl Source<'_> {
         }
         told.recv_timeout(end.saturating_duration_since(Instant::now()).max(Duration::from_millis(100))).map_err(|_| NoAnswer::Slow)
     }
+}
+
+/// Ends `child`, which hasn't been waited for (so its id is still its own), and the processes it started.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(group) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Reads the CLI's `process` format.
@@ -336,9 +346,28 @@ esac
         }
 
         #[test]
+        fn stopping_it_stops_what_it_started() {
+            let dir = sim_core::scratch::Scratch::new("simee-aws-group");
+            let pid = dir.join("pid");
+            let body = format!("sleep 30 &\necho $! > '{0}.new'\nmv '{0}.new' '{0}'\nwait\n", pid.display());
+            // Canceled once the process it starts is there.
+            ask("group", &body, LONG, |s| assert_eq!(s.credentials(&|| pid.exists()), Err("canceled".into())));
+            let child: i32 = std::fs::read_to_string(&pid).expect("pid").trim().parse().expect("a number");
+            let child = rustix::process::Pid::from_raw(child).expect("a pid");
+            let end = Instant::now() + Duration::from_secs(10);
+            // Its new parent reaps it in its own time.
+            while rustix::process::test_kill_process(child).is_ok() {
+                assert!(Instant::now() < end, "it still runs");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
         fn a_slow_one_is_stopped_and_so_is_a_canceled_one() {
             ask("slow", "exec sleep 30\n", Duration::from_millis(200), |s| {
                 assert!(s.credentials(&never).expect_err("slow").contains("didn't answer"));
+                let err = s.configured_region(&never).expect_err("no region is assumed");
+                assert!(err.contains("AWS_REGION"), "{err}");
             });
             ask("cancel", "exec sleep 30\n", LONG, |s| {
                 assert_eq!(s.credentials(&|| true), Err("canceled".into()));

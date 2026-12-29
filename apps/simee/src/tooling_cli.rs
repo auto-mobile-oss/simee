@@ -1046,6 +1046,14 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
         if let Some(w) = i["warning"].as_str() {
             writeln!(out, "{:<19} warning: {w}", "")?;
         }
+        // An iOS runtime: what served it, and why the sources before that one didn't.
+        if let Some(source) = i["source"].as_str() {
+            let object = i["object"].as_str().map(|o| format!(", {o}")).unwrap_or_default();
+            writeln!(out, "{:<19} source: {source}{object}", "")?;
+        }
+        for why in i["native_skipped"].as_array().into_iter().flatten() {
+            writeln!(out, "{:<19} not used: {}", "", text(why))?;
+        }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
             writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
         }
@@ -1942,6 +1950,25 @@ mod tests {
         assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
         assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
         assert_eq!(absolute_cache("s3://farm-cache/rt").expect("bucket"), "s3://farm-cache/rt");
+    }
+
+    #[test]
+    fn a_stage_prints_what_served_a_runtime_and_what_did_not() {
+        let r = json!({"results": [
+            {"id": "ios:24B8118", "status": "staged", "revision": "24B8118", "bytes": 8_000_000_000u64, "source": "catalog",
+             "native_skipped": ["cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials"]},
+            {"id": "tvos:24K122", "status": "staged", "revision": "24K122", "bytes": 4_000_000_000u64, "source": "cache",
+             "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"}]});
+        let mut out = Vec::new();
+        print_change(&r, &mut out).expect("printed");
+        let text = String::from_utf8(out).expect("text");
+        for line in [
+            "source: catalog\n",
+            "not used: cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials\n",
+            "source: cache, s3://farm-cache/rt/tvos-24K122/a.dmg\n",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
     }
 
     #[test]

@@ -1184,6 +1184,15 @@ fn no_items_on_a_point_release_and_a_one_device_runtime_stage_nothing() {
         assert_eq!(w.changes(), Vec::<String>::new());
         assert!(!w.state.join("apple-staged/ios-24A9275").exists());
     }
+    // A cache that can't be read is named beside it.
+    let mut v = w.view();
+    v.native.fetch = &fetch;
+    v.native.cache_default = Some("s3://farm/rt".into());
+    let o = stage_options(&json!({"platform": "ios", "confirm": true})).expect("options");
+    let r = stage(&v, &o).expect("stage");
+    let one = only(&r);
+    assert_eq!((one["status"].as_str(), one["published"].as_bool()), (Some("skipped"), Some(false)), "{one}");
+    assert!(one["native_skipped"][0].as_str().is_some_and(|s| s.starts_with("cache: ") && s.contains("s3://farm/rt")), "{one}");
     // A build named by hand is still asked for.
     let mut v = w.view();
     v.native.fetch = &fetch;

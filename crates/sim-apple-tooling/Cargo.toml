@@ -40,6 +40,8 @@ toml_edit.workspace = true
 # `xip`: O_NOFOLLOW when writing through a hard link.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+# `runtime_fetch::aws_credentials`: ending the AWS CLI's process group.
+rustix.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true

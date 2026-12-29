@@ -128,6 +128,7 @@ mod over_http {
     use crate::fake_http::{Seen, Server};
     use crate::runtime_fetch::aws_credentials::Credentials;
     use std::cell::Cell;
+    use std::ffi::OsString;
     use std::time::{Duration, UNIX_EPOCH};
 
     const PATH: &str = "/farm/rt/ios-1/a%2Bb.dmg";
@@ -355,12 +356,42 @@ mod over_http {
 
     #[test]
     fn curl_gets_none_of_the_aws_variables() {
-        // This process's own names, never their values.
         let request = Request { url: "https://m.example/x".into(), shown: String::new(), headers: Vec::new(), direct: true };
-        let command = Curl::default().command(&request, Path::new("x"), 1, false);
-        let removed: Vec<_> = command.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_owned()).collect();
-        for (key, _) in std::env::vars_os() {
-            assert_eq!(removed.contains(&key), key.to_string_lossy().starts_with("AWS_"));
-        }
+        let names = ["AWS_SECRET_ACCESS_KEY", "PATH", "AWS_SESSION_TOKEN", "HTTPS_PROXY", "AWS_X"].map(OsString::from);
+        let command = Curl::default().command(&request, Path::new("x"), 1, false, names);
+        // What a command removes, it lists without a value.
+        let changed: Vec<_> = command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_none())).collect();
+        assert_eq!(
+            changed,
+            [("AWS_SECRET_ACCESS_KEY".to_owned(), true), ("AWS_SESSION_TOKEN".to_owned(), true), ("AWS_X".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn a_store_that_ignores_a_range_is_read_from_the_start_once() {
+        let srv = Server::start(vec![(PATH.into(), body())]);
+        let d = dir("no-range");
+        std::fs::write(d.join("a"), &body()[..40_000]).expect("write");
+        srv.answer(PATH, 200, &[], "the whole object");
+        fetch(&srv, &d.join("a"), 100_000, &vars(FIXED)).expect("from the start");
+        assert_eq!(std::fs::read(d.join("a")).expect("read"), body());
+        let ranges: Vec<_> = srv.seen().iter().map(|s| s.header("range").map(str::to_owned)).collect();
+        assert_eq!(ranges, [Some("bytes=40000-".to_owned()), None]);
+    }
+
+    /// A curl whose environment names a proxy for `http`.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_on_this_host_is_reached_without_a_proxy() {
+        let (srv, proxy) = (Server::start(vec![(PATH.into(), body())]), Server::start(Vec::new()));
+        let d = dir("proxy");
+        let curl = Curl { program: d.join("curl") };
+        let script = format!("export http_proxy='{0}' ALL_PROXY='{0}'\nexec '{1}' \"$@\"\n", proxy.base, Curl::default().program.display());
+        sim_core::script::write_script(&curl.program, &script);
+        let source = Source { var: &vars(FIXED), program: d.join("no-aws"), limit: Duration::from_secs(20) };
+        let fetch = S3Fetch { curl: &curl, source, now: &|| UNIX_EPOCH + Duration::from_secs(START) };
+        fetch.get(&cache(&srv), REL, &d.join("a"), 100_000, &never, &|_| {}).expect("get");
+        assert_eq!(srv.requests(), [PATH]);
+        assert!(proxy.requests().is_empty(), "{:?}", proxy.requests());
     }
 }

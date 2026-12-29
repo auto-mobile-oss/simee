@@ -429,13 +429,26 @@ impl Default for Curl {
 }
 
 impl Curl {
-    /// The command for one try, without the address and the headers.
-    fn command(&self, request: &Request, dest: &Path, max: u64, http1: bool) -> Command {
+    /// The command for one try, without the address and the headers. `names` are the environment's
+    /// variables, of which curl gets no `AWS_*`.
+    fn command(
+        &self,
+        request: &Request,
+        dest: &Path,
+        max: u64,
+        http1: bool,
+        names: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Command {
         let mut curl = Command::new(&self.program);
         if request.direct {
             // A signed request is exactly what simee asks for: no `.curlrc`. `-q` counts only as the first argument.
             curl.arg("-q");
-            let proto = if request.url.starts_with("https://") { "=https" } else { "=http" };
+            let https = request.url.starts_with("https://");
+            if !https {
+                // A store on this host is reached directly.
+                curl.args(["--noproxy", "*"]);
+            }
+            let proto = if https { "=https" } else { "=http" };
             curl.args(["--globoff", "--path-as-is", "--proto", proto, "--write-out", "%{http_code}"]);
         } else {
             // `--proto-redir`: a redirect may only go to https.
@@ -446,7 +459,7 @@ impl Curl {
         curl.args(http1.then_some("--http1.1"))
             .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--config", "-", "--output"])
             .arg(dest);
-        for (key, _) in std::env::vars_os() {
+        for key in names {
             if key.to_string_lossy().starts_with("AWS_") {
                 curl.env_remove(key);
             }
@@ -466,7 +479,7 @@ impl Curl {
     ) -> Result<Tried, String> {
         let config = request.config()?;
         let mut child = self
-            .command(request, dest, max, http1)
+            .command(request, dest, max, http1, std::env::vars_os().map(|(key, _)| key))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

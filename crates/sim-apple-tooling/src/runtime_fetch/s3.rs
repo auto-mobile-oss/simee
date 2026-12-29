@@ -3,7 +3,8 @@
 //!
 //! simee only reads such a cache. The endpoint of a store other than AWS is this host's setting
 //! ([`ENDPOINT_ENV`]), never a call's. A redirect isn't followed, each try has its own signature,
-//! and a 400 or 403 has the credentials asked for once more.
+//! a 400 or 403 has the
+//! credentials asked for once more, and a store that ignores a range has the download start over once.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -293,7 +294,7 @@ impl<'a> S3Fetch<'a> {
             None => self.source.configured_region(canceled)?,
         };
         let object = Object::new(bucket, endpoint.as_deref(), &region, &key);
-        let (mut retried, mut http1, mut refreshed) = (0, false, false);
+        let (mut retried, mut http1, mut refreshed, mut restarted) = (0, false, false, false);
         loop {
             let have = length();
             let request = Request {
@@ -338,6 +339,12 @@ impl<'a> S3Fetch<'a> {
                         return Err(format!("{shown} sent more than the {max} bytes allowed"));
                     }
                     return if dest.is_file() { Ok(()) } else { Err(format!("fetching {shown}: curl saved nothing")) };
+                }
+                // The store answered a range with the whole object: curl's 33.
+                Some(_) if tried.exit.code() == Some(33) && have > 0 && !restarted => {
+                    restarted = true;
+                    std::fs::remove_file(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                    continue;
                 }
                 _ => curl_retry::retry(tried.exit.code(), None, retried)
                     .ok_or_else(|| format!("fetching {shown}: {}", curl_failure(tried.exit.code())))?,

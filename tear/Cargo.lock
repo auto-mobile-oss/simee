@@ -2420,6 +2420,7 @@ dependencies = [
  "libc",
  "lzma-rust2",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
