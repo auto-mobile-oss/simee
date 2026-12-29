@@ -8,8 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef __GLIBC__
-/* The kernel's own B9600, a code in c_cflag: what an ioctl takes, and bionic's too. glibc's <termios.h> had the same
-   until 2.42, whose B9600 is the plain number 9600. The kernel's structure gives way to glibc's of that name. */
+/* The kernel's own B9600, a code in c_cflag: what an ioctl takes, and bionic's too. glibc 2.39's <termios.h>
+   has the same; in 2.43 it is the plain number 9600. The kernel's structure gives way to glibc's of that name. */
 #define termios kernel_termios
 #include <asm/termbits.h>
 #undef termios
