@@ -721,7 +721,7 @@ mismatch and on a fixture that now matches but is still listed
 | `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
 | `menu` | the system's menu, opened at its parent; before iOS 17.4 the Material one |
-| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control; `ios.sheet.sizing` is ignored |
+| `bottomSheet` | drawn as the system's sheet, which would cover a dialog opened from it and the dismiss control. On an iPad it is a card, as `ios.sheet.sizing` says: `form` (the default), `page`, or `fitted`, which takes its content's size and ignores `detents` |
 | `dialog` | laid out as the system's alert, which takes no content from a spec and gives its buttons no test ids |
 | `button`, `slider`, `timePicker`, `datePicker` | the system's controls under every design |
 
