@@ -41,7 +41,7 @@ and gets none of your shell's environment. The answer has `sandboxed: true`.
   macOS 27.3.1).
 - **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
   were on Macs with it off.
-- **Linux has no sandbox yet**, so a run there needs `--no-sandbox`.
+- **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
 - An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
   `--timeout-s`.
 
@@ -56,6 +56,18 @@ the same confined process, with Android's C library answered by the Mac's.
 - Of Android's own libraries, the C, math, dynamic linking and log ones have functions so far. Graphics, media, zlib and the
   NDK's bitmap, asset and window functions have none yet.
 - An APK without arm64 libraries, and any APK on Linux, runs without them. They are listed as `library`.
+
+## Keys
+
+An app that keeps keys in `AndroidKeyStore` finds it (#5806): AES, HMAC, RSA and elliptic curve keys are made, imported, used and
+deleted by Android's own provider, and simee is the service behind it. A key does only what it was made for, with the same
+errors as on an Android 16 emulator in a test screen that tries each kind.
+
+- The keys are in the app's process and end with the run. None is put in the Mac's keychain, and none is read from it.
+- `KeyInfo` says software, as on an emulator. A StrongBox key is refused as on a phone without one. So is a key with an
+  attestation challenge: simee makes no certificate that vouches for a key. An emulator does make one.
+- There is no screen lock and no fingerprint, so a key that asks for its owner can't be made.
+- Ed25519 keys and importing a wrapped key are refused.
 
 ## Steps
 
@@ -123,5 +135,24 @@ on the network and a native library that doesn't load here always make a run ine
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
-- `host_app` has been run with one app, our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64
-  (Android 15).
+- `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
+  it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
+  stayed on a splash screen or a message. A known gap is `WebView` (#5775).
+
+## What works on a Mac and on Linux
+
+Linux's cells are from a pass on x86_64 (Android 15, the Playground that CI built on main) on 2026-12-28, the Mac's from runs on
+Apple silicon (Android 16 runtime) the same day. An empty cell means there is no result to give.
+
+| Feature | Mac | Linux | Issue |
+|---|---|---|---|
+| Playground, 18 steps (`e2e_host_app`, all six tests, no skip) | passes, in the sandbox | passes | |
+| Playground walked by hand, 15 screens, 33 steps | | passes; text, fonts and icons drew, but three tab labels break inside a word | #5816 |
+| `host_test` end to end (`e2e_host_test`, ten tests) | | passes after a filter fix; one needs Bazel | |
+| `emu-hostart`'s tests with `--run-ignored all` | pass | 55 pass | |
+| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | none: `--no-sandbox` | #5814 |
+| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | refused: no sandbox, and the test is compiled for a Mac only | #5814 |
+| A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
+| The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
+| Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
+| Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |

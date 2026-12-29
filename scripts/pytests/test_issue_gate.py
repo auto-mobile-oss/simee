@@ -103,6 +103,7 @@ class Gate(unittest.TestCase):
             f.write(FAKE_GH % (sys.executable, fixture, cls.log))
         os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
         cls.env = {**os.environ, "PATH": f"{os.path.dirname(fake)}:{os.environ['PATH']}"}
+        cls.env.pop("CLAUDE_CODE_SESSION_ID", None)  # else issues.py reports on the session running this
         cls.env["XDG_CACHE_HOME"] = os.path.join(cls.tmp, "cache")
 
     @classmethod
@@ -294,6 +295,30 @@ class Gate(unittest.TestCase):
         ):
             with self.subTest(tool=tool, given=given):
                 self.assertEqual(self.call(tool, given)[0], "pass")
+
+    def test_a_session_can_tell_whether_the_hook_runs(self):
+        reader = [sys.executable, "-I", "-B", os.path.join(self.root, "scripts", "issues.py")]
+        hook = os.path.join(self.root, "scripts", "issue-gate.sh")
+
+        def ask(command, session):
+            named = {**self.env, "CLAUDE_CODE_SESSION_ID": session} if session else self.env
+            done = subprocess.run([*reader, *command], env=named, capture_output=True, text=True)
+            return done.returncode, done.stdout, done.stderr
+
+        self.assertEqual(ask(["hook"], None)[0], 0)
+        self.assertIn("no sign", ask(["hook"], "with-hook")[1])
+        call = json.dumps({"session_id": "with-hook", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        subprocess.run([hook], input=call, env=self.env, check=True, text=True)
+        code, out, _ = ask(["hook"], "with-hook")
+        self.assertEqual((code, "active" in out), (0, True))
+        self.assertEqual(ask(["show", "1"], "with-hook")[2], "")
+        code, out, _ = ask(["hook"], "without")
+        self.assertEqual((code, "no sign" in out), (4, True))
+        code, out, err = ask(["show", "1"], "without")
+        self.assertEqual((code, "a real task" in out, "no sign" in err), (0, True, True))
+        mark = os.path.join(self.env["XDG_CACHE_HOME"], "simee", "issue-hook", "with-hook")
+        os.utime(mark, (1, 1))
+        self.assertEqual(ask(["hook"], "with-hook")[0], 4)
 
     def test_a_broken_hook_blocks_nothing(self):
         hook = os.path.join(self.root, "scripts", "issue-gate.sh")

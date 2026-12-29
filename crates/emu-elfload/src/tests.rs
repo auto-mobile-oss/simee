@@ -66,7 +66,7 @@ fn what_no_library_says_is_refused() {
     assert_eq!(refused(&|m| m.tag(10, 33)), "its names don't end");
     assert_eq!(refused(&|m| m.tag(12, CODE)), "it has a DT_INIT function");
     assert_eq!(refused(&|m| m.tag(17, RELAS)), "its relocations have no addends (DT_REL)");
-    assert_eq!(refused(&|m| m.tag(0x6000_000f, RELAS)), "its relocations are in Android's packed form");
+    assert_eq!(refused(&|m| m.tag(0x6000_000f, RELAS)), "its relocations have no addends (DT_REL)", "packed");
     assert_eq!(refused(&|m| m.tag(4, 0)), "its symbols can't be counted");
     assert_eq!(refused(&|m| m.tag(6, NAMES + 4)), "its symbols can't be counted");
     assert!(refused(&|m| m.put(m.header(1) + 48, 0x1000)).contains("aligned to 4096"), "built for 4 KB pages");

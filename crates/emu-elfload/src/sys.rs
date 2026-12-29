@@ -11,9 +11,18 @@ const PRIVATE_ANONYMOUS: c_int = 0x1002;
 pub type Key = c_ulong;
 pub type AtFork = Option<unsafe extern "C" fn()>;
 
+/// `div_t` and `ldiv_t`: what `div` and `ldiv` answer.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Division<T> {
+    pub whole: T,
+    pub rest: T,
+}
+
 unsafe extern "C" {
     pub fn mmap(at: *mut c_void, size: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
     pub fn munmap(at: *mut c_void, size: usize) -> c_int;
+    pub fn madvise(at: *mut c_void, size: usize, advice: c_int) -> c_int;
     pub fn mprotect(at: *mut c_void, size: usize, protection: c_int) -> c_int;
     pub fn sys_icache_invalidate(at: *mut c_void, size: usize);
     pub fn pthread_key_create(key: *mut Key, end: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
@@ -111,6 +120,80 @@ pub struct Lock {
 }
 const _: () = assert!(size_of::<Lock>() == 24);
 
+/// `struct sigaction`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SignalAction {
+    pub handler: usize,
+    pub mask: u32,
+    pub flags: c_int,
+}
+const _: () = assert!(size_of::<SignalAction>() == 16);
+
+/// `stack_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SignalStack {
+    pub at: usize,
+    pub size: usize,
+    pub flags: c_int,
+}
+const _: () = assert!(size_of::<SignalStack>() == 24);
+
+/// `siginfo_t`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct SignalInfo {
+    pub number: c_int,
+    pub errno: c_int,
+    pub code: c_int,
+    pub pid: c_int,
+    pub uid: u32,
+    pub status: c_int,
+    pub at: u64,
+    rest: [u64; 9],
+}
+const _: () = assert!(size_of::<SignalInfo>() == 104 && std::mem::offset_of!(SignalInfo, at) == 24);
+
+/// `ucontext_t`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct SignalContext {
+    on_stack: c_int,
+    pub mask: u32,
+    stack: SignalStack,
+    link: usize,
+    size: usize,
+    pub machine: *mut Machine,
+}
+const _: () = assert!(std::mem::offset_of!(SignalContext, machine) == 48);
+
+/// `struct __darwin_mcontext64` on arm64.
+#[repr(C, align(16))]
+#[derive(Debug)]
+pub struct Machine {
+    pub fault: u64,
+    pub syndrome: u32,
+    exception: u32,
+    /// x0 to x28, the frame pointer, the return address and the stack pointer.
+    pub registers: [u64; 32],
+    pub pc: u64,
+    pub flags: u32,
+    pad: u32,
+    pub vectors: [u128; 32],
+    pub vector_state: [u32; 2],
+}
+const _: () = assert!(std::mem::offset_of!(Machine, registers) == 16 && std::mem::offset_of!(Machine, vectors) == 288);
+
+unsafe extern "C" {
+    pub fn sigaction(n: c_int, new: *const SignalAction, old: *mut SignalAction) -> c_int;
+    pub fn sigaltstack(new: *const SignalStack, old: *mut SignalStack) -> c_int;
+    pub fn pthread_sigmask(how: c_int, set: *const u32, old: *mut u32) -> c_int;
+    pub fn pthread_kill(thread: *mut c_void, n: c_int) -> c_int;
+    pub fn kill(process: c_int, n: c_int) -> c_int;
+    pub fn sigwait(set: *const u32, to: *mut c_int) -> c_int;
+}
+
 /// What `qsort` and `bsearch` compare with. It is the library's own code, which calls and is called as the host's is.
 type Order = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
 type S = *const c_char;
@@ -141,6 +224,9 @@ unsafe extern "C" {
     pub fn strlcpy(to: *mut c_char, from: S, size: usize) -> usize;
     pub fn wcslen(s: *const u32) -> usize;
     pub fn wmemchr(s: *const u32, c: u32, n: usize) -> *mut u32;
+    pub fn wmemcpy(to: *mut u32, from: *const u32, n: usize) -> *mut u32;
+    pub fn wmemmove(to: *mut u32, from: *const u32, n: usize) -> *mut u32;
+    pub fn wmemset(to: *mut u32, c: u32, n: usize) -> *mut u32;
     // Numbers.
     pub fn atan2(a: f64, b: f64) -> f64;
     pub fn cbrt(a: f64) -> f64;
@@ -204,6 +290,7 @@ unsafe extern "C" {
     pub fn ungetc(c: c_int, f: P) -> c_int;
     pub fn fseeko(f: P, offset: i64, whence: c_int) -> c_int;
     pub fn ftello(f: P) -> i64;
+    pub fn funopen(cookie: *const c_void, read: *const c_void, write: *const c_void, seek: *const c_void, close: *const c_void) -> P;
     pub fn setvbuf(f: P, room: *mut c_char, mode: c_int, size: usize) -> c_int;
     pub fn fwide(f: P, mode: c_int) -> c_int;
     pub fn fputwc_l(c: c_int, f: P, l: P) -> c_int;
@@ -219,6 +306,7 @@ unsafe extern "C" {
     pub fn lstat(path: S, to: *mut Stat) -> c_int;
     pub fn fstat(file: c_int, to: *mut Stat) -> c_int;
     pub fn fstatat(directory: c_int, path: S, to: *mut Stat, flags: c_int) -> c_int;
+    pub fn fstatvfs(file: c_int, to: *mut StatVfs) -> c_int;
     pub fn statvfs(path: S, to: *mut StatVfs) -> c_int;
     pub fn opendir(path: S) -> P;
     pub fn fdopendir(file: c_int) -> P;
@@ -231,6 +319,14 @@ unsafe extern "C" {
     pub fn fchmod(file: c_int, mode: u16) -> c_int;
     pub fn mkdir(path: S, mode: u16) -> c_int;
     pub fn umask(mask: u16) -> u16;
+    pub fn mkdirat(directory: c_int, path: S, mode: u16) -> c_int;
+    pub fn renameat(from_directory: c_int, from: S, to_directory: c_int, to: S) -> c_int;
+    pub fn readlinkat(directory: c_int, path: S, to: *mut c_char, size: usize) -> isize;
+    pub fn feclearexcept(which: c_int) -> c_int;
+    pub fn fetestexcept(which: c_int) -> c_int;
+    pub fn feraiseexcept(which: c_int) -> c_int;
+    pub fn fegetround() -> c_int;
+    pub fn fesetround(how: c_int) -> c_int;
     pub fn linkat(from_directory: c_int, from: S, to_directory: c_int, to: S, flags: c_int) -> c_int;
     pub fn futimens(file: c_int, times: *const [TimeSpec; 2]) -> c_int;
     pub fn utimensat(directory: c_int, path: S, times: *const [TimeSpec; 2], flags: c_int) -> c_int;
@@ -259,6 +355,11 @@ unsafe extern "C" {
     pub fn pthread_attr_destroy(a: P) -> c_int;
     pub fn pthread_attr_setstacksize(a: P, size: usize) -> c_int;
     pub fn pthread_attr_setdetachstate(a: P, state: c_int) -> c_int;
+    pub fn getxattr(path: *const c_char, name: *const c_char, to: P, size: usize, position: u32, options: c_int) -> isize;
+    pub fn fgetxattr(file: c_int, name: *const c_char, to: P, size: usize, position: u32, options: c_int) -> isize;
+    pub fn fsetxattr(file: c_int, name: *const c_char, from: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+    pub fn listxattr(path: *const c_char, to: *mut c_char, size: usize, options: c_int) -> isize;
+    pub fn setxattr(path: *const c_char, name: *const c_char, from: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
     pub fn pthread_mutexattr_init(a: P) -> c_int;
     pub fn pthread_mutexattr_settype(a: P, kind: c_int) -> c_int;
     pub fn pthread_mutexattr_destroy(a: P) -> c_int;
@@ -289,6 +390,26 @@ unsafe extern "C" {
     pub fn atan(a: f64) -> f64;
     pub fn atanh(a: f64) -> f64;
     pub fn ceil(a: f64) -> f64;
+    pub fn erff(a: f32) -> f32;
+    pub fn frexp(a: f64, to: *mut c_int) -> f64;
+    pub fn frexpf(a: f32, to: *mut c_int) -> f32;
+    pub fn ldexp(a: f64, by: c_int) -> f64;
+    pub fn ldexpf(a: f32, by: c_int) -> f32;
+    pub fn lrint(a: f64) -> i64;
+    pub fn lrintf(a: f32) -> i64;
+    pub fn nan(s: S) -> f64;
+    pub fn nanf(s: S) -> f32;
+    pub fn nextafterf(a: f32, b: f32) -> f32;
+    pub fn __sincos(a: f64, sin: *mut f64, cos: *mut f64);
+    pub fn __sincosf(a: f32, sin: *mut f32, cos: *mut f32);
+    pub fn tanhf(a: f32) -> f32;
+    pub fn srand(seed: u32);
+    pub fn getrlimit(n: c_int, to: *mut [u64; 2]) -> c_int;
+    pub fn setrlimit(n: c_int, new: *const [u64; 2]) -> c_int;
+    pub fn getrusage(who: c_int, to: *mut [i64; 18]) -> c_int;
+    pub fn msync(at: P, size: usize, flags: c_int) -> c_int;
+    pub fn ftruncate(file: c_int, size: i64) -> c_int;
+    pub fn rewinddir(d: P);
     pub fn cosh(a: f64) -> f64;
     pub fn erfc(a: f64) -> f64;
     pub fn exp2(a: f64) -> f64;
@@ -358,6 +479,86 @@ unsafe extern "C" {
     pub fn tzset();
     pub fn difftime(a: i64, b: i64) -> f64;
     pub fn poll(files: P, n: u32, milliseconds: c_int) -> c_int;
+    pub fn dup(file: c_int) -> c_int;
+    pub fn dup2(file: c_int, to: c_int) -> c_int;
+    // Given to a library as they are.
+    pub fn nextafter(a: f64, b: f64) -> f64;
+    pub fn modf(x: f64, whole: *mut f64) -> f64;
+    pub fn modff(x: f32, whole: *mut f32) -> f32;
+    pub fn remainder(a: f64, b: f64) -> f64;
+    pub fn remainderf(a: f32, b: f32) -> f32;
+    pub fn cbrtf(x: f32) -> f32;
+    pub fn asinhf(x: f32) -> f32;
+    pub fn acoshf(x: f32) -> f32;
+    pub fn atanhf(x: f32) -> f32;
+    pub fn sinhf(x: f32) -> f32;
+    pub fn coshf(x: f32) -> f32;
+    pub fn erfcf(x: f32) -> f32;
+    pub fn log1pf(x: f32) -> f32;
+    pub fn lgammaf(x: f32) -> f32;
+    pub fn tgammaf(x: f32) -> f32;
+    pub fn atol(s: S) -> c_long;
+    pub fn atoll(s: S) -> c_long;
+    pub fn atof(s: S) -> f64;
+    pub fn div(a: c_int, b: c_int) -> Division<c_int>;
+    pub fn ldiv(a: c_long, b: c_long) -> Division<c_long>;
+    pub fn imaxabs(n: i64) -> i64;
+    pub fn arc4random() -> u32;
+    pub fn arc4random_uniform(end: u32) -> u32;
+    pub fn random() -> c_long;
+    pub fn srandom(seed: u32);
+    pub fn ctime_r(time: *const i64, to: *mut c_char) -> *mut c_char;
+    pub fn strptime(s: S, format: S, to: P) -> *mut c_char;
+    pub fn getprogname() -> S;
+    pub fn clock() -> c_long;
+    // A jmp_buf is larger on Android, and no code but these looks into it.
+    pub fn setjmp(to: P) -> c_int;
+    pub fn _setjmp(to: P) -> c_int;
+    pub fn sigsetjmp(to: P, mask: c_int) -> c_int;
+    pub fn longjmp(to: P, answer: c_int) -> !;
+    pub fn _longjmp(to: P, answer: c_int) -> !;
+    pub fn siglongjmp(to: P, answer: c_int) -> !;
+    pub static timezone: c_long;
+    pub static daylight: c_int;
+    pub static tzname: [S; 2];
+    pub static optarg: S;
+    pub static optind: c_int;
+    pub fn rewind(f: P);
+    pub fn clearerr(f: P);
+    pub fn getline(to: *mut *mut c_char, room: *mut usize, f: P) -> isize;
+    pub fn select(n: c_int, read: P, write: P, other: P, left: P) -> c_int;
+    pub fn getnameinfo(a: *const u8, size: u32, host: *mut c_char, hosts: u32, service: *mut c_char, services: u32, flags: c_int) -> c_int;
+    pub fn strlcat(to: *mut c_char, from: S, size: usize) -> usize;
+    pub fn dlopen(path: S, mode: c_int) -> P;
+    pub fn dlsym(library: P, name: S) -> P;
+    pub fn kqueue() -> c_int;
+    pub fn _NSGetEnviron() -> *mut *mut *mut c_char;
+    pub fn pthread_getname_np(thread: P, to: *mut c_char, size: usize) -> c_int;
+    pub fn kevent(
+        queue: c_int,
+        changes: *const crate::bionic::events::Event,
+        n: c_int,
+        to: *mut crate::bionic::events::Event,
+        room: c_int,
+        left: *const TimeSpec,
+    ) -> c_int;
+    pub fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
+    pub fn socketpair(family: c_int, kind: c_int, protocol: c_int, to: *mut c_int) -> c_int;
+    pub fn connect(file: c_int, to: *const c_void, size: u32) -> c_int;
+    pub fn bind(file: c_int, to: *const c_void, size: u32) -> c_int;
+    pub fn accept(file: c_int, to: P, size: *mut u32) -> c_int;
+    pub fn getsockname(file: c_int, to: P, size: *mut u32) -> c_int;
+    pub fn getpeername(file: c_int, to: P, size: *mut u32) -> c_int;
+    pub fn setsockopt(file: c_int, level: c_int, name: c_int, value: *const c_void, size: u32) -> c_int;
+    pub fn getsockopt(file: c_int, level: c_int, name: c_int, to: P, size: *mut u32) -> c_int;
+    pub fn sendto(file: c_int, from: *const c_void, n: usize, flags: c_int, to: *const c_void, size: u32) -> isize;
+    pub fn recvfrom(file: c_int, to: P, n: usize, flags: c_int, from: P, size: *mut u32) -> isize;
+    pub fn sendmsg(file: c_int, m: *const Message, flags: c_int) -> isize;
+    pub fn recvmsg(file: c_int, m: *mut Message, flags: c_int) -> isize;
+    pub fn malloc_size(at: *const c_void) -> usize;
+    pub fn pthread_get_stackaddr_np(thread: P) -> P;
+    pub fn pthread_get_stacksize_np(thread: P) -> usize;
+    pub fn fnmatch(pattern: S, name: S, flags: c_int) -> c_int;
     static mach_task_self_: u32;
     fn mach_vm_read_overwrite(task: u32, at: u64, size: u64, to: u64, read: *mut u64) -> c_int;
 }
@@ -370,9 +571,47 @@ pub fn feature(name: &CStr) -> bool {
     e == 0 && on != 0
 }
 
+/// The start and end of the mapping that has `at`, or else of the next one, and how it is protected.
+pub fn region(at: usize) -> Option<(usize, usize, c_int)> {
+    resident(at).map(|(start, end, protection, _)| (start, end, protection))
+}
+
+/// As [`region`], and how many of its pages are in memory.
+pub fn resident(at: usize) -> Option<(usize, usize, c_int, usize)> {
+    unsafe extern "C" {
+        fn mach_vm_region_recurse(task: u32, at: &mut u64, size: &mut u64, depth: &mut u32, to: *mut c_int, count: &mut u32) -> c_int;
+    }
+    // vm_region_submap_info_64: the first member is the protection, the seventh the pages. Any depth: the innermost.
+    let (mut start, mut size, mut depth, mut to, mut count) = (at as u64, 0, 1000, [0; 32], 21);
+    // SAFETY: room for more than the 21 numbers that are said to fit.
+    let e = unsafe { mach_vm_region_recurse(mach_task_self_, &mut start, &mut size, &mut depth, to.as_mut_ptr(), &mut count) };
+    (e == 0).then_some((start as usize, (start + size) as usize, to[0], to[6] as u32 as usize))
+}
+
 /// Whether the eight bytes at an address can be read, without reading them here.
 pub fn readable(at: u64) -> bool {
     let (mut to, mut n) = (0u64, 0u64);
     // SAFETY: the kernel copies them to `to`, or says why it can't.
     unsafe { mach_vm_read_overwrite(mach_task_self_, at, 8, &raw mut to as u64, &mut n) == 0 }
+}
+
+/// `struct msghdr`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Message {
+    pub name: P,
+    pub name_size: u32,
+    pub parts: P,
+    pub parts_count: c_int,
+    pub control: P,
+    pub control_size: u32,
+    pub flags: c_int,
+}
+
+/// Nanoseconds that never go back.
+pub fn now() -> i128 {
+    let mut t = TimeSpec::default();
+    // SAFETY: room for one. CLOCK_MONOTONIC is 6 here.
+    unsafe { clock_gettime(6, &mut t) };
+    i128::from(t.seconds) * 1_000_000_000 + i128::from(t.nanoseconds)
 }

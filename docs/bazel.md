@@ -316,8 +316,8 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
   `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
-  Gradle allows); `bazel/rules_android-r8-memory.patch` tells Bazel that R8 may take 8 GB, so two don't run
-  side by side on a 16 GB machine; `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  Gradle allows); `bazel/rules_android-r8-memory.patch` gives R8 a 2 GB heap, not 8, and tells
+  Bazel what it takes ("Memory on a 16 GB machine" below); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do.
 - **Dependency boundaries.** `//ondevice/android:dependency_boundaries` (CI runs it) fails when the
   prototype renderer, the saved-prototype store, the template apps, ProtoViewer or CtrlProxy packages a
@@ -340,6 +340,19 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **Memory on a 16 GB machine.** Bazel starts as many local actions as fit two thirds of the machine's memory, by what each says it
+  takes. rules_android starts R8 with an 8 GB heap and says nothing (Bazel then counts 250 MB), and a test that says nothing
+  counts 100 MB. So the kernel killed R8 on mek's machines. A patch (`bazel/rules_android-r8-memory.patch`) now gives R8 a 2 GB heap and counts 2.5 GB;
+  each Android test process counts 2 GB (`resources:memory` in `bazel/android/defs.bzl`; they took 1.1 to 2.2 GB). R8 on the bigger
+  template app, 8 processors, 2026-12-28, once each: 3.7 GB at its peak with an 8 GB heap, 2.2 GB with 2 GB, 1.5 GB with 1 GB, the same
+  `classes.dex` every time, in 50 to 69 s.
+  Bazel's server and its persistent workers aren't counted at all. In a clean build and test of everything `ondevice-android` covers
+  (8 jobs, 2026-12-28, once, on a Mac) the workers together reached 31 GB: desugaring 14.7, dexing 5.4, Kotlin 5.0, resources 6.8 and Java
+  1.7 at their peaks. So `--config=ci` plans with half of the machine, closes the largest workers above 5 GB together
+  (`--experimental_total_worker_memory_limit_mb`); a local build keeps Bazel's defaults. `bazel/rules_android-tool-heaps.patch` lowers the heaps
+  everywhere: 1.5 GB for desugar (it started with 8) and the dex builder (it had no limit), 2 GB for D8 (8). In a build of the playground app the largest
+  desugar process went from 3.0 to 1.2 GB and the largest dex builder from 4.1 to 1.3 GB (2026-12-28, once each). A worker's heap can't be set with
+  `--worker_extra_flag`: the launcher passes `--jvm_flag` on to the program when it follows `--persistent_worker`.
 - **Places on grotz.** A grotz machine runs 16 actions at once and shares its 16 cores among them, however many
   threads each has. An Android module's tests ask for two of those places (`min-cores` in `bazel/android/defs.bzl`): each
   JVM kept 1.0 to 2.0 cores busy (nine test processes one at a time on a Mac, 2026-12-28, once each). Set only `min-cores`: `max-cores` needs

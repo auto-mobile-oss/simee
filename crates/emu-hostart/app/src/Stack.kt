@@ -167,18 +167,23 @@ class Stack(private val app: App, private val config: Configuration, private val
   }
 }
 
-/** What system_server's bindApplication call does in the app's process. */
-fun bind(app: App, config: Configuration): ActivityThread {
+/**
+ * What system_server's bindApplication call does in the app's process. [made] gets the thread before anything of the app's
+ * runs: its Application and providers may send broadcasts and start services at once, from any thread.
+ */
+fun bind(app: App, config: Configuration, made: (ActivityThread) -> Unit): ActivityThread {
   val make: Constructor<*> = ActivityThread::class.java.getDeclaredConstructor().apply { isAccessible = true }
   val thread = make.newInstance() as ActivityThread
   field(ActivityThread::class.java, "sMainThreadHandler").set(null, thread.handler)
   method(ActivityThread::class.java, "attach", 2).on(thread, false, 0L)
   thread.set("mCoreSettings", Bundle())
+  made(thread)
   val kind = Class.forName("android.app.ActivityThread\$AppBindData")
   val data = kind.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
   data.set("processName", app.info.processName)
   data.set("appInfo", app.info)
-  data.set("providers", app.providers)
+  // Those of this process: a disabled one, or one of another process, never starts here.
+  data.set("providers", app.providers.filter { it.enabled && it.applicationInfo.enabled && (it.multiprocess || it.processName == app.info.processName) })
   data.set("config", config)
   data.set("compatInfo", CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO)
   data.set("disabledCompatChanges", LongArray(0))

@@ -1172,8 +1172,14 @@
                             retainedDrawers.removeAll { $0 === node }
                         }
                     } else if node.type == "menu" {
-                        PrototypeMenuOverlay(node: node, model: model)
-                            .reportFrame(key: "modal.\(index)", model: model)
+                        Group {
+                            if #available(iOS 17.4, *), model.spec?.theme?.drawsPlatformInputs == true {
+                                PrototypePlatformMenuOverlay(node: node, model: model)
+                            } else {
+                                PrototypeMenuOverlay(node: node, model: model)
+                            }
+                        }
+                        .reportFrame(key: "modal.\(index)", model: model)
                     } else if node.type == "popover", model.windowSize.width >= prototypePopoverMinWidth {
                         PrototypePopoverOverlay(node: node, model: model)
                             .reportFrame(key: "modal.\(index)", model: model)
@@ -1316,18 +1322,7 @@
             case let .text(text):
                 Text(text).font(.body).foregroundColor(colors.contentVariant)
             case .content:
-                if let child = node.child {
-                    // A child taller than the screen scrolls, so the title and buttons stay on screen
-                    // (the alarm fixture's wheel and calendar overflow an iPhone below the host bar).
-                    // The scroll view is named after the dialog, and its indicator is hidden: UIKit
-                    // exposes a visible indicator as its own "Vertical scroll bar" element (#10899).
-                    ViewThatFits(in: .vertical) {
-                        NodeView(node: child, model: model)
-                        ScrollView(.vertical) { NodeView(node: child, model: model) }
-                            .scrollIndicators(.hidden)
-                            .accessibilityLabel(node.dialogContentLabel(title: title, text: text))
-                    }
-                }
+                PrototypeDialogContent(node: node, model: model, title: title, text: text)
             case .button:
                 EmptyView()
             }
@@ -1342,6 +1337,29 @@
             .buttonStyle(.borderless)
             .frame(minHeight: 44)
             .prototypeIdentifier(identifier)
+        }
+    }
+
+    /// A dialog's `child`. One taller than the screen scrolls, so the title and buttons stay on screen
+    /// (the alarm fixture's wheel and calendar overflow an iPhone below the host bar). The scroll view
+    /// is named after the dialog, and its indicator is hidden: UIKit exposes a visible indicator as its
+    /// own "Vertical scroll bar" element (#10899).
+    @MainActor
+    struct PrototypeDialogContent: View {
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let title: String
+        let text: String?
+
+        var body: some View {
+            if let child = node.child {
+                ViewThatFits(in: .vertical) {
+                    NodeView(node: child, model: model)
+                    ScrollView(.vertical) { NodeView(node: child, model: model) }
+                        .scrollIndicators(.hidden)
+                        .accessibilityLabel(node.dialogContentLabel(title: title, text: text))
+                }
+            }
         }
     }
 

@@ -13,3 +13,4 @@ import Simee.Elfmath.Image
 import Simee.Elfmath.Jni
 import Simee.Elfmath.Layout
 import Simee.Elfmath.Relocate
+import Simee.Elfmath.X86_64
