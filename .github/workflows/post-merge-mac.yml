@@ -175,6 +175,7 @@ jobs:
         if: matrix.part == 'crates' && needs.scope.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           packages=()
           names=()
@@ -211,6 +212,7 @@ jobs:
       - if: matrix.part == 'crates' && needs.scope.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
       - if: matrix.part == 'crates' && needs.scope.outputs.streaming_mac == 'true'
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
@@ -232,10 +234,13 @@ jobs:
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
@@ -248,6 +253,7 @@ jobs:
       # pull request half builds with Bazel on the Mac).
       - name: On-device iOS build
         if: ${{ !cancelled() && matrix.part == 'apps' && needs.scope.outputs.ondevice == 'true' }}
+        shell: bash scripts/ci/mac-grant.sh {0}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           . scripts/xcode-env.sh
