@@ -436,7 +436,7 @@ mac GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY=someone/simee setup
 check "setup: refuses a nightly run on another repository" "$(is test "$status" -ne 0)"
 
 mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main HEAD_REPO= PR_AUTHOR= GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone setup
-check "setup: refuses a push to main (post-merge-mac.yml runs on a schedule)" "$(is test "$status" -ne 0)"
+check "setup: a push to main on this repository is accepted (post-merge-mac.yml)" "$(is test "$status" -eq 0)"
 mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=someone/simee setup
 check "setup: refuses a push to main of another repository" "$(is test "$status" -ne 0)"
 mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/work setup
@@ -654,8 +654,8 @@ pm_route=$(pm_job route | grep -v "^ *#")
 pm_eligible=$(grep -E '^      - id: route$' -A1 <<<"$pm_route" | sed -n 's/^        if: //p')
 check "post-merge-mac.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$pm_eligible")" = 1)"
 check "post-merge-mac.yml: the output applies the same expression" "$(is test "$(grep -cF "\${{ ($pm_eligible) && " "$pm")" = 1)"
-check "post-merge-mac.yml: only the hourly run of this repository's main is eligible" "$(is test "$pm_eligible" = "vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'")"
-check "post-merge-mac.yml: no pull request, fork, push or dispatch event in the expression" "$(is test -z "$(grep -E "pull_request|dispatch|fork|'push'" <<<"$pm_eligible")")"
+check "post-merge-mac.yml: only a push to this repository's main and its scheduled run are eligible" "$(is test "$pm_eligible" = "vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'")"
+check "post-merge-mac.yml: no pull request, fork or dispatch event in the expression" "$(is test -z "$(grep -E 'pull_request|dispatch|fork' <<<"$pm_eligible")")"
 check "post-merge-mac.yml: the runner-listing secret is named once, in route" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$pm")" = 1 -a -n "$(grep 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' <<<"$pm_route")")"
 check "post-merge-mac.yml: route passes no queue token" "$(is test -z "$(grep MAC_QUEUE_READ_TOKEN <<<"$pm_route")")"
 check "post-merge-mac.yml: route checks out the routing script alone" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$pm_route")"
