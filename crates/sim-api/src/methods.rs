@@ -9340,7 +9340,7 @@ pub(crate) mod tests {
         use sim_android::testing::{fake_adb, fake_emulator};
         // This test's own AVD name: the park records are the process's, keyed by AVD name (#4541).
         const AVD: &str = "refuse-parked";
-        let (mut s, root) = short_android_session("refuse-parked");
+        let (mut s, root) = short_android_session("parked");
         let android = s.android.backend().clone();
         android.create(AVD, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
         let _adb = fake_adb(&android);
