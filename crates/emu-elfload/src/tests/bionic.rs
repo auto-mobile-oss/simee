@@ -782,10 +782,10 @@ fn wide_text_is_copied_and_compared() {
         // SAFETY: strings that end, and a number that the one that takes none doesn't look at.
         unsafe { named::<unsafe extern "C" fn(*const u32, *const u32, usize) -> c_int>(name)(w(a).as_ptr(), w(b).as_ptr(), n).signum() }
     };
-    assert_eq!([2, 3, 9].map(|n| compared(c"wcsncmp", "abc", "abd", n)), [0, -1, -1]);
+    assert_eq!([2, 3, 9].map(|n| compared(c"wcsncmp", "abc", "abx", n)), [0, -1, -1]);
     assert_eq!((compared(c"wcsncmp", "ab", "abc", 9), compared(c"wcsncmp", "b", "a", 0)), (-1, 0));
     assert_eq!((compared(c"wcscasecmp", "\u{c9}tude", "\u{e9}TUDE", 0), compared(c"wcscasecmp", "a", "B", 0)), (0, -1));
-    assert_eq!((compared(c"wcsncasecmp", "ABc", "abd", 2), compared(c"wcsncasecmp", "ABd", "abC", 3)), (0, 1));
+    assert_eq!((compared(c"wcsncasecmp", "ABc", "abx", 2), compared(c"wcsncasecmp", "ABd", "abC", 3)), (0, 1));
     // SAFETY: strings that end, and buffers of the sizes said.
     unsafe {
         // `wchar_t` has no sign.
@@ -839,7 +839,7 @@ fn a_temporary_file_has_no_name() {
     unsafe {
         let f = f!(c"tmpfile", fn() -> *mut c_void)();
         assert!(!f.is_null());
-        assert_eq!(f!(c"fputs", fn(*const c_char, *mut c_void) -> c_int)(c"kept".as_ptr(), f) < 0, false);
+        assert!(f!(c"fputs", fn(*const c_char, *mut c_void) -> c_int)(c"kept".as_ptr(), f) >= 0);
         f!(c"rewind", fn(*mut c_void))(f);
         let mut read = [0u8; 8];
         assert_eq!(
