@@ -167,21 +167,28 @@
         }
 
         nonisolated func userNotificationCenter(
-            _: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-        )
-            async
-        {
+            _: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+            withCompletionHandler completionHandler: @escaping () -> Void
+        ) {
+            // UIKit raises an exception when this is called off the main thread, as the async form of this method
+            // does (simee#4052): a tap on a notification of an app in the background ended the app.
+            nonisolated(unsafe) let done = completionHandler
             let info = response.notification.request.content.userInfo
             guard let recordId = info["recordId"] as? String,
                   let prototypeId = info["prototypeId"] as? String,
-                  let notificationId = info["notificationId"] as? String else { return }
+                  let notificationId = info["notificationId"] as? String
+            else {
+                Task { @MainActor in done() }
+                return
+            }
             let dismissed = response.actionIdentifier == UNNotificationDismissActionIdentifier
             let action = dismissed || response.actionIdentifier == UNNotificationDefaultActionIdentifier
                 ? nil : response.actionIdentifier
             let reply = (response as? UNTextInputNotificationResponse)?.userText
             let badge = response.notification.request.content.badge?.intValue
             let date = response.notification.date
-            await MainActor.run {
+            Task { @MainActor in
+                defer { done() }
                 if let badge { Self.recordBadge(badge, date: date) }
                 guard let record = records.first(where: { $0.identifier == recordId }) else { return }
                 onResponse?(PrototypeNotificationResponse(

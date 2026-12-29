@@ -1,4 +1,4 @@
-//! `prototype_stamp` (#4050): a prototype spec as an Android app of its own, a signed APK for `install`,
+//! `prototype_stamp` (#4050): a prototype spec as an app of its own. This half is Android's: a signed APK for `install`,
 //! made on the host from a template app with no Android SDK, JDK or Gradle. `sim_prototype::stamp`
 //! decides what the app is, `sim_core::apk_stamp` writes it and `apk_signer` signs it with simee's own
 //! key (`emu_avd::app_key`).
@@ -19,6 +19,9 @@ use sim_prototype::stamp::{self as plan, Options};
 
 use crate::params::{need_str, opt_bool, str_param};
 
+#[path = "prototype_stamp_ios.rs"]
+pub(crate) mod ios;
+
 pub(crate) const METHODS: &[&str] = &["prototype_stamp"];
 
 /// The template's own icon and splash color (`prototype_icon_background`).
@@ -29,6 +32,11 @@ pub(crate) fn is_method(method: &str) -> bool {
 }
 
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
+    match str_param(p, "platform") {
+        None | Some("android") => {}
+        Some("ios") => return ios::stamp(p, &ios::codesign),
+        Some(other) => return Err(format!("`platform` is android or ios, not `{other}`")),
+    }
     stamp(p, &|| {
         let dir = crate::state_dir().ok_or("simee has no state directory to keep the apps' key in; set SIMEE_STATE_DIR")?;
         AppKey::load_or_create(&dir.join("prototype-apps"))
