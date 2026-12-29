@@ -329,6 +329,9 @@ bench_round_end() {
 # with_timeout CMD...: CMD, killed after BENCH_CALL_TIMEOUT s (60). A hung call otherwise holds a
 # run until the job's own timeout (a matrix cell lost 3.5 hours to one simee screenshot, 2026-12-06).
 with_timeout() { timeout -k 5 "${BENCH_CALL_TIMEOUT:-60}" "$@"; }
+# boot_adb ARGS: adb while a device starts or stops, killed after BOOT_CALL_TIMEOUT s (30). A device can stop answering
+# with adb still listing it: one such getprop never returned, and BOOT_TIMEOUT was never looked at (2026-12-29).
+boot_adb() { BENCH_CALL_TIMEOUT=${BOOT_CALL_TIMEOUT:-30} with_timeout "$BENCH_ADB" "$@"; }
 
 # bench_jank LOG SERIAL [PID]: scripts/android-jank.sh's key=value line on stdout. Its stderr goes to
 # LOG, and a run that failed or timed out (BENCH_CALL_TIMEOUT) prints nothing and returns its
@@ -487,6 +490,7 @@ android_env() {
   BENCH_STOCK="$BENCH_SDK/emulator/emulator"
   BENCH_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
   [ -x "$BENCH_ADB" ] || bench_skip "no adb at $BENCH_ADB (emu -provision 36 installs platform-tools)"
+  command -v timeout >/dev/null 2>&1 || bench_skip "no timeout, which ends an adb call that never answers (on a Mac: brew install coreutils)"
 }
 
 # emu: $BENCH_EMU when given (--emu), else this checkout's release build, built and signed here.
@@ -682,8 +686,8 @@ android_boot() {
       r=$(rss_mb "$BOOT_PID")
       [ "${r:-0}" -gt "$PEAK_RSS_MB" ] && PEAK_RSS_MB=$r
     fi
-    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$BOOT_T0")
-    if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+    [ -z "$ADB_S" ] && grep -q device < <(boot_adb -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$BOOT_T0")
+    if [ -n "$ADB_S" ] && [ "$(boot_adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$BOOT_T0")
       r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
       [ "${arm%%:*}" != emu ] || [ -z "${BENCH_RENDERER:-}" ] || ! r=$(emu_not_renderer "$log" "$BENCH_RENDERER") || bench_die "$arm didn't load $BENCH_RENDERER: $r"
@@ -692,7 +696,8 @@ android_boot() {
     fi
     sleep 0.25
   done
-  bench_log "$arm: no sys.boot_completed in ${BOOT_TIMEOUT:-600} s"
+  bench_log "$arm: no sys.boot_completed in ${BOOT_TIMEOUT:-600} s; the end of its log:"
+  tail -5 "$log" >&2
   return 1
 }
 # Stops the device android_boot started: the console's kill, then SIGINT/SIGTERM by PID. The
@@ -704,7 +709,7 @@ android_stop() {
     bench_untrack "$pid"
     return 0
   fi
-  "$BENCH_ADB" -s "emulator-$port" emu kill >/dev/null 2>&1
+  boot_adb -s "emulator-$port" emu kill >/dev/null 2>&1
   for i in $(seq 1 150); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
@@ -715,7 +720,7 @@ android_stop() {
 launcher_s() {
   local serial=$1 t0=$2 deadline=$((SECONDS + ${3:-120}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    grep -qi launcher < <("$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
+    grep -qi launcher < <(boot_adb -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
       since "$t0" 1
       return
     }
