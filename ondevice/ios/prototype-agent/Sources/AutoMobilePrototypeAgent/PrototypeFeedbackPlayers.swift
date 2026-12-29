@@ -75,11 +75,12 @@
         /// Production modules for the injected agent and a saved prototype's own app. Location checks the host's
         /// usage description before accessing its source and prompts only for an explicit request.
         /// Device status modules need no permission, entitlement or Info.plist key. Media players
-        /// play what this process was sent.
+        /// play what this process was sent, and URLs only with `remoteMedia`.
         static func feedbackModules(
             secureStorage: (any PrototypeSecureValueStore)? = nil,
             includePermissions: Bool = true,
-            deviceMedia: PrototypeDeviceMedia? = nil
+            deviceMedia: PrototypeDeviceMedia? = nil,
+            remoteMedia: (any PrototypeRemoteMediaFetching)? = nil
         )
             -> PrototypePlatformRegistry
         {
@@ -104,7 +105,9 @@
                 auth: KeychainPrototypeSecureValueStore.moduleStore("auth"),
                 commerce: KeychainPrototypeSecureValueStore.moduleStore("commerce"),
                 share: UIKitShareSheet(),
-                media: PrototypeMediaModule(engine: AVPlayerPrototypeVideoEngine(), library: .shared),
+                media: PrototypeMediaModule(
+                    engine: AVPlayerPrototypeVideoEngine(), library: .shared, remote: remoteMedia
+                ),
                 deviceMedia: deviceMedia,
                 audioRecorder: deviceMedia.flatMap(voiceNotes)
             )

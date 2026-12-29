@@ -74,6 +74,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     private let engine: any PrototypeVideoEngine
     private let library: PrototypeMediaLibrary
+    /// What downloads media from a URL; without it a player refuses one.
+    private let remote: (any PrototypeRemoteMediaFetching)?
     /// How often a playing player's position is read; nil leaves it to `tick()`.
     private let interval: Duration?
     private var entries: [Entry] = []
@@ -91,16 +93,17 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     init(
         engine: any PrototypeVideoEngine, library: PrototypeMediaLibrary,
-        interval: Duration? = .milliseconds(250)
+        remote: (any PrototypeRemoteMediaFetching)? = nil, interval: Duration? = .milliseconds(250)
     ) {
         self.engine = engine
         self.library = library
+        self.remote = remote
         self.interval = interval
     }
 
     /// A fresh copy: the players of one presentation are its own.
     func forPresentation() -> PrototypeMediaModule {
-        PrototypeMediaModule(engine: engine, library: library, interval: interval)
+        PrototypeMediaModule(engine: engine, library: library, remote: remote, interval: interval)
     }
 
     func availability() -> PlatformAvailability { .ready }
@@ -248,7 +251,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     private func followData() {
         for entry in entries where entry.source?.objectFields?["data"] != nil {
             guard let found = entry.found,
-                  PrototypePlayableMedia.resolve(entry.source, data: data, library: library) != found
+                  resolve(entry) != found
             else { continue }
             drop(entry)
             entry.found = nil
@@ -382,6 +385,10 @@ final class PrototypeMediaModule: PrototypePlatformModule {
 
     private var held: Int { entries.count { $0.player != nil } }
 
+    private func resolve(_ entry: Entry) -> PrototypePlayableMedia {
+        PrototypePlayableMedia.resolve(entry.source, data: data, urls: remote != nil, library: library)
+    }
+
     /// `entry`'s player, loaded at its position when it had none; nil when it can't play.
     private func hold(_ entry: Entry) -> (any PrototypeVideoPlayer)? {
         uses += 1
@@ -389,7 +396,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         if let player = entry.player { return player }
         guard entry.error == nil else { return nil }
         let file: PrototypeMediaFile
-        let found = PrototypePlayableMedia.resolve(entry.source, data: data, library: library)
+        let found = resolve(entry)
         entry.found = found
         switch found {
         case let .refused(code, note):
@@ -405,7 +412,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             drop(other)
         }
         let listener = Listener(self, entry)
-        let player = engine.makePlayer(listener)
+        let player: any PrototypeVideoPlayer = if let remote, !file.url.isFileURL {
+            PrototypeRemoteVideoPlayer(engine: engine, remote: remote, listener: listener)
+        } else { engine.makePlayer(listener) }
         entry.listener = listener
         entry.player = player
         player.setVolume(entry.loudness)

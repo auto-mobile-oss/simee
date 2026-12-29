@@ -32,7 +32,12 @@ internal fun prototypeRuntimePlatform(
             PrototypePermissionsModule(androidPrototypePermissionSources(it, prompts))
           },
         ) +
-        PrototypeMediaModule(Media3PrototypeVideoEngine(context), media) +
+        PrototypeMediaModule(
+          Media3PrototypeVideoEngine(context),
+          media,
+          // Asked for at a download: the service has no cache directory while it is constructed.
+          remote = { url -> PrototypeDeviceNetwork.media(context).fetch(url) },
+        ) +
         PrototypeAuthModule.keystoreBacked(context) +
         PrototypeCommerceModule.keystoreBacked(context) +
         PrototypeLocationModule(
