@@ -71,7 +71,9 @@ pub(crate) fn end(records: &Path, host: &dyn Host, kill: &dyn Fn(u32)) {
             kill(left.app.pid);
         }
         for folder in left.folders.iter().filter(|f| crate::host_test::WorkDir::is_of(f, left.simee.pid)) {
-            let _ = std::fs::remove_dir_all(folder);
+            if let Err(e) = crate::work_dir::remove(folder) {
+                eprintln!("simee: the folder of an earlier run is left behind: {}: {e}", folder.display());
+            }
         }
         let _ = std::fs::remove_file(entry.path());
     }

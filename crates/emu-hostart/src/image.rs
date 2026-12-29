@@ -125,7 +125,7 @@ impl Store {
     /// Makes an image of `key` with `compile`, which writes [`FILES`] into the folder it is given. `session` is kept
     /// with it: the caller makes a new one, at a new address, when it changes.
     ///
-    /// It is never waited for: with another process at it, the answer is [`Made::Busy`]. After a failure, or [`TRIES`]
+    /// It is never waited for: with another process at it, the answer is [`Made::Busy`]. After a failure, or `TRIES`
     /// that were cut short, `key` isn't tried again. It is after a caller gave up (`canceled`) or the disk filled up,
     /// which say nothing about the image.
     pub fn make(&self, key: &str, session: &str, canceled: &dyn Fn() -> bool, compile: &dyn Fn(&Path) -> Result<()>) -> Result<Made> {
