@@ -37,6 +37,7 @@ use sim_core::platform::Platform;
 use sim_core::{bazel_test, gradle_test, junit_xml};
 
 use crate::params::{opt_bool, opt_u64, str_param};
+pub(crate) use crate::work_dir::WorkDir;
 
 pub(crate) const METHODS: &[&str] = &["host_test"];
 
@@ -356,40 +357,6 @@ struct MadeDex {
     /// Why Gradle did it for a module that is Bazel's too.
     note: Option<String>,
     elapsed: Duration,
-}
-
-/// A scratch directory of one call, removed with everything in it when the call ends.
-pub(crate) struct WorkDir(pub(crate) PathBuf);
-
-impl WorkDir {
-    /// A new one under `root`, for this user alone, with a name nobody can know before.
-    pub(crate) fn new(root: &Path) -> Result<WorkDir, String> {
-        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-        let part = sim_core::entropy::hex(8).map_err(|e| e.to_string())?;
-        WorkDir::at(root.join(format!("simee-host-test-{}-{part}", std::process::id())))
-    }
-
-    /// The directory `dir`, made here: one that is there already is somebody else's, and an error.
-    fn at(dir: PathBuf) -> Result<WorkDir, String> {
-        #[cfg(unix)]
-        let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
-        // Windows gives a new folder its parent's access list, and the user's own temporary folder is closed to others.
-        #[cfg(not(unix))]
-        let made = std::fs::create_dir(&dir);
-        made.map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(WorkDir(dir))
-    }
-
-    /// Whether `dir` is named as one that the process `pid` made.
-    pub(crate) fn is_of(dir: &Path, pid: u32) -> bool {
-        dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("simee-host-test-{pid}-")))
-    }
-}
-
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// The module a call names, checked against the project.
