@@ -49,6 +49,14 @@ impl Mapping {
         Ok(std::mem::ManuallyDrop::into_inner(all))
     }
 
+    /// Has the kernel put memory behind the page at `at`, if there is none, and changes nothing that is there (Linux 5.14). False when it
+    /// doesn't.
+    pub fn populate(&self, at: usize) -> bool {
+        assert!(at.is_multiple_of(PAGE) && PAGE <= self.len && at <= self.len - PAGE, "outside the mapping");
+        // SAFETY: a page of this mapping, whose content stays what it is.
+        unsafe { libc::madvise(self.ptr.add(at).cast(), PAGE, libc::MADV_POPULATE_WRITE) == 0 }
+    }
+
     /// Has the kernel put the large page at `at` in one piece, whatever its settings for large pages say (Linux 6.1). It keeps what
     /// is there, and an access meanwhile waits. False when it doesn't, and then the pages stay as they are.
     pub fn collapse(&self, at: usize) -> bool {

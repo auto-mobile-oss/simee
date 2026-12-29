@@ -650,6 +650,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "prototype_export",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "host_app",
     "build_app",
     "demo_render",
     "requirement_resolve",

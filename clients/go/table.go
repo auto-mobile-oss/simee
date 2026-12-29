@@ -141,7 +141,7 @@ var methodHashes = [...]uint64{
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
 	0x2845a08e8ba02a00, // build_app
-	0xe0b40ee48967bf59, // host_app
+	0x99ace72778df349a, // host_app
 	0x7ceaa4c21709c84c, // host_test
 	0xa1f2b5350b473f96, // pools
 	0x1593ff707e560735, // pool_run
@@ -189,7 +189,7 @@ var methodHashes = [...]uint64{
 	0x6271f768c428d0e4, // screen_awake
 	0x58aa8913edf4324d, // location
 	0x52fe9ff100c76c07, // location_route
-	0x69c1242fc255354d, // privacy
+	0xb921d2fc0133de41, // privacy
 	0xff823b0566601da4, // push
 	0x219c8fe5e845ecd7, // status_bar
 	0xf0104b1ee73be5fb, // clear_status_bar
@@ -364,7 +364,7 @@ var methodHashes = [...]uint64{
 	0x0c5442606486fc62, // ctrlproxy
 	0x0f327f3280b896a1, // motion_trace
 	0x6f52c6e906b2ed5d, // rotate
-	0x847ac4e147328afc, // fold
+	0xa907be6c3923e372, // fold
 	0x68ee972feebb5b67, // xr
 	0xce5e8c14964223aa, // select
 	0xb2ee7f4ce5774e97, // touchpad

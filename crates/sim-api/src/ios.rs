@@ -2130,6 +2130,89 @@ fn on_display<R: Send + 'static>(
     result.map_err(|e| as_typed(e, p))
 }
 
+/// The screen and turn the last upright answer showed, per iPhone Duo (UDID): what [`on_upright`]
+/// goes on from. Forgotten once this process has turned or folded the device ([`forget_facing`]).
+static FACED: std::sync::Mutex<std::collections::BTreeMap<String, (duo::Screen, Rotation)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn faced() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, (duo::Screen, Rotation)>> {
+    FACED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// This process's turn or fold of `udid` has landed: the next read is the device's turn.
+fn forget_facing(udid: &str) {
+    faced().remove(udid);
+}
+
+/// The devices (UDID) this process is folding now, under their [`turn_lock`].
+static FOLDING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn folding() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
+    FOLDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks a device as folding until dropped, when the turn read next is the device's.
+struct FoldUnderWay(String);
+
+impl FoldUnderWay {
+    fn of(udid: &str) -> Self {
+        folding().insert(udid.to_owned());
+        Self(udid.to_owned())
+    }
+}
+
+impl Drop for FoldUnderWay {
+    fn drop(&mut self) {
+        forget_facing(&self.0);
+        folding().remove(&self.0);
+    }
+}
+
+/// How long [`on_upright`] waits in all; a fold settles sooner ([`duo::TURN_HOLD`], [`duo::FOLD_HOLDS`]).
+const FACING_LIMIT: Duration = Duration::from_secs(4);
+
+/// [`on_display`], with the display's size as stored and the turn that shows it upright. On an
+/// iPhone Duo's screen in use it waits out a fold under way ([`duo::Facing`], #3054), whose
+/// screens swap up to a second after the turn they report: a changed turn counts once the screens
+/// have swapped, or after 0.6 s without a swap (2.5 s while this process folds the device). The worker is free between the looks. The first
+/// answer for a device, with nothing to compare with, is as read.
+fn on_upright<R: Send + 'static>(
+    s: &mut Session,
+    p: &Value,
+    which: duo::Display,
+    with: impl Fn(&Screens, &Display, (u32, u32), Rotation) -> Result<R, String> + Send + Copy + 'static,
+) -> Result<R, String> {
+    let udid = s.udid(p)?.to_ascii_uppercase();
+    let deadline = Instant::now() + FACING_LIMIT;
+    let last = faced().get(&udid).copied();
+    let mut fold = folding().contains(&udid);
+    let mut facing = if fold { duo::Facing::folding(last) } else { duo::Facing::from(last) };
+    loop {
+        // The fold this waited for is done: what the device says now is its turn.
+        if fold && !folding().contains(&udid) {
+            (fold, facing) = (false, duo::Facing::default());
+        }
+        let udid = udid.clone();
+        let (after, done) = on_display(s, p, which, move |screens, d, device| {
+            let (raw, turn) = screens.size_and_turn(device, d)?;
+            if which == duo::Display::Active && screens.inner.is_some() {
+                let screen = if std::ptr::eq(d, &screens.main) { duo::Screen::Outer } else { duo::Screen::Inner };
+                facing.look(screen, turn, Instant::now());
+                if facing.holding() && Instant::now() < deadline {
+                    return Ok((facing, None));
+                }
+                faced().insert(udid, (screen, turn));
+            }
+            Ok((facing, Some(with(screens, d, raw, turn)?)))
+        })?;
+        if let Some(done) = done {
+            return Ok(done);
+        }
+        facing = after;
+        sleep(duo::TURN_RECHECK);
+    }
+}
+
 /// An error about the device the `device` parameter names, with the UDID as the caller typed it
 /// (workers look devices up by the uppercased UDID).
 fn as_typed(error: String, p: &Value) -> String {
@@ -2149,13 +2232,8 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
     let panel = opt_panel(p)?;
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
-        which => on_display(s, p, which, move |screens, d, device| {
-            if panel {
-                return screens.size(d);
-            }
-            let (raw, turn) = screens.size_and_turn(device, d)?;
-            Ok(turn.turned(raw))
-        }),
+        which if panel => on_display(s, p, which, |screens, d, _| screens.size(d)),
+        which => on_upright(s, p, which, |_, _, raw, turn| Ok(turn.turned(raw))),
     }
 }
 
@@ -2164,7 +2242,7 @@ fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
 /// so this answers with what iOS reported for the device type on a booted simulator
 /// ([`sim_core::ios_display`], source `measured`), else simee's screen model (`model`).
 fn safe_area(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (raw, turn) = on_display(s, p, duo::Display::Active, |screens, d, device| screens.size_and_turn(device, d))?;
+    let (raw, turn) = on_upright(s, p, duo::Display::Active, |_, _, raw, turn| Ok((raw, turn)))?;
     let info = s.device(p)?.info();
     let row = sim_core::ios_display::get(&info.device_type_id);
     let area = match row {
@@ -2196,11 +2274,7 @@ fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String>
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
         which => {
-            let (frame, turn) = on_display(s, p, which, |_, d, device| {
-                let frame = d.capture().map_err(err)?;
-                let turn = upright_turn(device, d, (frame.width, frame.height));
-                Ok((frame, turn))
-            })?;
+            let (frame, turn) = on_upright(s, p, which, |_, d, _, turn| Ok((d.capture().map_err(err)?, turn)))?;
             Ok(sim_core::overlay::upright(frame, turn))
         }
     }
@@ -2481,8 +2555,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (which, shape) = (display(p)?, shot_shape(p)?);
     // Whether the screen changed: hashed where it is, with no copy, conversion or encode.
     if which != duo::Display::CarPlay && shape == (Shape { format: Format::Hash, ..Shape::default() }) && !crate::params::frame_wanted(p) {
-        let (stamp, hash, turn) = on_display(s, p, which, |screens, d, device| {
-            let (_, turn) = screens.size_and_turn(device, d)?;
+        let (stamp, hash, turn) = on_upright(s, p, which, |_, d, _, turn| {
             let (stamp, hash) = d.content_hash().map_err(err)?;
             Ok((stamp, hash, turn))
         })?;
@@ -2495,10 +2568,7 @@ fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
         let frame = capture(s, p)?;
         return crate::params::captured_at(sim_hostclock::mono_ns(), screenshot_result(&frame, p));
     }
-    let (looked, turn) = on_display(s, p, which, move |screens, d, device| {
-        let (_, turn) = screens.size_and_turn(device, d)?;
-        Ok((screens.shot(d, shape, turn)?, turn))
-    })?;
+    let (looked, turn) = on_upright(s, p, which, move |screens, d, _, turn| Ok((screens.shot(d, shape, turn)?, turn)))?;
     let at = sim_hostclock::mono_ns();
     let shot = match looked {
         (Lookup::Hit(shot), _) => shot,
@@ -5026,6 +5096,7 @@ fn duo_rotate(s: &mut Session, p: &Value, device: &Device) -> Result<Value, Stri
     TURNS.fetch_add(1, Ordering::AcqRel);
     let turned = crate::duo::turn(device, next, via, shown, relay);
     TURNS.fetch_add(1, Ordering::AcqRel);
+    forget_facing(&info.udid);
     let turned = turned?;
     remember_orientation(&info.udid, next);
     // Only an ask the screen didn't show: a turn that showed and later came back (Home, another
@@ -6703,7 +6774,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let lock = turn_lock(&device.info().udid);
             let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            let under_way = FoldUnderWay::of(&device.info().udid);
             let folded = crate::duo::fold(&device, p);
+            drop(under_way);
             TURNS.fetch_add(1, Ordering::AcqRel);
             crate::duo::forget_turn(&device.info().udid);
             // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
@@ -9332,7 +9405,7 @@ mod tests {
     const NEEDED_BY_METHODS: &[(&str, &[&str])] = &[
         ("carplay", &["com.apple.carkitd", "com.apple.CarPlayApp", "com.apple.SpringBoard"]),
         ("location", &["com.apple.locationd"]),
-        ("privacy", &["com.apple.tccd"]),
+        ("privacy", &["com.apple.tccd", "com.apple.SpringBoard"]),
         ("push", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("notification_post", &["com.apple.apsd", "com.apple.usernotificationsd", "com.apple.SpringBoard"]),
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),

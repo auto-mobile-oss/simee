@@ -6,7 +6,7 @@
 //! The Chromium version of this (a real browser tapping through the channel, input-to-photon
 //! latency in the video) belongs with #268.
 //!
-//! Needs a DTLS backend: Apple targets, or Linux with `--features rust-crypto` (skipped
+//! Needs a DTLS backend: every build but the cross-lints with no C compiler has one (skipped
 //! otherwise).
 
 mod common;
@@ -35,7 +35,7 @@ fn skip() -> bool {
     if simee_rtc::crypto_available() {
         return false;
     }
-    eprintln!("SKIP: no DTLS backend in this build (Linux needs --features rust-crypto)");
+    eprintln!("SKIP: no DTLS backend in this build (a cross-lint cfg left it out)");
     true
 }
 

@@ -13,7 +13,7 @@
 //! - A window's `id` is derived from its own key (`<bundle>/<class>[n]`), so it is the same on
 //!   every read while the window lives, in every process: FNV-1a of the key, in 31 bits, the next
 //!   free id on a clash within the frame.
-//! - Windows are topmost first by kind: alerts, Control Center, the keyboard, apps' windows, then SpringBoard's,
+//! - Windows are topmost first by kind: alerts, a notification banner, Control Center, the keyboard, an open cover sheet, apps' windows, then SpringBoard's,
 //!   each kind front to back (`ios_ax::AppOrder`); `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
@@ -107,10 +107,12 @@ pub fn kind(kind: WindowKind) -> &'static str {
 fn stacking(w: &super::ios_ax::Window) -> u8 {
     match w.kind {
         WindowKind::Alert => 0,
-        WindowKind::System if super::ios_ax::covers_apps(w) => 1,
-        WindowKind::Keyboard => 2,
-        WindowKind::Application => 3,
-        WindowKind::System => 4,
+        WindowKind::System if super::ios_ax::banner(w) => 1,
+        WindowKind::System if super::ios_ax::control_center(w) => 2,
+        WindowKind::Keyboard => 3,
+        WindowKind::System if super::ios_ax::cover_sheet(w) => 4,
+        WindowKind::Application => 5,
+        WindowKind::System => 6,
     }
 }
 

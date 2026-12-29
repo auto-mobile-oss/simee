@@ -82,6 +82,37 @@ fn a_run_that_cant_be_confined_is_refused_with_the_way_out() {
     }
 }
 
+/// Each look ends only once the other has started.
+#[test]
+fn the_two_looks_run_at_once() {
+    let dir = Scratch::new("emu-hostart-sandbox-both");
+    let both = r#"cd "$(dirname "$0")"
+for last in "$@"; do :; done
+case "$last" in */env) mine=env other=true code=0;; *) mine=true other=env code=1;; esac
+: > "started-$mine"
+n=0
+while [ ! -e "started-$other" ]; do n=$((n + 1)); [ $n -lt 1000 ] || exit 9; sleep 0.01; done
+exit $code
+"#;
+    fake(&dir, both).confine(&Command::new("/bin/sh"), &dir, &[], &never).expect("both looks passed");
+}
+
+/// Only the caller's own thread knows that its call was canceled.
+#[test]
+fn a_cancel_ends_both_looks() {
+    let dir = Scratch::new("emu-hostart-sandbox-cancel");
+    let one_stays = r#"for last in "$@"; do :; done
+case "$last" in */env) exit 0;; esac
+: > "$(dirname "$0")/started"
+exec sleep 15
+"#;
+    let caller = std::thread::current().id();
+    let canceled = || std::thread::current().id() == caller && dir.join("started").exists();
+    let started = std::time::Instant::now();
+    let _ = fake(&dir, one_stays).confine(&Command::new("/bin/sh"), &dir, &[], &canceled);
+    assert!(dir.join("started").exists() && started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
 #[test]
 fn a_path_cant_add_to_the_profile() {
     let dir = Scratch::new("emu-hostart-sandbox-path");

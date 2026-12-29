@@ -2547,9 +2547,10 @@ type FoldResult struct {
 	Angle       *float64 `json:"angle,omitzero"`
 	AngleSource *string  `json:"angle_source,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Band        *string `json:"band,omitzero"`
-	DeviceState *string `json:"device_state,omitzero"`
-	Display     *string `json:"display,omitzero"`
+	Band          *string `json:"band,omitzero"`
+	DeviceState   *string `json:"device_state,omitzero"`
+	Display       *string `json:"display,omitzero"`
+	DisplaySource *string `json:"display_source,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Duration *float64 `json:"duration,omitzero"`
 	Folded   *bool    `json:"folded,omitzero"`
@@ -2875,14 +2876,17 @@ type HitTestResult struct {
 type HostAppResult struct {
 	Activity        *string                    `json:"activity,omitzero"`
 	BackendUsed     Backend                    `json:"backend_used"`
+	BundleID        *string                    `json:"bundle_id,omitzero"`
 	DurationMs      int64                      `json:"duration_ms"`
 	Error           *string                    `json:"error,omitzero"`
 	Exact           bool                       `json:"exact"`
+	Network         *bool                      `json:"network,omitzero"`
 	Ok              bool                       `json:"ok"`
 	Output          string                     `json:"output"`
 	OutputTruncated bool                       `json:"output_truncated"`
 	Package         *string                    `json:"package,omitzero"`
 	PID             int64                      `json:"pid"`
+	Platform        Platform                   `json:"platform"`
 	Refused         *HostAppResultRefused      `json:"refused,omitzero"`
 	Runtime         HostAppResultRuntime       `json:"runtime"`
 	Sandboxed       bool                       `json:"sandboxed"`
@@ -2904,15 +2908,17 @@ type HostAppResultRefused struct {
 
 // HostAppResultRuntime is part of a result.
 type HostAppResultRuntime struct {
-	API     int64  `json:"api"`
-	Release string `json:"release"`
+	API     *int64  `json:"api,omitzero"`
+	Build   *string `json:"build,omitzero"`
+	Release string  `json:"release"`
 }
 
 // HostAppResultScreen is part of a result.
 type HostAppResultScreen struct {
-	DPI    int64   `json:"dpi"`
-	Height float64 `json:"height"`
-	Width  float64 `json:"width"`
+	DPI    *int64   `json:"dpi,omitzero"`
+	Height float64  `json:"height"`
+	Scale  *float64 `json:"scale,omitzero"`
+	Width  float64  `json:"width"`
 }
 
 // HostAppResultStepsItem is part of a result.
@@ -2924,6 +2930,7 @@ type HostAppResultStepsItem struct {
 	Ms         int64                               `json:"ms"`
 	Ok         bool                                `json:"ok"`
 	Screenshot map[string]any                      `json:"screenshot,omitzero"`
+	Settled    *bool                               `json:"settled,omitzero"`
 	Step       string                              `json:"step"`
 	StoodIn    []HostAppResultStepsItemStoodInItem `json:"stood_in,omitzero"`
 	Texts      []string                            `json:"texts"`
@@ -5615,11 +5622,24 @@ type PrivacyResultStatesValue struct {
 	AuthValue *float64 `json:"auth_value,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Authorization *float64 `json:"authorization,omitzero"`
+	Error         *string  `json:"error,omitzero"`
 	Flags         []string `json:"flags,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Granted *bool                         `json:"granted,omitzero"`
-	Service *string                       `json:"service,omitzero"`
-	State   PrivacyResultStatesValueState `json:"state"`
+	Granted *bool   `json:"granted,omitzero"`
+	Service *string `json:"service,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Settings *PrivacyResultStatesValueSettings `json:"settings,omitzero"`
+	State    *PrivacyResultStatesValueState    `json:"state"`
+}
+
+// PrivacyResultStatesValueSettings is part of a result.
+type PrivacyResultStatesValueSettings struct {
+	Alert              *bool                                 `json:"alert"`
+	Badge              *bool                                 `json:"badge"`
+	LockScreen         *bool                                 `json:"lock_screen"`
+	NotificationCenter *bool                                 `json:"notification_center"`
+	Sound              *bool                                 `json:"sound"`
+	Style              PrivacyResultStatesValueSettingsStyle `json:"style"`
 }
 
 // ProcessesResultItem is part of a result.

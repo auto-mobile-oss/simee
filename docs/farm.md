@@ -304,8 +304,8 @@ like a stock device, and `slim` where boot time or density matters more. Things 
   (135 times in 90 s), and stopping PosterBoard itself makes it load the whole gallery anew.
 - `pluginkit -e ignore` doesn't help: PosterBoard ignores it.
 - A device that had `slim` before keeps PosterBoard off until that profile is undone.
-- Measured on iOS 27.2 only. iOS 26.5's gallery is about the same size (above), but stopping it there
-  is untested.
+- The table is iOS 27.2 only. Stopping the extensions works the same way on iOS 26.5, checked once: 16
+  wallpaper processes become 2 and stay 2 through the same steps, with the wallpaper drawn each time.
 
 Where the disables live: `launchd_sim` keeps its `launchctl disable`/`enable` overrides on the
 host, in `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist` (an XML
@@ -593,6 +593,29 @@ the photos picker (PHPicker), after the notification and location prompts were a
 AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressButton) passed on
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
+
+##### Why iOS 26.5 takes more than 27.2
+
+A slim device takes more memory on iOS 26.5 in fewer processes, and no single process is the reason. Smoke
+numbers (2026-12-29, M3 Max, macOS 27.3.1, 1-minute load 84 to 105, one iPhone 17 Pro per runtime, one run; second
+boot with `boot --profile slim --settle`, `footprint -j` 30 s after settling):
+
+| slim iPhone 17 Pro, dirty memory | iOS 26.5 | iOS 27.2 |
+| --- | --- | --- |
+| all processes | 760 MB in 74 | 597 MB in 81 |
+| `__DATA_CONST` (the system libraries' constant data) | 240 MB | 34 MB |
+| unused dyld shared cache area | 81 MB | 27 MB |
+| `__DATA` | 140 MB | 184 MB |
+
+On 26.5 nearly every process holds its own changed copy of the libraries' constant pages, 3 MB on average and up
+to 10; on 27.2 those pages stay shared. That is in the runtime, before any profile applies, and simee has no
+way to change it that we know of. So for the most devices on one Mac prefer iOS 27.2, and expect a job turned off on 26.5
+to save more than the table above says (`usernotificationsd` 15.6 MB against 7.6, `mobileassetd` 17.8 against 9.3).
+
+Checked and ruled out: macOS builds 26.5's dyld shared cache on the Mac, and at 2.8 GB it overflows and
+leaves out about 1,650 libraries (`update_dyld_sim_shared_cache-stderr.txt` beside the cache). Those are not where the
+memory goes: in three daemons of a default 26.5 device at most 0.4 MB of 8 to 13 MB of dirty `__DATA_CONST` was in a
+library that was left out. Why 26.5 changes the pages isn't known.
 
 ### Leftover temp and log directories
 
@@ -894,7 +917,7 @@ simee call farm_status                     # the ceiling, devices running, the q
   others too. `ignore` and `refuse` don't queue.
 - **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
   the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
-  matching devices are all held makes another when the host admits it at one of its looks (#5918; not with `create: never`; the boots queued behind it don't wait for that), and meanwhile waits for those devices only: `devices` names them, later sessions leave
+  matching devices are all held makes another when the host admits it at one of its looks (#5918; not with `create: never`; a boot queued behind it that finds room lets it look once more before it takes the room itself, which is a look of 2 s and never more than 10 s (#5922)), and meanwhile waits for those devices only: `devices` names them, later sessions leave
   them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
   without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A
@@ -921,6 +944,16 @@ simee call farm_status                     # the ceiling, devices running, the q
   ```sh
   simee call farm_ceiling '{"ceiling": 8, "android": 4, "ios": 6, "android_vcpus": 16, "by_form_factor": {"tablet": 1}}'
   ```
+- **Places** (#5918, #5922). A device being made or started doesn't run yet, so two callers at the same moment would
+  both find the last place free. While a ceiling or a cap is set, each `boot`, `boot_many` (a pool's pass too) and `boot
+  {companions}` therefore takes a place in `<state dir>/broker/places` before it looks at what runs, and counts the devices of
+  the places taken earlier as if they ran, against the ceiling and every cap. `session_open` takes one in the same book, with or
+  without a limit set. Of two callers for the last place, the one whose place is first gets it and the other is held, with the
+  number of devices on their way in its reason. A device counts once however many places name it, and never against its
+  own boot. The place ends when the device has booted or its boot failed, device by device in a `boot_many`; a process that
+  exits loses its own. `ignore` takes a place too, and boots past the limit. A boot that waits holds none until it is admitted.
+  `create` and `clone` outside a session boot nothing and take none. If the book can't be written, the boot goes on without a
+  place and says so on stderr.
 - **Boots at once** (#4244). `farm_ceiling`'s `android_boots` and `ios_boots` cap the boots of a
   platform in progress at once, whichever callers they come from; devices already running don't
   count. None by default, and then only the queue and `boot_many`'s K apply. While a cap is set,
@@ -1112,8 +1145,8 @@ A device that must run elsewhere afterwards needs its AVD directory on a volume 
 | `emu` alone (a crash, `SIGKILL`) | Files the guest had synced are kept | The same |
 | The host (a power cut, an instance taken away) | Files the guest had synced are kept | **Anything written since the device booted can be lost or damaged**, older settings included |
 
-By default the device boots again in both cases (tested by `scripts/ci/hard-kill.sh`). With `unsafe`, a device can be too damaged to
-boot after the host went: 1 of 15 cuts did that in one test. A device whose first boot hadn't finished when the host went starts it over.
+By default the device boots again in both cases (tested by `scripts/ci/hard-kill.sh` on Linux and `scripts/mac-power-cut.sh` on a Mac).
+With `unsafe`, a device can be too damaged to boot after the host went: 1 of 15 cuts did that in a test on Linux, 20 of 24 on a Mac. A device whose first boot hadn't finished when the host went starts it over.
 With `unsafe` a guest's `fsync` ends in the host's memory and the disks reach the drive when the device stops, which suits devices
 you throw away on a host with a slow disk: start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for the devices
 simee boots.

@@ -14,6 +14,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Prof
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
+use crate::places::{Coming, Place};
 use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
@@ -1555,14 +1556,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, grant?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
+         The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
+         Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
@@ -2030,9 +2034,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
-         bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
+         bluetooth, focus, notifications; each a TCC service but notifications (below) and location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). \
+         notifications on iOS (native only: `simctl privacy` has no such service, so backend stock reads it and refuses a change) is an iPhone's or iPad's authorization to show \
+         them, changed through SpringBoard on a booted device, in force at once and kept over a reboot: after grant the app's requestAuthorization answers authorized with no prompt, before its first \
+         launch or install too, with everything it asked for on (one authorized already keeps its settings); after deny it answers denied; after reset it prompts. Its state may also be provisional or \
+         ephemeral (an App Clip's), with settings {alert, badge, sound, lock_screen, notification_center: true|false, or null when the app never asked for it; style: none|banner|alert}, null for an app \
+         that never asked; read from the device's VersionedSectionInfo.plist, also while it is shut down. A read of all lists it (state null and error where that file can't be read); a change to all leaves it alone, \
+         as simctl's does. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
@@ -4119,8 +4129,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: \
          landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape \
          makes either the book). Returns angle (where SpringBoard left the hinge \
-         when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
-         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
+         when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
+         the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
          Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
          continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
@@ -4241,6 +4251,9 @@ pub struct Session {
     /// The devices the farm counts as running, instead of the host's.
     #[cfg(test)]
     pub(crate) fake_running: Option<Vec<Value>>,
+    /// Boots its devices instead of the backends, and says which run.
+    #[cfg(all(test, unix))]
+    pub(crate) fake_boots: Option<std::sync::Arc<FakeBoots>>,
     /// The state directory homes are recorded in. Under test the real one is never used, so a
     /// test that creates devices can't append its temp homes to the user's tooling registry
     /// (#951); `None` records nothing.
@@ -4268,6 +4281,54 @@ pub struct Session {
     pub(crate) fake_home: Option<std::path::PathBuf>,
 }
 
+/// The boots of the sessions that share it, and the devices that run.
+#[cfg(all(test, unix))]
+pub(crate) struct FakeBoots {
+    pub running: std::sync::Mutex<Vec<Value>>,
+    /// What booting a device does, before it runs or fails to.
+    pub boot: FakeBoot,
+}
+
+#[cfg(all(test, unix))]
+type FakeBoot = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+#[cfg(all(test, unix))]
+impl FakeBoots {
+    pub fn running(&self) -> Vec<Value> {
+        self.running.lock().expect("running").clone()
+    }
+
+    fn one(&self, id: &str) -> Result<(), String> {
+        (self.boot)(id)?;
+        self.running.lock().expect("running").push(json!({"id": id, "platform": "android", "form_factor": "phone"}));
+        Ok(())
+    }
+
+    /// `boot_many` of `p`'s devices, `concurrency` at once.
+    fn many(&self, p: &Value, hook: &dyn BootHook) -> Value {
+        let ids = crate::params::strings(p, "devices");
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let entries = std::sync::Mutex::new(vec![Value::Null; ids.len()]);
+        std::thread::scope(|scope| {
+            for _ in 0..p["concurrency"].as_u64().unwrap_or(1) {
+                scope.spawn(|| {
+                    while let Some((i, id)) =
+                        Some(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).and_then(|i| Some((i, ids.get(i)?)))
+                    {
+                        let booted = hook.start(i).and_then(|()| hook.launching(i)).and_then(|()| self.one(id));
+                        let entry = booted.map_or_else(|e| json!({"device": id, "error": e}), |()| json!({"device": id, "boot_s": 1.0}));
+                        hook.finished(i, &entry);
+                        entries.lock().expect("entries")[i] = entry;
+                    }
+                });
+            }
+        });
+        let devices = entries.into_inner().expect("entries");
+        let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
+        json!({"devices": devices, "failed": failed, "unsettled": 0})
+    }
+}
+
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
 /// finishes) and, lazily, an Android backend over a private AVD home and discovery directory
 /// ([`crate::host_android`]), so no test reads or resumes the user's devices (#3112).
@@ -4286,6 +4347,8 @@ impl Default for Session {
             fake_env_set: None,
             fake_farm_dir: None,
             fake_running: None,
+            #[cfg(unix)]
+            fake_boots: None,
             fake_state_dir: None,
             sets_noted: Default::default(),
             fake_processes: None,
@@ -4328,6 +4391,8 @@ impl sim_api_core::Methods for Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
+    "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
@@ -4691,8 +4756,6 @@ const ANDROID_ONLY: &[&str] = &[
     "prototype_stamp",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
-    // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
-    "host_app",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -5441,7 +5504,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (platform, form_factor, count) = check_params(p)?;
             let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
             // Nothing says how many boot at once: all of them, the worst case.
-            serde_json::to_value(judge_boot(s, &items, count)).map_err(|e| e.to_string())
+            serde_json::to_value(judge_boot(s, &items, count, &[], None).0).map_err(|e| e.to_string())
         }
         m if STEPPED.contains(&m) && has_call_hooks() => stepped(s, m, p),
         _ => dispatch(s, method, p),
@@ -5518,7 +5581,7 @@ fn wait_options(p: &Value) -> Result<Wait, String> {
 #[cfg(test)]
 thread_local! {
     /// Tests: how often a waiting boot on this thread asks the farm for its turn, in place of [`Wait::POLL`].
-    static TEST_ADMISSION_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_ADMISSION_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The refusal `admission: "refuse"` fails with: the verdict and every reason.
@@ -5564,11 +5627,35 @@ fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     a
 }
 
-/// [`judge_now`] for a boot: the caps on boots in progress (#4244) apply too.
-fn judge_boot(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
-    let mut a = judge_now(s, items, concurrency);
-    crate::farm::cap_boots(s, items, &mut a);
-    a
+/// [`judge_now`] for a boot of `items`, `devices` beside them: the caps on boots in progress (#4244)
+/// apply too, and the devices other callers have on their way count (#5922): those before `place`, or
+/// with none yet all of them. Answers them beside the verdict.
+fn judge_boot(s: &mut Session, items: &[Item], concurrency: usize, devices: &[String], place: Option<&Place>) -> (Admission, Vec<Coming>) {
+    observe(s);
+    let mut a = host_admission(s, items, concurrency);
+    let coming = crate::farm::cap_boot(s, items, devices, place, &mut a);
+    (a, coming)
+}
+
+/// One look of a boot that waits: `judge`d without a place, so that it holds none while it only waits,
+/// and once it would be admitted judged again with the one it `take`s for that many. A place that isn't
+/// admitted is given back at once.
+fn judge_waiting(
+    s: &mut Session,
+    mut judge: impl FnMut(&mut Session, Option<&Place>) -> (Admission, Vec<Coming>),
+    take: impl FnOnce(&Session, usize) -> Option<Place>,
+) -> (Admission, Vec<Coming>, Option<Place>) {
+    let (a, coming) = judge(s, None);
+    if a.predicted.admissible == 0 {
+        return (a, coming, None);
+    }
+    let Some(mut place) = take(s, a.predicted.admissible) else { return (a, coming, None) };
+    let (a, coming) = judge(s, Some(&place));
+    if a.predicted.admissible == 0 {
+        return (a, coming, None);
+    }
+    place.admitted();
+    (a, coming, Some(place))
 }
 
 /// `item` as the boot's `profile` and `cores` make it: only an iOS device has a profile that changes
@@ -5751,10 +5838,18 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (doing, did) = phase_words(method);
     let subject = subject(method, p);
     call_step(doing, 0, 1, format!("{doing} {subject}"));
-    let judge = |s: &mut Session, items: &[Item]| if method == "boot" { judge_boot(s, items, 1) } else { judge_now(s, items, 1) };
-    let mut a = judge(s, &items);
-    gate(mode, &a)?;
     let devices: Vec<String> = booting.iter().map(|(udid, _)| udid.clone()).collect();
+    let judge = |s: &mut Session, items: &[Item], place: Option<&Place>| {
+        if method == "boot" { judge_boot(s, items, 1, &devices, place) } else { (judge_now(s, items, 1), Vec::new()) }
+    };
+    let boot = crate::farm::Boot { method, items: &items, devices: &devices };
+    // The boot's place among the devices on their way (#5922), held until it has booted.
+    let mut place = if mode == Mode::Wait { None } else { crate::farm::place(s, boot) };
+    let (mut a, coming) = judge(s, &items, place.as_ref());
+    gate(mode, &a)?;
+    if let Some(p) = place.as_mut() {
+        p.admitted();
+    }
     // The boot's place under its platform's boots cap (#4244), held until it has booted.
     let mut slot = None;
     let mut pacing = None;
@@ -5770,10 +5865,17 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             wait,
             call_canceled,
             |rest| {
-                let judged = judge(s, rest);
-                let mut a = crate::farm::queued(s, rest, judged, ticket.as_ref());
+                let judged = |s: &mut Session, place: Option<&Place>| {
+                    let (a, coming) = judge(s, rest, place);
+                    (crate::farm::queued(s, rest, a, ticket.as_ref()), coming)
+                };
+                let (mut a, coming, taken) = judge_waiting(s, judged, |s, _| crate::farm::place(s, boot));
+                place = taken;
                 if booting.is_some() && a.predicted.admissible > 0 {
-                    slot = crate::farm::start(s, method, rest, devices.clone(), 1, false, &mut a).1;
+                    slot = crate::farm::start(s, boot, &coming, 1, false, &mut a).1;
+                    if a.predicted.admissible == 0 {
+                        place = None;
+                    }
                 }
                 a
             },
@@ -5788,7 +5890,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
     } else if booting.is_some() {
-        slot = crate::farm::start(s, method, &items, devices, 1, mode == Mode::Ignore, &mut a).1;
+        slot = crate::farm::start(s, boot, &coming, 1, mode == Mode::Ignore, &mut a).1;
         gate(mode, &a)?;
     }
     if call_canceled() {
@@ -5804,7 +5906,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
-    drop(slot);
+    drop((slot, place));
     if let Some(timed) = timed {
         timed.done(&result);
     }
@@ -5923,7 +6025,7 @@ fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
     let main = resolve(s, p)?;
     let (before, after) = crate::links::companions_of(s, &main)?;
     let mode = admission_mode("boot", p)?;
-    boot_set(&mut LiveSet { s, p: p.clone(), ticket: None }, p, mode, &main, &before, &after)
+    boot_set(&mut LiveSet { s, p: p.clone(), ticket: None, place: None }, p, mode, &main, &before, &after)
 }
 
 /// What [`boot_set`] asks of the host: tests answer it without booting anything.
@@ -5949,6 +6051,8 @@ struct LiveSet<'a> {
     p: Value,
     /// The group's place in the farm's queue while it waits and boots.
     ticket: Option<sim_host::farm::Ticket>,
+    /// The group's place among the devices on their way (#5922), while it boots.
+    place: Option<Place>,
 }
 
 impl SetHost for LiveSet<'_> {
@@ -5972,14 +6076,19 @@ impl SetHost for LiveSet<'_> {
         }
         // The group's size as its concurrency: the cost judged is its members' sum.
         let n = items.len();
-        let a = judge_boot(self.s, &items, n.max(1));
+        let boot = crate::farm::Boot { method: "boot", items: &items, devices: &starting };
+        self.place = if mode == Mode::Wait { None } else { crate::farm::place(self.s, boot) };
+        let (a, _) = judge_boot(self.s, &items, n.max(1), &starting, self.place.as_ref());
         gate(mode, &a)?;
+        if let Some(p) = self.place.as_mut() {
+            p.admitted();
+        }
         if mode == Mode::Refuse || n == 0 {
             return Ok(Some(json!({"admission": a})));
         }
         let wait = wait_options(&self.p)?;
         self.ticket = crate::farm::join(self.s, "boot", &items, starting.clone());
-        let (s, ticket) = (&mut *self.s, &self.ticket);
+        let (s, ticket, place) = (&mut *self.s, &self.ticket, &mut self.place);
         // All of it or none: an admission short of the whole group starts nothing.
         let paced = pace(
             &starting,
@@ -5988,11 +6097,16 @@ impl SetHost for LiveSet<'_> {
             wait,
             call_canceled,
             |_| {
-                let judged = judge_boot(s, &items, n);
-                let mut a = crate::farm::queued(s, &items, judged, ticket.as_ref());
-                if a.predicted.admissible < n {
-                    a.predicted.admissible = 0;
-                }
+                let judged = |s: &mut Session, place: Option<&Place>| {
+                    let (a, coming) = judge_boot(s, &items, n, &starting, place);
+                    let mut a = crate::farm::queued(s, &items, a, ticket.as_ref());
+                    if a.predicted.admissible < n {
+                        a.predicted.admissible = 0;
+                    }
+                    (a, coming)
+                };
+                let (a, _, taken) = judge_waiting(s, judged, |s, _| crate::farm::place(s, boot));
+                *place = taken;
                 a
             },
             |_| (),
@@ -6166,15 +6280,23 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     }
     let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| with_profile(t.item, p)).collect() };
     let concurrency = crate::params::concurrency(p)?;
-    let tally = std::cell::RefCell::new(Tally { done: 0, failed: 0, total: targets.len() as u64 });
+    let tally = std::cell::RefCell::new(Tally { total: targets.len() as u64, ..Tally::default() });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
-    let mut a = judge_boot(s, &new(&targets), concurrency);
-    gate(mode, &a)?;
     let ids = |ts: &[Target]| -> Vec<String> { ts.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect() };
+    let (items, starting) = (new(&targets), ids(&targets));
+    let boot = crate::farm::Boot { method: "boot_many", items: &items, devices: &starting };
+    // The devices' places among those on their way (#5922), each held until its device has booted.
+    let mut place = if mode == Mode::Wait { None } else { crate::farm::place(s, boot) };
+    let (mut a, coming) = judge_boot(s, &items, concurrency, &starting, place.as_ref());
+    gate(mode, &a)?;
     if mode != Mode::Wait {
+        if let Some(p) = place.as_mut() {
+            p.admitted();
+        }
         // No more at once than the platform's boots cap leaves room for (#4244).
-        let (at_once, _slot) = crate::farm::start(s, "boot_many", &new(&targets), ids(&targets), concurrency, mode == Mode::Ignore, &mut a);
+        let (at_once, _slot) = crate::farm::start(s, boot, &coming, concurrency, mode == Mode::Ignore, &mut a);
         gate(mode, &a)?;
+        tally.borrow_mut().place = place;
         let mut result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
         let cap = "the farm's cap on boots in progress (`farm_ceiling`)";
         result["concurrency_why"] = crate::params::concurrency_why(p, concurrency, at_once, cap).into();
@@ -6184,9 +6306,8 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     let clock = SystemClock::start();
     // The devices not running take their turn in the host's queue (#207), held until the last
     // chunk has booted; `concurrency` of them still boot at once within the turn.
-    let starting = ids(&targets);
     let ticket =
-        std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &new(&targets), starting) });
+        std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &items, starting.clone()) });
     let session = std::cell::RefCell::new(s);
     let chunks = std::cell::RefCell::new(Vec::<Vec<String>>::new());
     // The next chunk's places under the platform's boots cap (#4244): how many boot at once.
@@ -6202,16 +6323,29 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         call_canceled,
         |rest| {
             let devices: Vec<Target> = rest.iter().flatten().cloned().collect();
-            let items = new(&devices);
+            let (items, starting) = (new(&devices), ids(&devices));
             let mut s = session.borrow_mut();
-            let judged = judge_boot(&mut s, &items, concurrency);
-            let mut a = crate::farm::queued(&s, &items, judged, ticket.borrow().as_ref());
-            // Whole units only: what the host admits, in units that fit in it.
             let each: Vec<usize> = rest.iter().map(|u| starts(u)).collect();
-            a.predicted.admissible = sim_core::link::whole_units(&each, a.predicted.admissible);
+            let judged = |s: &mut Session, place: Option<&Place>| {
+                let (a, coming) = judge_boot(s, &items, concurrency, &starting, place);
+                let mut a = crate::farm::queued(s, &items, a, ticket.borrow().as_ref());
+                // Whole units only: what the host admits, in units that fit in it.
+                a.predicted.admissible = sim_core::link::whole_units(&each, a.predicted.admissible);
+                (a, coming)
+            };
+            // The devices of the first `units` that start any: the chunk.
+            let chunk = |units: usize| -> usize { each.iter().filter(|n| **n > 0).take(units).sum() };
+            let of = |n: usize| crate::farm::Boot { method: "boot_many", items: &items[..n], devices: &starting[..n] };
+            let (mut a, coming, place) = judge_waiting(&mut s, judged, |s, units| crate::farm::place(s, of(chunk(units))));
+            let mut tally = tally.borrow_mut();
+            tally.place = place;
             if a.predicted.admissible > 0 {
                 let want = concurrency.min(a.predicted.admissible);
-                *slot.borrow_mut() = crate::farm::start(&s, "boot_many", &items, ids(&devices), want, false, &mut a);
+                let starting = &starting[..chunk(a.predicted.admissible)];
+                *slot.borrow_mut() = crate::farm::start(&s, of(starting.len()), &coming, want, false, &mut a);
+                // Fewer than it took a place for: the rest are given back.
+                let none = a.predicted.admissible == 0;
+                tally.give_back(|d| none || !starting.iter().any(|x| x == d));
             }
             a
         },
@@ -6320,6 +6454,8 @@ pub(crate) struct Fleet {
     check_guest: bool,
     /// `boot_many {clone_from}`'s planned clones, which its iOS boot slots make (#2733).
     clones: Option<std::sync::Arc<crate::ios::ClonePlan>>,
+    #[cfg(all(test, unix))]
+    fake_boots: Option<std::sync::Arc<FakeBoots>>,
 }
 
 impl Fleet {
@@ -6329,6 +6465,8 @@ impl Fleet {
             ios_set: s.ios.set(),
             check_guest: s.android.check_guest,
             clones: None,
+            #[cfg(all(test, unix))]
+            fake_boots: s.fake_boots.clone(),
         })
     }
 
@@ -6340,6 +6478,10 @@ impl Fleet {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
         s.android.check_guest = self.check_guest;
+        #[cfg(all(test, unix))]
+        {
+            s.fake_boots = self.fake_boots.clone();
+        }
         s
     }
 }
@@ -6350,6 +6492,10 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+        #[cfg(all(test, unix))]
+        if let Some(b) = &self.fake_boots {
+            return Ok(b.many(p, hook));
+        }
         let set = self.ios_set.clone().ok().flatten();
         let hook = &crate::farm_metrics::Timed::new(hook, p, self.clones.is_some(), set, &self.android);
         match &self.clones {
@@ -6375,13 +6521,21 @@ impl Booter for Fleet {
 }
 
 /// How far a watched `boot_many` is: devices done (booted, or failed) and failed, of all.
+#[derive(Default)]
 struct Tally {
     done: u64,
     failed: u64,
     total: u64,
+    /// The place among the devices on their way (#5922) of those it is about to boot: their [`Window`] takes it.
+    place: Option<Place>,
 }
 
 impl Tally {
+    /// Gives back the places of the devices `over` names: they run, or won't.
+    fn give_back(&mut self, over: impl Fn(&str) -> bool) {
+        self.place = self.place.take().and_then(|p| p.without(over));
+    }
+
     fn step(&self, phase: &str, message: String) {
         call_step(phase, self.done, self.total, message);
     }
@@ -6399,6 +6553,8 @@ struct Window<B: Booter> {
     platform: Platform,
     ids: Vec<String>,
     state: std::sync::Mutex<WindowState>,
+    /// The devices' places among those on their way (#5922), each given back as its device finishes.
+    place: std::sync::Mutex<Option<Place>>,
 }
 
 struct WindowState {
@@ -6428,6 +6584,12 @@ impl<B: Booter> Window<B> {
 
     fn counts(&self) -> (u64, u64) {
         self.state().counts()
+    }
+
+    /// Gives back the places of the devices `over` names: they run, or won't.
+    fn give_back(&self, over: impl Fn(&str) -> bool) {
+        let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
+        *place = place.take().and_then(|p| p.without(over));
     }
 
     /// Tells the caller the steps the backend reported since the last call.
@@ -6472,6 +6634,9 @@ impl<B: Booter> BootHook for Window<B> {
             }
             st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
         };
+        if let Some(id) = self.ids.get(i) {
+            self.give_back(|d| d == id);
+        }
         // Booted after its caller canceled (the shutdown then may have come too early to stop
         // it): this call started it, so it is shut down.
         if late && let Some(id) = self.ids.get(i) {
@@ -6520,6 +6685,7 @@ fn boot_window(
             stop: None,
             steps: Vec::new(),
         }),
+        place: std::sync::Mutex::new(tally.place.take()),
     });
     let mut q = p.clone();
     q["devices"] = ids.into_iter().map(Value::String).collect();
@@ -6548,8 +6714,11 @@ fn boot_window(
             }
             window.tell_steps(tally);
         },
-    )?;
-    if let Some(r) = got {
+    );
+    if !matches!(got, Ok(None)) {
+        window.give_back(|_| true);
+    }
+    if let Some(r) = got? {
         let r = r?;
         if heard(tally, &window) {
             tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
@@ -6579,6 +6748,7 @@ fn boot_window(
         (devices, booting, st.counts())
     };
     fleet.shut_down(platform, &booting);
+    window.give_back(|_| true);
     (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
     tally.step("canceled", format!("canceled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
     let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
@@ -7004,6 +7174,10 @@ fn shot_time(method: &str, result: Result<Value, String>) -> Result<Value, Strin
 }
 
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    #[cfg(all(test, unix))]
+    if let ("boot", Some(b)) = (method, s.fake_boots.clone()) {
+        return b.one(str_param(p, "device").unwrap_or_default()).map(|()| json!({"boot_s": 1.0}));
+    }
     // `camera_back` / `camera_front` are linked (and saved) first, so the boot passes them to emu.
     if method == "boot" {
         crate::camera::before_boot(s, p)?;
@@ -7975,7 +8149,7 @@ pub(crate) mod tests {
 
     /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
     /// share its files.
-    fn android_session_at(root: &std::path::Path) -> Session {
+    pub(crate) fn android_session_at(root: &std::path::Path) -> Session {
         // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
         // highlights): in this process's own state dir, never the user's (#3107).
         crate::isolate_for_tests();
@@ -9362,7 +9536,7 @@ pub(crate) mod tests {
     }
 
     /// An `adb` in the session's SDK that says every device has booted (no real adb runs).
-    fn fake_adb(root: &std::path::Path) {
+    pub(crate) fn fake_adb(root: &std::path::Path) {
         let dir = root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         sim_android::testing::write_script(&dir.join("adb"), "echo 1\n");
@@ -10722,7 +10896,7 @@ pub(crate) mod tests {
         for watched in [false, true] {
             let fleet = std::sync::Arc::new(FakeFleet { ms: ms.clone(), ..Default::default() });
             let heard = std::sync::Arc::default();
-            let mut tally = Tally { done: 0, failed: 0, total: 6 };
+            let mut tally = Tally { total: 6, ..Tally::default() };
             let run = |tally: &mut Tally| boot_window(&fleet, &json!({}), &targets(6, &[]), 2, tally);
             let r =
                 if watched { with_call_hooks(watching(&heard, |_| false).0, || run(&mut tally)) } else { run(&mut tally) }.expect("booted");
@@ -10760,7 +10934,7 @@ pub(crate) mod tests {
         let heard = std::sync::Arc::default();
         let (hooks, _) = watching(&heard, |_| false);
         let err =
-            with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { done: 0, failed: 0, total: 4 }));
+            with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { total: 4, ..Tally::default() }));
         assert_eq!(err.expect_err("refused"), "`boot_many` takes `settle` for iOS devices only");
     }
 
@@ -10790,7 +10964,7 @@ pub(crate) mod tests {
         // telling the caller nothing for up to minutes, and parked them after a cancel.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 300, ..Default::default() });
         let heard = std::sync::Arc::default();
-        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let mut tally = Tally { total: 2, ..Tally::default() };
         let (hooks, _) = watching(&heard, |_| false);
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("booted");
         assert_eq!(r.get("canceled"), None, "{r}");
@@ -10804,7 +10978,7 @@ pub(crate) mod tests {
         let heard = std::sync::Arc::default();
         let (hooks, canceled_at) = watching(&heard, |p| p.phase == "settling");
         let r =
-            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { done: 0, failed: 0, total: 2 }))
+            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { total: 2, ..Tally::default() }))
                 .expect("canceled");
         let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
         assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
@@ -10832,7 +11006,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(300));
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
-        let mut tally = Tally { done: 0, failed: 0, total: 10 };
+        let mut tally = Tally { total: 10, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(10, &[5]), 4, &mut tally)).expect("partial");
         let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
         assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
@@ -10917,7 +11091,7 @@ pub(crate) mod tests {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![50, HOLD, HOLD], goes_live: Some(("d0", "d2")), ..Default::default() });
         let heard = std::sync::Arc::default();
         let hooks = canceling_after(&heard, &fleet, &["d0", "d1", "d2"]);
-        let mut tally = Tally { done: 0, failed: 0, total: 3 };
+        let mut tally = Tally { total: 3, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(3, &[]), 2, &mut tally)).expect("partial");
         let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
         assert_eq!(errors[0], "", "{r}");
@@ -10937,7 +11111,7 @@ pub(crate) mod tests {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD, HOLD], shut_ms: 200, ..Default::default() });
         let heard = std::sync::Arc::default();
         let hooks = canceling_after(&heard, &fleet, &["d0", "d1"]);
-        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let mut tally = Tally { total: 2, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("partial");
         let devices = r["devices"].as_array().expect("devices");
         assert!(devices.iter().all(|d| d["error"].as_str().is_some_and(|e| e.contains("shut down"))), "{r}");
@@ -11573,7 +11747,10 @@ pub(crate) mod tests {
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
         ),
-        ("host_app", "names no device and runs the APK it is given; host_app_tests.rs drives its parameters on a fake runtime"),
+        (
+            "host_app",
+            "names no device and runs the app it is given; host_app_tests.rs and host_app_ios_tests.rs drive its parameters on fakes",
+        ),
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",

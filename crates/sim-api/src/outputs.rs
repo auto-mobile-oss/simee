@@ -949,8 +949,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "privacy",
         "{bundle_id: string, service: string, action: \"grant\"|\"revoke\"|\"deny\"|\"reset\"|\"read\", granted: boolean, \
-         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"not_determined\", service?: string, auth_value?: number|null, \
-         authorization?: number|null, granted?: boolean|null, flags?: [string]}}, target_sdk?: integer|null, \
+         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"provisional\"|\"ephemeral\"|\"not_determined\"|null, service?: string, auth_value?: number|null, \
+         authorization?: number|null, granted?: boolean|null, flags?: [string], settings?: {alert: boolean|null, badge: boolean|null, \
+         sound: boolean|null, lock_screen: boolean|null, notification_center: boolean|null, style: \"none\"|\"banner\"|\"alert\"}|null, \
+         error?: string}}, target_sdk?: integer|null, \
          permissions?: {*: boolean|null}, app_ops?: {*: string|null}, commands?: [string], installed?: boolean, \
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
@@ -1651,12 +1653,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "host_app",
-        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, package?: string, activity?: string, start_ms?: integer,
-            steps: [{step: string, ok: boolean, ms: integer, activity?: string, home?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
+        r#"{status: "done"|"step_failed"|"crashed"|"not_started"|"refused"|"timeout"|"exit"|"crash", ok: boolean, platform: "android"|"ios", package?: string, activity?: string, bundle_id?: string, start_ms?: integer,
+            steps: [{step: string, ok: boolean, ms: integer, activity?: string, home?: boolean, settled?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
-            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean,
-            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi: integer},
-            runtime: {release: string, api: integer}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
+            stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi?: integer, scale?: number},
+            runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
         "host_test",
@@ -1837,7 +1839,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "fold",
-        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, \
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, display_source?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
          duration?: number|null, orientation?: string|null, seconds?: number}",
     ),

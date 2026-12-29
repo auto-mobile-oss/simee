@@ -92,6 +92,7 @@ sim-host.workspace = true
 # Streams (`stream_*`) and recordings: the H.264 encoder.
 sim-encode.workspace = true
 # Recordings (`record_*`): the host's monotonic clock, the recording clock's source.
+sim-hostapp.workspace = true
 sim-hostclock.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
 rustix.workspace = true

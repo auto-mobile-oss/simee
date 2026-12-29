@@ -30,6 +30,7 @@ simee_library(
         "//crates/sim-debug:simee-debug",
         "//crates/sim-encode:simee-encode",
         "//crates/sim-host:simee-host",
+        "//crates/sim-hostapp:simee-hostapp",
         "//crates/sim-hostclock:simee-hostclock",
         "//crates/sim-netshape:simee-netshape",
         "//crates/sim-plan:simee-plan",

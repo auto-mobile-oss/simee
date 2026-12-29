@@ -720,7 +720,8 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
    here), and uploads nothing. Merging is the release, so this is where a target that can't build
    shows: v0.5.0's failed only after its tag.
-4. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
+4. Merging it runs [release.yml](../.github/workflows/release.yml), which ships the dry run's files when main hasn't moved since
+   ([release-packages.md](release-packages.md#not-built-twice)), and builds them otherwise: binaries for
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin`
    (compiled on Apple silicon, started on an Intel Mac) and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
@@ -1780,14 +1781,12 @@ checkout and at the end):
   directory per job, kept between jobs so dependencies stay built. The target's `doc/` is removed
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
-  requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. It measures after each step and
-  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
-  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
-  of `incremental/`, and only if the directory is still over, everything. Incremental state is
-  most of the bytes, and without it the next build recompiles only what changed, not a cold
-  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
+  requests run there: a job that wrote into them could change what later jobs build. When a job
+  starts and after it, the runner's directory is cut back: `incremental/` goes (jobs build without it) and so do the older copies of each test program
+  (`drop-old-programs.py`), of which every changed build leaves one: on 2026-12-29 they were about 40 GB of a runner's 55, and the newest of
+  each took 3 GB. A runner that still holds more than `SIMEE_CI_TARGET_MAX_GB` (default 20, so 40 GB for two runners between jobs) is emptied, and its
+  next build starts cold. Each runner has its own directory: Cargo locks a target directory while it builds, so two jobs in
+  one would wait for each other, and one's cleanup could delete what the other uses. Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
@@ -1926,10 +1925,6 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `checks` and `script-tests` (a trial since 2026-12-29, for about 20 runs: mek runs most of them beside `ci.yml`'s jobs, and `MEK_JOBS` names
-  neither): `together` runs the `checks-*` reports on one machine, `shellTest` the script tests from the same two lists as `script-tests.sh`.
-  `ci-scope.py check`, `check-rustdoc-fresh.py`, `check-package-files.py`, `check-feature-unification.py` and the translator's planted mistakes run on
-  GitHub only. `test-dex-names.sh` needs a JDK, so it left the list and is a step of its own in `ci.yml`'s `script-tests`.
 - `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
@@ -1974,7 +1969,10 @@ The jobs, for the `MEK_JOBS` switch:
 Cut, and in `mek/pull-request.js`'s history: `checks` (`format`, `features`, `check` for desktop,
 website and tear, `pythonTest`, `shellLint`, `textLint`, `shellTest`), `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`
-(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). **Don't name one of these in `MEK_JOBS`, nor
+(owner's choice, 2026-12-19; `mek-kvm.yml` and `ci-dispatch.yml` stay). Most of `checks` and all but one of
+`script-tests` ran on mek again beside `ci.yml`'s jobs on 2026-12-29: each verdict was GitHub's on all 92 pull request commits
+compared, in a median of 143 s (`checks`, GitHub 114 s) and 107 s (`script-tests`, GitHub 121 s). `test-dex-names.sh` needs a JDK, so it is a
+step of its own in `ci.yml`'s `script-tests`. **Don't name one of these in `MEK_JOBS`, nor
 `all`:** `ci.yml` would skip the job, and `ci-ok` would take a verdict that never ran it.
 
 ## Fly runners

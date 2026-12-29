@@ -2777,6 +2777,24 @@ func (v PrivacyResultAction) IsKnown() bool {
 	return false
 }
 
+// PrivacyResultStatesValueSettingsStyle is part of a result.
+type PrivacyResultStatesValueSettingsStyle string
+
+const (
+	PrivacyResultStatesValueSettingsStyleNone   PrivacyResultStatesValueSettingsStyle = "none"
+	PrivacyResultStatesValueSettingsStyleBanner PrivacyResultStatesValueSettingsStyle = "banner"
+	PrivacyResultStatesValueSettingsStyleAlert  PrivacyResultStatesValueSettingsStyle = "alert"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v PrivacyResultStatesValueSettingsStyle) IsKnown() bool {
+	switch v {
+	case PrivacyResultStatesValueSettingsStyleNone, PrivacyResultStatesValueSettingsStyleBanner, PrivacyResultStatesValueSettingsStyleAlert:
+		return true
+	}
+	return false
+}
+
 // PrivacyResultStatesValueState is part of a result.
 type PrivacyResultStatesValueState string
 
@@ -2784,13 +2802,15 @@ const (
 	PrivacyResultStatesValueStateGranted       PrivacyResultStatesValueState = "granted"
 	PrivacyResultStatesValueStateDenied        PrivacyResultStatesValueState = "denied"
 	PrivacyResultStatesValueStateLimited       PrivacyResultStatesValueState = "limited"
+	PrivacyResultStatesValueStateProvisional   PrivacyResultStatesValueState = "provisional"
+	PrivacyResultStatesValueStateEphemeral     PrivacyResultStatesValueState = "ephemeral"
 	PrivacyResultStatesValueStateNotDetermined PrivacyResultStatesValueState = "not_determined"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v PrivacyResultStatesValueState) IsKnown() bool {
 	switch v {
-	case PrivacyResultStatesValueStateGranted, PrivacyResultStatesValueStateDenied, PrivacyResultStatesValueStateLimited, PrivacyResultStatesValueStateNotDetermined:
+	case PrivacyResultStatesValueStateGranted, PrivacyResultStatesValueStateDenied, PrivacyResultStatesValueStateLimited, PrivacyResultStatesValueStateProvisional, PrivacyResultStatesValueStateEphemeral, PrivacyResultStatesValueStateNotDetermined:
 		return true
 	}
 	return false

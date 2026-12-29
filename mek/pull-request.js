@@ -3,7 +3,7 @@
 // and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
 // each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. What was cut (the rest of `checks`, the Windows and KVM runs mek started on GitHub's
+// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. What was cut (`checks`, `script-tests`, the Windows and KVM runs mek started on GitHub's
 // runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
@@ -173,6 +173,7 @@ const MAC_CRATES = [
   "simee-emu-x86soft",
   "simee-encode",
   "simee-host",
+  "simee-hostapp",
   "simee-hostclock",
   "simee-mcp",
   "simee-netshape",
@@ -228,31 +229,6 @@ await Promise.all([
       "//ondevice/android/auto-mobile-sdk:tests",
       "//ondevice/android/control-proxy:tests",
     ],
-  }),
-  // Most of ci.yml's `checks` and its `script-tests`, a trial since 2026-12-29 for about 20 runs: nothing waits for these
-  // checks, and MEK_JOBS names neither job. `together` runs its checks side by side on one machine. What only ci.yml's `checks` runs:
-  // ci-scope.py check, check-rustdoc-fresh.py, check-package-files.py, check-feature-unification.py and the translator's
-  // planted mistakes. `repoRules` above covers check-map.py, check-porting-map.py and check-fixture-provenance.py.
-  together({
-    checks: [
-      { function: "textLint", report: "checks-text", tools: ["typos"] },
-      { function: "shellLint", report: "checks-shell", tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] },
-      { function: "format", report: "checks-fmt" },
-      { function: "format", report: "checks-fmt-files", files: ["desktop/src/main.rs", "tear/src/main.rs"] },
-      { function: "check", report: "checks-lock-desktop", locked: true, workspace: "desktop" },
-      { function: "check", report: "checks-lock-website", locked: true, workspace: "website" },
-      { function: "check", report: "checks-lock-tear", locked: true, workspace: "tear" },
-      { function: "pythonTest", report: "checks-python-tests", paths: ["clients/python/tests"] },
-      { function: "pythonLint", report: "checks-python-lint", workspace: "clients/python" },
-      { function: "goFormat", report: "checks-go-fmt", workspace: "clients/go" },
-      { function: "goTest", report: "checks-go-test", workspace: "clients/go" },
-    ],
-  }),
-  shellTest({
-    report: "script-tests",
-    paths: ["scripts/**/test-*.sh"],
-    excludeFile: "scripts/script-tests-exceptions.txt",
-    firstFile: "scripts/script-tests-slow.txt",
   }),
   // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network, on the `ci`
   // profile: of the crates of .config/macos-tests.txt (MAC_CRATES) that the change reaches, the tests
