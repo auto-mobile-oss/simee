@@ -749,7 +749,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // reclaim's dedupe (#2750)
         "dedupe" if method == "reclaim" => Bool,
         "created_by" => Str,
-        // tooling_setup_plan and tooling_setup (#1357)
+        // tooling_setup_plan and tooling_setup (#1357, #6016)
+        "try_sudo" if matches!(method, "tooling_setup" | "tooling_setup_plan") => Bool,
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.

@@ -61,6 +61,8 @@ enum Download {
     InstallsAndFails,
     /// The universal download isn't offered; the arm64 one installs the runtime, then fails.
     Arm64InstallsAndFails,
+    /// Adds the runtime itself, which simctl then can't use, and fails.
+    AddsUnusableAndFails,
     /// Installs the runtime itself and ends well, with no image.
     InstallsNoDmg,
 }
@@ -131,6 +133,13 @@ impl World {
                         }
                         Download::InstallsAndFails | Download::Arm64InstallsAndFails => {
                             add_runtime(&mut inv.borrow_mut(), &argv[4]);
+                            return Exec::Failed { status: "exit status: 70".into(), tail: NO_STATUS.into() };
+                        }
+                        Download::AddsUnusableAndFails => {
+                            let mut inv = inv.borrow_mut();
+                            add_runtime(&mut inv, &argv[4]);
+                            let added = inv["items"].as_array_mut().and_then(|i| i.last_mut()).expect("added");
+                            added["state"] = json!("Unusable");
                             return Exec::Failed { status: "exit status: 70".into(), tail: NO_STATUS.into() };
                         }
                         Download::InstallsNoDmg => {
@@ -384,6 +393,23 @@ fn a_failed_download_that_installed_the_runtime_is_installed_not_failed() {
         assert_eq!(w.ran.borrow().len(), runs);
         assert_eq!(fs::read_to_string(w.state.join("tooling/history.jsonl")).expect("history"), text);
     }
+}
+
+#[test]
+fn a_runtime_that_was_added_but_is_unusable_is_not_installed() {
+    let w = World::new("self-install-unusable");
+    w.download.set(Download::AddsUnusableAndFails);
+    let out = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    let r = only(&out);
+    assert_eq!((r["status"].as_str(), r["state"].as_str(), out["done"].as_u64()), (Some("failed"), Some("Unusable"), Some(0)), "{out}");
+    let why = r["reason"].as_str().expect("reason");
+    assert!(why.contains("Unusable") && why.contains("did not return status"), "{why}");
+    assert!(r["hint"].as_str().is_some_and(|h| h.contains("restart the simulator service")), "{r}");
+    assert_eq!(w.ran.borrow().len(), 1, "the same image isn't downloaded again");
+    assert!(!w.state.join("tooling/history.jsonl").exists(), "nothing was installed");
+    // Asked again: still there, still said to be unusable.
+    let again = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    assert_eq!((only(&again)["status"].as_str(), only(&again)["state"].as_str()), (Some("skipped"), Some("Unusable")), "{again}");
 }
 
 #[test]
@@ -1038,4 +1064,31 @@ impl sim_apple_tooling::runtime_fetch::Fetch for CatalogText {
     fn get(&self, _: &str, dest: &Path, _: u64, _: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
         fs::write(dest, self.0).map_err(|e| e.to_string())
     }
+}
+
+#[test]
+fn the_catalog_is_kept_for_the_next_check_and_has_a_time_limit() {
+    use super::super::apple_native::{read_catalog, saved_catalog};
+    let w = World::new("catalog-copy");
+    let (url, hour) = ("https://catalog.test/index2", Duration::from_secs(3600));
+    assert!(saved_catalog(url, &w.state, hour).is_none());
+    let fetch = CatalogText(include_str!("../../../sim-apple-tooling/testdata/index2-pairings.plist"));
+    let got = read_catalog(&fetch, url, &w.state).unwrap_or_else(|m| panic!("{}", m.reason()));
+    let kept = saved_catalog(url, &w.state, hour).expect("kept");
+    assert_eq!(kept.assets.len(), got.assets.len());
+    assert!(saved_catalog("https://mirror.test/index2", &w.state, hour).is_none(), "another catalog's copy");
+    assert!(saved_catalog(url, &w.state, Duration::ZERO).is_none(), "too old");
+
+    /// Never answers; stops only when told to.
+    struct Silent;
+    impl sim_apple_tooling::runtime_fetch::Fetch for Silent {
+        fn get(&self, _: &str, _: &Path, _: u64, canceled: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
+            while !canceled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("stopped".into())
+        }
+    }
+    let late = super::super::apple_native::read_catalog_within(&Silent, url, &w.state, Duration::from_millis(30));
+    assert!(late.err().is_some_and(|m| m.reason().contains("didn't arrive within")));
 }

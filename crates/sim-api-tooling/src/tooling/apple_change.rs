@@ -387,7 +387,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     let item = &w.item;
     let id = item.id();
     if let Some(r) = rt::installed(inv, item) {
-        return result(&id, "skipped", json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build}));
+        return already_installed(item, r);
     }
     if let Some(s) = read_stage(v.state, item) {
         return reused(&s);
@@ -436,7 +436,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     }
     // An apply that held the lock meanwhile may have added this build and removed its stage.
     if let Some(r) = (v.inventory)(false).ok().as_ref().and_then(|now| rt::installed(now, item)) {
-        return result(&id, "skipped", json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build}));
+        return already_installed(item, r);
     }
     // With the lock held, a directory with no manifest is an earlier run's leftover: xcodebuild
     // can't resume it.
@@ -611,6 +611,17 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     result(&id, "staged", out)
 }
 
+/// The answer for a build the host has: `skipped`, with what to do when simctl can't use it.
+fn already_installed(item: &Item, r: &Value) -> Value {
+    let mut fields = json!({"reason": "that build is already installed", "runtime": r["id"], "revision": item.build});
+    if let Some(state) = r["state"].as_str().filter(|s| *s != "Ready") {
+        fields["reason"] = json!(format!("that build is already installed, but simctl says it is {state}"));
+        fields["state"] = json!(state);
+        fields["hint"] = json!(sim_core::runtime_why::image_fix(item.os.label()));
+    }
+    result(&item.id(), "skipped", fields)
+}
+
 /// Why a pairing's build isn't downloaded: Apple's catalog doesn't list it, so xcodebuild can't
 /// either, now or on the next call.
 fn not_published(catalog: &rc::Catalog, w: &Wanted, arch: rc::Arch) -> Value {
@@ -622,9 +633,10 @@ fn not_published(catalog: &rc::Catalog, w: &Wanted, arch: rc::Arch) -> Value {
         "hint": "name the build in `items` to ask xcodebuild anyway",
     });
     let release = w.version.as_deref().and_then(sim_core::apple_runtime::version_of).and_then(|v| catalog.release_build(item.os, v, arch));
-    if let Some(build) = release {
+    if let Some((build, stability)) = release {
+        let what = stability.note();
         out["hint"] =
-            json!(format!("the catalog's build for that release is {build}: `items` [\"{}:{build}\"] stages it", item.os.as_str()));
+            json!(format!("the catalog's build for that release is {build}{what}: `items` [\"{}:{build}\"] stages it", item.os.as_str()));
     }
     out
 }
@@ -641,7 +653,8 @@ struct SelfInstalled<'a> {
 
 /// The result when `xcodebuild -downloadPlatform` installed the runtime itself although it was told
 /// to export it (#6021: Xcode 26.6 does, and can then fail with "CoreSimulator did not return
-/// status for the downloaded disk image"). `None`: the build isn't installed; `Err`: the
+/// status for the downloaded disk image"): `installed` when it is `Ready`, else `failed` with its
+/// state. `None`: the build isn't installed; `Err`: the
 /// inventory couldn't be read again, so that isn't known.
 fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, cache: Option<&Cache>, d: &SelfInstalled) -> Result<Option<Value>, String> {
     let unknown =
@@ -654,6 +667,22 @@ fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, cache: Option<&C
         };
     };
     let _ = std::fs::remove_dir_all(dir);
+    if r["state"] != "Ready" {
+        // There, but nothing runs on it: not installed, and another download of the same image isn't the fix.
+        let state = r["state"].as_str().unwrap_or("in no state simctl names");
+        let mut fields = json!({
+            "reason": format!("xcodebuild added the runtime itself, but simctl says it is {state}; xcodebuild: {}", d.errors.join("; then: ")),
+            "revision": item.build,
+            "runtime": r["id"],
+            "state": r["state"],
+            "commands": d.ran,
+            "hint": sim_core::runtime_why::image_fix(item.os.label()),
+        });
+        if !d.skipped.is_empty() {
+            fields["native_skipped"] = json!(d.skipped);
+        }
+        return Ok(Some(result(&item.id(), "failed", fields)));
+    }
     let entry = HistoryEntry {
         action: HistoryAction::Apply,
         package: item.id(),

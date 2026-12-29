@@ -35,6 +35,9 @@ use crate::progress::{call_canceled, call_step};
 pub struct Options {
     pub request: Request,
     pub plan_token: Option<String>,
+    /// Try `sudo -n` for a user who seems to have none: an administrator gave them a rule, which
+    /// only root can read (#6016).
+    pub try_sudo: bool,
 }
 
 pub fn options(p: &Value) -> Result<Options, String> {
@@ -60,7 +63,11 @@ pub fn options(p: &Value) -> Result<Options, String> {
         Some(_) => return Err("`runtimes` is a list: iOS, watchOS, tvOS, visionOS".into()),
     };
     let select = crate::params::opt_bool(p, "select")?.unwrap_or(false);
-    Ok(Options { request: Request { xcode, runtimes, select }, plan_token: str_param(p, "plan_token").map(str::to_owned) })
+    Ok(Options {
+        request: Request { xcode, runtimes, select },
+        plan_token: str_param(p, "plan_token").map(str::to_owned),
+        try_sudo: crate::params::opt_bool(p, "try_sudo")?.unwrap_or(false),
+    })
 }
 
 /// How one step ended.
@@ -82,15 +89,25 @@ pub struct SetupView<'a> {
     pub exec: &'a dyn Fn(&Step) -> Exec,
 }
 
-fn step_json(s: &Step) -> Value {
-    json!({
+/// `named`: with its command. A step this user leaves to an administrator is only described: root runs
+/// it through the script, which checks the Xcode first.
+fn step_json(s: &Step, named: bool) -> Value {
+    let mut out = json!({
         "id": s.id,
         "what": s.what,
-        "command": s.command(),
         "sudo": s.sudo,
         "installs": s.installs,
         "accepts": s.accepts,
-    })
+    });
+    if named {
+        out["command"] = json!(s.command());
+    }
+    out
+}
+
+/// Whether `s` is left to an administrator: it needs root, and this user can't use sudo.
+fn for_admin(s: &Step, probe: &Probe, try_sudo: bool) -> bool {
+    s.sudo && !try_sudo && probe.can_sudo == Some(false)
 }
 
 pub(super) fn tool_json(name: &str, t: &setup::Tool) -> Value {
@@ -122,15 +139,18 @@ pub fn detected(p: &Probe) -> Value {
     })
 }
 
-fn plan_json(p: &Plan, token: &str, probe: &Probe) -> Value {
+fn plan_json(p: &Plan, token: &str, probe: &Probe, try_sudo: bool) -> Value {
+    let left = p.steps.iter().any(|s| for_admin(s, probe, try_sudo));
+    let elsewhere = p.target.as_ref().filter(|_| left).and_then(|t| xcode_prepare::elsewhere(&t.app));
+    let notes: Vec<&String> = p.notes.iter().chain(&elsewhere).collect();
     let mut out = json!({
         "platform": "ios",
         "detected": detected(probe),
         "target": p.target.as_ref().map(|t| json!({"app": t.app, "installed": t.installed, "why": t.why})),
-        "steps": p.steps.iter().map(step_json).collect::<Vec<_>>(),
+        "steps": p.steps.iter().map(|s| step_json(s, !for_admin(s, probe, try_sudo))).collect::<Vec<_>>(),
         "licenses": p.licenses.iter().map(|l| json!({"name": l.name, "covers": l.covers, "license_id": l.license_id, "step": l.step})).collect::<Vec<_>>(),
         "plan_token": token,
-        "notes": p.notes,
+        "notes": notes,
     });
     if let Some(b) = &p.blocked {
         out["blocked"] = json!(b);
@@ -349,7 +369,7 @@ pub fn plan(v: &SetupView, o: &Options) -> Result<Value, String> {
     if p.blocked.is_none() && !p.steps.is_empty() {
         save_plan(v.state, &token, &o.request, &p);
     }
-    Ok(plan_json(&p, &token, &probe))
+    Ok(plan_json(&p, &token, &probe, o.try_sudo))
 }
 
 /// Makes the directory `xcode_install` installs into: `xcodes` refuses one that isn't there (#5612).
@@ -381,7 +401,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         if fresh.blocked.is_none() && !fresh.steps.is_empty() {
             save_plan(v.state, &token, &o.request, &fresh);
         }
-        let mut out = plan_json(&fresh, &token, &probe);
+        let mut out = plan_json(&fresh, &token, &probe, o.try_sudo);
         out["status"] = json!("replanned");
         out["executed"] = json!(false);
         out["note"] = json!(note);
@@ -416,23 +436,23 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let mut needs_admin = None;
     for (i, s) in steps.iter().enumerate() {
         let entry = |status: &str| json!({"id": s.id, "command": s.command(), "status": status});
+        // One that didn't run says what it is, not a command to type.
+        let described = |status: &str| json!({"id": s.id, "what": s.what, "status": status});
         if stopped.is_some() {
-            results.push(entry("not_run"));
+            results.push(described("not_run"));
             continue;
         }
-        if s.sudo && probe.can_sudo == Some(false) {
+        if for_admin(s, &probe, o.try_sudo) {
             // Never tried: this user's sudo could only refuse, and be logged as an incident.
-            let admin = admin_script(v, fresh.target.as_ref().map(|t| t.app.as_str()).unwrap_or_default(), o.request.select)?;
+            let (admin, how) = admin_script(v, fresh.target.as_ref().map(|t| t.app.as_str()).unwrap_or_default(), o.request.select)?;
             let why = format!(
-                "this step needs root and this user can't use sudo (not root, not in the admin group): an administrator reads {} and runs `{}` once, then repeat this call with the same `plan_token`",
-                admin["script"].as_str().unwrap_or("?"),
-                admin["run"].as_str().unwrap_or("?")
+                "this step needs root and this user can't use sudo (not root, not in the admin group). {how}. If a sudo rule lets this user run it, repeat with `try_sudo: true` (`--try-sudo`)"
             );
-            let mut r = entry("needs_admin");
+            let mut r = described("needs_admin");
             r["reason"] = json!(why);
             log(
                 v.state,
-                &json!({"at": unix(SystemTime::now()), "plan_token": given, "step": s.id, "command": s.command(), "status": "needs_admin", "reason": why}),
+                &json!({"at": unix(SystemTime::now()), "plan_token": given, "step": s.id, "what": s.what, "status": "needs_admin", "reason": why}),
             );
             results.push(r);
             needs_admin = Some(admin);
@@ -528,23 +548,45 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Saves the administrator's script for `app` (#6016) and says how to run it. The Xcode is read again:
+/// Saves the administrator's script for `app` (#6016) and says how to run it; no script for an Xcode
+/// that one would refuse for where it is. The Xcode is read again:
 /// this run may have installed it.
-fn admin_script(v: &SetupView, app: &str, select: bool) -> Result<Value, String> {
+fn admin_script(v: &SetupView, app: &str, select: bool) -> Result<(Value, String), String> {
     let now = (v.probe)()?;
+    if let Some(why) = xcode_prepare::elsewhere(app) {
+        return Ok((
+            json!({"script": null, "copy": null, "read": null, "run": null, "xcode": app, "license": {"name": setup::XCODE_LICENSE, "license_id": null}}),
+            format!("{why}, and this call is repeated"),
+        ));
+    }
     let license_id = now.installed.iter().find(|x| x.app == app).and_then(|x| x.license_id.clone());
     let path = setup_dir(v.state).join(xcode_prepare::FILE);
     let text = xcode_prepare::script(app, license_id.as_deref(), select);
+    // Renamed into place: a script being read is never changed under its reader.
     sim_core::perf::private_dir(&setup_dir(v.state))
-        .and_then(|()| sim_core::perf::private_file().write(true).create(true).truncate(true).open(&path))
-        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .and_then(|()| sim_core::perf::replace_file(&path, text.as_bytes()))
         .map_err(|e| format!("saving the administrator's script {}: {e}", path.display()))?;
-    Ok(json!({
+    let h = xcode_prepare::hand_over(&path.display().to_string());
+    let how = format!(
+        "Once, an administrator copies the script with `{}`, reads that copy with `{}` and runs it with `{}`; then repeat this call with the same `plan_token`{}",
+        h.copy,
+        h.read,
+        h.run,
+        if h.copy.contains(&format!(" {} ", xcode_prepare::PLACEHOLDER)) {
+            " (FILE is `needs_admin.script`, whose path isn't one to paste)"
+        } else {
+            ""
+        }
+    );
+    let admin = json!({
         "script": path,
-        "run": xcode_prepare::run_line(&path.display().to_string()),
+        "copy": h.copy,
+        "read": h.read,
+        "run": h.run,
         "xcode": app,
         "license": {"name": setup::XCODE_LICENSE, "license_id": license_id},
-    }))
+    });
+    Ok((admin, how))
 }
 
 /// `tooling_xcode {prepare: "plan"}` (#6016): the privileged steps left for the Xcode `req` names (else
@@ -563,8 +605,10 @@ pub fn prepare(probe: &Probe, req: &Request) -> Result<Value, String> {
     let Some(x) = probe.installed.iter().find(|x| x.app == target.app) else {
         return Err(format!("{}: install it first (`simee tooling setup`), then prepare it", target.why));
     };
-    let steps: Vec<Value> = p.steps.iter().filter(|s| s.sudo).map(step_json).collect();
+    // What each does, not its command: root runs them through the script, which checks the app first.
+    let steps: Vec<Value> = p.steps.iter().filter(|s| s.sudo).map(|s| json!({"id": s.id, "what": s.what})).collect();
     let done = steps.is_empty();
+    let elsewhere = xcode_prepare::elsewhere(&x.app);
     Ok(json!({
         "prepare": "plan",
         "app": x.app,
@@ -577,12 +621,18 @@ pub fn prepare(probe: &Probe, req: &Request) -> Result<Value, String> {
         "needs_root": x.needs_root(),
         "can_sudo": probe.can_sudo,
         "steps": steps,
-        "script": xcode_prepare::script(&x.app, x.license_id.as_deref(), req.select),
+        "script": elsewhere.is_none().then(|| xcode_prepare::script(&x.app, x.license_id.as_deref(), req.select)),
         "accept_flag": xcode_prepare::ACCEPT,
         "next": if done {
             "nothing needs root: the script would change nothing".to_owned()
+        } else if let Some(why) = elsewhere {
+            why
         } else {
-            format!("save `script` to a file; an administrator reads it and runs `sudo /bin/sh <file> {}`", xcode_prepare::ACCEPT)
+            let h = xcode_prepare::hand_over(xcode_prepare::PLACEHOLDER);
+            format!(
+                "save `script` as FILE; an administrator copies it with `{}`, reads that copy with `{}` and runs it with `{}`",
+                h.copy, h.read, h.run
+            )
         },
     }))
 }

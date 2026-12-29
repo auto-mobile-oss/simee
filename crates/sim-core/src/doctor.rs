@@ -231,6 +231,26 @@ pub fn platform(f: &Finding) -> Option<Platform> {
     }
 }
 
+/// Whether the directory `doctor` lists as `name` counts for `scope`: a drive that only the other
+/// platform's devices use doesn't. simee's own directories count for both.
+pub fn directory_counts(name: &str, scope: Option<Platform>) -> bool {
+    let of = match name {
+        "avd" | "android_sdk" => Platform::Android,
+        "ios_device_set" | "xcode" => Platform::Ios,
+        _ => return true,
+    };
+    scope.is_none_or(|s| s == of)
+}
+
+/// [`directory_counts`] for what a volume is used for.
+pub fn use_counts(what: crate::volume::Use, scope: Option<Platform>) -> bool {
+    use crate::volume::Use;
+    match what {
+        Use::Avd | Use::Sdk => scope.is_none_or(|s| s == Platform::Android),
+        Use::State | Use::Cache => true,
+    }
+}
+
 /// `findings` for a host that is to run only `scope`'s devices: the other platform's are left out.
 /// Asked for iOS, a host that can't run it isn't ready: off a Mac that row is an `info` otherwise.
 pub fn scoped(findings: Vec<Finding>, scope: Platform) -> Vec<Finding> {

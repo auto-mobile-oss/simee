@@ -4408,6 +4408,22 @@ func (v ToolingSetupResultStatus) IsKnown() bool {
 	return false
 }
 
+// ToolingXcodeResult4AcceptFlag is part of a result.
+type ToolingXcodeResult4AcceptFlag string
+
+const (
+	ToolingXcodeResult4AcceptFlagAcceptLicense ToolingXcodeResult4AcceptFlag = "--accept-license"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult4AcceptFlag) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult4AcceptFlagAcceptLicense:
+		return true
+	}
+	return false
+}
+
 // ToolingXcodeResult4Prepare is part of a result.
 type ToolingXcodeResult4Prepare string
 

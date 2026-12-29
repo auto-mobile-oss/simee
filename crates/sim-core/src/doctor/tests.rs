@@ -475,3 +475,21 @@ fn a_host_that_cannot_run_ios_is_not_ready_for_it() {
     assert!(row.status == Level::Fail && row.fix.is_some() && row.finding.contains("needs a Mac"), "{row:?}");
     assert_eq!(summary(&scoped(findings(&facts), Platform::Android), Some(Platform::Android))["ready"], true);
 }
+
+/// An iOS-only host whose Android drive is away, or mounted `noexec`, is still ready.
+#[test]
+fn a_drive_counts_for_the_platform_that_uses_it() {
+    use crate::volume::Use;
+    let (ios, android) = (Some(Platform::Ios), Some(Platform::Android));
+    for name in ["avd", "android_sdk"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, false, true], "{name}");
+    }
+    for name in ["ios_device_set", "xcode"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, true, false], "{name}");
+    }
+    for name in ["state", "cache", "run"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, true, true], "{name}");
+    }
+    assert_eq!([None, ios, android].map(|s| use_counts(Use::Sdk, s)), [true, false, true]);
+    assert_eq!([None, ios, android].map(|s| use_counts(Use::State, s)), [true, true, true]);
+}

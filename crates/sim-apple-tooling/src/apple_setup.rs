@@ -482,7 +482,7 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
     }
     if probe.can_sudo == Some(false) && out.steps.iter().any(|s| s.sudo) {
         out.notes.push(
-            "this user can't use sudo (not root, not in the admin group), so a run stops at the first step that needs it with `needs_admin` and a script an administrator runs once; `simee tooling xcode prepare --print` prints it now"
+            "this user can't use sudo (not root, not in the admin group), so a run stops at the first step that needs it with `needs_admin` and a script an administrator runs once; `simee tooling xcode prepare --print` prints it now. If a sudo rule lets this user run these steps, run with `try_sudo` (`--try-sudo`)"
                 .into(),
         );
     }

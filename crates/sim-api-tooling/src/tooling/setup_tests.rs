@@ -475,13 +475,23 @@ fn a_user_without_sudo_gets_the_admins_script_then_the_same_call_goes_on() {
     assert!(h.ran.borrow().is_empty(), "no step was tried: {:?}", h.ran.borrow());
     let statuses: Vec<&str> = r["results"].as_array().expect("results").iter().filter_map(|x| x["status"].as_str()).collect();
     assert_eq!(statuses, ["needs_admin", "not_run", "not_run"]);
+    // Neither the plan nor the results give this user a command of root's.
+    for s in planned["steps"].as_array().expect("steps").iter().chain(r["results"].as_array().expect("results")) {
+        assert!(s["what"].is_string() && (s.get("command").is_none() || s["id"] == "runtime_iOS"), "{s}");
+    }
+    assert!(!r.to_string().contains("-license accept"), "{r}");
     assert_eq!(r["licenses_accepted"], json!([]), "simee accepted nothing");
     let admin = &r["needs_admin"];
     assert_eq!(admin["license"], json!({"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002"}));
     let path = admin["script"].as_str().expect("script");
     assert_eq!(Path::new(path), setup_dir(&h.state).join("xcode-prepare.sh"));
-    assert!(admin["run"].as_str().is_some_and(|l| l.starts_with("sudo /bin/sh ") && l.ends_with(" --accept-license")), "{admin}");
-    assert!(r["stopped"].as_str().is_some_and(|w| w.contains(path) && w.contains("administrator")), "{r}");
+    // What root runs is a copy this user can't change, and it is that copy that is read.
+    let (copy, read, runs) = (admin["copy"].as_str(), admin["read"].as_str(), admin["run"].as_str());
+    assert!(copy.is_some_and(|l| l.starts_with("sudo /usr/bin/install -o root -g wheel -m 0600 ") && l.contains(path)), "{admin}");
+    for l in [read, runs] {
+        assert!(l.is_some_and(|l| l.contains(" /private/var/root/") && !l.contains(path)), "{admin}");
+    }
+    assert!(r["stopped"].as_str().is_some_and(|w| w.contains(path) && w.contains("reads that copy") && w.contains("try_sudo")), "{r}");
     let text = std::fs::read_to_string(path).expect("the script is saved");
     assert!(text.contains("LICENSE_ID=EA2002") && text.contains("XCODE=/Applications/Xcode-27.2.0.app"), "{text}");
     assert!(std::fs::read_to_string(log_path(&h.state)).expect("log").contains("needs_admin"));
@@ -495,6 +505,62 @@ fn a_user_without_sudo_gets_the_admins_script_then_the_same_call_goes_on() {
     assert!(r.get("needs_admin").is_none());
     // And with all of it done, there is nothing to run at all.
     assert_eq!(h.call("plan", ask).expect("plan")["steps"], json!([]));
+}
+
+#[test]
+fn an_xcode_outside_applications_gets_no_script() {
+    let h = service_user("elsewhere");
+    h.probe.borrow_mut().installed[0].app = "/no/such/Xcode-27.2.0.app".into();
+    let ask = json!({"runtimes": []});
+    let planned = h.call("plan", ask.clone()).expect("plan");
+    let said = |v: &Value| v.as_str().is_some_and(|w| w.contains("isn't in /Applications") && w.contains("fresh copy of Xcode from Apple"));
+    assert!(planned["notes"].as_array().is_some_and(|n| n.iter().any(said)), "{planned}");
+    let r = h.call("run", with_token(ask, &planned["plan_token"])).expect("run");
+    assert_eq!(
+        (&r["status"], &r["needs_admin"]["script"], &r["needs_admin"]["run"]),
+        (&json!("needs_admin"), &json!(null), &json!(null)),
+        "{r}"
+    );
+    assert!(said(&r["stopped"]), "{r}");
+    assert!(h.ran.borrow().is_empty() && !setup_dir(&h.state).join("xcode-prepare.sh").exists());
+    let probe = h.probe.borrow().clone();
+    let req = super::super::xcode::prepare(&json!({"prepare": "plan"})).expect("options").expect("asked");
+    let r = prepare(&probe, &req).expect("prepare");
+    assert!(r["script"].is_null() && said(&r["next"]) && r["steps"].as_array().is_some_and(|s| s.len() == 2), "{r}");
+}
+
+/// The script is replaced by a rename: one an administrator has open stays whole.
+#[cfg(unix)]
+#[test]
+fn a_second_run_leaves_an_open_script_as_it_was() {
+    use std::io::Read;
+    let h = service_user("admin-rename");
+    let ask = json!({"runtimes": []});
+    let token = h.call("plan", ask.clone()).expect("plan")["plan_token"].clone();
+    let first = h.call("run", with_token(ask.clone(), &token)).expect("run");
+    let path = first["needs_admin"]["script"].as_str().expect("script").to_owned();
+    let mut open = std::fs::File::open(&path).expect("open");
+    h.probe.borrow_mut().installed[0].license_id = Some("EA2003".into());
+    let token = h.call("plan", ask.clone()).expect("plan")["plan_token"].clone();
+    h.call("run", with_token(ask, &token)).expect("run");
+    let mut old = String::new();
+    open.read_to_string(&mut old).expect("read");
+    assert!(old.contains("LICENSE_ID=EA2002") && old.ends_with('\n'), "{old}");
+    assert!(std::fs::read_to_string(&path).expect("new").contains("LICENSE_ID=EA2003"));
+}
+
+#[test]
+fn a_user_with_a_sudo_rule_says_so_and_sudo_is_tried() {
+    let h = service_user("try-sudo");
+    let mut ask = json!({"runtimes": []});
+    let token = h.call("plan", ask.clone()).expect("plan")["plan_token"].clone();
+    ask["try_sudo"] = json!(true);
+    let planned = h.call("plan", ask.clone()).expect("plan");
+    assert_eq!(planned["plan_token"], token);
+    assert!(planned["steps"][0]["command"].as_str().is_some_and(|c| c.starts_with("sudo ")), "what sudo is tried with: {planned}");
+    let r = h.call("run", with_token(ask, &token)).expect("run");
+    assert_eq!((r["complete"].as_bool(), r.get("needs_admin")), (Some(true), None), "{r}");
+    assert_eq!(*h.ran.borrow(), ["license", "first_launch"]);
 }
 
 #[test]
@@ -548,6 +614,15 @@ fn prepare_plans_the_privileged_steps_and_runs_none() {
 
 #[test]
 fn an_xcodes_row_says_what_is_not_known() {
-    let row = super::super::apple::first_run_json("/A.app", None, (Some(true), None));
-    assert_eq!(row, json!({"app": "/A.app", "version": null, "license_accepted": true, "first_launch_done": null, "needs_root": null}));
+    let x = super::super::apple::FirstRun {
+        dir: "/A.app/Contents/Developer".into(),
+        app: "/A.app".into(),
+        version: None,
+        license_accepted: Some(true),
+        first_launch_done: None,
+    };
+    assert_eq!(
+        x.json(),
+        json!({"app": "/A.app", "version": null, "license_accepted": true, "first_launch_done": null, "needs_root": null})
+    );
 }

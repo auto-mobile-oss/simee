@@ -71,6 +71,17 @@ pub enum Stability {
     Release,
 }
 
+impl Stability {
+    /// What a sentence that names a build adds: nothing for a release.
+    pub fn note(self) -> &'static str {
+        match self {
+            Stability::Release => "",
+            Stability::ReleaseCandidate => " (a release candidate)",
+            Stability::Beta => " (a beta)",
+        }
+    }
+}
+
 /// What an asset needs of the host (`hostRequirements`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostRequirements {
@@ -298,13 +309,14 @@ impl Catalog {
     }
 
     /// The build to run `version` on, on a Mac of `arch`: that release's, else its major.minor's
-    /// (26.5 for 26.5.1). Never one for a single device model.
-    pub fn release_build(&self, os: AppleOs, version: Version, arch: Arch) -> Option<String> {
+    /// (26.5 for 26.5.1), and how finished it is: a beta when nothing newer is out. Never one for a
+    /// single device model.
+    pub fn release_build(&self, os: AppleOs, version: Version, arch: Arch) -> Option<(String, Stability)> {
         [version, Version { patch: 0, ..version }]
             .into_iter()
             .find_map(|v| self.resolve(&Request { arch, ..Request::new(os, Selector::Version(v)) }).ok())
-            .map(|a| a.build.clone())
-            .filter(|b| !device_specific_build(b))
+            .map(|a| (a.build.clone(), a.stability))
+            .filter(|(b, _)| !device_specific_build(b))
     }
 
     /// The asset for `request`. A release is chosen over a candidate over a beta, then the newest

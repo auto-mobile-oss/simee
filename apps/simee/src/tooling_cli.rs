@@ -105,6 +105,10 @@ pub struct SetupArgs {
     /// Also point xcode-select at that Xcode (sudo).
     #[arg(long)]
     pub select: bool,
+    /// Try `sudo -n` for the steps that need root although this user isn't in the `admin` group: for
+    /// one an administrator gave a sudo rule. Without it simee prints a script for an administrator.
+    #[arg(long)]
+    pub try_sudo: bool,
     /// `android`: set up Android instead (the SDK packages; on Windows the Hypervisor Platform,
     /// with one UAC prompt and a restart). Default `ios`.
     #[arg(long)]
@@ -400,7 +404,8 @@ pub enum XcodeAction {
     },
     /// What of an Xcode's setup needs root (its license, first launch, `--select`'s xcode-select), for a
     /// host whose user can't use sudo: `--print` prints the script an administrator runs once. It
-    /// accepts the license only when run with `--accept-license`; simee runs none of it.
+    /// accepts the license only when run with `--accept-license`; simee runs none of it. The Xcode has to be
+    /// in /Applications.
     Prepare {
         /// Print only the script, to save or pipe.
         #[arg(long, conflicts_with = "json")]
@@ -507,7 +512,8 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 XcodeAction::Prepare { print, xcode, select, json } => {
                     let r = call("tooling_xcode", json!({"prepare": "plan", "version": xcode, "select": select}))?;
                     if print {
-                        write!(out, "{}", text(&r["script"]))?;
+                        let Some(script) = r["script"].as_str() else { anyhow::bail!("no script: {}", text(&r["next"])) };
+                        write!(out, "{script}")?;
                         return Ok(());
                     }
                     (r, json)
@@ -665,11 +671,11 @@ fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
 
 /// `tooling setup`: the plan, one yes for all of it, then the run.
 fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
-    let SetupArgs { xcode, runtimes, select, platform, api, tag, accept_android_sdk_license, plan, plan_token, json } = a;
+    let SetupArgs { xcode, runtimes, select, try_sudo, platform, api, tag, accept_android_sdk_license, plan, plan_token, json } = a;
     let android = platform.as_deref() == Some("android");
     let mut params = if android {
-        if xcode.is_some() || !runtimes.is_empty() || select {
-            anyhow::bail!("`--xcode`, `--runtime` and `--select` are Apple's: Android's setup takes `--api` and `--tag`");
+        if xcode.is_some() || !runtimes.is_empty() || select || try_sudo {
+            anyhow::bail!("`--xcode`, `--runtime`, `--select` and `--try-sudo` are Apple's: Android's setup takes `--api` and `--tag`");
         }
         json!({"platform": "android", "api": api, "tag": tag})
     } else {
@@ -681,6 +687,9 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     };
     if !runtimes.is_empty() {
         params["runtimes"] = json!(runtimes);
+    }
+    if try_sudo {
+        params["try_sudo"] = json!(true);
     }
     // The yes is asked only after the plan is on screen: JSON output either prints the plan
     // (`--plan`) or runs one already reviewed (`--plan-token`), never asks with the plan unseen.
@@ -730,7 +739,7 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
         return print_setup_plan(&r, out);
     }
     for i in r["results"].as_array().into_iter().flatten() {
-        writeln!(out, "{:<14} {}", text(&i["status"]), text(&i["command"]))?;
+        writeln!(out, "{:<14} {}", text(&i["status"]), text(if i["command"].is_string() { &i["command"] } else { &i["what"] }))?;
         if let Some(why) = i["reason"].as_str() {
             writeln!(out, "               {why}")?;
         }
@@ -771,7 +780,11 @@ fn print_setup_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
         return Ok(());
     }
     for (n, s) in r["steps"].as_array().into_iter().flatten().enumerate() {
-        writeln!(out, "{}. {}\n   $ {}", n + 1, text(&s["what"]), text(&s["command"]))?;
+        writeln!(out, "{}. {}", n + 1, text(&s["what"]))?;
+        match s["command"].as_str() {
+            Some(c) => writeln!(out, "   $ {c}")?,
+            None => writeln!(out, "   (an administrator runs this)")?,
+        }
     }
     for l in r["licenses"].as_array().into_iter().flatten() {
         let version = l["license_id"].as_str().map_or(String::new(), |v| format!(" ({v})"));
@@ -1030,6 +1043,9 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
             _ => i["reason"].as_str().unwrap_or_default().to_owned(),
         };
         writeln!(out, "{:<19} {}  {detail}", text(&i["status"]), text(&i["id"]))?;
+        if let Some(w) = i["warning"].as_str() {
+            writeln!(out, "{:<19} warning: {w}", "")?;
+        }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
             writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
         }
@@ -1277,17 +1293,19 @@ fn print_prepare(r: &Value, out: &mut dyn Write) -> Result<()> {
     writeln!(out, "first launch  {}", known(&r["first_launch_done"], "done", "not done"))?;
     let steps = r["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
     for s in steps {
-        writeln!(out, "needs root    {}", text(&s["command"]))?;
+        writeln!(out, "needs root    {}", text(&s["what"]))?;
     }
     if steps.is_empty() {
         writeln!(out, "nothing needs root")?;
+    } else if r["script"].is_null() {
+        writeln!(out, "no script: {}", text(&r["next"]))?;
     } else {
         writeln!(
             out,
-            "`simee tooling xcode prepare --print` prints these as a script. An administrator reads it and runs it with sudo and \
-             {}, which accepts the agreement above (its text: {})",
+            "`simee tooling xcode prepare --print` prints these as a script; with {} it accepts the agreement above (its text: {})\n{}",
             text(&r["accept_flag"]),
-            text(&l["text"])
+            text(&l["text"]),
+            text(&r["next"])
         )?;
     }
     Ok(())
@@ -1537,6 +1555,7 @@ mod tests {
             xcode: None,
             runtimes: vec!["tvOS".into()],
             select: false,
+            try_sudo: false,
             platform: None,
             api: None,
             tag: None,
@@ -1579,6 +1598,7 @@ mod tests {
             xcode: None,
             runtimes: Vec::new(),
             select: false,
+            try_sudo: false,
             platform: None,
             api: None,
             tag: None,
@@ -1595,6 +1615,7 @@ mod tests {
             xcode: None,
             runtimes: Vec::new(),
             select: false,
+            try_sudo: false,
             platform: None,
             api: None,
             tag: None,
@@ -1619,6 +1640,7 @@ mod tests {
             xcode: None,
             runtimes: Vec::new(),
             select: false,
+            try_sudo: false,
             platform: Some("android".into()),
             api: Some("36".into()),
             tag: None,
@@ -1663,6 +1685,7 @@ mod tests {
             xcode: None,
             runtimes: Vec::new(),
             select: false,
+            try_sudo: false,
             platform: Some("android".into()),
             api: None,
             tag: None,
@@ -1748,6 +1771,7 @@ mod tests {
             xcode: None,
             runtimes: Vec::new(),
             select: false,
+            try_sudo: false,
             platform: None,
             api: None,
             tag: None,
@@ -2542,7 +2566,7 @@ mod tests {
         };
         let mut reply = json!({"prepare": "plan", "app": "/A/Xcode-27.2.0.app", "script": "#!/bin/sh\n:\n", "accept_flag": "--accept-license",
             "license": {"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002", "accepted": false, "text": "/A/License.rtf"},
-            "first_launch_done": null, "steps": [{"command": "sudo /x/xcodebuild -license accept"}]});
+            "first_launch_done": null, "next": "save it", "steps": [{"what": "accept the license"}]});
         let (out, calls) = printed(cmd(true, false), reply.clone());
         assert_eq!(out, "#!/bin/sh\n:\n", "only the script, so it can be saved");
         assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"prepare": "plan", "version": "27.2", "select": true}))]);
@@ -2550,12 +2574,25 @@ mod tests {
         for want in [
             "Xcode and Apple SDKs Agreement (EA2002): not accepted",
             "first launch  unknown",
-            "needs root    sudo /x/xcodebuild -license accept",
+            "needs root    accept the license",
             "--accept-license",
         ] {
             assert!(out.contains(want), "{want}: {out}");
         }
+        let mut none = reply.clone();
+        none["script"] = json!(null);
+        none["next"] = json!("/A/Xcode-27.2.0.app isn't in /Applications");
+        assert!(printed(cmd(false, false), none).0.contains("no script: /A/Xcode-27.2.0.app isn't in /Applications"));
         reply["steps"] = json!([]);
         assert!(printed(cmd(false, false), reply).0.contains("nothing needs root"));
+    }
+
+    #[test]
+    fn a_change_prints_its_warning() {
+        let r = json!({"results": [{"id": "ios:23F77", "status": "installed", "reason": "xcodebuild installed it", "warning": "exit status: 70"}]});
+        let mut out = Vec::new();
+        print_change(&r, &mut out).expect("printed");
+        let out = String::from_utf8(out).expect("text");
+        assert!(out.contains("installed") && out.contains("warning: exit status: 70"), "{out}");
     }
 }

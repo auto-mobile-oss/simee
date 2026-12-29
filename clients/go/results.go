@@ -528,15 +528,15 @@ type AppearanceResult struct {
 
 // AppleCheck is part of a result.
 type AppleCheck struct {
-	Errors           []string               `json:"errors,omitzero"`
-	Items            []AppleCheckItemsItem  `json:"items"`
-	Matches          []SDKMatch             `json:"matches"`
-	Mismatches       int64                  `json:"mismatches"`
-	Note             *string                `json:"note,omitzero"`
-	Platform         Platform               `json:"platform"`
-	PublishedUnknown *string                `json:"published_unknown,omitzero"`
-	Updates          int64                  `json:"updates"`
-	Xcodes           []AppleCheckXcodesItem `json:"xcodes,omitzero"`
+	Errors           []string              `json:"errors,omitzero"`
+	Items            []AppleCheckItemsItem `json:"items"`
+	Matches          []SDKMatch            `json:"matches"`
+	Mismatches       int64                 `json:"mismatches"`
+	Note             *string               `json:"note,omitzero"`
+	Platform         Platform              `json:"platform"`
+	PublishedUnknown *string               `json:"published_unknown,omitzero"`
+	Updates          int64                 `json:"updates"`
+	Xcodes           []XcodeFirstRun       `json:"xcodes,omitzero"`
 }
 
 // AppleCheckItemsItem is part of a result.
@@ -549,15 +549,6 @@ type AppleCheckItemsItem struct {
 	Newest    map[string]any            `json:"newest,omitzero"`
 	Reason    *string                   `json:"reason,omitzero"`
 	Status    AppleCheckItemsItemStatus `json:"status"`
-}
-
-// AppleCheckXcodesItem is part of a result.
-type AppleCheckXcodesItem struct {
-	App             string  `json:"app"`
-	FirstLaunchDone *bool   `json:"first_launch_done"`
-	LicenseAccepted *bool   `json:"license_accepted"`
-	NeedsRoot       *bool   `json:"needs_root"`
-	Version         *string `json:"version"`
 }
 
 // AppleInventory is part of a result.
@@ -596,16 +587,18 @@ type AppleInventoryHelpersItem struct {
 
 // AppleInventoryItemsItem is part of a result.
 type AppleInventoryItemsItem struct {
-	Bytes        *int64                      `json:"bytes,omitzero"`
-	ID           string                      `json:"id"`
-	InUse        *bool                       `json:"in_use"`
-	InUseBy      []string                    `json:"in_use_by"`
-	Kind         AppleInventoryItemsItemKind `json:"kind"`
-	LastUsedUnix *int64                      `json:"last_used_unix,omitzero"`
-	Managed      bool                        `json:"managed"`
-	Note         *string                     `json:"note,omitzero"`
-	Path         *string                     `json:"path"`
-	ReferencedBy []map[string]any            `json:"referenced_by"`
+	Bytes *int64 `json:"bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	DeviceSpecific *bool                       `json:"device_specific,omitzero"`
+	ID             string                      `json:"id"`
+	InUse          *bool                       `json:"in_use"`
+	InUseBy        []string                    `json:"in_use_by"`
+	Kind           AppleInventoryItemsItemKind `json:"kind"`
+	LastUsedUnix   *int64                      `json:"last_used_unix,omitzero"`
+	Managed        bool                        `json:"managed"`
+	Note           *string                     `json:"note,omitzero"`
+	Path           *string                     `json:"path"`
+	ReferencedBy   []map[string]any            `json:"referenced_by"`
 	// Nil is null or absent: both mean no value.
 	Revision *string `json:"revision,omitzero"`
 }
@@ -2082,6 +2075,7 @@ type DoctorResultVolumesItemLargestDevice struct {
 type DoctorResultXcode struct {
 	Build        *string          `json:"build"`
 	DeveloperDir *string          `json:"developer_dir"`
+	Installed    []XcodeFirstRun  `json:"installed"`
 	Reason       *string          `json:"reason"`
 	SelectedBy   *string          `json:"selected_by"`
 	Tried        []map[string]any `json:"tried"`
@@ -7257,8 +7251,9 @@ type SDKEventsResultEventsItem struct {
 
 // SDKMatch is part of a result.
 type SDKMatch struct {
-	Fix       *string          `json:"fix,omitzero"`
-	Installed []map[string]any `json:"installed,omitzero"`
+	Fix           *string          `json:"fix,omitzero"`
+	FixUnverified *bool            `json:"fix_unverified,omitzero"`
+	Installed     []map[string]any `json:"installed,omitzero"`
 	// Nil is null or absent: both mean no value.
 	Platform  *string `json:"platform,omitzero"`
 	Published *bool   `json:"published,omitzero"`
@@ -8610,6 +8605,8 @@ type ToolingSetupPlanResult struct {
 
 // ToolingSetupPlanResultDetected is part of a result.
 type ToolingSetupPlanResultDetected struct {
+	// Nil is null or absent: both mean no value.
+	CanSudo     *bool                                       `json:"can_sudo,omitzero"`
 	Helpers     []ToolingSetupPlanResultDetectedHelpersItem `json:"helpers"`
 	HomebrewAsk bool                                        `json:"homebrew_ask"`
 	XcodeSelect *string                                     `json:"xcode_select"`
@@ -8645,7 +8642,7 @@ type ToolingSetupPlanResultStepsItem struct {
 	// Nil is null or absent: both mean no value.
 	Accepts  *string        `json:"accepts,omitzero"`
 	Action   map[string]any `json:"action,omitzero"`
-	Command  string         `json:"command"`
+	Command  *string        `json:"command,omitzero"`
 	Elevated *bool          `json:"elevated,omitzero"`
 	ID       string         `json:"id"`
 	Installs []string       `json:"installs,omitzero"`
@@ -8702,9 +8699,11 @@ type ToolingSetupResultLicensesAcceptedItem struct {
 
 // ToolingSetupResultNeedsAdmin is part of a result.
 type ToolingSetupResultNeedsAdmin struct {
+	Copy    *string                             `json:"copy"`
 	License ToolingSetupResultNeedsAdminLicense `json:"license"`
-	Run     string                              `json:"run"`
-	Script  string                              `json:"script"`
+	Read    *string                             `json:"read"`
+	Run     *string                             `json:"run"`
+	Script  *string                             `json:"script"`
 	Xcode   string                              `json:"xcode"`
 }
 
@@ -8716,12 +8715,13 @@ type ToolingSetupResultNeedsAdminLicense struct {
 
 // ToolingSetupResultResultsItem is part of a result.
 type ToolingSetupResultResultsItem struct {
-	Command    string                              `json:"command"`
+	Command    *string                             `json:"command,omitzero"`
 	Exit       *string                             `json:"exit,omitzero"`
 	ID         *string                             `json:"id,omitzero"`
 	OutputTail *string                             `json:"output_tail,omitzero"`
 	Reason     *string                             `json:"reason,omitzero"`
 	Status     ToolingSetupResultResultsItemStatus `json:"status"`
+	What       *string                             `json:"what,omitzero"`
 }
 
 // ToolingStageResult is part of a result.
@@ -8796,19 +8796,19 @@ type ToolingXcodeResult3 struct {
 
 // ToolingXcodeResult4 is part of a result.
 type ToolingXcodeResult4 struct {
-	AcceptFlag      string                     `json:"accept_flag"`
-	App             string                     `json:"app"`
-	Build           *string                    `json:"build"`
-	CanSudo         *bool                      `json:"can_sudo"`
-	FirstLaunchDone *bool                      `json:"first_launch_done"`
-	License         ToolingXcodeResult4License `json:"license"`
-	NeedsRoot       *bool                      `json:"needs_root"`
-	Next            string                     `json:"next"`
-	Prepare         ToolingXcodeResult4Prepare `json:"prepare"`
-	Script          string                     `json:"script"`
-	Steps           []map[string]any           `json:"steps"`
-	Version         *string                    `json:"version"`
-	Why             string                     `json:"why"`
+	AcceptFlag      ToolingXcodeResult4AcceptFlag `json:"accept_flag"`
+	App             string                        `json:"app"`
+	Build           *string                       `json:"build"`
+	CanSudo         *bool                         `json:"can_sudo"`
+	FirstLaunchDone *bool                         `json:"first_launch_done"`
+	License         ToolingXcodeResult4License    `json:"license"`
+	NeedsRoot       *bool                         `json:"needs_root"`
+	Next            string                        `json:"next"`
+	Prepare         ToolingXcodeResult4Prepare    `json:"prepare"`
+	Script          *string                       `json:"script"`
+	Steps           []map[string]any              `json:"steps"`
+	Version         *string                       `json:"version"`
+	Why             string                        `json:"why"`
 }
 
 // ToolingXcodeResult4License is part of a result.
@@ -9376,4 +9376,13 @@ type WsFrame struct {
 	Opcode         WsFrameOpcode `json:"opcode"`
 	PayloadDropped *bool         `json:"payload_dropped,omitzero"`
 	Size           int64         `json:"size"`
+}
+
+// XcodeFirstRun is part of a result.
+type XcodeFirstRun struct {
+	App             string  `json:"app"`
+	FirstLaunchDone *bool   `json:"first_launch_done"`
+	LicenseAccepted *bool   `json:"license_accepted"`
+	NeedsRoot       *bool   `json:"needs_root"`
+	Version         *string `json:"version"`
 }

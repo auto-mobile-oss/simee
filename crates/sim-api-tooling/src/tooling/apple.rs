@@ -39,16 +39,29 @@ pub fn change_exec(_id: &str, _argv: &[String]) -> super::setup::Exec {
     super::setup::Exec::Failed { status: "not run".into(), tail: NOT_HERE.into() }
 }
 
-/// One Xcode's row in `tooling_check` and `doctor`: a step that couldn't be asked about is null.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(crate) fn first_run_json(app: &str, version: Option<String>, (license, launch): (Option<bool>, Option<bool>)) -> Value {
-    json!({"app": app, "version": version, "license_accepted": license, "first_launch_done": launch,
-           "needs_root": sim_apple_tooling::xcode_prepare::needs_root(license, launch)})
+/// An installed Xcode and what of its first run is done; `None`: it couldn't be asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstRun {
+    /// Its developer directory.
+    pub dir: String,
+    pub app: String,
+    pub version: Option<String>,
+    pub license_accepted: Option<bool>,
+    pub first_launch_done: Option<bool>,
+}
+
+impl FirstRun {
+    /// Its row in `tooling_check` and `doctor`.
+    pub fn json(&self) -> Value {
+        json!({"app": self.app, "version": self.version, "license_accepted": self.license_accepted,
+               "first_launch_done": self.first_launch_done,
+               "needs_root": sim_apple_tooling::xcode_prepare::needs_root(self.license_accepted, self.first_launch_done)})
+    }
 }
 
 /// Each installed Xcode with its first-run state (#6016); none off macOS.
 #[cfg(not(target_os = "macos"))]
-pub fn first_runs() -> Vec<Value> {
+pub fn first_runs(_: Option<&str>) -> Vec<FirstRun> {
     Vec::new()
 }
 
@@ -69,6 +82,7 @@ pub use mac::{change_exec, check, delete_runtime, first_runs, inventory, runtime
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use super::FirstRun;
     use std::io::Read;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -90,6 +104,10 @@ mod mac {
     const XCODES: Duration = Duration::from_secs(60);
     /// `brew --version` and the like answer at once.
     const VERSION: Duration = Duration::from_secs(15);
+    /// One status `xcodebuild` reads for `doctor` or `tooling_check`.
+    const FIRST_RUN: Duration = Duration::from_secs(10);
+    /// How old a saved copy of Apple's catalog `tooling_check` may use.
+    const CATALOG_AGE: Duration = Duration::from_secs(3600);
 
     pub fn inventory(kind: Option<&str>, sizes: super::super::Sizes) -> Result<Value, String> {
         let resolution = xcode_host::resolve();
@@ -204,7 +222,7 @@ mod mac {
                 Err(e) => out["published_unknown"] = json!(format!("whether Apple publishes the builds to download isn't known: {e}")),
             }
         }
-        out["xcodes"] = json!(first_runs());
+        out["xcodes"] = json!(first_runs(simee_dir.as_deref()).iter().map(FirstRun::json).collect::<Vec<_>>());
         let errors: Vec<String> = [runtimes.err(), types.err()].into_iter().flatten().collect();
         if !errors.is_empty() {
             out["errors"] = json!(errors);
@@ -221,7 +239,11 @@ mod mac {
             return Err("the Xcode license isn't accepted on this host, and the catalog is only read after it is".to_owned());
         }
         let state = crate::state_dir().ok_or("no home directory for simee's state")?;
-        native::read_catalog(&sim_apple_tooling::runtime_fetch::Curl::default(), &native::catalog_url(), &state).map_err(|m| m.reason())
+        let url = native::catalog_url();
+        if let Some(c) = native::saved_catalog(&url, &state, CATALOG_AGE) {
+            return Ok(c);
+        }
+        native::read_catalog(&sim_apple_tooling::runtime_fetch::Curl::default(), &url, &state).map_err(|m| m.reason())
     }
 
     /// The device types each runtime runs; `simctl runtime list` doesn't say.
@@ -430,7 +452,7 @@ mod mac {
                     .ok()
                     .and_then(|p| xcode_version(&p))
                     .map_or((None, None), |(v, b)| (Some(v), b));
-                let (license_accepted, first_launch_done) = first_run(dir);
+                let (license_accepted, first_launch_done) = first_run(dir, SIMCTL);
                 let mut matches = Command::new(xcode_host::xcrun_program());
                 matches.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
                 let ready = match (run(matches, SIMCTL, "simctl runtime match list -j").and_then(|o| at::parse_matches(&o)), &runtimes) {
@@ -479,40 +501,33 @@ mod mac {
     }
 
     /// Whether the license is accepted and the first launch done for the Xcode at `dir`, as
-    /// `xcodebuild` says without root; `None`: it couldn't be asked.
-    fn first_run(dir: &str) -> (Option<bool>, Option<bool>) {
+    /// `xcodebuild` says without root; `None`: it couldn't be asked, or didn't answer in `limit`.
+    fn first_run(dir: &str, limit: Duration) -> (Option<bool>, Option<bool>) {
         let asked = |args: &[&str]| {
             let mut cmd = Command::new(format!("{dir}/usr/bin/xcodebuild"));
             cmd.env("DEVELOPER_DIR", dir).args(args);
-            passes(cmd, SIMCTL)
+            passes(cmd, limit)
         };
         (asked(&["-license", "check"]), asked(&["-checkFirstLaunchStatus"]))
     }
 
-    /// Each installed Xcode with its first-run state and whether it needs root (#6016).
-    pub fn first_runs() -> Vec<Value> {
+    /// Each installed Xcode with its first-run state (#6016), each asked once; `also`, the developer
+    /// directory in use, is asked too when it isn't among them.
+    pub fn first_runs(also: Option<&str>) -> Vec<FirstRun> {
         let mut dirs = xcode_host::installed_dirs();
-        if let Ok(d) = xcode_host::developer_dir()
-            && xcode_app(&d).is_some()
-            && !dirs.contains(&d)
-        {
-            dirs.push(d);
+        if let Some(d) = also.filter(|d| !dirs.iter().any(|x| x == d) && Path::new(d).join("usr/bin/xcodebuild").exists()) {
+            dirs.push(d.to_owned());
         }
         std::thread::scope(|scope| {
-            let jobs: Vec<_> = dirs
-                .iter()
-                .filter_map(|dir| {
-                    let app = xcode_app(dir)?;
-                    Some((dir, app, scope.spawn(move || first_run(dir))))
-                })
-                .collect();
+            let jobs: Vec<_> = dirs.into_iter().map(|dir| (dir.clone(), scope.spawn(move || first_run(&dir, FIRST_RUN)))).collect();
             jobs.into_iter()
-                .map(|(dir, app, job)| {
-                    let version = std::fs::read_to_string(Path::new(dir).join("../version.plist"))
+                .map(|(dir, job)| {
+                    let version = std::fs::read_to_string(Path::new(&dir).join("../version.plist"))
                         .ok()
                         .and_then(|p| xcode_version(&p))
                         .map(|(v, _)| v.to_string());
-                    super::first_run_json(app, version, job.join().unwrap_or((None, None)))
+                    let (license_accepted, first_launch_done) = job.join().unwrap_or((None, None));
+                    FirstRun { app: xcode_app(&dir).unwrap_or(&dir).to_owned(), dir, version, license_accepted, first_launch_done }
                 })
                 .collect()
         })
