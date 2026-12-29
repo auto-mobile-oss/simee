@@ -322,8 +322,8 @@ The last three run on an iPhone or iPad. iOS has no `back` or other global actio
 and later, `dumpsys window displays` cut by `grep` to the lines the insets read (#4568; the same call, no
 second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
-(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
-starting); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
+(`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (half of
+it `uiautomator` starting, half the wait for a still screen and the read); the reader's read is one round trip. `uiautomator` waits up to 10 s for the screen to be
 still and simee tries three times, so a screen that keeps moving fails after about 34 s.
 `stock_timeout_ms` on `observe` bounds that, all tries together (#4913): the device's own `timeout`
 ends the dump, and the error says the limit was reached. Under 2 to 3 s even a still screen may not be read. The frame has the shape above; what a dump can't
