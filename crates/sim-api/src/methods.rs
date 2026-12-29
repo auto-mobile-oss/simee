@@ -3121,7 +3121,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          acts on the named node itself (#4452). A long press, and the \
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
-         needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \
+         needs the node unchanged after the refusal. via: hid means that second attempt. With VoiceOver on, where one tap only \
+         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap); one that can't be sent \
+         answers accepted: false and no_tap (#6046). The answer adds via (ax or hid) \
          and ax_error. \
          Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
          its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its \
