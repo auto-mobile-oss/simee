@@ -1,4 +1,5 @@
-//! The JDK the on-device programs (`ui`, `settings_agent`) are built with (#5575): the first one on
+//! The JDK the on-device programs (`ui`, `settings_agent`) are built with (#5575), in a checkout where
+//! their sources changed since simee's own dexes were built ([`needed`], #6012): the first one on
 //! this host whose `java` really answers. The SDK's `d8` is a script that runs whatever `java` the
 //! PATH has, whatever `JAVA_HOME` says, so `javac` and `d8` are both run with the JDK found here.
 //! `doctor` reports the same search.
@@ -14,6 +15,11 @@ use sim_core::exe::{self, Os};
 pub const OLDEST: u32 = 11;
 /// How long `java -version` may take.
 const ANSWER: Duration = Duration::from_secs(10);
+
+/// Whether this host has to build an on-device program: the dex simee carries for it is another source's.
+pub fn needed() -> bool {
+    !(crate::ui::embedded() && crate::settings_agent::embedded())
+}
 
 /// A JDK that works.
 #[derive(Clone, Debug, PartialEq, Eq)]

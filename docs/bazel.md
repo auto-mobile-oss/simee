@@ -7,8 +7,8 @@ library's unit tests, and the binary tests of `simee` and `emu`. The question is
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
 
 ```bash
-bazel test //crates/... //apps/...                 # the unit tests, on this machine
-bazel test --config=rbe-rust //crates/... //apps/... # the same, compiled and run on grotz (Linux x86_64)
+bazel test //crates/... //apps/... //xtask/...                 # the tests, on this machine
+bazel test --config=rbe-rust //crates/... //apps/... //xtask/... # the same, compiled and run on grotz (Linux x86_64)
 scripts/bazel-gen.py                               # rewrite the BUILD files after a Cargo change
 ```
 
@@ -32,8 +32,8 @@ build:rbe --remote_executor=grpcs://<app>.fly.dev
 `scripts/ondevice-build.sh` also reads these four lines from `~/.config/simee/grotz.bazelrc` (mode 600), so one
 file serves every checkout and worktree on a machine. A `user.bazelrc` in the checkout comes first.
 
-CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
-or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
+CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates,
+a file their tests read or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
 of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
 also run `cargo test` on the same crates and put Cargo's time beside Bazel's, so main keeps the
 comparison; a pull request skips that step (it took 334 s after `bazel test`'s 222 s on 2026-12-20,
@@ -61,6 +61,9 @@ minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answerin
 minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
 the time an action runs. Bazel fails a build whose first call, for the server's capabilities, is never answered.
 
+When grotz itself fails a build (Bazel's exit codes 32, 34 and 39: a restart, a lost file, a broken connection), the `bazel`
+check runs Bazel once more, which builds only what the first run didn't finish. A failed test or compile isn't repeated.
+
 ### Rust tests from a Mac
 
 ```bash
@@ -69,7 +72,7 @@ scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
 ```
 
 Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
-tests ran and what it left out: the packages Bazel doesn't build (`xtask` and Windows ones), clippy and
+tests ran and what it left out: the packages it doesn't test on grotz (`xtask`, the Windows ones and `simee-whep-tests`), clippy and
 all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
 
 Measured on 2026-12-28 from a busy Mac, once each:
@@ -158,7 +161,7 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   `scripts/bazel-gen.py` (the x86 translator's: unoptimized, the generator's sweeps ran past Bazel's 300 s on grotz, and guests
   past their tests' time limit); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
+Not covered: the other crates (the two that only build for Windows, desktop, website), tests that need a GPU, macOS-only code, the
 integration tests that need Chromium or a Mac, examples (`simee-encode`'s `hub_bench` has two tests), features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS

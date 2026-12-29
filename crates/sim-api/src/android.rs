@@ -4053,25 +4053,18 @@ mod tests {
     /// `settings` (#2444) has only a stock path: auto runs it and says why, native is refused, and
     /// a bad namespace is refused before adb is asked.
     #[test]
-    fn settings_runs_stock_and_auto_falls_back_when_the_agent_cant_be_built() {
-        let (mut s, root, adb, _emulator) = session("settings");
+    fn settings_runs_stock_and_auto_falls_back_when_the_agent_cant_be_supplied() {
+        let (mut s, root, adb, _emulator) = agentless_session("settings");
         let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0, "backend": "stock"})).expect("stock");
         assert_eq!(list["backend_used"], "stock", "{list}");
         assert_eq!((&list["count"], &list["user"], &list["settings"]["font_scale"]), (&json!(2), &json!(0), &json!("1.0")));
         assert!(adb.calls().contains(&"shell settings --user 0 list global".to_owned()), "{:?}", adb.calls());
-        if sim_android::settings_agent::available(&sim_android::Android::new(emu_avd::Env {
-            sdk_root: Some(root.join("sdk")),
-            avd_home: root.join("avd"),
-        }))
-        .is_err()
-        {
-            let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
-            assert_eq!(list["backend_used"], "stock", "{list}");
-            assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("settings agent")), "{list}");
-            let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
-            assert!(e.contains("settings agent"), "{e}");
-            assert!(!adb.calls().iter().any(|c| c.contains("simee-settings")), "nothing reached the device: {:?}", adb.calls());
-        }
+        let list = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "user": 0})).expect("auto");
+        assert_eq!(list["backend_used"], "stock", "{list}");
+        assert!(list["fallback_reason"].as_str().is_some_and(|r| r.contains("settings agent")), "{list}");
+        let e = run(&mut s, "settings", json!({"action": "list", "namespace": "global", "backend": "native"})).expect_err("native");
+        assert!(e.contains("settings agent"), "{e}");
+        assert!(!adb.calls().iter().any(|c| c.contains("simee-settings")), "nothing reached the device: {:?}", adb.calls());
         let e = run(&mut s, "settings", json!({"action": "list", "namespace": "bogus"})).expect_err("namespace");
         assert!(e.contains("system|secure|global"), "{e}");
         let _ = std::fs::remove_dir_all(root);

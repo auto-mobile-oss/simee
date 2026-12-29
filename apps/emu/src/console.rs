@@ -3795,12 +3795,20 @@ mod tests {
         std::thread::sleep(ADVERTISEMENT_REFRESH / 2);
         std::fs::remove_file(&path).expect("rm ad");
         let removed = std::time::Instant::now();
-        while !path.exists() && removed.elapsed() < Duration::from_secs(5) {
+        // How long this thread was held up while it waited: a stalled runner (#5956) holds the keeper up as well, and
+        // only that time is allowed on top. A keeper or a file that is slow by itself still fails.
+        let mut stalled = Duration::ZERO;
+        while !path.exists() && removed.elapsed() < Duration::from_secs(30) {
+            let pause = std::time::Instant::now();
             std::thread::sleep(Duration::from_millis(5));
+            let over = pause.elapsed();
+            if over > Duration::from_millis(100) {
+                stalled += over;
+            }
         }
         let gap = removed.elapsed();
-        assert!(path.exists(), "not restored");
-        assert!(gap < Duration::from_secs(1), "restored after {gap:?}");
+        assert!(path.exists(), "not restored after {gap:?}, {stalled:?} of it stalled");
+        assert!(gap < Duration::from_secs(1) + stalled, "restored after {gap:?}, {stalled:?} of it stalled");
         drop(ad);
         let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }

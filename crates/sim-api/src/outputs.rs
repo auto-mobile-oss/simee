@@ -229,7 +229,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
-            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, lease_ttl_s: integer, lease_expires_in_s: number,
+            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, level_note?: string, lease_ttl_s: integer, lease_expires_in_s: number,
             stages: [{stage: string, ms: number}], stats: {encoded: integer, sent: integer, heartbeats: integer, keyframes: integer,
             bytes: integer, fps: number|null, bitrate_bps: number|null, bitrate_estimate_bps: integer|null, pli: integer, fir: integer,
             input_events: integer, input_errors: integer, last_input_error?: string}"#,
@@ -1320,7 +1320,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: integer, seq: integer, skew_ms: integer|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
     ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
-    ("global_action", "{accepted: boolean, action: string, via?: string}"),
+    ("global_action", "{accepted: boolean, action: string, via?: string, showing?: boolean, warning?: string}"),
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: integer|null,

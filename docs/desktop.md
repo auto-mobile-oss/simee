@@ -945,8 +945,18 @@ The Accessibility pane has the device's screen reader over its tree (#673), on b
 VoiceOver, **Previous** and **Next**, which are the reader's own gestures (`screen_reader_nav`), **Activate**, which is TalkBack's double
 tap on Android and the accessibility activate action on iOS (the double tap there only when the app refuses it), and what the
 reader says of the element it is on, composed from the element's label, value, state and role. The buttons are dimmed while the
-reader is off. A move that finds the end of the screen, and a focus that can't be read, say so there. The element isn't outlined on the
-stage.
+reader is off. A move that finds the end of the screen, and a focus that can't be read, say so there.
+
+After a move the element is outlined on the device's picture (#6047), flat or in the 3D view, with a wide orange border; the
+tree's own outline of the hovered or selected node is a thinner blue one, and on one element both show. The box appears once the
+pane's feed of the screen (`watch`) has the element at the place the move answered, so it can come up to about half a second and
+one read later. It goes when the reader is turned off in the pane, a move fails or lands on an element with no box, the device or
+the pane changes, the picture turns or folds, or the feed shows another screen: anything in the tree but the status bar that
+changed, 3 s or more after the move; until then the change may be the move's own, and the box stays with its element. A screen
+that keeps changing (a timer) therefore loses it after 3 s. What it can't notice: a change that isn't in the accessibility tree,
+VoiceOver's focus moved by hand (only Android's feed says where the focus is), and the reader turned off outside the pane until
+the pane reads it again (Reload). With the feed failed, or for an element on a display other than the device's first, nothing is
+outlined.
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what

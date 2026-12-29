@@ -309,8 +309,8 @@ from one):
 | --- | --- |
 | `home` | The Home button (every Apple device that has one) |
 | `recents` | The Home button twice, as AutoMobile opens the App Switcher on a simulator; nothing when it is already up. The answer's `showing` says whether the switcher came up within 4 s, with a `warning` when it didn't (no app open, or the press wasn't taken) |
-| `notifications` | A swipe down from the top edge, left of the middle |
-| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button |
+| `notifications` | A swipe down from the top edge, left of the middle; nothing when it is already up, and once more when it isn't up 2 s later. `showing` says whether it came up, with a `warning` when it didn't (the device is locked, or something took the swipe) |
+| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button. Checked and tried again as `notifications` is |
 
 The last three run on an iPhone or iPad. iOS has no `back` or other global action: those answer
 `unsupported`. `accepted` means the input was delivered.
@@ -1501,8 +1501,8 @@ list no window; while the system services are absent it can fail with a `NullPoi
 wait (40 s plus the device's start budget: 60 s by default, minutes in software mode), and a first
 frame with no window is not given as the screen (a server that still reads none at the deadline, the
 screen being off, gives that frame as it reads: it is healthy). Only failures a coming-up framework answers are
-asked again (`sim_android::ui::framework_coming_up`); a busy connection, a missing `d8` or a device
-that is gone ends the watch at once, saying why, and so does a framework that hasn't come back in
+asked again (`sim_android::ui::framework_coming_up`); a busy connection, a cache directory
+the server's dex can't be written to or a device that is gone ends the watch at once, saying why, and so does a framework that hasn't come back in
 time (`the UI server didn't come back after the framework restarted within 60s: ...`). Ending the
 feed (`stop`, `observe_stop`, idle) in the gap ends the wait and cancels the start in progress, which
 stops the server process it had launched (by the pid it recorded) and removes its log, so no server comes up

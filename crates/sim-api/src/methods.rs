@@ -2218,7 +2218,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
          native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call \
          (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, \
-         when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
+         when the agent can't start or the device is older. A value of null reads \
          as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly; native keeps each row whole). Not on iOS",
     ),
@@ -3141,7 +3141,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
          an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on \
          an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), \
-         all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's",
+         all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning \
+         when it didn't); the others answer unsupported. Errors as observe's",
     ),
     (
         "hit_test",
