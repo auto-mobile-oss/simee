@@ -18,10 +18,12 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::sys;
 
-pub(crate) mod loaded;
+pub(crate) mod events;
+mod java;
+mod log;
 mod printf;
 mod stdio;
-mod threads;
+pub(crate) mod threads;
 
 /// What a name is on this host, as `abi/names.tsv` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,13 +91,17 @@ pub fn find(name: &CStr) -> Option<u64> {
 fn written(name: &[u8]) -> Option<u64> {
     macro_rules! names {
         ($($name:literal => $what:expr,)*) => {
-            match name { $($name => $what as *const () as u64,)* _ => return None }
+            match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {printf as f, stdio as s, threads as p};
+    use {crate::dl as d, log as l, printf as f, stdio as s, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
+    }
+    // bionic's `strerror_r` is the XSI one (an `int`), which glibc has as `__xpg_strerror_r`; Linux's error numbers are Android's.
+    if name == b"strerror_r" {
+        return sys::symbol(c"__xpg_strerror_r").map(|at| at as u64);
     }
     // Data: the place that older libraries take standard input, output and error from.
     if name == b"__sF" {
@@ -104,11 +110,19 @@ fn written(name: &[u8]) -> Option<u64> {
     Some(names! {
         b"__assert2" => assert2, b"__cxa_atexit" => cxa_atexit, b"__cxa_finalize" => cxa_finalize,
         b"__register_atfork" => register_atfork, b"__stack_chk_fail" => stack_chk_fail, b"__tls_get_addr" => crate::os::host::thread::tls_get_addr,
-        b"abort" => abort, b"android_set_abort_message" => set_abort_message, b"dl_iterate_phdr" => loaded::iterate,
+        b"abort" => abort, b"android_set_abort_message" => set_abort_message,
         b"asprintf" => f::asprintf, b"fprintf" => f::fprintf, b"printf" => f::printf, b"snprintf" => f::snprintf, b"sprintf" => f::sprintf,
         b"vasprintf" => f::vasprintf, b"vfprintf" => f::vfprintf, b"vsnprintf" => f::vsnprintf, b"vsprintf" => f::vsprintf,
         b"__vsnprintf_chk" => f::vsnprintf_chk, b"__vsprintf_chk" => f::vsprintf_chk,
         b"strtold" => f::strtold,
+        b"dl_iterate_phdr" => d::iterate, b"dladdr" => d::address, b"dlclose" => d::close, b"dlerror" => d::error,
+        b"android_dlopen_ext" => d::open_more, b"dlopen" => d::open, b"dlsym" => d::symbol,
+        // The dynamic linker's, which Android's libdl calls with who asks.
+        b"__loader_dlopen" => d::open_from, b"__loader_dlsym" => d::symbol_from, b"__loader_android_dlopen_ext" => d::open_more_from,
+        b"__loader_dlclose" => d::close, b"__loader_dlerror" => d::error, b"__loader_dladdr" => d::address,
+        b"__loader_dl_iterate_phdr" => d::iterate,
+        b"__android_log_assert" => l::assert, b"__android_log_buf_write" => l::buf_write, b"__android_log_print" => l::print,
+        b"__android_log_vprint" => l::vprint, b"__android_log_write" => l::write,
         b"fclose" => s::fclose, b"fflush" => s::fflush, b"fileno" => s::fileno, b"ferror" => s::ferror, b"feof" => s::feof,
         b"clearerr" => s::clearerr, b"rewind" => s::rewind, b"fseek" => s::fseek, b"fseeko" => s::fseeko, b"fseeko64" => s::fseeko64,
         b"ftell" => s::ftell, b"ftello" => s::ftello, b"ftello64" => s::ftello64, b"fgets" => s::fgets, b"fgetc" => s::fgetc,

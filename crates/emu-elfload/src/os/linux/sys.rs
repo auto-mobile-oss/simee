@@ -1,7 +1,7 @@
 //! The system calls of Linux, declared by hand: the library links no crate. These are the calls the loader makes for
 //! itself; the C functions a library gets are glibc's own (`bionic`).
 
-use std::ffi::{c_int, c_uint, c_void};
+use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 
 // The math library, which a library's `sin` and the rest are found in by name: it has to be in the process, which a
 // linker leaves out of a program that calls none of it. A function of it that is held by a static is called by none and
@@ -33,6 +33,9 @@ unsafe extern "C" {
     pub fn pthread_getspecific(key: Key) -> *mut c_void;
     pub fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
     pub fn pthread_self() -> *mut c_void;
+    pub fn gettid() -> c_int;
+    pub fn free(at: *mut c_void);
+    pub fn memcpy(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void;
     pub fn pthread_atfork(before: AtFork, parent: AtFork, child: AtFork) -> c_int;
     pub fn getrandom(to: *mut c_void, size: usize, flags: c_uint) -> isize;
     pub fn fcntl(file: c_int, command: c_int, ...) -> c_int;
@@ -40,6 +43,8 @@ unsafe extern "C" {
     pub fn dup2(from: c_int, to: c_int) -> c_int;
     pub fn _exit(code: c_int) -> !;
     pub fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    pub fn dladdr(address: *const c_void, to: *mut c_void) -> c_int;
+    fn readlink(path: *const c_char, to: *mut c_char, size: usize) -> isize;
 }
 
 /// `dlsym`'s handle for "the first object that has it, in the order the process searched".
@@ -76,6 +81,16 @@ pub fn map(size: usize, protection: c_int) -> Option<*mut u8> {
         }
     }
     Some(start as *mut u8)
+}
+
+/// The path an open file has, or `None` when `file` is none.
+pub fn path_of(file: c_int) -> Option<CString> {
+    let link = CString::new(format!("/proc/self/fd/{file}")).ok()?;
+    let mut path = vec![0u8; 4096];
+    // SAFETY: a path that ends, and room for as many bytes as are said.
+    let n = unsafe { readlink(link.as_ptr(), path.as_mut_ptr().cast(), path.len()) };
+    path.truncate(usize::try_from(n).ok()?);
+    CString::new(path).ok()
 }
 
 /// Ends the process, and says why first.

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,6 +118,18 @@ class AndroidNotificationSourceTest {
     assertEquals("#design", messaging.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
     // The picture was never uploaded, so the notification stays plain.
     assertEquals("", name(template(PrototypeNotificationStyle.BigPicture("missing"))))
+  }
+
+  @Test
+  fun `only a promoted progress asks for a live update`() {
+    fun asks(progress: PrototypeNotificationProgress): Boolean {
+      overlay.post(request("p").copy(progress = progress, ongoing = true), emptyMap())
+      return checkNotNull(posted("proto:p:p"))
+        .extras
+        .getBoolean(NotificationCompat.EXTRA_REQUEST_PROMOTED_ONGOING)
+    }
+    assertTrue(asks(PrototypeNotificationProgress(0.5, promote = true)))
+    assertFalse(asks(PrototypeNotificationProgress(0.5)))
   }
 
   @Test

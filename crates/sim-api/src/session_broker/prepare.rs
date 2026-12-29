@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
@@ -135,6 +135,23 @@ pub(super) fn device_types(t: &mut dyn Methods, platform: Platform) -> Result<Ve
 fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, platform: Platform) -> Result<Vec<T>, String> {
     let v = t.call(method, &json!({"platform": platform})).map_err(|e| format!("{method}: {e}"))?;
     serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
+}
+
+/// The installed runtimes that run what [`plan`] would create for `req`, whatever its `os` (#5919).
+pub(super) fn runtimes_for(t: &mut dyn Methods, req: &Requirement) -> Result<Value, String> {
+    let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
+    let found = requirement::runtimes_for(req, &runtimes, &types, sim_core::form_factor::host_abi());
+    let row = |r: &RuntimeInfo| {
+        let mut row = json!({"runtime": r.identifier});
+        if let Some((release, _)) = requirement::release(r) {
+            row["release"] = json!(release);
+        }
+        if let Some(api) = requirement::api_of(&r.identifier) {
+            row["api_level"] = json!(api);
+        }
+        row
+    };
+    Ok(found.into_iter().map(row).collect())
 }
 
 /// What to create for `req` when no device matches it.
