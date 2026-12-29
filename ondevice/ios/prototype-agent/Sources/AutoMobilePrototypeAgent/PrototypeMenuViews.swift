@@ -45,7 +45,12 @@
                 let frame = proxy.frame(in: .global)
                 let local = anchor.map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY) }
                     ?? CGRect(origin: .zero, size: proxy.size)
-                PrototypeMenuPlacement(anchor: local, rightToLeft: direction == .rightToLeft) {
+                // The system keeps its floating panels off the control and the window's edge.
+                let platform = model.spec?.theme?.drawsPlatformInputs == true
+                PrototypeMenuPlacement(
+                    anchor: platform ? local.insetBy(dx: 0, dy: -8) : local,
+                    rightToLeft: direction == .rightToLeft, margin: platform ? 10 : 0
+                ) {
                     ViewThatFits(in: .vertical) {
                         VStack(alignment: .leading, spacing: 0, content: content)
                             .padding(.vertical, 8)
@@ -57,9 +62,7 @@
                     }
                     .environment(\.layoutDirection, direction)
                     .frame(width: min(280, proxy.size.width))
-                    .background(ComponentColors(palette: palette).surfaceHigh)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .shadow(color: .black.opacity(0.2), radius: 3)
+                    .modifier(PrototypeFloatingSurface(model: model, radius: 8, platformRadius: 24))
                     .accessibilityElement(children: .contain)
                     .prototypeIdentifier(identifier)
                     .contentShape(Rectangle())
@@ -73,17 +76,19 @@
     private struct PrototypeMenuPlacement: Layout {
         let anchor: CGRect
         let rightToLeft: Bool
+        var margin: CGFloat = 0
 
         func sizeThatFits(proposal: ProposedViewSize, subviews _: Subviews, cache _: inout ()) -> CGSize {
             proposal.replacingUnspecifiedDimensions()
         }
 
-        func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        func placeSubviews(in window: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+            let bounds = window.insetBy(dx: margin, dy: margin)
             for subview in subviews {
                 let proposal = ProposedViewSize(width: min(280, bounds.width), height: bounds.height)
                 let size = subview.sizeThatFits(proposal)
                 let origin = PrototypeMenus.origin(
-                    anchor: anchor,
+                    anchor: anchor.offsetBy(dx: -margin, dy: -margin),
                     surface: size,
                     window: bounds.size,
                     rightToLeft: rightToLeft
@@ -199,6 +204,7 @@
 
         var body: some View {
             let parent = model.spec?.root.menuParent(of: node, data: model.spec?.data)
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
             ZStack {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture { model.closeModal(node) }
@@ -209,7 +215,10 @@
                     identifier: node.identifier
                 ) {
                     if let child = node.child {
-                        NodeView(node: child, model: model).padding(.horizontal, 16)
+                        NodeView(node: child, model: model)
+                            .padding(.horizontal, 16)
+                            .frame(maxWidth: platform ? .infinity : nil, alignment: .leading)
+                            .padding(.vertical, platform ? 8 : 0)
                     }
                 }
             }

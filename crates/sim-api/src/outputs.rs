@@ -1067,7 +1067,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "add_media",
         "{added: [{path: string, kind: string, format: string, name?: string, device_path?: string, scan?: string|null, \
-         uri?: string|null, indexed?: boolean}], album?: string, commands?: [string], note?: string}",
+         uri?: string|null, indexed?: boolean|null, asset_id?: string|null, reason?: string, warning?: string}], album?: string, \
+         commands?: [string], note?: string}",
     ),
     (
         "add_files",
@@ -1353,7 +1354,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "crash_reports",
-        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+        "[string] | [{at: string|null, kind: \"crash\"|\"watchdog\"|\"anr\"|\"native_crash\"|\"incomplete\", tag: string|null, process: string|null, pid: number|null, package: string|null,
+            summary: string|null, path?: string, report?: string}] | {reports: [string], details?: [object], pending: boolean|null, pending_unknown?: string,
+            unreported: [{pid: number, process: string, reason: string}]}",
     ),
     (
         "stand_ins",

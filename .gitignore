@@ -14,6 +14,7 @@ junit.xml
 !ondevice/ios/**/*.png
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
+!ondevice/goldens/**/*.png
 /desktop/target
 /tear/target
 /scratch

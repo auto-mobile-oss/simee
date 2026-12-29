@@ -53,6 +53,7 @@ sim-winpipe.workspace = true
 sim-coresim.workspace = true
 
 [dev-dependencies]
+sim-core = { workspace = true, features = ["testing"] }
 # `adb/native_tests.rs`: a fake adbd checks the signature the client sends.
 rsa.workspace = true
 # `testing::write_script` is `emu_proto::script`'s, which the crate's own tests need too.

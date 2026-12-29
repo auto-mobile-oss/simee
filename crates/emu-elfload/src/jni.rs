@@ -60,8 +60,60 @@ impl Env {
     pub fn new(table: *const *const usize) -> Env {
         Env(table)
     }
+    /// The one a native method got as its first argument.
+    ///
+    /// # Safety
+    /// It is that, and the method hasn't returned.
+    pub unsafe fn of(argument: u64) -> Env {
+        Env(argument as *const *const usize)
+    }
     fn find_class(self, name: &CStr) -> Object {
         call!(self, 6, fn(*const c_char) -> Object, name.as_ptr())
+    }
+    pub fn find(self, name: &CStr) -> Object {
+        self.find_class(name)
+    }
+    /// Has `class`, one of Java's own exceptions, thrown when the native method returns.
+    pub fn throw(self, class: &CStr, why: &CStr) {
+        let class = self.find_class(class);
+        if !class.is_null() {
+            self.throw_new(class, why);
+        }
+    }
+    pub fn length(self, array: Object) -> i32 {
+        call!(self, 171, fn(Object) -> i32, array)
+    }
+    pub fn put_item(self, array: Object, n: i32, one: Object) {
+        call!(self, 174, fn(Object, i32, Object) -> (), array, n, one);
+    }
+    pub fn field(self, class: Object, name: &CStr, signature: &CStr) -> Id {
+        call!(self, 94, fn(Object, *const c_char, *const c_char) -> Id, class, name.as_ptr(), signature.as_ptr())
+    }
+    pub fn long(self, object: Object, field: Id) -> i64 {
+        call!(self, 101, fn(Object, Id) -> i64, object, field)
+    }
+    pub fn static_int(self, class: Object, method: Id, arguments: &[i64]) -> i32 {
+        call!(self, 131, fn(Object, Id, *const i64) -> i32, class, method, arguments.as_ptr())
+    }
+    pub fn static_long(self, class: Object, method: Id, arguments: &[i64]) -> i64 {
+        call!(self, 134, fn(Object, Id, *const i64) -> i64, class, method, arguments.as_ptr())
+    }
+    /// What is in a Java array of `int`s.
+    pub fn ints(self, array: Object) -> Vec<i32> {
+        let mut to = vec![0; self.length(array) as usize];
+        call!(self, 203, fn(Object, i32, i32, *mut i32) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
+        to
+    }
+    /// Writes `from` in a Java array of `int`s; an exception when there is no room at `at`.
+    pub fn put_ints(self, array: Object, at: i32, from: &[i32]) {
+        call!(self, 211, fn(Object, i32, i32, *const i32) -> (), array, at, from.len() as i32, from.as_ptr());
+    }
+    /// Where a Java array of numbers starts; until `let_go`, this thread may call no other function of the environment.
+    pub fn hold(self, array: Object) -> *mut c_void {
+        call!(self, 222, fn(Object, *mut u8) -> *mut c_void, array, std::ptr::null_mut())
+    }
+    pub fn let_go(self, array: Object, start: *mut c_void) {
+        call!(self, 223, fn(Object, *mut c_void, i32) -> (), array, start, 0);
     }
     fn throw_new(self, class: Object, text: &CStr) {
         call!(self, 14, fn(Object, *const c_char) -> i32, class, text.as_ptr());
@@ -147,6 +199,14 @@ impl Env {
         let mut to = vec![0; call!(self, 171, fn(Object) -> i32, array) as usize];
         call!(self, 200, fn(Object, i32, i32, *mut u8) -> (), array, 0, to.len() as i32, to.as_mut_ptr());
         to
+    }
+    /// A Java array of those bytes; null, and an exception, when there is no room.
+    pub fn new_bytes(self, from: &[u8]) -> Object {
+        let array = call!(self, 176, fn(i32) -> Object, from.len() as i32);
+        if !array.is_null() {
+            call!(self, 208, fn(Object, i32, i32, *const u8) -> (), array, 0, from.len() as i32, from.as_ptr());
+        }
+        array
     }
     pub fn vm(self) -> *const c_void {
         let mut vm = std::ptr::null();
@@ -293,7 +353,7 @@ impl Loaded {
 }
 
 /// This thread's environment for a library, with ART's as it is now.
-extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
+pub extern "C" fn guest(real: Env, library: &'static Loaded) -> *const Guest {
     let s = state();
     // SAFETY: what is under the key is null or this thread's own list, which only this function and `end` touch, and
     // neither calls anything that comes back here while it has it.

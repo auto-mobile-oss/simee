@@ -1203,8 +1203,8 @@ after a change to a TLB: whether a store is ever lost while a kernel moves, clea
 `copies.rs` asks the coherence tests' question of blocks that were copied to another address, for a device's store, an eviction and host memory that goes away.
 `SIMEE_X86_CPUS=8` runs it with that many vCPUs, and `EMU_X86_CHECK=1` compares every block with the interpreter.
 
-`x86-coherence-nightly.yml` runs all of these every night, a million changes of `mmstress.rs`'s mappings, and a tenth of the coherence tests'
-rounds with 8 vCPUs. It also makes sure
+`x86-coherence-nightly.yml` runs all of these every night, a million changes of `mmstress.rs`'s mappings, two million of
+`reclaim.rs`'s, and a tenth of the coherence tests' rounds with 8 vCPUs. It also makes sure
 that the tests can fail: `scripts/x86-coherence-mistakes.sh` plants each mistake of `crates/emu-x86soft/tests/mistakes` and runs the
 tests that its first lines name. `x86cache` there is a unit test of `crates/emu-x86cache`.
 And it runs `invalidate.rs` and `invalidate_smp.rs`, random programs whose mappings and code change, from
@@ -1926,6 +1926,10 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
+- `checks` and `script-tests` (a trial since 2026-12-29, for about 20 runs: mek runs most of them beside `ci.yml`'s jobs, and `MEK_JOBS` names
+  neither): `together` runs the `checks-*` reports on one machine, `shellTest` the script tests from the same two lists as `script-tests.sh`.
+  `ci-scope.py check`, `check-rustdoc-fresh.py`, `check-package-files.py`, `check-feature-unification.py` and the translator's planted mistakes run on
+  GitHub only. `test-dex-names.sh` needs a JDK, so it left the list and is a step of its own in `ci.yml`'s `script-tests`.
 - `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check

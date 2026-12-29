@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that sends PendingIntents (Asking.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that binds to services of other processes (Apart.kt), one that sends PendingIntents (Asking.kt), one that says what Back does (Back.kt), one that asks for a permission of the settings (Granted.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one that draws by itself (Drawing.kt) and its native kin (drawing.c), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
+  <uses-permission android:name="android.permission.CAMERA" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <application android:label="Broadcasts">
     <uses-library android:name="org.apache.http.legacy" android:required="false" />
@@ -15,7 +17,22 @@
       </intent-filter>
     </activity>
     <activity android:name=".Answering" android:exported="false" />
+    <activity android:name=".Apart" android:exported="true" />
     <activity android:name=".Asking" android:exported="true" />
+    <activity android:name=".Back" android:exported="true" />
+    <activity android:name=".BackLast" android:exported="true" />
+    <activity android:name=".BackOff" android:enableOnBackInvokedCallback="false" android:exported="true" />
+    <activity android:name=".BackOn" android:enableOnBackInvokedCallback="true" android:exported="true" />
+    <activity android:name=".Browsing" android:exported="true" />
+    <activity android:name=".Drawing" android:exported="true" />
+    <activity android:name="android.app.NativeActivity" android:exported="true">
+      <meta-data android:name="android.app.lib_name" android:value="drawing" />
+    </activity>
+    <activity android:name=".Granted" android:exported="true" />
+    <activity android:name=".OpenGl" android:exported="true">
+      <meta-data android:name="android.app.lib_name" android:value="opengl" />
+    </activity>
+    <activity android:name=".JavaGl" android:exported="true" />
     <activity android:name=".Keeping" android:exported="true" />
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />
@@ -24,6 +41,8 @@
     <provider android:name=".Shared" android:authorities="simee.fixture.one;simee.fixture.two" android:exported="false">
       <meta-data android:name="paths" android:value="shared" />
     </provider>
+    <service android:name=".Far" android:exported="false" android:process=":far" />
+    <service android:name=".Broken" android:exported="false" android:process=":broken" />
     <service android:name=".Working" android:exported="false">
       <intent-filter>
         <action android:name="simee.fixture.WORK" />

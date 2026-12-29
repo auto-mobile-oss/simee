@@ -1863,15 +1863,17 @@ fn a_page_that_changed_number_or_kind_keeps_no_jumps() {
     assert_eq!(rig.run(jump), Left::NoBlock { from: None });
 }
 
-/// Another page in its place takes a page's number, and with it the jumps into every part of it; no other page's.
+/// Another page in its place takes a page's number, but not yet the jumps into it: a third page does, those into every part of it and no
+/// other page's.
 #[test]
-fn a_page_that_loses_its_place_keeps_no_jumps() {
+fn a_page_that_loses_its_place_keeps_its_jumps_until_the_next() {
     let mut rig = Rig::new();
     let jump = jump_to_rcx(&mut rig, USER);
     let end = rig.simple(USER, code!("call qword ptr gs:[{S}]"; S = area::stub::INTERPRET));
     let page = 0x40_2000u64;
     let (next, same) = (page + 4096, page + ((area::PAGES as u64) << 12));
-    assert_eq!(area::page_offset(page), area::page_offset(same));
+    let third = same + ((area::PAGES as u64) << 12);
+    assert!([same, third].iter().all(|other| area::page_offset(page) == area::page_offset(*other)));
     let goes = |rig: &mut Rig, pc: u64| {
         rig.area.state().gpr[1] = pc;
         rig.run(jump) == Left::Interpret
@@ -1890,11 +1892,33 @@ fn a_page_that_loses_its_place_keeps_no_jumps() {
     for at in lines {
         assert!(goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
     }
+    // In turns, as a program and a library that call each other: nothing is lost.
+    for _ in 0..3 {
+        has(&mut rig, same + 0x800, 3);
+        for at in lines {
+            assert!(goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+        }
+        has(&mut rig, page, 1);
+        assert!(goes(&mut rig, same + 0x800));
+    }
+    has(&mut rig, third + 0x7f3, 4);
+    for at in lines {
+        assert!(goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
+    }
+    assert!(!goes(&mut rig, same + 0x800) && goes(&mut rig, third + 0x7f3));
+    // An invalidation finds both, and what was aside is numbered again when the other goes.
+    rig.area.flush(Flush::Page { va: third, pcid: 0 });
+    assert!(goes(&mut rig, page) && !goes(&mut rig, third + 0x7f3));
     has(&mut rig, same + 0x800, 3);
+    rig.area.flush(Flush::Page { va: page, pcid: 0 });
     for at in lines {
         assert!(!goes(&mut rig, page + at) && goes(&mut rig, next + at), "{at:#x}");
     }
     assert!(goes(&mut rig, same + 0x800));
+    // Another number is other code, for a page that is aside too.
+    has(&mut rig, page, 1);
+    rig.area.set_page(&key(same, USER), USER_PAGE.entry(same, 5, 0).0, PageId(5));
+    assert!(!goes(&mut rig, same + 0x800) && goes(&mut rig, page));
 }
 
 /// The kernel ends a program whose thread faults with the fault's signal blocked.

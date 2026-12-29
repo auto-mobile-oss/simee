@@ -27,9 +27,9 @@ mod print;
 pub(crate) mod proc;
 mod process;
 pub(crate) mod signals;
-mod sockets;
+pub(crate) mod sockets;
 mod streams;
-mod text;
+pub(crate) mod text;
 pub(crate) mod threads;
 pub(crate) mod users;
 mod zlib;
@@ -113,10 +113,10 @@ pub fn find(name: &CStr) -> Option<u64> {
     }
     let bytes = name.to_bytes();
     let of = |start: &[u8], table: fn(&[u8]) -> Option<u64>| bytes.strip_prefix(start).and_then(table);
-    if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)) {
+    if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)).or_else(|| crate::gl::find(name)) {
         return Some(at);
     }
-    use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
+    use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, crate::activity as aa, crate::configuration as ac, crate::input as ai, crate::window as aw, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
         b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => o::getenv,
@@ -153,7 +153,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"bsearch" => sys::bsearch, b"qsort" => sys::qsort, b"lfind" => sys::lfind,
         b"tsearch" => sys::tsearch, b"tfind" => sys::tfind, b"tdelete" => sys::tdelete, b"twalk" => sys::twalk,
         b"strtok" => sys::strtok, b"stpcpy" => sys::stpcpy, b"wcschr" => sys::wcschr, b"scalbn" => sys::scalbn,
-        b"scalbnf" => sys::scalbnf, b"sleep" => sys::sleep,
+        b"scalbnf" => sys::scalbnf, b"ilogb" => t::ilogb, b"ilogbf" => t::ilogbf, b"ffs" => sys::ffs, b"sleep" => sys::sleep,
         b"strcasecmp" => sys::strcasecmp, b"strcat" => sys::strcat,
         b"strchr" => sys::strchr, b"strcpy" => sys::strcpy, b"strcspn" => sys::strcspn, b"strncasecmp" => sys::strncasecmp,
         b"strncat" => sys::strncat, b"strncpy" => sys::strncpy, b"strnlen" => sys::strnlen, b"strpbrk" => sys::strpbrk,
@@ -168,7 +168,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"isxdigit" => t::isxdigit, b"isdigit_l" => t::isdigit, b"islower_l" => t::islower, b"isupper_l" => t::isupper, b"isxdigit_l" => t::isxdigit,
         b"tolower" => t::lower, b"toupper" => t::upper,
         // The same, told how large a buffer is.
-        b"__memcpy_chk" => c::memcpy, b"__memmove_chk" => c::memmove, b"__memset_chk" => c::memset, b"__read_chk" => c::read,
+        b"__memcpy_chk" => c::memcpy, b"__poll_chk" => c::poll, b"__memmove_chk" => c::memmove, b"__memset_chk" => c::memset, b"__read_chk" => c::read,
         b"__readlink_chk" => c::readlink, b"__strcat_chk" => c::strcat, b"__strchr_chk" => c::strchr,
         b"__strcpy_chk" => c::strcpy, b"__strlcpy_chk" => c::strlcpy, b"__strlen_chk" => c::strlen,
         b"__strncpy_chk" => c::strncpy, b"__strrchr_chk" => c::strrchr, b"__vsnprintf_chk" => c::vsnprintf,
@@ -245,7 +245,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"strtoumax" => t::strtoull, b"strtoimax" => t::strtoll, b"__strncat_chk" => c::strncat, b"__strlcat_chk" => c::strlcat,
         b"sysinfo" => o::sysinfo, b"pthread_rwlockattr_init" => p::rwlockattr_init, b"pthread_rwlockattr_destroy" => p::rwlockattr_init,
         b"pthread_getcpuclockid" => p::getcpuclockid, b"fscanf" => s::fscanf, b"vfscanf" => s::vfscanf, b"vprintf" => s::vprintf,
-        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv,
+        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv, b"execvp" => o::execv,
         b"mallinfo" => o::mallinfo, b"sched_getcpu" => o::getcpu, b"ASharedMemory_setProt" => o::shared_set_protection,
         b"imaxdiv" => sys::ldiv, b"lldiv" => sys::ldiv, b"nexttoward" => t::nexttoward, b"nexttowardf" => t::nexttowardf,
         b"inet_ntoa" => sys::inet_ntoa, b"gethostbyname" => k::gethostbyname, b"gethostbyname2" => k::gethostbyname2,
@@ -311,10 +311,61 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"getaddrinfo" => k::getaddrinfo, b"getifaddrs" => k::getifaddrs, b"freeifaddrs" => k::freeifaddrs, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
         b"getsockname" => k::getsockname, b"getsockopt" => k::getsockopt, b"if_indextoname" => k::if_indextoname,
         b"if_nametoindex" => k::if_nametoindex, b"inet_addr" => k::inet_addr, b"inet_ntop" => k::inet_ntop,
-        b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,
+        b"inet_aton" => k::inet_aton, b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,
         b"recvmmsg" => k::recvmmsg, b"recvmsg" => k::recvmsg, b"send" => k::send, b"sendmmsg" => k::sendmmsg,
         b"sendmsg" => k::sendmsg, b"sendto" => k::sendto, b"setsockopt" => k::setsockopt, b"shutdown" => k::shutdown,
         b"socket" => k::socket, b"socketpair" => k::socketpair,
+        // What a library that draws its own screen uses: its window, its input, its activity and the phone's configuration.
+        b"AConfiguration_copy" => ac::copy, b"AConfiguration_delete" => ac::delete,
+        b"AConfiguration_fromAssetManager" => ac::from_assets, b"AConfiguration_getCountry" => ac::country,
+        b"AConfiguration_getDensity" => ac::number::<4>, b"AConfiguration_getKeyboard" => ac::number::<5>,
+        b"AConfiguration_getKeysHidden" => ac::number::<7>, b"AConfiguration_getLanguage" => ac::language,
+        b"AConfiguration_getLayoutDirection" => ac::number::<18>, b"AConfiguration_getMcc" => ac::number::<0>,
+        b"AConfiguration_getMnc" => ac::number::<1>, b"AConfiguration_getNavHidden" => ac::number::<8>,
+        b"AConfiguration_getNavigation" => ac::number::<6>, b"AConfiguration_getOrientation" => ac::number::<2>,
+        b"AConfiguration_getScreenHeightDp" => ac::number::<16>, b"AConfiguration_getScreenLong" => ac::number::<11>,
+        b"AConfiguration_getScreenRound" => ac::number::<12>, b"AConfiguration_getScreenSize" => ac::number::<10>,
+        b"AConfiguration_getScreenWidthDp" => ac::number::<15>, b"AConfiguration_getSdkVersion" => ac::number::<9>,
+        b"AConfiguration_getSmallestScreenWidthDp" => ac::number::<17>, b"AConfiguration_getTouchscreen" => ac::number::<3>,
+        b"AConfiguration_getUiModeNight" => ac::number::<14>, b"AConfiguration_getUiModeType" => ac::number::<13>,
+        b"AConfiguration_new" => ac::new, b"AInputEvent_getDeviceId" => ai::device, b"AInputEvent_getSource" => ai::source,
+        b"AInputEvent_getType" => ai::kind, b"AInputQueue_attachLooper" => ai::attach,
+        b"AInputQueue_detachLooper" => ai::detach, b"AInputQueue_finishEvent" => ai::finish,
+        b"AInputQueue_getEvent" => ai::next, b"AInputQueue_hasEvents" => ai::has_events,
+        b"AInputQueue_preDispatchEvent" => ai::before, b"AKeyEvent_getAction" => ai::action,
+        b"AKeyEvent_getDownTime" => ai::down, b"AKeyEvent_getEventTime" => ai::time, b"AKeyEvent_getFlags" => ai::flags,
+        b"AKeyEvent_getKeyCode" => ai::first, b"AKeyEvent_getMetaState" => ai::meta, b"AKeyEvent_getRepeatCount" => ai::repeats,
+        b"AKeyEvent_getScanCode" => ai::second, b"AMotionEvent_getAction" => ai::action,
+        b"AMotionEvent_getAxisValue" => ai::axis, b"AMotionEvent_getButtonState" => ai::first,
+        b"AMotionEvent_getDownTime" => ai::down, b"AMotionEvent_getEdgeFlags" => ai::second,
+        b"AMotionEvent_getEventTime" => ai::time, b"AMotionEvent_getFlags" => ai::flags,
+        b"AMotionEvent_getHistoricalAxisValue" => ai::past_axis, b"AMotionEvent_getHistoricalEventTime" => ai::history_time,
+        b"AMotionEvent_getHistoricalOrientation" => ai::past::<8>, b"AMotionEvent_getHistoricalPressure" => ai::past::<2>,
+        b"AMotionEvent_getHistoricalRawX" => ai::past::<11>, b"AMotionEvent_getHistoricalRawY" => ai::past::<12>,
+        b"AMotionEvent_getHistoricalSize" => ai::past::<3>, b"AMotionEvent_getHistoricalToolMajor" => ai::past::<6>,
+        b"AMotionEvent_getHistoricalToolMinor" => ai::past::<7>, b"AMotionEvent_getHistoricalTouchMajor" => ai::past::<4>,
+        b"AMotionEvent_getHistoricalTouchMinor" => ai::past::<5>, b"AMotionEvent_getHistoricalX" => ai::past::<0>,
+        b"AMotionEvent_getHistoricalY" => ai::past::<1>, b"AMotionEvent_getHistorySize" => ai::history,
+        b"AMotionEvent_getMetaState" => ai::meta, b"AMotionEvent_getOrientation" => ai::now::<8>,
+        b"AMotionEvent_getPointerCount" => ai::pointers, b"AMotionEvent_getPointerId" => ai::pointer_id,
+        b"AMotionEvent_getPressure" => ai::now::<2>, b"AMotionEvent_getRawX" => ai::now::<11>,
+        b"AMotionEvent_getRawY" => ai::now::<12>, b"AMotionEvent_getSize" => ai::now::<3>,
+        b"AMotionEvent_getToolMajor" => ai::now::<6>, b"AMotionEvent_getToolMinor" => ai::now::<7>,
+        b"AMotionEvent_getToolType" => ai::tool, b"AMotionEvent_getTouchMajor" => ai::now::<4>,
+        b"AMotionEvent_getTouchMinor" => ai::now::<5>, b"AMotionEvent_getX" => ai::now::<0>,
+        b"AMotionEvent_getXOffset" => ai::offset_x, b"AMotionEvent_getXPrecision" => ai::precision_x,
+        b"AMotionEvent_getY" => ai::now::<1>, b"AMotionEvent_getYOffset" => ai::offset_y,
+        b"AMotionEvent_getYPrecision" => ai::precision_y, b"ANativeActivity_finish" => aa::finish,
+        b"ANativeActivity_hideSoftInput" => aa::hide_keyboard, b"ANativeActivity_setWindowFlags" => aa::set_window_flags,
+        b"ANativeActivity_setWindowFormat" => aa::set_window_format, b"ANativeActivity_showSoftInput" => aa::show_keyboard,
+        b"ANativeWindow_acquire" => aw::acquire, b"ANativeWindow_fromSurface" => aw::from_surface,
+        b"ANativeWindow_getBuffersDataSpace" => aw::colors, b"ANativeWindow_getFormat" => aw::format,
+        b"ANativeWindow_getHeight" => aw::height, b"ANativeWindow_getWidth" => aw::width, b"ANativeWindow_lock" => aw::lock,
+        b"ANativeWindow_release" => aw::release, b"ANativeWindow_setBuffersDataSpace" => aw::set_colors,
+        b"ANativeWindow_setBuffersGeometry" => aw::set_geometry, b"ANativeWindow_setBuffersTransform" => aw::set_transform,
+        b"ANativeWindow_setFrameRate" => aw::set_rate, b"ANativeWindow_setFrameRateWithChangeStrategy" => aw::set_rate_when,
+        b"ANativeWindow_toSurface" => aw::to_surface, b"ANativeWindow_tryAllocateBuffers" => aw::nothing_to_do,
+        b"ANativeWindow_unlockAndPost" => aw::post,
         // The app's assets.
         b"AAssetManager_fromJava" => a::from_java, b"AAssetManager_open" => a::open, b"AAsset_close" => a::close,
         b"AAsset_getBuffer" => a::buffer, b"AAsset_getLength" => a::length, b"AAsset_getLength64" => a::length,
@@ -330,7 +381,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pipe2" => f::pipe2, b"read" => f::read, b"readdir" => f::readdir, b"readlink" => f::readlink, b"realpath" => f::realpath,
         b"remove" => f::remove, b"rename" => f::rename, b"rmdir" => f::rmdir, b"sendfile" => f::sendfile, b"stat" => f::stat,
         b"statvfs" => f::statvfs, b"statvfs64" => f::statvfs, b"symlink" => f::symlink, b"truncate" => f::truncate, b"umask" => f::umask,
-        b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
+        b"access" => f::access, b"faccessat" => f::faccessat, b"fchdir" => f::fchdir, b"fstatat64" => f::fstatat, b"sendfile64" => f::sendfile, b"symlinkat" => f::symlinkat, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
         b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
         b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
         b"utimes" => f::utimes, b"utime" => f::utime, b"linkat" => f::linkat, b"mkdirat" => f::mkdirat, b"mkfifo" => f::mkfifo, b"renameat" => f::renameat,
@@ -346,7 +397,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"__sF" => &raw const s::FIRST, b"stderr" => &raw const s::STDERR, b"stdin" => &raw const s::STDIN, b"_ctype_" => &raw const t::CTYPE,
         b"environ" => o::environ(), b"__progname" => o::name(), b"stdout" => &raw const s::STDOUT,
         b"fclose" => s::fclose, b"fdopen" => s::fdopen, b"feof" => s::feof, b"ferror" => s::ferror, b"fflush" => s::fflush,
-        b"fgets" => s::fgets, b"fileno" => s::fileno, b"fopen" => s::fopen, b"fputc" => s::fputc, b"fputs" => s::fputs,
+        b"fgets" => s::fgets, b"fileno" => s::fileno, b"fopen" => s::fopen, b"fputc" => s::fputc, b"putc" => s::fputc, b"fputs" => s::fputs,
         b"fputwc" => s::fputwc, b"fread" => s::fread, b"fseek" => s::fseeko, b"fseeko" => s::fseeko, b"ftell" => s::ftello,
         b"ftello" => s::ftello, b"fwrite" => s::fwrite, b"getc" => s::getc, b"getwc" => s::getwc, b"puts" => s::puts,
         b"funopen" => s::funopen, b"setbuf" => s::setbuf, b"setvbuf" => s::setvbuf, b"ungetc" => s::ungetc, b"ungetwc" => s::ungetwc,

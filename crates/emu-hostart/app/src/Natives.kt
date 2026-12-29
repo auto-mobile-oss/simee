@@ -69,6 +69,15 @@ object Natives {
     check(redFirst(c, of("nativeCopyPixelsToBuffer"), of("nativeCopyPixelsFromBuffer"), field(c, "mNativePtr").getLong(red))) { "Bitmap's copies were not replaced" }
   }
 
+  /** Has the Surfaces an app draws into kept by [answers] (Surfaces.kt); [was] is what answered Surface's natives. */
+  @JvmStatic external fun surfaces(surface: Class<*>, queue: Class<*>, answers: Class<*>, was: LongArray): Boolean
+
+  /** And a SurfaceTexture's, a TextureView's and its layer's. */
+  @JvmStatic external fun textures(texture: Class<*>, view: Class<*>, layer: Class<*>): Boolean
+
+  /** And has them told of an ImageReader's Surface and images, which [surface] and [image] made. */
+  @JvmStatic external fun readers(reader: Class<*>, surface: Long, image: Long): Boolean
+
   /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
   @JvmStatic external fun spans(trace: Class<*>): Boolean
 
@@ -91,6 +100,8 @@ object Natives {
 
   private fun entryOf(m: Method) = entry(artMethod.getLong(m))
 
+  fun entryOf(c: Class<*>, name: String) = entryOf(c.declaredMethods.single { it.name == name && Modifier.isNative(it.modifiers) })
+
   /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
   @JvmStatic external fun loader(runtime: Class<*>, system: Class<*>, original: Long): Boolean
 
@@ -105,7 +116,7 @@ object Natives {
   @JvmStatic external fun threadId(): Int
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File, gl: File?) {
     dir.mkdirs()
     for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
@@ -119,8 +130,161 @@ object Natives {
     System.load(file.path)
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
     check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
+    check(activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)) { "NativeActivity's natives were not replaced" }
     hasLoader = true
     systemFonts(fonts.path)
+    if (gl != null) {
+      openGl(gl.path)
+      val classes = OPEN_GL.map { Class.forName(it, false, null) }.toTypedArray()
+      check(openGlClasses(classes, Class.forName("android.opengl.GLUtils", false, null))) { "OpenGL's natives were not replaced" }
+      hasGl = true
+    }
+  }
+
+  /** Whether an app's libraries have OpenGL ES, from the renderer simee keeps for its emulator (crates/emu-elfload/src/gl.rs). */
+  var hasGl = false
+    private set
+
+  @JvmStatic private external fun openGl(dir: String)
+
+  /** Has Java's OpenGL classes ask for their natives, in openGlNatives, when an app first uses one (crates/emu-elfload/src/java_gl.rs). */
+  @JvmStatic private external fun openGlClasses(classes: Array<Class<*>>, utilities: Class<*>): Boolean
+
+  private val OPEN_GL =
+    listOf("EGL14", "EGL15", "EGLExt", "GLES10", "GLES11", "GLES11Ext", "GLES20", "GLES30", "GLES31", "GLES31Ext", "GLES32").map { "android.opengl.$it" } +
+      listOf("EGLImpl", "GLImpl").map { "com.google.android.gles_jni.$it" }
+
+  /** The natives [c] declares, a line each: its name, theirs, and their signature. */
+  @JvmStatic
+  fun openGlNatives(c: Class<*>): String {
+    // Android's own code gives the first two these when they are first used.
+    when (c.simpleName) {
+      "EGL14" -> for (kind in listOf("Context", "Display", "Surface")) field(c, "EGL_NO_${kind.uppercase()}").set(null, eglObject("EGL$kind", 0))
+      "EGL15" -> {
+        for (kind in listOf("Context", "Display", "Surface")) field(c, "EGL_NO_${kind.uppercase()}").set(null, openGlMade("EGL$kind", 0))
+        for (kind in listOf("Image", "Sync")) field(c, "EGL_NO_${kind.uppercase()}").set(null, eglObject("EGL$kind", 0))
+      }
+    }
+    return c.declaredMethods.filter { Modifier.isNative(it.modifiers) && it.name != "_nativeClassInit" }.joinToString("\n") { "${c.simpleName} ${it.name} ${signature(it)}" }
+  }
+
+  private fun eglObject(kind: String, handle: Long): Any =
+    Class.forName(if (kind.endsWith("Impl")) "com.google.android.gles_jni.$kind" else "android.opengl.$kind", false, null).getDeclaredConstructor(java.lang.Long.TYPE).apply { isAccessible = true }.newInstance(handle)
+
+  /** The object that keeps what EGL gave; for nothing, the one that apps compare with. */
+  @JvmStatic
+  fun openGlMade(kind: String, handle: Long): Any? {
+    if (handle != 0L || kind == "EGLConfig") return eglObject(kind, handle)
+    val of = if (kind == "EGLSync" || kind == "EGLImage") android.opengl.EGL15::class.java else android.opengl.EGL14::class.java
+    return field(of, "EGL_NO_${kind.removePrefix("EGL").uppercase()}").get(null)
+  }
+
+  /** Has the loader answer NativeActivity's and InputQueue's natives (crates/emu-elfload/src/activity.rs, input.rs). */
+  @JvmStatic private external fun activities(activity: Class<*>, queue: Class<*>): Boolean
+
+  // What the loader's ANativeWindow, AInputQueue, AConfiguration and ANativeActivity ask. Numbers go over packed.
+
+  private fun packed(size: Int, put: java.nio.ByteBuffer.() -> Unit): ByteArray = java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply(put).array()
+
+  /** The number of an app's Surface or SurfaceTexture, held for the library; null when Android's own code has it or it is gone. */
+  @JvmStatic
+  fun windowOf(surface: Any): ByteArray? {
+    val id =
+      when (surface) {
+        is android.graphics.SurfaceTexture -> Surfaces.textureSurface(surface)
+        else -> (Surfaces.numberOf(surface as android.view.Surface) ?: return null).also { Surfaces.hold(it) }
+      }
+    return packed(8) { putLong(id) }
+  }
+
+  @JvmStatic
+  fun windowDone(id: Long): Any? {
+    Surfaces.release(id)
+    return null
+  }
+
+  @JvmStatic fun windowSurface(id: Long): android.view.Surface? = Surfaces.again(id)
+
+  @JvmStatic fun windowShape(id: Long): ByteArray? = Surfaces.shape(id)?.let { s -> packed(12) { s.forEach { putInt(it) } } }
+
+  @JvmStatic
+  fun windowGive(id: Long, pixels: java.nio.ByteBuffer, width: Int, height: Int, format: Int): Any? {
+    Surfaces.give(id, pixels, width, height, format)
+    return null
+  }
+
+  /** What input.rs reads: the axes are those up to AXIS_HSCROLL, by their numbers, and then the place on the screen. */
+  @JvmStatic
+  fun event(e: android.view.InputEvent): ByteArray =
+    when (e) {
+      is android.view.KeyEvent ->
+        packed(52) {
+          for (n in intArrayOf(1, e.source, e.deviceId, e.action, e.flags, e.metaState)) putInt(n)
+          putLong(e.downTime * 1_000_000).putLong(e.eventTime * 1_000_000)
+          putInt(e.keyCode).putInt(e.scanCode).putInt(e.repeatCount)
+        }
+      is android.view.MotionEvent -> {
+        val axes = 11
+        packed(76 + e.pointerCount * 8 + (e.historySize + 1) * (8 + e.pointerCount * (axes + 2) * 4)) {
+          for (n in intArrayOf(2, e.source, e.deviceId, e.action, e.flags, e.metaState)) putInt(n)
+          putLong(e.downTime * 1_000_000).putLong(e.eventTime * 1_000_000)
+          putInt(e.buttonState).putInt(e.edgeFlags).putInt(0)
+          val (x, y) = e.rawX - e.x to e.rawY - e.y
+          putFloat(x).putFloat(y).putFloat(e.xPrecision).putFloat(e.yPrecision)
+          putInt(e.pointerCount).putInt(e.historySize + 1)
+          for (p in 0 until e.pointerCount) putInt(e.getPointerId(p)).putInt(e.getToolType(p))
+          for (h in 0..e.historySize) {
+            val now = h == e.historySize
+            putLong((if (now) e.eventTime else e.getHistoricalEventTime(h)) * 1_000_000)
+            for (p in 0 until e.pointerCount) {
+              fun axis(a: Int) = if (now) e.getAxisValue(a, p) else e.getHistoricalAxisValue(a, p, h)
+              for (a in 0 until axes) putFloat(axis(a))
+              putFloat(axis(0) + x).putFloat(axis(1) + y)
+            }
+          }
+        }
+      }
+      else -> error("not an event: $e")
+    }
+
+  /** A library is through with an event of an InputQueue, on whatever thread: the queue's own is told. */
+  @JvmStatic
+  fun finished(queue: java.lang.ref.WeakReference<*>, event: Long, handled: Boolean): Any? {
+    android.os.Handler.createAsync(android.os.Looper.getMainLooper()).post {
+      queue.get()?.let { method(it.javaClass, "finishInputEvent", 2).on(it, event, handled) }
+    }
+    return null
+  }
+
+  /** Language and country, two letters each, and then what AConfiguration has, in the order configuration.rs reads. */
+  @JvmStatic
+  fun configuration(): ByteArray {
+    val c = android.app.ActivityThread.currentApplication().resources.configuration
+    val layout = c.screenLayout
+    // "Hidden" only when the soft keyboard is what's hidden, as Resources tells its assets.
+    val keys = if (c.keyboardHidden == 1 && c.hardKeyboardHidden == 2) 3 else c.keyboardHidden
+    val numbers =
+      intArrayOf(c.mcc, c.mnc, c.orientation, c.touchscreen, c.densityDpi, c.keyboard, c.navigation, keys, 0, android.os.Build.VERSION.SDK_INT,
+        layout and 15, layout shr 4 and 3, layout shr 8 and 3, c.uiMode and 15, c.uiMode shr 4 and 3, c.screenWidthDp, c.screenHeightDp, c.smallestScreenWidthDp, layout shr 6 and 3)
+    return packed(4 + 4 * numbers.size) {
+      for (s in listOf(c.locales[0].language, c.locales[0].country)) put(s.padEnd(2, '\u0000').take(2).toByteArray())
+      numbers.forEach { putInt(it) }
+    }
+  }
+
+  /** What a library asks of its activity, on whatever thread. */
+  @JvmStatic
+  fun please(a: android.app.NativeActivity, what: Int, first: Int, second: Int): Any? {
+    android.os.Handler.createAsync(android.os.Looper.getMainLooper()).post {
+      when (what) {
+        0 -> a.finish()
+        1 -> a.window.setFormat(first)
+        2 -> a.window.setFlags(first, first or second)
+        3 -> method(a.javaClass, "showIme", 1).on(a, first)
+        4 -> method(a.javaClass, "hideIme", 1).on(a, first)
+      }
+    }
+    return null
   }
 
   /** This thread's Looper, for a library that has it watch files (crates/emu-elfload/src/looper.rs). */

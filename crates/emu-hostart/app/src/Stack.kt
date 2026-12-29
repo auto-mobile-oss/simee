@@ -76,8 +76,8 @@ class Stack(private val app: App, private val config: Configuration, private val
           if (config.keyboard != Configuration.KEYBOARD_UNDEFINED && config.keyboard != Configuration.KEYBOARD_NOKEYS) {
             reqInputFeatures = android.content.pm.ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD
           }
-          // There is no OpenGL here for an app's own renderer (#5841), so it is told so.
-          reqGlEsVersion = android.content.pm.ConfigurationInfo.GL_ES_VERSION_UNDEFINED
+          // 3.1, or that there is none.
+          reqGlEsVersion = if (Natives.hasGl) 0x30001 else android.content.pm.ConfigurationInfo.GL_ES_VERSION_UNDEFINED
         }
       },
       "startActivities" to { a -> (a[3] as Array<*>).map { start(it as Intent, null, a[5] as IBinder?, null, -1) }.min() },
@@ -100,13 +100,20 @@ class Stack(private val app: App, private val config: Configuration, private val
       main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_OK, granted) } }
       return ActivityManager.START_SUCCESS
     }
+    if (asked.action == "android.app.role.action.REQUEST_ROLE") {
+      val given = permissions.askRole(asked.getStringExtra(Intent.EXTRA_ROLE_NAME))
+      StoodIn.add(StoodIn.OUTSIDE, "the role dialog: ${if (given) "granted" else "no such role"}")
+      main.post { of(resultTo)?.let { deliver(it, who, request, if (given) Activity.RESULT_OK else Activity.RESULT_CANCELED, null) } }
+      return ActivityManager.START_SUCCESS
+    }
     // There is no share sheet: a chooser goes to the app's own match, when it has one.
     if (asked.action == Intent.ACTION_CHOOSER) StoodIn.add(StoodIn.OUTSIDE, "the share sheet")
     @Suppress("DEPRECATION") val intent = if (asked.action == Intent.ACTION_CHOOSER) asked.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: asked else asked
     val info = app.resolve(intent, type).firstOrNull()
     val phones = if (info == null) phones(asked) else null
     if (phones != null) {
-      StoodIn.add(StoodIn.OUTSIDE, "$phones: opened, and closed at once")
+      val given = permissions.askSettings(asked.action)
+      StoodIn.add(StoodIn.OUTSIDE, if (given != null) "$phones: $given granted" else "$phones: opened, and closed at once")
       if (request >= 0) main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_CANCELED, null) } }
       return ActivityManager.START_SUCCESS
     }

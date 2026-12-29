@@ -1,0 +1,14 @@
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+Found by: x86run/run a_page_that_loses_its_place_keeps_its_jumps_until_the_next
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -902,7 +902,7 @@ impl Area {
+                     self.put_page_number(table, slot, id);
+                     return;
+                 }
+-                self.drop_jumps_of(table, it);
++                let _ = it;
+             }
+         }
+         self.code_pages(table).put(slot, page);

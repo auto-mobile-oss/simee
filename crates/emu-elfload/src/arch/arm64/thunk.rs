@@ -3,6 +3,9 @@
 
 use emu_elfmath::branch;
 
+/// What code is written in: words of four bytes.
+pub type Unit = u32;
+
 /// The room each piece of code takes at most: 17 instructions.
 pub const EACH: usize = 68;
 
@@ -76,6 +79,12 @@ pub fn narrow(n: u32) -> Option<Vec<u32>> {
         _ => return None,
     };
     Some([extend].into_iter().chain(forward(n)).collect())
+}
+
+/// Jumps to `to` with the bytes in these registers extended, as Apple's code has its callers do.
+pub fn extended(registers: &[u32], to: u64) -> Vec<u32> {
+    // and wN, wN, #0xff
+    registers.iter().map(|r| 0x1200_1c00 | r << 5 | r).chain(address(16, to)).chain([BR_X16]).collect()
 }
 
 /// A JNI function for a library: the real environment, 8 bytes into the library's own, takes its place in x0, and its

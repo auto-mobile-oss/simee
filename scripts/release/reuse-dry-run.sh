@@ -29,9 +29,10 @@ repo=${GITHUB_REPOSITORY:-} sha=${GITHUB_SHA:-} branch=release/v${VERSION:-}
 tree=$(git rev-parse 'HEAD^{tree}') || build "no tree"
 parent=$(git rev-parse 'HEAD^1') || build "no parent: a checkout of depth 1?"
 
-export repo sha branch
-head=$(gh api "repos/$repo/commits/$sha/pulls" --jq '.[] | select(.merged_at != null and .merge_commit_sha == env.sha
-  and .base.ref == "main" and .head.ref == env.branch and .head.repo.full_name == env.repo) | .head.sha') ||
+# For the `--jq` programs; not `repo` and the like, which a `gh` wrapper may have variables of its own for.
+export REUSE_REPO=$repo REUSE_SHA=$sha REUSE_BRANCH=$branch
+head=$(gh api "repos/$repo/commits/$sha/pulls" --jq '.[] | select(.merged_at != null and .merge_commit_sha == env.REUSE_SHA
+  and .base.ref == "main" and .head.ref == env.REUSE_BRANCH and .head.repo.full_name == env.REUSE_REPO) | .head.sha') ||
   build "couldn't ask GitHub for the pull request"
 [[ $head =~ ^[0-9a-f]{40}$ ]] || build "no single merged pull request from $branch"
 
@@ -41,8 +42,8 @@ built=$(gh api "repos/$repo/git/commits/$head" --jq .tree.sha) || build "couldn'
 [ "$built" = "$tree" ] || build "$head has the tree ${built:-(none)}, and this commit $tree"
 
 run=$(gh api "repos/$repo/actions/workflows/release.yml/runs?event=pull_request&head_sha=$head&per_page=50" --jq '[.workflow_runs[]
-  | select(.status == "completed" and .conclusion == "success" and .event == "pull_request" and .head_branch == env.branch
-  and .head_repository.full_name == env.repo and .path == ".github/workflows/release.yml")] | max_by(.id) | .id // empty') ||
+  | select(.status == "completed" and .conclusion == "success" and .event == "pull_request" and .head_branch == env.REUSE_BRANCH
+  and .head_repository.full_name == env.REUSE_REPO and .path == ".github/workflows/release.yml")] | max_by(.id) | .id // empty') ||
   build "couldn't ask GitHub for the dry run"
 [[ $run =~ ^[0-9]+$ ]] || build "no green dry run on $head"
 

@@ -2,7 +2,7 @@
 name = "simee-desktop"
 description = "simee desktop app: one live, interactive window for iOS simulator and Android emulator devices, rendered with Rune."
 # The release's version, as in ../Cargo.toml: scripts/release.sh writes both, build.rs compares them.
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -221,6 +221,8 @@ opt-level = 0
 [profile.ci.package.simee-emu-sparse]
 opt-level = 0
 [profile.ci.package.simee-emu-whpx]
+opt-level = 0
+[profile.ci.package.simee-emu-x86dec]
 opt-level = 0
 [profile.ci.package.simee-encode]
 opt-level = 0

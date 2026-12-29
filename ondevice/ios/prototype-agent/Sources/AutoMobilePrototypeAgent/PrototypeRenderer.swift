@@ -487,7 +487,11 @@
             case "slider":
                 PrototypeSliderView(node: node, model: model, style: style)
             case "chip":
-                PrototypeChipView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformChipView(node: node, model: model, style: style)
+                } else {
+                    PrototypeChipView(node: node, model: model, style: style)
+                }
             case "card":
                 PrototypeCardView(node: node, model: model, style: style, cornerRadius: cardCornerRadius)
             case "radioGroup":
@@ -499,14 +503,18 @@
             case "listItem":
                 PrototypeListItemView(node: node, model: model, style: style)
             case "iconButton":
-                PrototypeIconButtonView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformIconButtonView(node: node, model: model, style: style)
+                } else {
+                    PrototypeIconButtonView(node: node, model: model, style: style)
+                }
             case "fab":
-                PrototypeFabView(
-                    node: node,
-                    model: model,
-                    style: style,
-                    label: node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
-                )
+                let label = node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
+                if platformInputs {
+                    PrototypePlatformFabView(node: node, model: model, style: style, label: label)
+                } else {
+                    PrototypeFabView(node: node, model: model, style: style, label: label)
+                }
             case "segmentedButton":
                 if platformInputs {
                     PrototypePlatformSegmentedView(node: node, model: model)
@@ -524,7 +532,10 @@
             case "divider":
                 PrototypeDividerView(node: node, style: style)
             case "badge":
-                PrototypeBadgeView(text: interpolated(node.text), style: style, tagged: node.identifier != nil)
+                PrototypeBadgeView(
+                    text: interpolated(node.text), style: style, tagged: node.identifier != nil,
+                    platform: platformInputs, system: platformInputs && model.spec?.theme?.colors == nil
+                )
             case "progress":
                 PrototypeProgressView(node: node, model: model)
             case "adaptive":
@@ -568,7 +579,11 @@
             case "contextMenu":
                 PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
-                PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                if platformInputs {
+                    PrototypePlatformSnackbarView(node: node, model: model, text: interpolated(node.text))
+                } else {
+                    PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                }
             default:
                 EmptyView()
             }
@@ -909,16 +924,23 @@
         /// Filled (default), tonal, elevated, outlined or text, with an optional leading icon.
         @ViewBuilder private var buttonView: some View {
             let button = Button { model.activate(.node(node)) } label: {
-                if let symbol = prototypeSymbol(node.icon) {
-                    // The icon is decoration: a hidden glyph, so the button is one element named by
-                    // its label rather than also exposing the icon's name (#10899).
-                    HStack(spacing: 6) {
-                        PrototypeGlyph(symbol: symbol)
+                Group {
+                    if let symbol = prototypeSymbol(node.icon) {
+                        // The icon is decoration: a hidden glyph, so the button is one element named by
+                        // its label rather than also exposing the icon's name (#10899).
+                        HStack(spacing: 6) {
+                            PrototypeGlyph(symbol: symbol)
+                            buttonLabel
+                        }
+                    } else {
                         buttonLabel
                     }
-                } else {
-                    buttonLabel
                 }
+                .modifier(PrototypeFilledButtonLabel(
+                    style: node.ios?.buttonStyle, variant: node.variant,
+                    color: ComponentColors(palette: palette).authored(style?.color)
+                        ?? ComponentColors(palette: palette).onPrimary
+                ))
             }
             .accessibilityLabel(node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext))
             // A button claims its label's width before its siblings shrink, so a tight row never cuts
@@ -1086,9 +1108,9 @@
         // MARK: Style
 
         /// A card draws the authored uniform radius (a theme token resolves to one); without it,
-        /// Material's 12 pt (#15445).
+        /// Material's 12 pt (#15445), or 20 for the platform's panel.
         private var cardCornerRadius: Double {
-            PrototypeStyleCorners.cardRadius(style?.cornerRadius, shapes: shapes)
+            platformInputs && style?.cornerRadius == nil ? 20 : PrototypeStyleCorners.cardRadius(style?.cornerRadius, shapes: shapes)
         }
 
         private var cornerShape: PrototypeStyleShape {
@@ -1137,7 +1159,10 @@
                 ))
                 .modifier(PrototypeStylePaintModifier(
                     style: style, shape: shape, palette: palette,
-                    clipsContent: PrototypeStyleCorners.clipsContent(nodeType: node.type),
+                    clipsContent: PrototypeStyleCorners.clipsContent(
+                        nodeType: node.type,
+                        authorsShape: style?.cornerRadius != nil || style?.cornerStyle != nil || style?.surface == "glass"
+                    ),
                     styleAnimation: styleAnimation,
                     shimmerAnimated: PrototypeMotion(specMotion: model.spec?.motion, reduceMotion: reduceMotion)
                         .spatial,
@@ -1865,7 +1890,9 @@
                         NodeView(node: child, model: model)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) })
+                    .frame(
+                        height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) }, alignment: .top
+                    )
                     .background(palette.sheetSurface.map { Color($0) } ?? Color(UIColor.systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .contentShape(Rectangle())

@@ -205,8 +205,9 @@ python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> -
 
 It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
 simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. With `--patch` it also
-times a patch to each app [while it runs](#with-no-device-host-art): the whole call, and from the request's arrival in the app to
-the first and last frame with the change.
+times a patch to each app [while it runs](#with-no-device-host-art), the third one after the app starts: the whole call, and from the
+request's arrival to the first and last frame with the change. The numbers are in
+[benchmarks.md](benchmarks.md#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729).
 
 ## Showing one on a device
 
@@ -717,7 +718,22 @@ mismatch and on a fixture that now matches but is still listed
 | `segmentedButton` | `UISegmentedControl` |
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
-| `listItem` | the Material row, with the `switch` or `checkbox` above at its end; the whole row toggles it |
+| `listItem` | a row as high as a cell of the system's list, with a cell's tint and chevron, and the `switch` or `checkbox` above at its end; the whole row toggles it |
+| `snackbar` | a floating panel, on glass since iOS 26: iOS has no snackbar |
+| `tooltip` | a light bubble like the system's tips |
+| `drawer` | a panel in the system's background: iOS has no drawer |
+| `popover` | a glass panel beside its parent in a wide window, a sheet in a narrow one |
+| `chart` | Swift Charts, under every design |
+| `videoPlayer` | the controls in a dark floating capsule, like the system's player |
+| `adaptive` | drawn like the system's split view and tab bar: a sidebar when wide, a floating bar when narrow, a back button with a chevron, a sheet for the supporting pane |
+| `textField` | the system's bordered field, or its gray fill for `filled`, with the label above it |
+| `searchBar` | drawn as the system's search field, which has no room for a spec's results and buttons |
+| `iconButton` | the system's round button; there is no outlined one, so `outlined` is gray |
+| `progress` | the system's bar and spinner; a bar without a value and a ring that fills are drawn |
+| `chip` | a gray capsule, filled while selected: iOS has no chip |
+| `card` | a rounded panel in the system's surface colors: iOS has no card |
+| `fab` | the system's prominent button, round or a capsule, on glass since iOS 26 |
+| `badge` | drawn like a tab's |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
 | `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |
@@ -732,6 +748,10 @@ its items go by their labels; `onScroll: minimize` leaves their icons, still nam
 surface unless `theme.colors` is set. A bar's
 `ios.bottomAccessory` is any node, drawn above the tabs; it is checked like the rest of the spec, except on Android, which never
 draws it. It stays above the tabs under `onScroll: minimize`, and on a node that isn't a bar it is ignored. Android's look is Material 3 either way.
+
+Reference pictures of this look are in `ondevice/goldens/prototype/`, one folder per platform and version.
+`scripts/prototype-goldens.py` shows each screen of `screens.json` on a device and compares it with its picture;
+`--record` replaces them. CI doesn't run it: it needs a device.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where

@@ -120,6 +120,121 @@
         }
     }
 
+    // MARK: Chip, floating action button
+
+    /// iOS has no chip: a gray capsule, as over a list of search results, filled while it is selected.
+    @MainActor
+    struct PrototypePlatformChipView: View {
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.isEnabled) private var isEnabled
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let style: Style?
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            let checked = node.stateKey.flatMap { model.state[$0]?.boolValue }
+            let isOn = checked ?? false
+            let chip = Button { model.activate(.node(node)) } label: {
+                Text(node.label ?? "")
+                    .font(.subheadline)
+                    .foregroundColor(colors.authored(style?.color) ?? (isOn ? colors.onPrimary : colors.content))
+                    .opacity(isEnabled ? 1 : 0.4)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Capsule().fill(isOn ? colors.primary : Color(UIColor.tertiarySystemFill)))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if checked != nil {
+                chip.accessibilityValue(isOn ? "checked" : "unchecked").accessibilityAddTraits(isOn ? .isSelected : [])
+            } else {
+                chip
+            }
+        }
+    }
+
+    /// iOS has no floating action button: its prominent button, round or a capsule, on glass since iOS 26.
+    @MainActor
+    struct PrototypePlatformFabView: View {
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.isEnabled) private var isEnabled
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let style: Style?
+        let label: String
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            let (side, glyph): (CGFloat, CGFloat) = switch node.label == nil ? node.size : nil {
+            case "small": (30, 17)
+            case "large": (56, 32)
+            default: (38, 21)
+            }
+            let button = Button { model.activate(.node(node)) } label: {
+                HStack(spacing: 8) {
+                    if let symbol = prototypeSymbol(node.icon) {
+                        PrototypeGlyph(symbol: symbol).font(.system(size: glyph, weight: .medium))
+                    }
+                    if node.label != nil { Text(label).font(.body.weight(.semibold)) }
+                }
+                .foregroundColor(
+                    isEnabled ? colors.authored(style?.color) ?? colors.onPrimary : Color(UIColor.tertiaryLabel)
+                )
+                .padding(.horizontal, node.label == nil ? 0 : 6)
+                .frame(minWidth: side, minHeight: side)
+            }
+            .buttonBorderShape(node.label == nil ? .circle : .capsule)
+            .tint(colors.primary)
+            if #available(iOS 26, *) {
+                button.buttonStyle(.glassProminent)
+            } else {
+                button.buttonStyle(.borderedProminent).shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+            }
+        }
+    }
+
+    // MARK: Icon button
+
+    /// SwiftUI's round button in the style nearest to the variant; iOS has no outlined one, so that is
+    /// the gray one.
+    @MainActor
+    struct PrototypePlatformIconButtonView: View {
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.isEnabled) private var isEnabled
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let style: Style?
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            let color = colors.authored(style?.color)
+            Group {
+                switch node.variant {
+                case "filled": button(color ?? colors.onPrimary).buttonStyle(.borderedProminent)
+                case "tonal": button(color ?? colors.primary).buttonStyle(.bordered)
+                case "outlined": button(color ?? colors.content).buttonStyle(.bordered).tint(.gray)
+                default: button(color ?? colors.primary).buttonStyle(.borderless)
+                }
+            }
+            .buttonBorderShape(.circle)
+            .tint(colors.primary)
+            .frame(minWidth: 44, minHeight: 44)
+        }
+
+        private func button(_ color: Color) -> some View {
+            Button { model.activate(.node(node)) } label: {
+                ZStack {
+                    if let symbol = prototypeSymbol(node.icon) { PrototypeGlyph(symbol: symbol) }
+                }
+                .font(.title3)
+                .foregroundColor(isEnabled ? color : Color(UIColor.tertiaryLabel))
+                .frame(minWidth: 24, minHeight: 24)
+            }
+        }
+    }
+
     // MARK: Checkbox, radio group
 
     /// The circle that fills with a checkmark, alone or at the end of a list row.

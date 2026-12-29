@@ -166,6 +166,9 @@ struct Host {
     bazel: Option<PathBuf>,
     /// Whether this host has Xcode's simulators, unless a test says so.
     macos: Option<bool>,
+    /// Where the locks are, the temp directory unless a test says so: a lock is never removed, since
+    /// another call may hold it.
+    locks: Option<PathBuf>,
 }
 
 /// A build ready to start.
@@ -217,7 +220,7 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
         Tool::Gradle => plan_gradle(&req)?,
         Tool::Bazel => host.plan_bazel(&req)?,
     };
-    let _lock = lock(&plan, req.timeout)?;
+    let _lock = lock(host, &plan, req.timeout)?;
     let command_line = std::iter::once(plan.program.display().to_string()).chain(plan.args.iter().cloned()).collect::<Vec<_>>();
     crate::progress::call_progress(&format!("building with {}", plan.tool.name()));
     let mut command = host.command(&plan, &plan.args);
@@ -276,10 +279,10 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
 
 /// One build of a project at a time: two in one build directory fail on its lock or replace each
 /// other's artifacts between the build and the answer.
-fn lock(plan: &Plan, timeout: Duration) -> Result<emu_hostart::lock::Lock, String> {
+fn lock(host: &Host, plan: &Plan, timeout: Duration) -> Result<emu_hostart::lock::Lock, String> {
     let name = sim_core::desktop_fetch::sha256_hex(plan.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
     emu_hostart::lock::take(
-        &std::env::temp_dir().join(format!("simee-build-app-{}.lock", &name[..16])),
+        &host.locks.clone().unwrap_or_else(std::env::temp_dir).join(format!("simee-build-app-{}.lock", &name[..16])),
         timeout,
         &|| crate::progress::call_progress("waiting for another build_app of this project"),
         &crate::progress::call_canceled,

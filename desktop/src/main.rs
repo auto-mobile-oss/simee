@@ -141,6 +141,7 @@ mod ripple;
 mod scan;
 mod scene;
 mod scope;
+mod service_link;
 mod settings;
 mod settings_window;
 mod share;
@@ -626,20 +627,28 @@ impl State {
         self.devices = scan.devices;
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
-        self.scan_error = scan.error.is_some();
+        self.scan_error = scan.error.is_some() || scan.ios_unknown;
+        // What the last scan said is over, or said differently below.
+        let said = self.scan.error.as_ref().map(|e| e.message.clone());
+        if said.is_some() && scan.error.is_none() && self.status == said {
+            self.status = None;
+        }
+        let error_changed = self.scan.error != scan.error;
         self.scan.error = scan.error.clone();
         self.scan.sdk_missing = scan.sdk_missing;
         self.scan.sdk_root = scan.sdk_root;
-        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
+        let mut changed =
+            self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers || error_changed;
         self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
         // name doesn't open with it.
-        if scan.error.is_none() && !self.devices.is_empty() {
+        if !self.scan_error && !self.devices.is_empty() {
             let devices = &self.devices;
             let open = self.popouts.hub.borrow().open_udids();
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
+        let waiting = scan.error.as_ref().is_some_and(|e| e.cause == scan::ScanCause::Waiting);
         if let Some(e) = scan.error {
             self.status = Some(e.message);
         }
@@ -655,7 +664,8 @@ impl State {
                     }
                     Err(_) if q == "booted" => {
                         self.selected = None;
-                        self.scan.pending_device = None;
+                        // A simulator may be the one that is booted.
+                        self.scan.pending_device = waiting.then_some(q);
                     }
                     Err(why) => {
                         self.selected = None;
@@ -753,7 +763,8 @@ impl State {
         match info.platform {
             Platform::Ios => {
                 self.screen = None;
-                if self.ctx.is_none() {
+                // One that failed is made again: the service may have answered since (#5898).
+                if !matches!(self.ctx, Some(Ok(_))) {
                     self.ctx = Some(device::open_context().map_err(|e| e.message));
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };

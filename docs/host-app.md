@@ -53,7 +53,8 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
   `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
   Another process's `/proc/PID`, with its memory and environment, is not there to read.
-- What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
+- What the filter refuses (with `EPERM`) besides all of `socket` (Java code that opens a datagram socket gets one that
+  nothing reaches, made of a pair of the process's own; sending fails as without a network): connecting, binding and accepting on an inherited
   socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
   names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
   `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
@@ -165,20 +166,36 @@ on the network and a native library that doesn't load here always make a run ine
   autofill service, and every system setting unset. An app that asks whether there is a network is told there is none,
   and that alone doesn't make a run inexact.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
-  `outside`). It is never refused.
+  `outside`). It is never refused. One that is given in the settings (all files, drawing over other apps) is granted when the app
+  opens its screen there. `--grant PERMISSION` (`grant`) starts the app with one, as if you had given it before.
 - Other apps don't exist. What every phone opens for an app that names no other (the browser, a share sheet, a screen of the
   settings, the choice of a file or photo, the home screen) is listed as `outside`: it opens and closes at once, so the app stays
   in front and hears that nothing was chosen. Starting any other app fails as it does where that app isn't installed.
 - A `PendingIntent` is kept and sent as on a phone (immutable, one shot, changed, canceled) as long as the app or a library in it
   sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
 - An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
-  that a phone goes by.
-- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
-  and says it has no OpenGL, which an app may need for its own renderer.
+  that a phone goes by. Back goes to its `OnBackInvokedCallback`s when it is built for Android 16 and runs on it, or when its manifest says so
+  (`android:enableOnBackInvokedCallback`), and to `onBackPressed` otherwise.
+- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
+- On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
+  as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene
+  is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one. There is no Vulkan
+  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL.
+- All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
+  there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
+  A browser can then show its home page, and no web page.
+- A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
+  app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
+  a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
+- An app that asks to be the phone's app for messages, calls, the home screen and so on (a role) becomes it, with no dialog shown
+  (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
   nothing there.
-- An app that brings its own renderer (OpenGL, Vulkan) stops at the first function it asks for
-  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)).
+- An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and on a Mac from its native library in a window
+  or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
+  `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
+  (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
+  phone.
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
   for a result, which another app might have changed. Of the system's own
@@ -191,7 +208,7 @@ on the network and a native library that doesn't load here always make a run ine
 - One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
 - `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
-  stayed on a splash screen or a message. A known gap is `WebView` (#5775).
+  stayed on a splash screen or a message.
 
 ## What works on a Mac and on Linux
 
