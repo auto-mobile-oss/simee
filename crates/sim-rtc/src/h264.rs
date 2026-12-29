@@ -152,7 +152,14 @@ impl ProfileLevelId {
         }
     }
 
-    /// Whether a stream whose SPS says `stream` may go out on a session that negotiated `self`:
+    /// Whether a session that negotiated `self` carries a stream whose SPS says `stream`: the same
+    /// `profile_idc`. A level above the negotiated one goes out all the same ([`Self::accepts`]
+    /// says it is above): browsers answer their own level, 3.1, and decode larger pictures (#5491).
+    pub fn carries(self, stream: ProfileLevelId) -> bool {
+        self.profile_idc == stream.profile_idc
+    }
+
+    /// Whether a stream whose SPS says `stream` is within what a session negotiated as `self`:
     /// the same `profile_idc` (a Baseline session takes Baseline with or without
     /// `constraint_set1`, as AutoMobile learned from Android encoders that emit `42 80 xx`) and a
     /// level no higher than negotiated.
@@ -270,6 +277,8 @@ mod tests {
         assert!(!main31.accepts(ProfileLevelId::parse("42e01f").expect("cb")), "Baseline on a Main session");
         assert!(!cb31.accepts(ProfileLevelId::parse("64001f").expect("high")));
         assert!(!cb31.accepts(ProfileLevelId::parse("42e028").expect("level 4")), "above the level");
+        assert!(cb31.carries(ProfileLevelId::parse("42e028").expect("level 4")), "sent all the same");
+        assert!(!cb31.carries(ProfileLevelId::parse("4d401f").expect("main")), "another profile is not");
         // Level 1b sits between 1 and 1.1.
         let l1b = ProfileLevelId::new(0x42, 0xf0, 11);
         assert!(l1b.accepts(ProfileLevelId::new(0x42, 0xe0, 10)));
