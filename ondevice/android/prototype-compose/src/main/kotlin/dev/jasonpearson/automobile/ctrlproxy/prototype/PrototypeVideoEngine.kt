@@ -1,6 +1,10 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
 import android.view.TextureView
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.net.URI
 
 /** The `error` values of `/platform/media/players/<id>` (#4078). */
 @InternalAutoMobilePrototypeApi
@@ -18,8 +22,38 @@ object PrototypeMediaError {
 fun interface PrototypeMediaUris {
   fun find(id: String): String?
 
+  /** The text of the caption file [id], or null without one. A host with `asset:` URIs opens them. */
+  fun captions(id: String): String? {
+    val uri = find(id)?.takeIf { it.startsWith("file:") } ?: return null
+    return readCaptions { File(URI(uri)).inputStream() }
+  }
+
   companion object {
     val None = PrototypeMediaUris { null }
+
+    /** The most bytes of a caption file, as an upload may have. */
+    private const val MAX_CAPTION_BYTES = 262_144
+
+    /** What [open] gives as text; null when it can't be read or is too long to be captions. */
+    fun readCaptions(open: () -> InputStream): String? =
+      try {
+        val bytes = open().use { it.readNBytesCompat(MAX_CAPTION_BYTES + 1) }
+        if (bytes.size > MAX_CAPTION_BYTES) null else bytes.decodeToString()
+      } catch (_: IOException) {
+        null
+      }
+
+    /** `InputStream.readNBytes`, which Android has from API 33 on. */
+    private fun InputStream.readNBytesCompat(most: Int): ByteArray {
+      val buffer = ByteArray(most)
+      var size = 0
+      while (size < most) {
+        val read = read(buffer, size, most - size)
+        if (read < 0) break
+        size += read
+      }
+      return buffer.copyOf(size)
+    }
   }
 }
 

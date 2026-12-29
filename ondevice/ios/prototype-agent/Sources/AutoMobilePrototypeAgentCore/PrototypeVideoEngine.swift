@@ -72,6 +72,18 @@ final class PrototypeMediaLibrary {
     func put(_ id: String, _ file: PrototypeMediaFile?) { files[id] = file }
 
     func clear() { files = [:] }
+
+    /// The most bytes of a caption file, as an upload may have.
+    private static let maxCaptionBytes = 262_144
+
+    /// The text of the caption file `id`; nil without one, or when it is too long to be captions.
+    func captions(_ id: String) -> String? {
+        guard let url = find(id)?.url, let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let bytes = try? file.read(upToCount: Self.maxCaptionBytes + 1), bytes.count <= Self.maxCaptionBytes
+        else { return nil }
+        return String(bytes: bytes, encoding: .utf8)
+    }
 }
 
 /// What a contract `mediaSource` names, once resolved: a file the player opens, or why not.
