@@ -11,9 +11,13 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 
-/** Responses that don't open the prototype, and the system's word that a channel was blocked. */
+/**
+ * Responses that don't open the prototype, scheduled notifications that are due, and the system's
+ * word that a channel was blocked.
+ */
 class PrototypeNotificationReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (PrototypeNotificationSchedule.receive(context, intent)) return
     PrototypeNotificationIntents.read(intent)?.let { respond(context, it) }
     PrototypeNotificationHub.shared.changed()
   }

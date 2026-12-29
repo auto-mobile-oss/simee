@@ -8084,7 +8084,7 @@
     },
     {
       "deprecated": null,
-      "description": "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole",
+      "description": "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole",
       "input_schema": {
         "properties": {
           "admission": {
@@ -8225,6 +8225,9 @@
           },
           "concurrency": {
             "type": "number"
+          },
+          "concurrency_why": {
+            "type": "string"
           },
           "devices": {
             "items": {
@@ -21445,7 +21448,7 @@
     },
     {
       "deprecated": null,
-      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. Not done yet: the app's own native libraries, an on-screen keyboard, the network, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (macOS only so far, through sandbox-exec; not on Linux yet). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+      "description": "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
       "input_schema": {
         "properties": {
           "activity": {
@@ -22670,7 +22673,7 @@
     },
     {
       "deprecated": null,
-      "description": "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches, or all that do are held and the host admits another; `clone_of` names the golden instead; `create: never` as `session_open` takes it) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
+      "description": "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches, or all that do are held and the host admits another; `clone_of` names the golden instead; `create: never` as `session_open` takes it) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). `runtimes` [{runtime, release?, api_level?}] (#5919) lists every installed runtime or system image that runs the hardware `create` picks, whatever `os` asks for, newest first (Android: images of the host's own ABI first; `release` is what `os` is compared with, absent for a preview image): the releases an `os` can name here. It is there when a device is free too and beside a `missing_runtime`, is empty when no hardware fits, and is left out with a `state`, for a client that may not make a device, and when the host can't list them. Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
       "input_schema": {
         "properties": {
           "create": {
@@ -22773,6 +22776,26 @@
           },
           "requirement": {
             "type": "object"
+          },
+          "runtimes": {
+            "items": {
+              "properties": {
+                "api_level": {
+                  "type": "number"
+                },
+                "release": {
+                  "type": "string"
+                },
+                "runtime": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "runtime"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -24429,7 +24452,7 @@
     },
     {
       "deprecated": null,
-      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
+      "description": "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. ensure_checked taps a toggle not in that state and checks that it flipped",
       "input_schema": {
         "properties": {
           "backend": {
@@ -24533,6 +24556,9 @@
       "name": "tap",
       "output_schema": {
         "properties": {
+          "after_launch": {
+            "type": "object"
+          },
           "backend_used": {
             "type": "string"
           },
@@ -24569,7 +24595,7 @@
     },
     {
       "deprecated": null,
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
+      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error",
       "input_schema": {
         "properties": {
           "at": {

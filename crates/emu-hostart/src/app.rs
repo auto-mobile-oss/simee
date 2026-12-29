@@ -25,10 +25,12 @@ use crate::{Error, Result, lock, mapped, stubs};
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
 /// The native half's source.
 pub const NATIVE: &str = include_str!("../app/native/hostapp.c");
-/// What loads an APK's arm64 libraries in the program's process, on a host that can: an Apple silicon Mac.
+/// What loads an APK's own libraries in the program's process, on a host that can: an Apple silicon Mac (arm64) or an x86-64 Linux one.
 pub const LOADER: Option<&[u8]> = emu_elfload::LIBRARY;
 /// Its file beside the native half, where the program looks.
-const LOADER_FILE: &str = "libsimee_loader.dylib";
+const LOADER_FILE: &str = if cfg!(target_os = "macos") { "libsimee_loader.dylib" } else { "libsimee_loader.so" };
+/// The folder of an APK's libraries that this host runs, by Android's name for its ABI.
+const ABI: &str = if cfg!(target_os = "macos") { "arm64-v8a" } else { "x86_64" };
 /// Its main class.
 const MAIN: &str = "simee.host.HostApp";
 
@@ -179,7 +181,7 @@ pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) 
 }
 
 /// The native libraries an app ([`mappable`]'s file or directory) carries that won't load here, by file name: all of them where there is no [`LOADER`],
-/// and those it has no arm64 build of where there is.
+/// and those it has no build of for this host's ABI (arm64-v8a on a Mac, x86_64 on Linux) where there is.
 pub fn not_loaded(app: &Path) -> Result<Vec<String>> {
     not_loaded_with(LOADER.is_some(), app)
 }
@@ -188,13 +190,13 @@ fn not_loaded_with(loader: bool, app: &Path) -> Result<Vec<String>> {
     let named = |n: &str| {
         let mut parts = n.split('/');
         let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
-        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
+        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == ABI))
     };
     let mut all: Vec<(String, bool)> = Vec::new();
     for apk in mapped::apks(app)? {
         all.extend(mapped::open(&apk)?.file_names().filter_map(|n| named(&n.ok()?)));
     }
-    let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
+    let loads = |file: &str| loader && all.iter().any(|(f, ours)| *ours && f == file);
     let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
     found.dedup();
@@ -262,6 +264,7 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     let f = host.framework;
     let mut paths = vec![host.runtime.root().to_owned(), host.native.dir.clone()];
     paths.extend(apk.map(Path::to_owned));
+    paths.extend(apk.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
     paths.extend(host.runtime.boot_dir().map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
@@ -294,8 +297,9 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
-    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
-    if LOADER.is_some() {
+    // Where no native library loads, an app without a build for this host of its own runs as any other: `not_loaded` names
+    // them. On a Mac an app with none is refused, which a Linux host did not do before it loaded libraries either.
+    if LOADER.is_some() && cfg!(target_os = "macos") {
         mapped::for_arm64(req.apk)?;
     }
     // Who signed the app, and the system: a line of hex for each certificate.
@@ -325,9 +329,16 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if spans::on() {
         put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
     }
+    let runtime = req.host.runtime.build().release;
+    let copies = mapped::only_true_notes(req.apk, runtime)?;
     let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
+    }
+    // The app's process can write in that folder too. All it can claim is that an APK of its own was checked, never another
+    // file, and the note is simee's to write, where the app can't.
+    if let Err(e) = launch::read_text(&req.work.join(OPENED), MAX_OPENED).and_then(|opened| mapped::checked(&copies, &opened, runtime)) {
+        eprintln!("simee: the app's code will be checked again at its next start: {e}");
     }
     Ok(out)
 }
@@ -340,6 +351,10 @@ const SPANS_TAKEN: &str = "spans.jsonl";
 const MAX_SPANS: u64 = 64 << 20;
 /// The variable the texts are taken from.
 const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
+
+/// In a run's folder, the APKs whose code ART opened, a line each; missing when the app didn't get that far.
+const OPENED: &str = "opened.txt";
+const MAX_OPENED: u64 = 1 << 20;
 
 /// Starts the program in `work`, over the runner.
 fn start(

@@ -375,9 +375,11 @@ impl Launches {
     }
 }
 
-/// `pid` was just launched on `udid` and is in front: the next read that shows it says so (#4849).
+/// `pid` was just launched on `udid` and is in front: the next read that shows it says so (#4849), and
+/// the first tap on an element waits for it to hold still (#5927).
 pub(crate) fn launched(udid: &str, pid: i32) {
     LAUNCHES.note(udid, pid, Instant::now());
+    crate::by_selector::launched(udid);
 }
 
 /// Stops every kept helper (a long-lived process's shutdown), each putting back what it asserted.
