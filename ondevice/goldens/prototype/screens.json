@@ -1,0 +1,1321 @@
+{
+ "comment": "The screens of the platform look (#4074), recorded and compared by scripts/prototype-goldens.py.",
+ "screens": [
+  {
+   "name": "controls",
+   "modes": [
+    "light",
+    "dark"
+   ],
+   "spec": {
+    "id": "controls",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "on": true,
+     "off": false,
+     "size": "medium",
+     "speed": "normal",
+     "lang": "english",
+     "v": 40
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "switch",
+       "label": "On",
+       "stateKey": "on"
+      },
+      {
+       "type": "switch",
+       "label": "Off",
+       "stateKey": "off"
+      },
+      {
+       "type": "checkbox",
+       "label": "Checked",
+       "stateKey": "on"
+      },
+      {
+       "type": "checkbox",
+       "label": "Not checked",
+       "stateKey": "off"
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "segmentedButton",
+       "stateKey": "size",
+       "options": [
+        {
+         "value": "small",
+         "label": "Small"
+        },
+        {
+         "value": "medium",
+         "label": "Medium"
+        },
+        {
+         "value": "large",
+         "label": "Large"
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "radioGroup",
+       "stateKey": "speed",
+       "options": [
+        {
+         "value": "slow",
+         "label": "Slow"
+        },
+        {
+         "value": "normal",
+         "label": "Normal"
+        },
+        {
+         "value": "fast",
+         "label": "Fast"
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "select",
+       "label": "Language",
+       "stateKey": "lang",
+       "options": [
+        {
+         "value": "english",
+         "label": "English"
+        },
+        {
+         "value": "french",
+         "label": "French"
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "slider",
+       "stateKey": "v",
+       "min": 0,
+       "max": 100
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "button",
+       "label": "Save"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "fields",
+   "modes": [
+    "light"
+   ],
+   "spec": {
+    "id": "fields",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "a": "",
+     "b": "Ada",
+     "c": "",
+     "d": "secret",
+     "q": "",
+     "active": false,
+     "p": 4,
+     "n": 0
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "textField",
+       "stateKey": "a",
+       "placeholder": "Placeholder"
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "textField",
+       "stateKey": "b",
+       "label": "Name",
+       "variant": "outlined",
+       "supportingText": "As on your passport"
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "textField",
+       "stateKey": "c",
+       "label": "City",
+       "variant": "filled",
+       "placeholder": "Where"
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "textField",
+       "stateKey": "d",
+       "label": "Password",
+       "secure": true,
+       "variant": "filled"
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "searchBar",
+       "stateKey": "q",
+       "placeholder": "Search",
+       "activeKey": "active",
+       "variant": "docked",
+       "child": {
+        "type": "text",
+        "text": "Result"
+       }
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "row",
+       "children": [
+        {
+         "type": "iconButton",
+         "icon": "add",
+         "contentDescription": "standard",
+         "variant": "standard",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        },
+        {
+         "type": "iconButton",
+         "icon": "add",
+         "contentDescription": "filled",
+         "variant": "filled",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        },
+        {
+         "type": "iconButton",
+         "icon": "add",
+         "contentDescription": "tonal",
+         "variant": "tonal",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        },
+        {
+         "type": "iconButton",
+         "icon": "add",
+         "contentDescription": "outlined",
+         "variant": "outlined",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "progress",
+       "stateKey": "p",
+       "max": 10
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "progress",
+       "variant": "circular",
+       "stateKey": "p",
+       "max": 10
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "surfaces",
+   "modes": [
+    "light",
+    "dark"
+   ],
+   "spec": {
+    "id": "surfaces",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "on": true,
+     "n": 0
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "row",
+       "children": [
+        {
+         "type": "chip",
+         "label": "Filter",
+         "variant": "filter",
+         "stateKey": "on"
+        },
+        {
+         "type": "spacer",
+         "style": {
+          "height": {
+           "dp": 12
+          },
+          "width": {
+           "dp": 10
+          }
+         }
+        },
+        {
+         "type": "chip",
+         "label": "Assist",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "card",
+       "variant": "filled",
+       "style": {
+        "width": "fill"
+       },
+       "children": [
+        {
+         "type": "column",
+         "style": {
+          "padding": {
+           "top": 8,
+           "bottom": 8,
+           "start": 16,
+           "end": 16
+          }
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Filled card"
+          },
+          {
+           "type": "text",
+           "text": "Second line"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "card",
+       "variant": "elevated",
+       "style": {
+        "width": "fill"
+       },
+       "children": [
+        {
+         "type": "column",
+         "style": {
+          "padding": {
+           "top": 8,
+           "bottom": 8,
+           "start": 16,
+           "end": 16
+          }
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Elevated card"
+          },
+          {
+           "type": "text",
+           "text": "Second line"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "card",
+       "variant": "outlined",
+       "style": {
+        "width": "fill"
+       },
+       "children": [
+        {
+         "type": "column",
+         "style": {
+          "padding": {
+           "top": 8,
+           "bottom": 8,
+           "start": 16,
+           "end": 16
+          }
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Outlined card"
+          },
+          {
+           "type": "text",
+           "text": "Second line"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "row",
+       "children": [
+        {
+         "type": "fab",
+         "icon": "add",
+         "contentDescription": "small",
+         "size": "small",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        },
+        {
+         "type": "spacer",
+         "style": {
+          "height": {
+           "dp": 12
+          },
+          "width": {
+           "dp": 10
+          }
+         }
+        },
+        {
+         "type": "fab",
+         "icon": "add",
+         "contentDescription": "large",
+         "size": "large",
+         "onTap": [
+          {
+           "type": "increment",
+           "key": "n"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "spacer",
+       "style": {
+        "height": {
+         "dp": 12
+        },
+        "width": {
+         "dp": 10
+        }
+       }
+      },
+      {
+       "type": "row",
+       "children": [
+        {
+         "type": "badge",
+         "text": "3"
+        },
+        {
+         "type": "spacer",
+         "style": {
+          "height": {
+           "dp": 12
+          },
+          "width": {
+           "dp": 10
+          }
+         }
+        },
+        {
+         "type": "badge",
+         "text": "99+"
+        },
+        {
+         "type": "spacer",
+         "style": {
+          "height": {
+           "dp": 12
+          },
+          "width": {
+           "dp": 10
+          }
+         }
+        },
+        {
+         "type": "badge"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "rows",
+   "modes": [
+    "light"
+   ],
+   "spec": {
+    "id": "rows",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "on": true,
+     "off": false
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "listItem",
+       "headline": "Wi-Fi",
+       "leadingIcon": "settings",
+       "trailing": {
+        "type": "switch",
+        "stateKey": "on"
+       }
+      },
+      {
+       "type": "listItem",
+       "headline": "Done",
+       "supporting": "A second line",
+       "trailing": {
+        "type": "checkbox",
+        "stateKey": "on"
+       }
+      },
+      {
+       "type": "listItem",
+       "headline": "Not done",
+       "trailing": {
+        "type": "checkbox",
+        "stateKey": "off"
+       }
+      },
+      {
+       "type": "listItem",
+       "headline": "About",
+       "supporting": "Version 1.0",
+       "leadingIcon": "info",
+       "trailing": {
+        "type": "icon",
+        "name": "chevron_right"
+       }
+      },
+      {
+       "type": "listItem",
+       "headline": "Plain"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "bars",
+   "modes": [
+    "light",
+    "dark"
+   ],
+   "spec": {
+    "id": "bars",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "tab": 0
+    },
+    "root": {
+     "type": "column",
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "background": "surface"
+     },
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top"
+      ]
+     },
+     "children": [
+      {
+       "type": "topAppBar",
+       "title": "Inbox",
+       "variant": "small",
+       "navigationIcon": {
+        "icon": "arrow_back",
+        "label": "Back"
+       },
+       "actions": [
+        {
+         "icon": "search",
+         "label": "Find"
+        },
+        {
+         "icon": "more_vert",
+         "label": "More"
+        }
+       ]
+      },
+      {
+       "type": "column",
+       "style": {
+        "weight": 1,
+        "width": "fill",
+        "padding": {
+         "top": 8,
+         "bottom": 8,
+         "start": 16,
+         "end": 16
+        }
+       },
+       "children": [
+        {
+         "type": "listItem",
+         "headline": "Message 1"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 2"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 3"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 4"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 5"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 6"
+        },
+        {
+         "type": "listItem",
+         "headline": "Message 7"
+        }
+       ]
+      },
+      {
+       "type": "bottomNav",
+       "stateKey": "tab",
+       "items": [
+        {
+         "icon": "home",
+         "label": "Home"
+        },
+        {
+         "icon": "search",
+         "label": "Search"
+        },
+        {
+         "icon": "person",
+         "label": "Profile"
+        }
+       ],
+       "safeAreaPadding": {
+        "types": [
+         "systemBars"
+        ],
+        "edges": [
+         "bottom"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "dialog",
+   "modes": [
+    "light",
+    "dark"
+   ],
+   "spec": {
+    "id": "dialog",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "open": true
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "listItem",
+       "headline": "Row 1",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 2",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 3",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 4",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 5",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 6",
+       "supporting": "A second line"
+      },
+      {
+       "type": "dialog",
+       "openWhen": {
+        "key": "open",
+        "equals": true
+       },
+       "title": "Delete this note?",
+       "text": "You can't undo this.",
+       "confirm": {
+        "label": "Delete"
+       },
+       "dismiss": {
+        "label": "Cancel"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "sheet",
+   "modes": [
+    "light"
+   ],
+   "spec": {
+    "id": "sheet",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "open": true
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "listItem",
+       "headline": "Row 1",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 2",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 3",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 4",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 5",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 6",
+       "supporting": "A second line"
+      },
+      {
+       "type": "bottomSheet",
+       "detents": [
+        "half",
+        "full"
+       ],
+       "openWhen": {
+        "key": "open",
+        "equals": true
+       },
+       "child": {
+        "type": "column",
+        "style": {
+         "padding": {
+          "top": 8,
+          "bottom": 8,
+          "start": 16,
+          "end": 16
+         }
+        },
+        "children": [
+         {
+          "type": "text",
+          "text": "In the sheet"
+         },
+         {
+          "type": "text",
+          "text": "Second line"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "snackbar",
+   "modes": [
+    "light"
+   ],
+   "spec": {
+    "id": "snackbar",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "open": true
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "listItem",
+       "headline": "Row 1",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 2",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 3",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 4",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 5",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 6",
+       "supporting": "A second line"
+      },
+      {
+       "type": "snackbar",
+       "text": "Message archived",
+       "openWhen": {
+        "key": "open",
+        "equals": true
+       },
+       "action": {
+        "label": "Undo"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "drawer",
+   "modes": [
+    "light"
+   ],
+   "spec": {
+    "id": "drawer",
+    "theme": {
+     "design": "platform"
+    },
+    "window": {
+     "placement": {
+      "type": "fullscreen"
+     }
+    },
+    "state": {
+     "open": true
+    },
+    "root": {
+     "type": "column",
+     "safeAreaPadding": {
+      "types": [
+       "systemBars"
+      ],
+      "edges": [
+       "top",
+       "bottom"
+      ]
+     },
+     "style": {
+      "width": "fill",
+      "height": "fill",
+      "padding": {
+       "top": 8,
+       "bottom": 8,
+       "start": 16,
+       "end": 16
+      },
+      "background": "surface"
+     },
+     "children": [
+      {
+       "type": "listItem",
+       "headline": "Row 1",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 2",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 3",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 4",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 5",
+       "supporting": "A second line"
+      },
+      {
+       "type": "listItem",
+       "headline": "Row 6",
+       "supporting": "A second line"
+      },
+      {
+       "type": "drawer",
+       "edge": "start",
+       "openWhen": {
+        "key": "open",
+        "equals": true
+       },
+       "child": {
+        "type": "column",
+        "style": {
+         "padding": {
+          "top": 8,
+          "bottom": 8,
+          "start": 16,
+          "end": 16
+         }
+        },
+        "children": [
+         {
+          "type": "text",
+          "text": "In the drawer"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
