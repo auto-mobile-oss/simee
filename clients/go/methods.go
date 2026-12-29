@@ -3138,7 +3138,7 @@ type TapParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Tap calls `tap`: Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), sought for search_ms. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. ensure_checked sets a toggle and checks it. With a screen reader on, x and y only select: use selector Platforms: Android, iOS.
+// Tap calls `tap`: Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or a `selector`'s element, held hold_ms (iOS 10, Android 8). selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md). iOS: the first after a launch waits until it holds still; x, y don't: pause 1 s. ensure_checked sets a toggle and checks it. With a screen reader on, only selector presses Platforms: Android, iOS.
 func (c *Client) Tap(ctx context.Context, params TapParams) (result *TapResult, err error) {
 	err = c.do(ctx, "tap", params, params.Extra, true, &result)
 	return result, err
