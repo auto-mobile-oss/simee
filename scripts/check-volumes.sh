@@ -10,14 +10,14 @@
 #   scripts/check-volumes.sh [cargo nextest options, as --cargo-profile ci]
 #
 # Every run below selects the same packages, so they are compiled once: the ones the tests are in, or what the options
-# select when they have --workspace (CI, whose tests before this one built that). A selection of its own for each run gave
+# select when they name packages or --workspace (CI, whose tests before this one built that). A selection of its own for each run gave
 # simee-core other features each time, and it and all above it were compiled again, four times.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 packages=(-p simee-emu -p simee-emu-avd -p simee-emu-sdk -p simee-emu-vmm -p simee-recording)
 for option in "$@"; do
-  [ "$option" != --workspace ] || packages=()
+  if [ "$option" = --workspace ] || [ "$option" = -p ]; then packages=(); fi
 done
 # tests FILTER [OPTIONS]: runs the ignored tests it names.
 tests() {

@@ -743,7 +743,9 @@ jobs:
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
       # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
-      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
+      - run: |
+          read -ra select <<< "$(scripts/ci/linux-host-tests.sh --select)"
+          scripts/check-volumes.sh --locked "${select[@]}" --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
