@@ -723,7 +723,14 @@ fn speed_of_random_loads() {
                 g.word(FROM + 64 * i as u64, AT + 64 * u64::from(*to));
             }
         };
-        let (ns, c) = time_in(size, Engine::Translate, 4_000_000, prepare, |a| a.mov(rax, AT), |a| a.mov(rax, qword_ptr(rax)));
+        let (ns, c) = time_in(
+            size,
+            *engines().last().expect("one"),
+            if cfg!(target_os = "linux") { 4_000_000 } else { 40_000 },
+            prepare,
+            |a| a.mov(rbx, AT),
+            |a| a.mov(rbx, qword_ptr(rbx)),
+        );
         let mut own = vec![0usize; kib * 128];
         next.iter().enumerate().for_each(|(i, to)| own[i * 8] = *to as usize * 8);
         let mut at = 0;

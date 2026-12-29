@@ -19,7 +19,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: |
+      - shell: bash
+        run: |
           lscpu | grep -E 'Model name|L2|L3'
           for sets in 1024 4096 8192; do
             sed -i "s|= [0-9]*; // SETS|= $sets; // SETS|" crates/emu-x86run/src/second.rs
