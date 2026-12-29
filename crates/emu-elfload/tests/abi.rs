@@ -154,7 +154,11 @@ fn rows_are_well_formed_and_classes_follow_the_measurements() {
                 assert_eq!(e.glibc, "yes", "{name}: `same` is a function glibc has");
                 assert!(failing.is_empty(), "{name}: `same`, but {failing:?} differ between bionic and glibc: make it `struct` or `shim`");
             }
-            "struct" => assert!(!layouts.is_empty(), "{name}: `struct` needs a structure that differs, and {:?} agree: make it `same` or `shim`", e.through),
+            "struct" => assert!(
+                !layouts.is_empty(),
+                "{name}: `struct` needs a structure that differs, and {:?} agree: make it `same` or `shim`",
+                e.through
+            ),
             "missing" => assert_eq!(e.glibc, "no", "{name}: glibc has it, so it is not `missing`"),
             _ => {}
         }
@@ -188,7 +192,11 @@ fn glibc_rows_are_what_this_hosts_glibc_prints() {
         .expect("a C compiler (cc)");
     assert!(build.status.success(), "probe.c does not build: {}", String::from_utf8_lossy(&build.stderr));
     let ran = Command::new(&out).output().expect("the probe runs");
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), text("abi/glibc.tsv"), "this host's glibc prints other numbers than abi/glibc.tsv: run abi/probe.sh");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        text("abi/glibc.tsv"),
+        "this host's glibc prints other numbers than abi/glibc.tsv: run abi/probe.sh"
+    );
 }
 
 macro_rules! type_test {

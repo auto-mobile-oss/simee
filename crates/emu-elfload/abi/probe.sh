@@ -14,8 +14,8 @@ cc -std=gnu11 -DPRINT -I"$here" -o "$work/probe" "$here/probe.c"
 "$work/probe" >"$here/glibc.tsv"
 
 for arch in x86_64 aarch64; do
-clang --target="$arch-linux-android$api" --sysroot="$sysroot" -std=gnu11 -I"$here" -S -o "$work/probe-$arch.s" "$here/probe.c"
-python3 -I - "$work/probe-$arch.s" "$here/glibc.tsv" >"$here/bionic-$arch.tsv" <<'PY'
+  clang --target="$arch-linux-android$api" --sysroot="$sysroot" -std=gnu11 -I"$here" -S -o "$work/probe-$arch.s" "$here/probe.c"
+  python3 -I - "$work/probe-$arch.s" "$here/glibc.tsv" >"$here/bionic-$arch.tsv" <<'PY'
 import re, sys
 asm, order = sys.argv[1], sys.argv[2]
 val = {}
