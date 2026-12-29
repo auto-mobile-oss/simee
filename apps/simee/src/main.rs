@@ -3965,7 +3965,9 @@ fn real_main() -> Result<()> {
     }
     let mut transport = if in_process { Transport::local() } else { Transport::open(&sim_api::default_socket()) };
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
-    transport.require = flag("SIMEE_REQUIRE_SERVER");
+    if flag("SIMEE_REQUIRE_SERVER") {
+        transport = transport.requiring();
+    }
     if sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV)) {
         transport.autostart = Some(Box::new(autostart::Autostart { verbose: transport.verbose, log_dir: cli.log_dir.clone() }));
     }
@@ -4145,6 +4147,10 @@ type Starter = Box<dyn autostart::Start>;
 /// How long an in-process command waits for its last HID message to leave.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long the handshake waits under `SIMEE_REQUIRE_SERVER`. Giving up fails the command instead of running it here,
+/// so a server that is only slow (its machine is busy) gets the time a started one has.
+const REQUIRED_HANDSHAKE: Duration = Duration::from_secs(10);
+
 /// Where a command's method runs: a matching server already listening, or this process.
 ///
 /// The server is tried on the first method that may be forwarded (`sim_api::forwards`; `boot`
@@ -4203,6 +4209,11 @@ impl Transport {
     /// The server on `socket` if it answers the handshake; else this process.
     fn open(socket: &std::path::Path) -> Transport {
         Transport { socket: Some(socket.to_owned()), unused: None, ..Transport::local() }
+    }
+
+    /// This transport, but a method that could go to the server fails where it would run here.
+    fn requiring(self) -> Transport {
+        Transport { require: true, handshake: REQUIRED_HANDSHAKE, ..self }
     }
 
     /// The server on `socket` answers but can't be used (`why`): the command runs here. With
@@ -9872,7 +9883,7 @@ mod tests {
         let root = android_root("require");
         let socket = root.join("api.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
-        let mut transport = Transport { require: true, ..Transport::open(&socket) };
+        let mut transport = Transport::open(&socket).requiring();
         let (out, _, err) = outputs(&mut transport, &["form-factors"]);
         assert_eq!(out, "", "nothing ran here");
         let err = err.expect("fails instead of running here");
@@ -9887,7 +9898,7 @@ mod tests {
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");
-        let mut transport = Transport { require: true, ..answering(&live) };
+        let mut transport = answering(&live).requiring();
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
         assert!(transport.server.is_some());
         std::fs::remove_dir_all(root).ok();
@@ -10625,6 +10636,24 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(600), "{:?}", start.elapsed());
         assert!(!transport.connected());
         assert_eq!(*seen.lock().expect("lock"), ["identity"], "only the handshake reached it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_required_server_that_is_slow_to_answer_is_waited_for() {
+        let root = android_root("slow");
+        let slow: Answer = |m| {
+            std::thread::sleep(Duration::from_millis(1500));
+            Ok(if m == "identity" { sim_api::identity().clone() } else { Value::Null })
+        };
+        for (tag, required) in [("free", false), ("required", true)] {
+            let socket = root.join(format!("{tag}.sock"));
+            fake_server(&socket, Some(slow));
+            let transport = Transport::open(&socket);
+            let mut transport = if required { transport.requiring() } else { transport };
+            assert_eq!(transport.connected(), required, "{tag}: {:?}", transport.unused);
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
