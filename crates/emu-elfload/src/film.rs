@@ -97,7 +97,7 @@ fn pixels(e: Env, picture: Object) -> Option<(Shape, Vec<u8>)> {
     };
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
     let packed = rows(bytes, info.stride as usize, info.width as usize * each, info.height as usize);
-    Some(((info.width, info.height, colors, kind), packed))
+    Some(((info.width.cast_signed(), info.height.cast_signed(), colors, kind), packed))
 }
 
 /// The first `row` bytes of each `stride`.
@@ -113,5 +113,5 @@ pub fn rows(mut bytes: Vec<u8>, stride: usize, row: usize, height: usize) -> Vec
 
 /// Makes every pixel of four bytes one that nothing shows through.
 pub fn covering(pixels: &mut [u8]) {
-    pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
 }
