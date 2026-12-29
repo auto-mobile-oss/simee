@@ -1,17 +1,51 @@
 //! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
 //! `emu-sparse`.
 
-/// Whether the peer of a Unix stream socket has received every byte sent on it so far.
-#[cfg(target_os = "linux")]
-pub fn socket_drained(sock: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool> {
-    use std::os::fd::AsRawFd;
-    let mut unread: libc::c_int = 0;
-    // SAFETY: `SIOCOUTQ` (the same number as `TIOCOUTQ`) writes one int, to `unread`.
-    if unsafe { libc::ioctl(sock.as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) } < 0 {
-        return Err(std::io::Error::last_os_error());
+/// Hands `file`'s writes to the drive, in order with later ones: what a guest's disk flush promises.
+/// macOS' plain fsync leaves the drive free to write them in any order, which a power cut shows;
+/// `F_BARRIERFSYNC` doesn't, and costs far less than emptying the drive's cache (`F_FULLFSYNC`,
+/// std's `sync_all`; #3273 measured both). A volume without barriers gets the plain one.
+pub fn ordered_sync(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is this open file's, and the command takes no argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } != -1 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)) {
+            return Err(e);
+        }
     }
-    // For a Unix socket this counts the memory of what is unread, not its bytes: only 0 has a meaning.
-    Ok(unread == 0)
+    #[cfg(unix)]
+    return rustix::fs::fsync(file).map_err(std::io::Error::from);
+    #[cfg(not(unix))]
+    return file.sync_data();
+}
+
+/// Which start of the host this is: the same until the host restarts, `None` where it can't be told.
+/// What a program wrote before that is still in the host's memory, on the drive or not.
+pub fn host_boot() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    #[cfg(target_os = "macos")]
+    let id = {
+        let mut buf = [0u8; 64];
+        let mut len = buf.len();
+        // SAFETY: a NUL-terminated name; `buf` is `len` writable bytes and `len` is updated to the
+        // bytes written; no new value is set.
+        let rc =
+            unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            return None;
+        }
+        std::str::from_utf8(buf.get(..len)?).ok()?.trim_end_matches('\0').to_string()
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let id = String::new();
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_string())
 }
 
 /// Gives the host the memory this process freed but its allocator still holds, and returns how much
@@ -849,20 +883,12 @@ mod tests {
 
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_socket_is_drained_once_the_peer_has_read_it_all() {
-        use std::io::{Read, Write};
-        use std::os::fd::AsFd;
-        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let drained = |s: &std::os::unix::net::UnixStream| socket_drained(s.as_fd()).expect("ioctl");
-        assert!(drained(&a));
-        a.write_all(b"xy").expect("write");
-        assert!(!drained(&a));
-        b.read_exact(&mut [0u8; 1]).expect("read");
-        assert!(!drained(&a), "a byte is left");
-        b.read_exact(&mut [0u8; 1]).expect("read");
-        assert!(drained(&a));
+    fn a_start_of_the_host_keeps_its_name() {
+        let id = host_boot().expect("this host says");
+        assert!(id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{id}");
+        assert_eq!(host_boot(), Some(id));
     }
 
     #[test]

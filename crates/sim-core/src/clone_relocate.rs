@@ -112,7 +112,7 @@ impl Relocation {
 
 /// An I/O error with the step that met it and the path it was on: "opening x for writing:
 /// Permission denied (os error 13)".
-fn failed(step: impl std::fmt::Display, path: &Path) -> impl FnOnce(std::io::Error) -> String {
+pub(crate) fn failed(step: impl std::fmt::Display, path: &Path) -> impl FnOnce(std::io::Error) -> String {
     let at = format!("{step} {}", path.display());
     move |e| format!("{at}: {e}")
 }
@@ -120,7 +120,7 @@ fn failed(step: impl std::fmt::Display, path: &Path) -> impl FnOnce(std::io::Err
 /// Runs `write` on `path`, first giving it its owner's write permission when it lacks it (a
 /// read-only file that holds the UDID, a read-only directory holding a link) and putting its
 /// mode back afterwards, whether `write` succeeded or not.
-fn writable<T>(path: &Path, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn writable<T>(path: &Path, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let restore = crate::hostfs::make_owner_writable(path).map_err(failed("making writable", path))?;
     let result = write();
     let Some(mode) = restore else { return result };

@@ -306,6 +306,14 @@ mod tests {
         assert!(Template::read(&out).unwrap_err().contains("not the template"));
     }
 
+    #[test]
+    fn stamping_keeps_the_license_texts() {
+        let mut a = Archive::read(TEMPLATE).unwrap();
+        a.put("assets/licenses.txt", b"Apache-2.0".to_vec(), true).unwrap();
+        let out = Template::read(&a.write().unwrap()).unwrap().stamp(&stamp(&[], None)).unwrap();
+        assert_eq!(Archive::read(&out).unwrap().get("assets/licenses.txt", 1 << 20).unwrap(), b"Apache-2.0");
+    }
+
     /// The template with its manifest changed by `edit`.
     fn changed(edit: impl Fn(&mut Vec<Node>)) -> Vec<u8> {
         let mut a = Archive::read(TEMPLATE).unwrap();

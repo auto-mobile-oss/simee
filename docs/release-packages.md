@@ -40,8 +40,8 @@ jobs, then `github-release`, attaches the rest (`gh release upload --clobber`).
 
 A `workflow_dispatch` run of release.yml (a dry run on any branch) builds all of it and uploads it
 as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also attaches it to the
-GitHub release. That dry run is the real test of these jobs: a release pull request, or one that changes
-release.yml or `scripts/release/`, runs it too; no other does.
+GitHub release. That dry run is the real test of these jobs. A release pull request (`release/v*`) runs it
+too; another pull request that changes `release.yml` or `scripts/release/` runs it without the Macs (#5627).
 
 ## Container image
 
@@ -49,14 +49,38 @@ release.yml or `scripts/release/`, runs it too; no other does.
 run that isn't skipped, dry runs included, boots an API 36 device in it on the runner's KVM, and keeps it for 7 days
 as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). A failure doesn't stop the release.
 
-`image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>`, and is off: it runs only when the
-repository variable `PUBLISH_OCI_IMAGE` is `true`, which nobody has set, so no image is published. To turn it on, the
-owner sets the variable (`gh variable set PUBLISH_OCI_IMAGE --body true`), makes the package public after the first push,
-and changes [install.md](install.md#linux-a-container-image), which says there is none. The image has no Google
+`image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>` while the repository variable
+`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. The first release after that pushes the first image.
+GitHub makes it private: the owner then makes the package public, and
+[install.md](install.md#linux-a-container-image), which says there is none, changes. The image has no Google
 package in it; [install.md](install.md#linux-a-container-image) says why.
 
 The base image is pinned by digest in the Dockerfile. To move it to today's `ubuntu:24.04`, take the digest that
 `docker buildx imagetools inspect ubuntu:24.04` prints.
+
+## Client libraries
+
+`clients` ([clients.sh](../scripts/release/clients.sh)) builds the Python client's wheel and source archive on every run that isn't
+skipped, installs each into an empty environment and checks the Go module. In a release, once `client-install` has
+installed the new release with both clients on clean machines:
+
+- `client-python` uploads to [PyPI](https://pypi.org/project/simee/) by trusted publishing, with no token. The publisher
+  on PyPI is repository `auto-mobile-oss/simee`, workflow `release.yml`, environment `pypi`. Before the project exists it is
+  added as a pending publisher, which doesn't reserve the name.
+- `client-go` puts the tag `clients/go/v<version>` on the release's commit and gets the module through Go's proxy.
+
+`client-python` runs only while the repository variable `PUBLISH_PYPI` is `true`. Set it
+(`gh variable set PUBLISH_PYPI --body true`) once the publisher and the environment exist; until then the job is skipped and
+`clients` says so. If a release went out before that, set it all up, then rerun `clients` and what follows it in that release's run.
+
+The environment `pypi` accepts only `main`, where a release's version change is merged. In a run for a `vX.Y.Z` tag pushed by hand,
+`client-python` therefore fails before it uploads anything, and `clients` warns about it. To publish from such a run, allow the tag in
+the environment, rerun `client-python`, then remove the tag from the environment again.
+
+No job of the main release needs a client job: when one fails, the crates, the GitHub release and the image stay as they are, and
+"Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
+Neither registry lets a version be replaced: a mistake needs a new release.
+A pre-release goes out without the clients: Python writes 0.7.0-rc.1 as 0.7.0rc1, which `clients.sh` refuses.
 
 ## Signing
 
@@ -109,80 +133,26 @@ environment to change it. A certificate held in a cloud HSM (Azure Trusted Signi
 
 ## Homebrew formula
 
-The tap, `kaeawc/homebrew-tap`, is a separate repository that release.yml does not update; its
-`update-simee.yml` rewrites `Formula/simee.rb` after a release. The formula installs the desktop
-with the CLI from the release's desktop archive, as a `resource` per platform and architecture,
-so the CLI tarball stays as it is. On macOS `simee.app` goes into the keg's prefix
-(`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui` checks first,
-since the CLI runs from `libexec`. On Linux x86_64 `simee-desktop` goes into `libexec` beside
-`simee`; the formula has no Linux arm64 desktop resource yet (`simee ui` downloads that one). The change to `Formula/simee.rb`:
+The tap, [`kaeawc/homebrew-tap`](https://github.com/kaeawc/homebrew-tap), is a separate repository
+that release.yml does not update. Its `update-simee.yml` looks for a new release every hour,
+rewrites the download section of `Formula/simee.rb` from the release's `.sha256` files, checks that
+formula on macOS and Linux, and pushes it only if the check passes. The check upgrades from the
+formula before it, installs afresh, compares every installed file with the release and verifies the
+signatures.
 
-```ruby
-  on_macos do
-    on_arm do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-apple-darwin.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-aarch64-apple-darwin.tar.gz>"
+The formula installs the desktop with the CLI from the release's desktop archive, as a `resource`
+per platform and architecture, so the CLI tarball stays as it is. On macOS `simee.app` goes into the
+keg's prefix (`Cellar/simee/<version>/simee.app`), the `<exe dir>/../simee.app` that `simee ui`
+checks first, since the CLI runs from `libexec`. On Linux `simee-desktop` goes into `libexec` beside
+`simee`.
 
-      resource "desktop" do
-        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz"
-        sha256 "<sha256 of simee-desktop-v0.4.0-aarch64-apple-darwin.tar.gz>"
-      end
-    end
-  end
+Homebrew writes its own absolute path into the install name of every dylib in a keg and signs the
+file again. In 0.5.1 and 0.6.0 that broke the signature of `simee.app`, which seals the camera shim's
+dylibs, and failed for one of them whose header had no room. Two things keep the files as released:
 
-  on_linux do
-    on_arm do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-aarch64-unknown-linux-gnu.tar.gz>"
-    end
-    on_intel do
-      url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "<sha256 of simee-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
-
-      resource "desktop" do
-        url "https://github.com/auto-mobile-oss/simee/releases/download/v0.4.0/simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz"
-        sha256 "<sha256 of simee-desktop-v0.4.0-x86_64-unknown-linux-gnu.tar.gz>"
-      end
-    end
-  end
-
-  def install
-    # simee finds emu beside itself (and stages it as emulator/emu), so the release's files stay
-    # together in libexec. bin gets scripts that exec them there: a symlink would make simee look
-    # for emu in bin. emu keeps the release's signature with the Hypervisor.framework entitlement.
-    libexec.install Dir["*"]
-    bin.write_exec_script libexec/"simee"
-    bin.write_exec_script libexec/"emu"
-
-    # The desktop, where `simee ui` looks: <libexec>/../simee.app on macOS, beside simee on Linux.
-    # Not every platform has one (Linux arm64), so the resource is optional here.
-    return unless resources.any? { |r| r.name == "desktop" }
-
-    resource("desktop").stage do
-      if OS.mac?
-        # The archive's one entry is simee.app/, and Homebrew stages inside a lone top-level
-        # directory: what is here is the bundle's Contents.
-        (prefix/"simee.app").install Dir["*"]
-      else
-        libexec.install "simee-desktop"
-      end
-    end
-  end
-```
-
-The `test` block can add `assert_predicate prefix/"simee.app", :exist? if OS.mac?`. Before
-this snippet goes into the tap, `update-simee.yml` needs a desktop pass of its own: today its URL
-pattern (`/download/v[^/]+/simee-v[^-]+-`) doesn't match `simee-desktop-v…`, and its sha256
-pattern would give each desktop resource the CLI tarball's digest, so the next bump would leave
-the resource on the old version with a wrong checksum. The pass rewrites each `resource "desktop"`
-url to `simee-desktop-v<version>-<target>.tar.gz`, takes its sha256 from that asset's own
-`.sha256` file, and skips the bump when a desktop asset is missing from the release. If the formula gains an Intel macOS CLI, its
-`on_intel` block takes the `x86_64-apple-darwin` desktop archive as its resource.
-
-Check a first install with `codesign --verify --deep --strict "$(brew --prefix simee)/simee.app"`:
-Homebrew rewrites the install names of Mach-O files in a keg it pours from source, which would
-break the signature of the app's camera shim dylibs. If it fails there, the cask below is the
-way to a signed app until the shims' install names are ones Homebrew leaves alone.
+- the formula says `preserve_rpath`, so Homebrew leaves install names that start with `@rpath` alone;
+- every dylib simee ships has such a name. `scripts/release/macos-sign.sh` refuses any other, in
+  dry runs too.
 
 ## Homebrew cask (optional)
 

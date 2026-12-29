@@ -20,6 +20,13 @@ build --define=apple.experimental.tree_artifact_outputs=1
 common:ci --color=no
 common:ci --curses=no
 common:ci --noshow_progress
+# CI's machines have 16 GB. Bazel plans with two thirds of it and doesn't count its persistent workers, which took 31 GB in
+# a clean Android build on 8 CPUs (docs/bazel.md "Memory on a 16 GB machine"): plan with half, and close the largest
+# workers above 5 GB together (a busy one when it is done, so they can be above it for a while).
+build:ci --local_resources=memory=HOST_RAM*.5
+build:ci --experimental_total_worker_memory_limit_mb=5000
+build:ci --experimental_shrink_worker_pool
+build:ci --worker_max_multiplex_instances=KotlinCompile=4
 # --- On-device Android (docs/bazel.md "On-device Android") ------------------------------------
 # JDK 21 runs the tools and tests, and Java and Kotlin compile to Java 21 bytecode.
 common --java_runtime_version=remotejdk_21
@@ -78,6 +85,17 @@ build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x8
 build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
+
+# simee's Rust crates on grotz. Programs are linked without symbol names: a full build then stores 2.25 GB in grotz's
+# cache instead of 3.10 GB. A panic still names its file and line, a backtrace no functions (docs/bazel.md "Backtraces
+# from grotz"). Not in build:rbe, which the Android build shares. No Rust that simee ships is built by Bazel.
+build:rbe-rust --config=rbe
+build:rbe-rust --linkopt=-Wl,-s
+# As in rbe-android below: a Mac and a Linux client share results only when their actions are the same to the letter.
+build:rbe-rust --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe-rust --cpu=k8
+build:rbe-rust --host_cpu=k8
+build:rbe-rust --shell_executable=/bin/bash
 
 # The on-device Android build with its compiles and tests on grotz, from Linux or a Mac (#4431, #4433). grotz is
 # Linux x86_64, so every tool is Linux's too: the platform tools run on, the Android build tools, the JDK.

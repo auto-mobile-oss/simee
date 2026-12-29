@@ -1,6 +1,6 @@
 //! Does a guest ever run or read what a page or a mapping used to hold? (docs/design/x86-translator.md, piece 13.)
 //!
-//! What `scripts/qemu/tcg-coherence.c` asks as a Linux program, on the bare machine: page tables, shootdowns and address spaces are the
+//! What `scripts/qemu/tcg-coherence.c` (at tag v0.6.0) asked as a Linux program, on the bare machine: page tables, shootdowns and address spaces are the
 //! guest's own here. A page has a number in its first word, and at [`FUNCTION`] a function that returns the same one:
 //! `mov eax, number; ret`. A check runs the function and reads the word, from the kernel and from user mode, and counts in [`BAD`]
 //! what isn't as it was written last.

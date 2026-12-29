@@ -80,4 +80,40 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertNil(spec.root.selectedOption(state: ["size": .string("xl")]))
         XCTAssertNil(spec.root.selectedOption(state: [:]))
     }
+
+    func testAMenusDividersMakeSectionsAndEntriesKeepTheirIndex() throws {
+        func sections(_ items: String) throws -> [[String]] {
+            try decodeSpec("""
+            {"id":"menu","window":{"placement":{"type":"fullscreen"}},"state":{"open":true},
+             "root":{"type":"menu","openWhen":{"key":"open","equals":true},"items":[\(items)]}}
+            """).root.menuSections.map { $0.map { "\($0.index) \($0.entry.label)" } }
+        }
+        let divider = "{\"type\":\"divider\"}"
+        func item(_ label: String) -> String { "{\"label\":\"\(label)\"}" }
+        XCTAssertEqual(try sections([item("Cut"), item("Copy")].joined(separator: ",")), [["0 Cut", "1 Copy"]])
+        XCTAssertEqual(
+            try sections([divider, item("Cut"), divider, divider, item("Copy"), divider].joined(separator: ",")),
+            [["1 Cut"], ["4 Copy"]]
+        )
+    }
+
+    func testOnlyASheetBelowItsFullHeightFloats() {
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: true), 8)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 800, container: 800, floats: true), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: false), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: nil, container: 800, floats: true), 0)
+    }
+
+    func testTheSearchRoleSetsTheLastTabApart() throws {
+        func search(_ labels: [String], _ fields: String) throws -> Int? {
+            let items = labels.map { "{\"label\":\"\($0)\"}" }.joined(separator: ",")
+            return try decodeSpec("""
+            {"id":"tabs","window":{"placement":{"type":"fullscreen"}},"root":{"type":"tabBar","items":[\(items)]\(fields)}}
+            """).root.searchTab
+        }
+        let role = ",\"ios\":{\"tab\":{\"role\":\"search\"}}"
+        XCTAssertEqual(try search(["Home", "Files", "Search"], role), 2)
+        XCTAssertNil(try search(["Home", "Files", "Search"], ""))
+        XCTAssertNil(try search(["Search"], role))
+    }
 }

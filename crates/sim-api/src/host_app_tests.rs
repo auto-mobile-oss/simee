@@ -138,6 +138,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
     };
     let runtime = h.open_runtime(&LINUX_X86_64, h.installed_runtime(&LINUX_X86_64, false).expect("there")).expect("opens");
     let native = app::Native { dir: root.into(), library: root.join("libhostapp.so") };
+    let app = apk(root, &["classes.dex"]);
     launch(
         &h,
         &req,
@@ -150,7 +151,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
             native,
             sandbox: None,
             stubs: root.join("missing.so"),
-            apk: "/a.apk".into(),
+            apk: app.into(),
         },
     )
     .expect("answers")

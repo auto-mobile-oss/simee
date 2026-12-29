@@ -1,7 +1,7 @@
 import Foundation
 
 extension PrototypeTheme {
-    /// Whether the simple inputs (switch, checkbox, radio group, segmented button, select) and the bars follow iOS
+    /// Whether the simple inputs (switch, checkbox, radio group, segmented button, select), the bars, dialogs and menus follow iOS
     /// rather than the Material drawing. Only an authored `design: platform` asks for it: a spec
     /// without a design keeps the look it had (#4074).
     var drawsPlatformInputs: Bool { design == .platform }
@@ -49,5 +49,20 @@ extension PrototypeNode {
     func selectedOption(state: [String: JSONValue]) -> Int? {
         guard let value = stateKey.flatMap({ state[$0]?.stringValue }) else { return nil }
         return options?.firstIndex { $0.value == value }
+    }
+
+    /// A menu's entries between its dividers, each with its index among all items, which is its test id.
+    var menuSections: [[(index: Int, entry: PrototypeMenuEntry)]] {
+        var sections: [[(index: Int, entry: PrototypeMenuEntry)]] = [[]]
+        for (index, item) in (menuItems ?? []).enumerated() {
+            if let entry = item.entry { sections[sections.count - 1].append((index, entry)) } else { sections.append([]) }
+        }
+        return sections.filter { !$0.isEmpty }
+    }
+
+    /// The item `ios.tab.role: search` on the bar sets apart: the last one, where iOS puts its search tab.
+    var searchTab: Int? {
+        guard ios?.tab?.role == "search", let count = items?.count, count > 1 else { return nil }
+        return count - 1
     }
 }

@@ -749,13 +749,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "relocate",
-        "device, to, dry_run?(true), plan_token?",
-        "Move a shut-down Android virtual device to the AVD directory `to` (absolute, on any volume), for a simee run with that `--avd-dir`. \
-         With no `dry_run: false` it only plans: the files, `bytes` on disk, what the copy needs and the free space there, whether the \
-         file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a `plan_token`, which the run takes. The run copies, \
-         compares the copy with the original, puts it in place and only then removes the original, so a kill at any point leaves a whole \
-         device; the same call again finishes the move (`resumes`). Refused while an emulator runs it, or when `to` has a device of that \
-         name. Its `.ini` files' paths follow it; the stock emulator's snapshots move too, but it may refuse to load them. A long call",
+        "device, to, dry_run?(true), plan_token?; iOS: set?, backend?(auto|native|stock)",
+        "Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that \
+         `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the \
+         copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a \
+         `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes \
+         the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while \
+         the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's \
+         snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their \
+         containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call",
     ),
     (
         "export",
@@ -4657,6 +4659,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "select",
     // Android swings the accelerometer; iOS posts UIKit's shake notification (#2486).
     "shake",
+    // An AVD to another AVD home, a simulator to another device set (#5613).
+    "relocate",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
@@ -4664,8 +4668,6 @@ const ANDROID_ONLY: &[&str] = &[
     "notifications_watch",
     // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
     "prototype_stamp",
-    // An AVD to another AVD home (#5613).
-    "relocate",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
     // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).

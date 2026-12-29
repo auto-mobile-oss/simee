@@ -17,9 +17,6 @@
 //!   buffer (16 KiB to 16 MiB) was released and a new one was written at its address, and it reads
 //!   nothing after the unmap (M3 Max, macOS 26.6.2, 2026-12-25; the `probe_host_pages` tests of
 //!   `emu-hvf/tests/discard_probe.rs`).
-//!
-//! [`BlobFds`], the descriptors and the check of their size, also serves the window a vhost-user
-//! frontend owns (`crate::vhost_user::ShmemWindow`).
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};

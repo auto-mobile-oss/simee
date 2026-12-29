@@ -89,6 +89,8 @@ static void biometrics(void) {
 
 // The keyboard is another process's screen too. A field still takes focus and insertText:.
 static void keyboard(void) {
+  // iOS 26 takes the focus away again when it hears that the keyboard's service is gone.
+  replace("_UIRemoteKeyboards", "queue_failedConnection:", ^(id me, id connection) {});
   for (NSString *n in @[UITextFieldTextDidBeginEditingNotification, UITextViewTextDidBeginEditingNotification])
     [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:nil usingBlock:^(NSNotification *x) { say(@"The on-screen keyboard", @"the keyboard's process; type with insertText:"); }];
 }

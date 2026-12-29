@@ -1,5 +1,6 @@
-//! `relocate` (#5613): a stopped AVD moved to another AVD home, another volume included. The work,
-//! and how an interrupted move is finished, is `emu_avd::relocate`'s.
+//! `relocate` (#5613): a stopped device moved to another directory of devices, another volume
+//! included. The work, and how an interrupted move is finished, is `emu_avd::relocate`'s for an AVD
+//! and `ios/relocate.rs`'s for a simulator.
 //!
 //! The method finds the device itself, not through the dispatcher: a move that was killed near its
 //! end has already taken the device out of the old home, and the call that finishes it names a
@@ -24,11 +25,9 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let udid = match crate::methods::resolve(s, p) {
         Ok((Platform::Android, udid)) => udid,
         // A name no AVD has resolves to iOS, listed there or not.
-        Ok((Platform::Ios, udid)) if is_simulator(s, &named, &udid) => {
-            return Err(sim_core::error_detail::coded(
-                "unsupported",
-                "`relocate` moves Android virtual devices; simulators can't be moved yet (#5613)",
-            ));
+        Ok((Platform::Ios, udid)) if is_simulator(s, &named, &udid) => return simulator(s, p),
+        _ if str_param(p, "platform") != Some("android") && crate::ios::relocate::unfinished(need_str(p, "to")?, &named)?.is_some() => {
+            return simulator(s, p);
         }
         // The rest of an interrupted move knows the device; anything else fails as unknown there.
         _ => named,
@@ -37,16 +36,41 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     relocate(&android, &udid, p)
 }
 
+fn simulator(s: &mut Session, p: &Value) -> Result<Value, String> {
+    absolute(need_str(p, "to")?)?;
+    crate::ios::relocate::call(s, p)
+}
+
+fn absolute(to: &str) -> Result<&Path, String> {
+    let to = Path::new(to);
+    if to.is_absolute() {
+        // Nothing may land on the system disk under an empty mount point (#5615).
+        return sim_core::mounts::missing(to).map_or(Ok(to), |m| Err(m.error("`to`")));
+    }
+    Err(sim_core::error_detail::coded("bad_request", format!("`to` is an absolute path, not `{}`", to.display())))
+}
+
+/// How a reviewed plan is run.
+pub(crate) fn next_step(token: &str) -> String {
+    format!("repeat with `dry_run: false` and `plan_token: \"{token}\"` to move it")
+}
+
+/// Refuses a run that names no plan, or another's.
+pub(crate) fn check_token(p: &Value, token: &str) -> Result<(), String> {
+    match str_param(p, "plan_token") {
+        Some(t) if t == token => Ok(()),
+        Some(_) => Err("that `plan_token` is another move's: plan this one first, with no `dry_run`".into()),
+        None => Err("`relocate` runs a plan that was reviewed: call it without `dry_run` first, then with its `plan_token`".into()),
+    }
+}
+
 fn is_simulator(s: &mut Session, named: &str, udid: &str) -> bool {
     let listed = crate::methods::simulators(s).unwrap_or_default();
     listed.iter().any(|d| d.udid.eq_ignore_ascii_case(udid) || d.name == named)
 }
 
 fn relocate(android: &Android, avd: &str, p: &Value) -> Result<Value, String> {
-    let home = Path::new(need_str(p, "to")?);
-    if !home.is_absolute() {
-        return Err(sim_core::error_detail::coded("bad_request", format!("`to` is an absolute path, not `{}`", home.display())));
-    }
+    let home = absolute(need_str(p, "to")?)?;
     let plan = android.plan_relocate(avd, home).map_err(|e| match e.strip_prefix("unknown AVD") {
         Some(_) => format!("no device matches `{avd}`: {e}"),
         None => e,
@@ -73,14 +97,10 @@ fn relocate(android: &Android, avd: &str, p: &Value) -> Result<Value, String> {
         if let Some(why) = blocker {
             r["blocked"] = json!(why);
         }
-        r["next"] = json!(format!("repeat with `dry_run: false` and `plan_token: \"{}\"` to move it", plan.token));
+        r["next"] = json!(next_step(&plan.token));
         return Ok(r);
     }
-    match str_param(p, "plan_token") {
-        Some(t) if t == plan.token => {}
-        Some(_) => return Err("that `plan_token` is another move's: plan this one first, with no `dry_run`".into()),
-        None => return Err("`relocate` runs a plan that was reviewed: call it without `dry_run` first, then with its `plan_token`".into()),
-    }
+    check_token(p, &plan.token)?;
     let moved = android.relocate(avd, home)?;
     r["executed"] = json!(true);
     if let Some(kind) = moved.copied {

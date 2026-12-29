@@ -1,6 +1,6 @@
 //! Android's own allowance for slow hardware, for a guest whose CPU is emulated (software mode
 //! without KVM, #4490). `ro.hw_timeout_multiplier` stretches the framework's timeouts: service
-//! and app starts, broadcasts, input dispatch, the system server's watchdog. Under QEMU's TCG
+//! and app starts, broadcasts, input dispatch, the system server's watchdog. On such a CPU
 //! healthy apps overrun them, System UI's services above all, and each gets an "isn't responding"
 //! dialog. UiAutomation's connect timeout is fixed and doesn't follow it.
 //!

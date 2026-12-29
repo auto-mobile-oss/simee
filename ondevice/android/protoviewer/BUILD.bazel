@@ -43,23 +43,24 @@ android_app_module(
     deps = _DEPS,
 )
 
+# The licenses somebody read, one file each: a library under another one fails the build that packages it.
+filegroup(
+    name = "reviewed_licenses",
+    srcs = glob(["license-config/licenses/*.json"]),
+    visibility = ["//ondevice/android:__subpackages__"],
+)
+
 # The licenses screen's list (LicensesActivity): every Maven artifact the app packages.
 third_party_notices(
     name = "notices",
-    licenses = [
-        "license-config/licenses/Apache-2.0.json",
-        "license-config/licenses/BSD-2-Clause.json",
-        "license-config/licenses/LicenseRef-MapLibre-Native-core.json",
-        "license-config/licenses/LicenseRef-MapLibre-Native-vendored.json",
-        "license-config/licenses/LicenseRef-MapLibre-gestures.json",
-        "license-config/licenses/LicenseRef-MapLibre-java.json",
-    ],
+    licenses = [":reviewed_licenses"],
     notices = "notices.json",
     deps = _DEPS,
 )
 
-# A standalone app with no privileged code, host transport (Ktor) or media player (its privacy page
-# names what a prototype there may hold).
+# A standalone app with no privileged code, host transport (Ktor), media player or recorder (its privacy
+# page names what a prototype there may hold). `modules` is all of ondevice/ it may package, so linking
+# //ondevice/android/prototype-recorder fails here.
 dependency_boundary_test(
     name = "dependency_boundary",
     dep = ":lib",
