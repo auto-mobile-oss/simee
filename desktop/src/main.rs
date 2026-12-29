@@ -4649,7 +4649,7 @@ mod tests {
         assert!(rt.find("lock-button").is_none() && rt.find("rotate-button").is_none());
         press(&mut rt, "crown-up");
         press(&mut rt, "side-button");
-        assert_eq!(rt.state.actions, vec![Action::Rotary(-1), Action::Button(Button::Side)]);
+        assert_eq!(rt.state.actions, vec![Action::Rotary(-sim_core::hid::CROWN_ROW_TICKS), Action::Button(Button::Side)]);
         let mut rt = runtime(apple_tv_scene);
         press(&mut rt, "back-button");
         press(&mut rt, "dpad-left");

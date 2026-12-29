@@ -413,8 +413,13 @@ pub fn key_events(text: &str) -> Result<Vec<KeyEvent>, usize> {
 /// sends the scroll wheel's delta per event, and larger single deltas are dropped by the guest.
 pub const CROWN_MAX_STEP: f64 = 200.0;
 /// Crown units per rotary tick, so `rotary <ticks>` means about the same turn on a Wear OS watch
-/// (one detent per tick) and an Apple Watch. A calibration, not an Apple constant.
+/// (one detent per tick) and an Apple Watch. A calibration, not an Apple constant: a page that scrolls
+/// freely moves 0.75 px per unit (watchOS 26.5, #5985).
 pub const CROWN_UNITS_PER_TICK: f64 = 10.0;
+/// The ticks of one press of a crown button on an Apple Watch. A list that snaps to its rows moves one
+/// row for a single turn of 75 to 200 units and springs back from 70 or less (Settings, 46 mm, watchOS
+/// 26.5 and 27.2, #5985), so a tick at a time never moves it.
+pub const CROWN_ROW_TICKS: i32 = 10;
 
 /// Splits a Digital Crown turn into per-message deltas of at most [`CROWN_MAX_STEP`], keeping the
 /// sign (positive goes forward, down a list: measured on watchOS 26.5, #5972).
@@ -757,6 +762,13 @@ mod tests {
         assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Watch), watch), None);
         assert_eq!(apple_legacy_refusal(Button::Siri, Some(FormFactor::Vision), vision), None);
         assert_eq!(apple_legacy_refusal(Button::Siri, None, "com.apple.CoreSimulator.SimRuntime.visionOS-26-5"), None);
+    }
+
+    #[test]
+    fn a_crown_buttons_press_turns_a_row_in_one_message() {
+        let row = f64::from(CROWN_ROW_TICKS) * CROWN_UNITS_PER_TICK;
+        assert!((75.0..=200.0).contains(&row), "{row}");
+        assert_eq!(crown_steps(row), [row]);
     }
 
     #[test]

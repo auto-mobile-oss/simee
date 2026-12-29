@@ -8,7 +8,7 @@ use rune::Icon;
 use sim_body::headnav::{BUTTON_TURN, Step};
 use sim_core::device::DeviceInfo;
 use sim_core::form_factor::{FormFactor, Posture};
-use sim_core::hid::{Button, Direction};
+use sim_core::hid::{Button, CROWN_ROW_TICKS, Direction};
 use sim_core::platform::Platform;
 
 use crate::{Action, icons, work};
@@ -156,8 +156,8 @@ pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
             FormFactor::Watch => {
                 out.push(button("home-button", &icons::HOME, "Crown press", Button::Home));
                 out.push(button("side-button", &icons::LOCK, "Side button", Button::Side));
-                out.push(control("crown-up", &icons::CROWN_UP, "Crown up", Action::Rotary(-1)));
-                out.push(control("crown-down", &icons::CROWN_DOWN, "Crown down", Action::Rotary(1)));
+                out.push(control("crown-up", &icons::CROWN_UP, "Crown up", Action::Rotary(-CROWN_ROW_TICKS)));
+                out.push(control("crown-down", &icons::CROWN_DOWN, "Crown down", Action::Rotary(CROWN_ROW_TICKS)));
             }
             FormFactor::Tv => {
                 out.push(button("back-button", &icons::BACK, "Menu", Button::Menu));

@@ -2234,7 +2234,7 @@ class Methods:
         return self.call("car_stop", {k: v for k, v in params.items() if v is not None})
 
     def rotary(self, *, device: str, delta: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, press: Optional[Literal["up", "down", "left", "right", "select"]] = None, set: Optional[str] = None, ticks: Optional[int] = None, **extra: Any) -> Optional[_r.RotaryResult]:
-        """Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS."""
+        """Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. On an Apple Watch a tick is 10 Digital Crown units: a page moves about 8 px, and a list that snaps to its rows needs 8 ticks in one call to move a row (fewer spring back). Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "delta": delta, "platform": platform, "press": press, "set": set, "ticks": ticks}
         params.update(extra)
         return self.call("rotary", {k: v for k, v in params.items() if v is not None})
