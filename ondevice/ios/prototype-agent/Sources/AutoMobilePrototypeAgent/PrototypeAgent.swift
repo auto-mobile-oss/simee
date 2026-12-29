@@ -157,7 +157,12 @@ final class PrototypeAgent: NSObject {
         // advertise and answer none of it.
         let deviceMedia = PrototypeDeviceMedia(directory: PrototypeDeviceMedia.appDirectory)
         let agent = PrototypeAgent(
-            mode: .session, registry: .feedbackModules(includePermissions: false, deviceMedia: deviceMedia)
+            mode: .session, registry: .feedbackModules(
+                includePermissions: false, deviceMedia: deviceMedia, remoteMedia: PrototypeRemoteMediaFiles(
+                    client: PrototypePinnedHttpClient(),
+                    directory: URL.cachesDirectory.appendingPathComponent("automobile-prototype-remote-media")
+                )
+            )
         )
         agent.model.deviceMedia = deviceMedia
         PrototypeMediaLibrary.shared.items = deviceMedia

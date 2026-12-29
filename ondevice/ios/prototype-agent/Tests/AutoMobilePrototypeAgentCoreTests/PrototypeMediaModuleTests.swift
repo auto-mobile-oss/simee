@@ -20,6 +20,23 @@ private final class FakeVideoEngine: PrototypeVideoEngine {
     }
 }
 
+/// Downloads end when the test says so.
+@MainActor
+private final class FakeRemoteMedia: PrototypeRemoteMediaFetching {
+    private var waiting: [String: CheckedContinuation<PrototypeMediaFile, any Error>] = [:]
+
+    func fetch(_ url: String) async throws -> PrototypeMediaFile {
+        try await withCheckedThrowingContinuation { waiting[url] = $0 }
+    }
+
+    /// Ends the download of `url` once a player asked for it, and lets the player hear of it.
+    func answer(_ url: String, _ result: Result<PrototypeMediaFile, PrototypeRemoteMediaFailure>) async {
+        for _ in 0 ..< 1000 where waiting[url] == nil { await Task.yield() }
+        waiting.removeValue(forKey: url)?.resume(with: result.mapError { $0 })
+        for _ in 0 ..< 100 { await Task.yield() }
+    }
+}
+
 @MainActor
 private final class FakeVideoPlayer: PrototypeVideoPlayer {
     private let listener: any PrototypeVideoPlayerListener
@@ -344,6 +361,40 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertEqual(player(module)?["status"], .string("ready"))
         XCTAssertEqual(clip.positionMs, 0)
         XCTAssertTrue(clip.playing)
+    }
+
+    func testAURLDownloadsFirstAndItsPlayerThenDoesWhatWasAskedMeanwhile() async throws {
+        let remote = FakeRemoteMedia()
+        engine = FakeVideoEngine()
+        let module = PrototypeMediaModule(engine: engine, library: library, remote: remote, interval: nil)
+        let main = #""main":{"kind":"video","source":{"data":"/data/u"}}"#
+        func show(_ name: String) throws {
+            try module.configure(spec(main, data: #"{"u":"https://example.com/\#(name)"}"#), fresh: false)
+        }
+        try show("bad")
+        await remote.answer("https://example.com/bad", .failure(.init(code: .network, note: "gone away")))
+        XCTAssertEqual(player(module)?["error"], .string("network"))
+        try show("webm")
+        await remote.answer("https://example.com/webm", .success(.init(url: URL(fileURLWithPath: "/w"), mimeType: "video/webm")))
+        XCTAssertEqual(player(module)?["error"], .string("unsupported_format"))
+        try show("slow")
+        XCTAssertEqual(player(module)?["status"], .string("loading"))
+        XCTAssertTrue(engine.players.isEmpty)
+        try show("good")
+        await call(module, "play")
+        await call(module, "setRate", ["rate": .number(2)])
+        let file = PrototypeMediaFile(url: URL(fileURLWithPath: "/cache/a"), mimeType: "video/mp4")
+        await remote.answer("https://example.com/slow", .success(file))
+        XCTAssertTrue(engine.players.isEmpty, "Nobody waits for that one any more")
+        await remote.answer("https://example.com/good", .success(file))
+        let loaded = try XCTUnwrap(engine.players.first)
+        XCTAssertEqual(loaded.file, file)
+        XCTAssertEqual(loaded.rate, 2)
+        loaded.ready()
+        XCTAssertTrue(loaded.playing)
+        XCTAssertEqual(player(module)?["status"], .string("ready"))
+        module.stop()
+        XCTAssertEqual(loaded.releases, 1)
     }
 
     func testAPlayerFollowsThePickedVideoItsDataNamesAndNothingElseInData() async throws {
