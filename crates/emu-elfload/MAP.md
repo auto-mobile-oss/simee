@@ -17,6 +17,7 @@ which library comes next, and this crate maps, writes and calls.
 - `exports.rs` (what a library gives to others: names, addresses, thread-local variables)
 - `gl.rs` (EGL and OpenGL ES for an app's own renderer, from simee's ANGLE on SwiftShader; a window's surface is drawn off screen and copied at each swap)
 - `input.rs` (`AInputQueue`, `AInputEvent`: the touches and keys of a window an activity in a library draws)
+- `java_gl.rs` (Java's own OpenGL ES and EGL classes: one function for all their natives, over `gl.rs`)
 - `jni.rs` (the JNI environment a library gets, `RegisterNatives` and `Java_*` functions, `FindClass`)
 - `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
 - `library.rs` (one library, from its file to its functions: read, map, link)

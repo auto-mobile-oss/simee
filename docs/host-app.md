@@ -179,7 +179,7 @@ on the network and a native library that doesn't load here always make a run ine
 - The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
 - On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
   as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene
-  is slower than on a phone. Java's own OpenGL classes (`GLES20`, `EGL14`, `GLSurfaceView`) don't work yet, and there is no Vulkan
+  is slower than on a phone. Java's own OpenGL classes (`GLES10` to `GLES32`, `EGL14`, `GLSurfaceView`) use the same one. There is no Vulkan
   ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL.
 - All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.

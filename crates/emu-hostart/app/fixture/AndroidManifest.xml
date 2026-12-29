@@ -31,6 +31,7 @@
     <activity android:name=".OpenGl" android:exported="true">
       <meta-data android:name="android.app.lib_name" android:value="opengl" />
     </activity>
+    <activity android:name=".JavaGl" android:exported="true" />
     <activity android:name=".Keeping" android:exported="true" />
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />

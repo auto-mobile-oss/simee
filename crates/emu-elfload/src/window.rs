@@ -81,9 +81,9 @@ pub fn told(e: Env, name: &std::ffi::CStr, signature: &std::ffi::CStr, arguments
     Some(bytes)
 }
 
-/// The window of a Surface, held once more; none for one that is gone, or that the framework's own code has.
+/// The window of a Surface or a SurfaceTexture, held once more; none for one that is gone, or that the framework's own code has.
 pub fn of(e: Env, surface: Object) -> Option<*mut Window> {
-    let bytes = told(e, c"windowOf", c"(Landroid/view/Surface;)[B", &[surface as i64])?;
+    let bytes = told(e, c"windowOf", c"(Ljava/lang/Object;)[B", &[surface as i64])?;
     let id = i64::from_le_bytes(bytes.try_into().ok()?);
     let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
     for w in all.iter() {

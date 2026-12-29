@@ -401,6 +401,52 @@ fn back_goes_where_the_manifest_says() {
     assert_eq!(after("simee.fixture.broadcasts.BackOff"), ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
 }
 
+/// Java's own OpenGL: a `GLSurfaceView`, and `EGL14` with `GLES30` in a `TextureView`'s surface.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
+fn an_app_draws_with_javas_opengl() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-java-gl");
+    let apk = dir.join("java-gl.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let shot = dir.join("shot.png");
+    let screenshot = format!("screenshot {}", shot.display());
+    let activity = "simee.fixture.broadcasts.JavaGl";
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", activity, "--step", "observe", "--step", &screenshot]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][1]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).max_by_key(|t| t.len()).expect("a text");
+    assert_eq!(said.lines().collect::<Vec<_>>(), JAVA_GL, "{v:#}");
+    // The TextureView above, and a picture whose first row is the lower one, as OpenGL has it.
+    for (at, color) in [((360, 360), [0, 255, 0]), ((360, 585), [0, 0, 255]), ((360, 735), [255, 0, 0])] {
+        assert!(shows(&shot, at, color), "{color:?} at {at:?}");
+    }
+}
+
+/// What JavaGl.kt says, as on an Android 16 emulator.
+#[cfg(target_os = "macos")]
+const JAVA_GL: &[&str] = &[
+    "version: true, by GL10: true",
+    "shader: [7, 0, 7], a log: true, source kept: true",
+    "shader: [7, 1, 7], a log: false, source kept: true",
+    "shader: [7, 1, 7], a log: false, source kept: true",
+    "attribute: corner 1 at 3, uniforms: [picture, tint[0], turn], a type: true",
+    "no such: -1, log: ''",
+    "size: 720 x 300",
+    "drawn: [-1, 0, 0, -1] [0, 0, -1, -1], error: 0",
+    "too short: IllegalArgumentException, no array: IllegalArgumentException, before it: IllegalArgumentException, not direct: IllegalArgumentException",
+    "wrong: true",
+    "display: true, started: true 1, none now: true",
+    "chose: true 1 [false, true, true]",
+    "current: true, the same: true true",
+    "width: 720, a long: 0 true, a fence: true true, an extension: true",
+    "error: 0, shown: true",
+    "ended: true true true true",
+    "no surface: UnsupportedOperationException",
+];
+
 /// A library that draws in its window with OpenGL ES: functions of each kind of call, and the picture the right way up.
 /// An app's native libraries load on a Mac only so far.
 #[cfg(target_os = "macos")]
