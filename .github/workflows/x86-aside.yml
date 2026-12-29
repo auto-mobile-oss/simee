@@ -1,0 +1,40 @@
+name: x86 pages aside
+# Throwaway (#4840): the fix's tests, its planted mistakes, and calls between pages that share a place, with it and without.
+on:
+  push:
+    branches: [x86-scaling/aside]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+jobs:
+  aside:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86run
+          cargo test --locked -p simee-emu-x86run --lib
+          cargo clippy --locked -p simee-emu-x86run -p simee-emu-x86soft --all-targets -- -D warnings
+      - name: Speed
+        run: |
+          speed() { cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --exact --nocapture speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep 'ns a call' | sed "s/^/$1: /"; }
+          for n in 1 2 3; do
+            speed "fixed $n"
+            git show 59e397f63:crates/emu-x86run/src/area.rs > crates/emu-x86run/src/area.rs
+            git show 59e397f63:crates/emu-x86run/src/held.rs > crates/emu-x86run/src/held.rs
+            speed "main $n"
+            git checkout -q -- crates
+            touch crates/emu-x86run/src/*.rs
+          done
+      - name: Mistakes
+        run: scripts/x86-coherence-mistakes.sh forgotten-jumps-stay-in-other-places invlpg-4k-code invlpg-leaves-page-numbers invlpg-leaves-the-page-aside page-aside-with-another-number page-put-out-leaves-its-jumps
