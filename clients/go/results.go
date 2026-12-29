@@ -876,6 +876,7 @@ type BootManyResult struct {
 	Pacing         *Pacing                     `json:"pacing,omitzero"`
 	Parked         *int64                      `json:"parked,omitzero"`
 	Unsettled      int64                       `json:"unsettled"`
+	Warning        *string                     `json:"warning,omitzero"`
 }
 
 // BootManyResultClonedItem is part of a result.
@@ -888,6 +889,7 @@ type BootManyResultClonedItem struct {
 // BootManyResultDevicesItem is part of a result.
 type BootManyResultDevicesItem struct {
 	BootS       *float64 `json:"boot_s,omitzero"`
+	Busiest     []Busy   `json:"busiest,omitzero"`
 	ConsolePort *int64   `json:"console_port,omitzero"`
 	Device      string   `json:"device"`
 	DoneS       *float64 `json:"done_s,omitzero"`
@@ -905,9 +907,10 @@ type BootManyResultDevicesItem struct {
 type BootResult struct {
 	Admission *Admission `json:"admission,omitzero"`
 	// Nil is null or absent: both mean no value.
-	BackgroundCPUPct *float64 `json:"background_cpu_pct,omitzero"`
-	BackgroundCPUS   *float64 `json:"background_cpu_s,omitzero"`
-	BootS            *float64 `json:"boot_s,omitzero"`
+	BackgroundCPUPct *float64         `json:"background_cpu_pct,omitzero"`
+	BackgroundCPUS   *float64         `json:"background_cpu_s,omitzero"`
+	BootS            *float64         `json:"boot_s,omitzero"`
+	Busiest          []map[string]any `json:"busiest,omitzero"`
 	// Nil is null or absent: both mean no value.
 	CPUPct *float64 `json:"cpu_pct,omitzero"`
 	CPUS   *float64 `json:"cpu_s,omitzero"`
@@ -946,6 +949,13 @@ type BuildAppResult struct {
 	Status          BuildAppResultStatus    `json:"status"`
 	TargetOS        *BuildAppResultTargetOS `json:"target_os"`
 	Tool            BuildAppResultTool      `json:"tool"`
+}
+
+// Busy is part of a result.
+type Busy struct {
+	CPUPct float64 `json:"cpu_pct"`
+	Name   *string `json:"name"`
+	PID    int64   `json:"pid"`
 }
 
 // ButtonResult is part of a result.
@@ -2689,23 +2699,26 @@ type Golden struct {
 	DeviceType  string `json:"device_type"`
 	Name        string `json:"name"`
 	// Nil is null or absent: both mean no value.
-	Profile      *string `json:"profile,omitzero"`
-	Runtime      string  `json:"runtime"`
-	RuntimeBuild string  `json:"runtime_build"`
-	Set          *string `json:"set"`
-	StaleReason  *string `json:"stale_reason"`
-	UDID         string  `json:"udid"`
-	Valid        bool    `json:"valid"`
-	Xcode        *string `json:"xcode"`
+	Profile      *string          `json:"profile,omitzero"`
+	Runtime      string           `json:"runtime"`
+	RuntimeBuild string           `json:"runtime_build"`
+	Set          *string          `json:"set"`
+	Settled      bool             `json:"settled"`
+	StaleReason  *string          `json:"stale_reason"`
+	UDID         string           `json:"udid"`
+	Unsettled    *GoldenUnsettled `json:"unsettled,omitzero"`
+	Valid        bool             `json:"valid"`
+	Xcode        *string          `json:"xcode"`
 }
 
 // GoldenEnsureResult is part of a result.
 type GoldenEnsureResult struct {
-	Boot     map[string]any              `json:"boot,omitzero"`
-	BuildS   *float64                    `json:"build_s,omitzero"`
-	Built    bool                        `json:"built"`
-	Golden   Golden                      `json:"golden"`
-	Replaced *GoldenEnsureResultReplaced `json:"replaced,omitzero"`
+	Boot         map[string]any              `json:"boot,omitzero"`
+	BuildS       *float64                    `json:"build_s,omitzero"`
+	Built        bool                        `json:"built"`
+	Golden       Golden                      `json:"golden"`
+	Replaced     *GoldenEnsureResultReplaced `json:"replaced,omitzero"`
+	SettledAgain *bool                       `json:"settled_again,omitzero"`
 }
 
 // GoldenEnsureResultReplaced is part of a result.
@@ -2713,6 +2726,14 @@ type GoldenEnsureResultReplaced struct {
 	RuntimeBuild string `json:"runtime_build"`
 	UDID         string `json:"udid"`
 	Why          string `json:"why"`
+}
+
+// GoldenUnsettled is part of a result.
+type GoldenUnsettled struct {
+	Busiest          []Busy   `json:"busiest"`
+	CPUPct           *float64 `json:"cpu_pct"`
+	ForegroundCPUPct *float64 `json:"foreground_cpu_pct"`
+	SettleError      string   `json:"settle_error"`
 }
 
 // GymCheckResult is part of a result.

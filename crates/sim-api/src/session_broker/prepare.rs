@@ -95,6 +95,8 @@ pub(super) struct Ready {
     pub phases: AcquisitionPhases,
     /// What the device is put at first; a device made for the session is at it already.
     pub baseline: Option<Baseline>,
+    /// Its boot was canceled, and has undone itself: the device is off, or another call booted it.
+    pub boot_undone: bool,
     /// What the session's end puts the device back to.
     pub reset_baseline: Option<ResetBaseline>,
     /// The apps on the device that weren't before: removed when the session ends.
@@ -230,6 +232,7 @@ pub(super) fn prepare(
             p["ready"] = json!("ui");
         }
         let booted = t.call("boot", &p);
+        ready.boot_undone = booted.as_ref().is_err_and(|e| crate::progress::call_canceled() && crate::methods::boot_undid_itself(e));
         deadline.check("boot")?;
         let booted = booted.map_err(|e| Fail::Device(format!("boot: {e}")))?;
         if booted["ui_ready"] == false {
@@ -243,6 +246,7 @@ pub(super) fn prepare(
     let mut before = loop {
         match apps(t, id) {
             Ok(list) => break list,
+            Err(e) if crate::progress::call_canceled() => return Err(Fail::Device(format!("canceled before it answered: {e}"))),
             Err(e) => {
                 deadline.check("waiting for the device to answer")?;
                 if deadline.now().saturating_sub(started) >= ANSWER_MS {
@@ -314,8 +318,33 @@ pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, instal
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
 /// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
-/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone.
+/// counts it when the device is at `fault` (never for a canceled open). The lease goes last. What couldn't be undone.
+///
+/// A canceled opening's is a step of the device's undo ([`crate::undo`]): after its boot has undone itself,
+/// however long that takes, so its pool hears how the device really is, and without the open once that must answer.
 pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
+    if !crate::progress::call_canceled() {
+        return crate::progress::undoing(|| undo(t, target, installed, fault));
+    }
+    // A hosted device's table stays on this thread.
+    let Some(apart) = t.apart() else { return crate::progress::undoing(|| undo(t, target, installed, false)) };
+    let (id, owner, pools) = (target.id.to_owned(), target.owner.to_owned(), target.pools.map(Path::to_owned));
+    let (platform, booted, created, installed) = (target.platform, target.booted, target.created, installed.to_vec());
+    let step = move || {
+        let (id, owner, pools) = (&*id, &*owner, pools.as_deref());
+        let target = Target { id, platform, form_factor: None, owner, booted, created, device_type: None, api_level: None, pools };
+        undo(&mut *apart(), &target, &installed, false)
+    };
+    let _acting = crate::lease::acting(None, Some(target.owner));
+    match crate::undo::start(platform, target.id, step) {
+        Ok(step) => step
+            .wait(crate::undo::until())
+            .unwrap_or_else(|| vec![format!("{} is still being given back, so it may be left running", target.id)]),
+        Err(theirs) => vec![format!("{theirs}, so {} was left as it is", target.id)],
+    }
+}
+
+fn undo(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {

@@ -500,7 +500,8 @@ fn plainly(e: Env, native: &Native, given: &[Given]) -> Option<i64> {
             },
             Argument::Array { size, .. } => {
                 if g.value == 0 {
-                    if !native.absent {
+                    // The later EGL needn't say its version.
+                    if !native.absent && name != "eglInitialize" {
                         wrong(e, ARGUMENT, "array == null");
                         return None;
                     }

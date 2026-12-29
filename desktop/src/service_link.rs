@@ -22,7 +22,8 @@ const SHORTEST: Duration = Duration::from_secs(2);
 const LONGEST: Duration = Duration::from_secs(60);
 
 /// The longest pause while the service only hasn't answered: a connect it still holds refuses the
-/// next one without reaching it, so asking costs nothing and the list fills soon after it answers.
+/// next one without reaching it, so asking costs nothing and the list fills soon after it answers. Also
+/// while nothing has made the device set: seeing that takes one look at its directory.
 const LONGEST_WAITING: Duration = Duration::from_secs(10);
 
 /// What the window says while the service hasn't answered.
@@ -110,7 +111,7 @@ impl<C> Link<C> {
     }
 
     fn fail(&mut self, why: ScanError, now: Instant) {
-        let longest = if why.cause == ScanCause::Waiting { LONGEST_WAITING } else { LONGEST };
+        let longest = if matches!(why.cause, ScanCause::Waiting | ScanCause::NoSet) { LONGEST_WAITING } else { LONGEST };
         let pause = self.failed.as_ref().map_or(SHORTEST, |(_, last, _)| (*last * 2).min(longest));
         self.failed = Some((why, pause, now + pause));
     }
@@ -220,6 +221,22 @@ mod tests {
             let _ = link.get(now, false);
             assert_eq!(settled(&mut link, now), Err(waiting()));
             assert!(link.get(now + Duration::from_secs(pause) - Duration::from_millis(1), false).is_err() && link.asking.is_none());
+            now += Duration::from_secs(pause);
+        }
+        answer.send(Ok(())).expect("send");
+        let _ = link.get(now, false);
+        assert_eq!(settled(&mut link, now), Ok("devices"));
+    }
+
+    /// Something else (the CLI) may make the set: the list shows its simulators soon after.
+    #[test]
+    fn a_set_not_made_yet_is_looked_for_every_ten_seconds() {
+        let (mut link, answer, _) = service();
+        let mut now = Instant::now();
+        for pause in [2, 4, 8, 10, 10] {
+            answer.send(Err(ScanError::new(ScanCause::NoSet, "not made"))).expect("send");
+            let _ = link.get(now, false);
+            assert_eq!(settled(&mut link, now).expect_err("not made").cause, ScanCause::NoSet);
             now += Duration::from_secs(pause);
         }
         answer.send(Ok(())).expect("send");

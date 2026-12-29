@@ -175,6 +175,7 @@ the JSON-lines unix socket API:
 - `thumbnail.rs` (`thumbnail` (#1351): a device's last frame kept as a small PNG on disk (beside the AVD for Android, in the state directory for iOS) so a shut-down device still shows it)
 - `trace.rs` (`trace_start`, `trace_stop`, `trace` and `traces`, #668: on-demand system traces, one thread per trace owning its recorder (`sim_android::perfetto`, or `xctrace` on iOS) from start to end, and its perf-store record; a closing session and `stop_streams` discard what is under way; tests in `trace_tests.rs`)
 - `trace_tests.rs` (`trace.rs`' tests: both Android paths on a fake guest's `perfetto`, iOS on a fake `xctrace`, limits, refusals, and discards that leave no recorder)
+- `undo.rs` (the undo of a canceled call, #6042: the one rule of who may touch a device meanwhile, the device held beside its lease until the undo is over, its steps on threads of their own one after another, the time they share, and the refusal of everyone else)
 - `usage.rs` (`devices_usage`: the host sampler's per-device usage (`sim_host::usage`) labeled with each device's name, platform and form factor)
 - `ui_state.rs` (`set_ui_state`, #4776: a form's text fields, switches, wheels and menus set to the values asked for, what already has its value left alone and what is changed read back, by `observe`, `act` and `tap`)
 - `ui_state_tests.rs` (`ui_state.rs` on a fake form that answers taps and actions)

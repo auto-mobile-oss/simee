@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_android::Android;
+use sim_core::backend::Requested;
 use sim_core::error_detail::app_failure;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
@@ -1020,19 +1021,32 @@ fn outcome_json(o: &sim_android::BootOutcome) -> Value {
 
 /// A [`crate::progress::BootHook`] as the Android window's hook: each outcome as its `devices` entry.
 /// `blocked[i]` refuses AVD `i`'s launch with why this host can't boot it (#2366), as `boot` does;
-/// one already running is only waited on, so never asked.
-struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>);
+/// one already running is only waited on, so never asked. The third are the AVDs.
+struct Outcomes<'a>(&'a dyn crate::progress::BootHook, Vec<Option<String>>, &'a [String]);
+
+impl Outcomes<'_> {
+    fn not_undone(&self, i: usize) -> Result<(), String> {
+        self.2.get(i).map_or(Ok(()), |avd| crate::undo::refuse(sim_core::platform::Platform::Android, avd))
+    }
+}
 
 impl sim_android::BootHook for Outcomes<'_> {
     fn start(&self, i: usize) -> Result<(), String> {
-        self.0.start(i)
+        self.0.start(i)?;
+        // One that hasn't begun has no outcome of its own to be told.
+        self.not_undone(i).inspect_err(|e| self.0.finished(i, &json!({"device": self.2[i], "error": e})))
     }
 
     fn launching(&self, i: usize) -> Result<(), String> {
         if let Some(why) = self.1.get(i).cloned().flatten() {
             return Err(why);
         }
+        self.not_undone(i)?;
         self.0.launching(i)
+    }
+
+    fn undo(&self, i: usize) -> Option<sim_core::boot_watch::Undo> {
+        self.0.undo(i)
     }
 
     fn finished(&self, i: usize, outcome: &sim_android::BootOutcome) {
@@ -1075,8 +1089,8 @@ fn settle_spares(results: &mut [Value], n: usize, settle: impl Fn(&str) -> Resul
 /// `boot_many {park_spare}`'s work after the boot window: [`settle_spares`], then
 /// [`crate::park::park_spares`]; the number parked.
 /// Each settle and park is told to the caller as a step (`settling`, `parking`), and a caller that
-/// canceled gets no spare parked: a cancel before the settles skips them, one during them skips
-/// the parks (a settle already waiting finishes, it changes nothing), and each spare's entry says
+/// canceled gets no spare parked: a cancel before the settles skips them, one during them ends
+/// them and skips the parks, and each spare's entry says
 /// so in `park_error`.
 fn settle_and_park_spares(
     devices: &mut [Value],
@@ -1150,7 +1164,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             d.boot_blocker().map(|why| format!("{} can't boot on this host: {why}", d.info.name))
         })
         .collect();
-    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked))?;
+    let outcomes = s.backend().boot_many_hooked(udids, concurrency, timeout, first, balloon.flags(), &Outcomes(hook, blocked, udids))?;
     let mut devices: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     if let Some(mib) = balloon.target_mib {
         // Each booted device settles and takes its target on a thread of its own.
@@ -1176,7 +1190,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             &mut devices,
             spares,
             hook,
-            |avd| settle(&android, &android.device(avd)?, &json!({})),
+            |avd| settle_unless(&android, &android.device(avd)?, &json!({}), &|| hook.canceled()),
             // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
             |avd| crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({}))),
         ));
@@ -1229,29 +1243,77 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671), or, while
-/// `observe` or `watch` holds the device's one UiAutomation connection, one read through simee's
-/// UI server (#2114), so neither reader is stopped for the other.
+/// `a11y_tree` and `a11y_element` on an AVD, by the `backend` asked for. `native`: one read through
+/// simee's UI server (#2114), started for it and stopped after it when `observe` or `watch` doesn't
+/// have it running. `stock`: `uiautomator dump` over adb (#671), a running server stopped for it and
+/// started again. `auto`: native, or a dump when the server can't be started or read.
 struct A11yTarget<'a> {
     android: &'a sim_android::Android,
     d: &'a sim_android::Device,
+    udid: &'a str,
+    reader: Requested,
+    /// Why `auto` dumped.
+    fell_back: &'a FellBack,
+}
+
+type FellBack = std::cell::RefCell<Option<String>>;
+
+impl A11yTarget<'_> {
+    /// The screen; `layers` also asks a dump for what covers what.
+    fn screen(&self, layers: bool) -> Result<sim_android::a11y::Screen, String> {
+        let adb = self.d.adb(self.android)?;
+        let sdk = self.android.env.sdk_root.clone();
+        match self.reader {
+            Requested::Auto => {
+                let (screen, why) = crate::observe::android_screen_auto(self.udid, &adb, sdk.as_deref(), layers)?;
+                self.fell_back.replace(why);
+                Ok(screen)
+            }
+            Requested::Native => crate::observe::android_screen_once(self.udid, &adb, sdk.as_deref()),
+            Requested::Stock if layers => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.dump_layers()),
+            Requested::Stock => crate::observe::android_screen_stock(self.udid, &adb, sdk, || adb.a11y_tree())
+                .map(|tree| (tree, sim_android::a11y::SOURCE_DUMP, None)),
+        }
+    }
+}
+
+/// Runs an accessibility method by its `backend`. `auto` falls back inside the read, not here: only
+/// a server that couldn't be started or read is dumped around, never a request both paths refuse
+/// (an `app` with no window), for which the stock path would stop a running server for nothing.
+fn a11y_by(method: &str, p: &Value, read: impl Fn(Requested, &FellBack) -> Result<Value, String>) -> Result<Value, String> {
+    use sim_core::backend::{Path, Report};
+    let fell_back = FellBack::default();
+    if Requested::parse(str_param(p, "backend"))? == Requested::Auto {
+        let answer = read(Requested::Auto, &fell_back)?;
+        let fallback_reason = fell_back.take();
+        let used = if fallback_reason.is_some() { Path::Stock } else { Path::Native };
+        return Ok(Report { used, fallback_reason }.stamp(answer));
+    }
+    crate::backend::run(
+        method,
+        sim_core::platform::Platform::Android,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Native, &fell_back)),
+        (|_: &mut ()| Ok(()), |_: &mut (), ()| read(Requested::Stock, &fell_back)),
+    )
 }
 
 impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
+        let (mut tree, source, _) = self.screen(false)?;
         crate::a11y::select_app(&mut tree, app)?;
         Ok(crate::a11y::Reading { tree, source, scale: None, covered: None })
     }
 }
 
-/// `a11y_audit` on an AVD: `a11y_tree`'s dump and `contrast_check`'s screenshot, at the density's dp.
+/// `a11y_audit` on an AVD: `a11y_tree`'s reader and `contrast_check`'s screenshot, at the density's dp.
 struct AuditTarget<'a>(A11yTarget<'a>);
 
 impl crate::a11y_audit::Target for AuditTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let adb = self.0.d.adb(self.0.android)?;
-        let (mut tree, source, layers) = adb.screen_layers()?;
+        let (mut tree, source, layers) = self.0.screen(true)?;
         // Before an app's windows are picked: what covers them is another's.
         let covered = layers.map(|layers| sim_core::a11y_contrast::covered(&tree, &layers));
         crate::a11y::select_app(&mut tree, app)?;
@@ -1279,6 +1341,7 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
 fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
     crate::settle::Tree {
         cpu: sample.procs.iter().map(|p| (p.pid, crate::settle::Cpu { total_s: p.cpu_s, background_s: 0.0 })).collect(),
+        names: sample.procs.iter().map(|p| (p.pid, p.name.clone())).collect(),
         springboard: sample.boot_completed && sample.running("system_server"),
     }
 }
@@ -1288,6 +1351,12 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    settle_unless(android, d, p, &|| false)
+}
+
+/// [`settle`] on a thread that doesn't hear its call's cancel itself: `canceled` ends the wait before its
+/// next sample.
+fn settle_unless(android: &Android, d: &sim_android::Device, p: &Value, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
     crate::settle::options(p)?;
     if d.running.is_none() {
@@ -1300,24 +1369,15 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
     let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
     let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
-    // The samples of the last window, for naming the busiest process if the wait runs out.
-    let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();
     let sample = || {
         let s = adb.cpu_sample().ok()?;
-        let tree = settle_tree(&s);
-        let t = s.uptime_s;
-        recent.push_back(s);
-        while recent.len() > 2 && recent.front().is_some_and(|f| t - f.uptime_s > rule.window.as_secs_f64()) {
-            recent.pop_front();
-        }
-        Some((t, tree))
+        Some((s.uptime_s, settle_tree(&s)))
     };
     let settler = crate::settle::settler(rule, false, traced);
-    let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let Some(at) = at else {
-        let busiest = recent.front().zip(recent.back()).and_then(|(a, b)| sim_android::settle::busiest(a, b));
-        return Err(crate::settle::not_settled_busiest(&settler, rule, timeout, busiest));
-    };
+    let gate = || if canceled() { crate::settle::Gate::Abandoned } else { crate::settle::Gate::Open };
+    let settled = crate::settle::wait(settler, timeout, sample, &mut clock, gate);
+    let Some(at) = settled.at else { return Err(settled.error(rule, timeout)) };
+    let settler = settled.settler;
     let settle_s = crate::settle::round(at);
     // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
     // that can't be read doesn't hold the answer up.
@@ -1873,7 +1933,10 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
                 // A wiped userdata has no lock: forget the credential this serve session remembered.
                 crate::android_screen_lock::forget(&d);
             }
-            let note = d.boot_asking_with(&android, timeout, audio, &flags, &crate::progress::launching)?;
+            let not_undone = || crate::undo::refuse(sim_core::platform::Platform::Android, &d.info.udid);
+            not_undone()?;
+            let launching = || not_undone().and_then(|()| crate::progress::launching());
+            let note = d.boot_canceling(&android, timeout, audio, &flags, &launching, &crate::progress::undo_asked)?;
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
@@ -2209,15 +2272,12 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
         ),
         "seed" => crate::content_seed::call(&android, &d, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
-        "a11y_tree" | "a11y_element" => {
-            // One path on Android (`uiautomator dump`): a caller who named one is told.
-            crate::backend::refuse_on_bypass(method, p, "on Android")?;
-            crate::a11y::run(&mut A11yTarget { android: &android, d: &d }, method, p)
-        }
-        "a11y_audit" => {
-            crate::backend::refuse_on_bypass(method, p, "on Android")?;
-            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d }), p)
-        }
+        "a11y_tree" | "a11y_element" => a11y_by(method, p, |reader, fell_back| {
+            crate::a11y::run(&mut A11yTarget { android: &android, d: &d, udid, reader, fell_back }, method, p)
+        }),
+        "a11y_audit" => a11y_by(method, p, |reader, fell_back| {
+            crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { android: &android, d: &d, udid, reader, fell_back }), p)
+        }),
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
             // Read once, before either path: a bad request is refused alike on both.
@@ -3564,6 +3624,9 @@ mod tests {
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
                 || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
+                // The same reader: `each_accessibility_backend_says_which_reader_answered` runs the choice,
+                // `sim_android::a11y`'s tests the reads, and `parity_backend.rs` both on a device.
+                || matches!(*method, "a11y_tree" | "a11y_element" | "a11y_audit")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -6974,6 +7037,31 @@ mod tests {
         );
         let families: std::collections::BTreeSet<&str> = types.iter().filter_map(|t| t["form_factor"].as_str()).collect();
         assert_eq!(families, ["auto", "foldable", "phone", "tablet", "tv", "vision", "watch"].into_iter().collect());
+    }
+
+    /// Each `backend` asks its own reader, and `auto` says when a dump stood in and why.
+    #[test]
+    fn each_accessibility_backend_says_which_reader_answered() {
+        use super::{FellBack, Requested, a11y_by};
+        let asked = std::cell::Cell::new(None);
+        let read = |r, _: &FellBack| {
+            asked.set(Some(r));
+            Ok(json!({}))
+        };
+        for (backend, want, used) in
+            [("native", Requested::Native, "native"), ("stock", Requested::Stock, "stock"), ("auto", Requested::Auto, "native")]
+        {
+            for method in ["a11y_tree", "a11y_element", "a11y_audit"] {
+                let out = a11y_by(method, &json!({"backend": backend}), read);
+                assert_eq!((asked.take(), out), (Some(want), Ok(json!({"backend_used": used}))), "{method} backend {backend}");
+            }
+        }
+        let dumped = a11y_by("a11y_tree", &json!({}), |_, why| {
+            why.replace(Some("native failed: held".into()));
+            Ok(json!({}))
+        });
+        assert_eq!(dumped, Ok(json!({"backend_used": "stock", "fallback_reason": "native failed: held"})));
+        assert!(a11y_by("a11y_tree", &json!({"backend": "adb"}), read).is_err() && asked.take().is_none());
     }
 
     #[test]

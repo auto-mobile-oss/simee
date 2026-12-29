@@ -81,3 +81,14 @@ fn an_address_may_be_written_in_the_forms_of_old() {
         assert_eq!(old_address(text), address, "{text:?}");
     }
 }
+
+#[test]
+fn a_picture_for_a_texture_has_its_rows_together_and_covers_when_it_is_opaque() {
+    use crate::film::{covering, rows};
+    assert_eq!(rows(vec![1, 2, 0, 3, 4, 0, 5, 6, 0], 3, 2, 3), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(rows(vec![1, 2, 3, 4], 2, 2, 2), [1, 2, 3, 4]);
+    assert_eq!(rows(Vec::new(), 4, 4, 0), []);
+    let mut pixels = [1, 2, 3, 0, 4, 5, 6, 128];
+    covering(&mut pixels);
+    assert_eq!(pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
+}

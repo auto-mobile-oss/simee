@@ -279,6 +279,32 @@ fn paths_and_hashes_are_checked_by_shape() {
     assert!(!is_hash(&hash(b"x").to_uppercase()) && !is_hash("abc"));
 }
 
+#[test]
+fn windows_host_paths_are_checked_by_shape() {
+    use crate::manifest::windows_host_path;
+    assert!(windows_host_path("apks/base.apk") && windows_host_path("data.tar"));
+    for bad in ["C:/x/y", "C:x", "a/C:x", "a:b", "a/b:c", "/abs", "../x", "a\\b"] {
+        assert!(!windows_host_path(bad), "{bad:?}");
+    }
+    assert!(safe_path("a:b"), "an ordinary name off Windows");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn a_destination_checks_every_path() {
+    let tmp = std::env::temp_dir().join(format!("simee-bundle-hostpath-{}", std::process::id()));
+    let (dest, outside) = (tmp.join("dest"), tmp.join("outside"));
+    fs::create_dir_all(&dest).expect("dest");
+    let root = crate::beneath::Beneath::new(&dest).expect("root");
+    let absolute = outside.join("f").to_string_lossy().replace('\\', "/");
+    for bad in [absolute.as_str(), "C:x", "a:b"] {
+        assert!(matches!(root.create(bad), Err(Error::Path(_))), "{bad}");
+        assert!(matches!(root.open(bad), Err(Error::Path(_))), "{bad}");
+    }
+    assert!(!outside.exists(), "nothing made beside the destination");
+    let _ = fs::remove_dir_all(tmp);
+}
+
 fn hint() -> LinkHint {
     LinkHint {
         kind: "watch-phone".into(),

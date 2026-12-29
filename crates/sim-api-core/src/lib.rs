@@ -34,7 +34,16 @@ pub trait Methods {
 
     /// Resolves the `device` parameter to a platform and an exact id.
     fn resolve(&mut self, params: &Value) -> Result<(Platform, String), String>;
+
+    /// Makes the same table for another thread, for work that goes on without the caller; `None`: this
+    /// one's work stays on its own.
+    fn apart(&mut self) -> Option<Apart> {
+        None
+    }
 }
+
+/// Makes a table on the thread it is called on ([`Methods::apart`]).
+pub type Apart = Box<dyn FnOnce() -> Box<dyn Methods> + Send>;
 
 #[cfg(test)]
 mod tests {

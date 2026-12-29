@@ -231,7 +231,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
+      "description": "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -453,6 +453,12 @@
           },
           "boot_s": {
             "type": "number"
+          },
+          "busiest": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
           },
           "cpu_pct": {
             "type": [
@@ -1171,7 +1177,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call (`hardware_keyboard` says so). Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, selector?, search_ms?, mode?(keys|paste|auto|ime|ime_keys), clear?, restore_clipboard?, clipboard_settle_ms?, system_alerts?(off|report|allow|deny|allow_once); Android: keyboard_profile?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1309,7 +1315,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); Android: also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "android_keycode": {
@@ -1872,7 +1878,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (third-party; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type defaults to launchable, and Android's stock path has no labels. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
@@ -1960,7 +1966,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. The lease's end restores the old mode. With neither, only reads the mode: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -2034,7 +2040,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
+      "description": "Simulated location, by latitude and longitude. clear: true removes it: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), but apps can still read the last known. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -2707,7 +2713,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
+      "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; without app support: the screen size). Read-only.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "device": {

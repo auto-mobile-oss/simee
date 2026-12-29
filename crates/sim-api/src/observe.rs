@@ -722,7 +722,9 @@ impl Reader for AndroidReader {
                 )
             }
         };
-        let watch = open()?;
+        // In the device's slot, so it doesn't connect to a reader that `android_screen_once` started
+        // and is about to stop.
+        let watch = ANDROID_CONNS.holding(&device, &open)?;
         // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114),
         // in the device's slot and only while its feed hasn't ended, so the reopen never starts
         // the reader after `observe_stop` stopped it.
@@ -837,6 +839,38 @@ fn released<T>(
 ) -> Result<T, String> {
     let server = AdbServer { adb, sdk };
     ANDROID_CONNS.close_with(device, || crate::observe_handoff::released(&adb.serial, &server, stock)).1
+}
+
+/// The screen on `device` through simee's reader for one read (`a11y_tree {backend: "native"}`,
+/// `sim_android::Adb::screen_once`), with the device's slot held: an `observe`, or a `watch`'s
+/// start, that comes meanwhile waits, then has a reader of its own.
+pub(crate) fn android_screen_once(
+    device: &str,
+    adb: &sim_android::apps::Adb,
+    sdk: Option<&std::path::Path>,
+) -> Result<sim_android::a11y::Screen, String> {
+    ANDROID_CONNS.holding(device, || adb.screen_once(sdk)).map_err(android_start_error(sdk))
+}
+
+/// [`android_screen_once`], or a dump when the reader can't be started or read, with why
+/// (`sim_android::Adb::screen_auto`): `backend: auto`.
+pub(crate) fn android_screen_auto(
+    device: &str,
+    adb: &sim_android::apps::Adb,
+    sdk: Option<&std::path::Path>,
+    layers: bool,
+) -> Result<(sim_android::a11y::Screen, Option<String>), String> {
+    ANDROID_CONNS.holding(device, || adb.screen_auto(sdk, layers))
+}
+
+/// `dump` on `device` with the UiAutomation connection handed over ([`released`]).
+pub(crate) fn android_screen_stock<T>(
+    device: &str,
+    adb: &sim_android::apps::Adb,
+    sdk: Option<PathBuf>,
+    dump: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    released(device, adb, sdk, dump)
 }
 
 /// Each platform's reader, per connection.

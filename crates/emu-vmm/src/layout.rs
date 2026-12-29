@@ -215,8 +215,8 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!((placed.len(), unique.len()), (21, 21), "every number in `slots`, once");
-        // 0 and 1 are the host and ISA bridges, 9 the goldfish address space.
-        assert!(placed.iter().all(|s| ![0, 1, 9].contains(s) && *s < 32), "{placed:?}");
+        // 0 and 1 are the host and ISA bridges, 9 the goldfish address space, 24 Intel HDA.
+        assert!(placed.iter().all(|s| ![0, 1, 9, 24].contains(s) && *s < 32), "{placed:?}");
         for (n, serial) in [
             (slots::SYSTEM, "system"),
             (slots::CACHE, "cache"),

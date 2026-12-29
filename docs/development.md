@@ -1926,17 +1926,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
-  (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
-  When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
-  (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
-  job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
-  verdict took 5 to 17 minutes on the pull requests of 2026-12-20, the Bazel job being part of that) runs the
-  job on GitHub, in the same job, so a mek that is down costs time and never a red `ci-ok`. A finished `mek`
-  verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
-  APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
-  verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
-- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
+- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint`, `wasm` and `ondevice-android`: `ci.yml`'s `mek-route` job
   (`scripts/ci/mek-route.sh`) waits for mek's checks for all of those `MEK_JOBS` names, on one runner. A job starts on
   GitHub's runners only when mek gave it no answer:
 
@@ -1971,6 +1961,8 @@ The jobs, for the `MEK_JOBS` switch:
 - `checks`: `together` runs the `checks-*` reports on one machine: spelling, the shell and workflow linters, the formatters, the three other
   lockfiles, and the Python and Go clients. `script-tests`: `shellTest` runs the same two lists as `script-tests.sh`. Before the switch both
   gave GitHub's verdict on all 92 pull request commits compared (2026-12-29).
+- `ondevice-android`: `bazel`, the targets of `scripts/ondevice-build.sh --test`, reading grotz's cache and writing nothing to it. Before the switch
+  it gave GitHub's verdict on all 73 pull request commits where both finished (28 and 29 December 2026). `host_app`'s tests stay on GitHub in a job of their own, `host-app`, which `ci-ok` needs.
 - `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
 
 Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and

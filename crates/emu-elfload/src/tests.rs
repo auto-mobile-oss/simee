@@ -20,6 +20,8 @@ mod fonts;
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 pub mod guard;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod ifunc;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod loaded;
@@ -115,7 +117,7 @@ fn a_library_of_the_other_machine_is_refused_by_its_name() {
 #[test]
 fn x86_64_relocation_types_are_read_by_their_numbers() {
     let entry = |at: u64, symbol: u64, kind: u64, addend: u64| [at, symbol << 32 | kind, addend].map(u64::to_le_bytes).concat();
-    // RELATIVE, 64, GLOB_DAT, JUMP_SLOT, DTPMOD64, DTPOFF64, then NONE, PC32, TPOFF64, TLSDESC, IRELATIVE and one that no
+    // RELATIVE, 64, GLOB_DAT, JUMP_SLOT, DTPMOD64, DTPOFF64, then NONE, PC32, TPOFF64, TLSDESC and one that no
     // x86-64 library has.
     let kinds = [8, 1, 6, 7, 16, 17, 0, 2, 18, 36, 37, 1027];
     let table: Vec<u8> = kinds.iter().enumerate().flat_map(|(i, &k)| entry(0x100 * i as u64, 3, k, 5)).collect();
@@ -133,16 +135,16 @@ fn x86_64_relocation_types_are_read_by_their_numbers() {
             Target::Unknown(2),
             Target::Unknown(18),
             Target::Unknown(36),
-            Target::Unknown(37),
+            Target::Chosen,
             Target::Unknown(1027),
         ]
     );
     // The same numbers are other things for arm64: 1027 is RELATIVE there, and 8 is nothing.
     let arm: Vec<Target> = relocations(&table, false).map(|r| r.target).collect();
     assert_eq!((arm[0], arm[11]), (Target::Unknown(8), Target::Image));
-    for n in [0, 2, 18, 36, 37, 1027] {
+    for n in [0, 2, 18, 36, 1027] {
         assert!(crate::plan::refused(n, true).starts_with(&format!("relocation type {n}")));
     }
-    assert!(crate::plan::refused(18, true).contains("TPOFF64") && crate::plan::refused(37, true).contains("IRELATIVE"));
+    assert!(crate::plan::refused(18, true).contains("TPOFF64"));
     assert_eq!(crate::plan::refused(9999, true), "relocation type 9999");
 }

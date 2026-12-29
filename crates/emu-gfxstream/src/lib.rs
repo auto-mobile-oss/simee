@@ -28,7 +28,9 @@ mod pe;
 mod shm;
 
 #[cfg(target_os = "macos")]
-pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
+pub use channel::RenderChannel;
+#[cfg(not(target_os = "macos"))]
+pub use gl_channel::RenderChannel;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsString, c_char, c_int, c_void};
@@ -322,6 +324,28 @@ struct Api {
     resume: unsafe extern "C" fn() -> c_int,
 }
 
+/// What [`RenderChannel::read`] got.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChannelRead {
+    /// This many bytes were appended.
+    Data(usize),
+    /// Nothing within the timeout.
+    Timeout,
+    /// The channel is stopped and drained.
+    Closed,
+}
+
+/// What [`RenderChannel::try_write`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChannelWrite {
+    /// The render thread has the bytes.
+    Done,
+    /// Its queue is full; nothing was taken.
+    Full,
+    /// The channel is stopped (or the bytes couldn't be copied).
+    Stopped,
+}
+
 macro_rules! sym {
     // A name chosen per platform (a `&'static str` constant without the NUL).
     ($h:expr, @$name:expr) => {{
@@ -349,6 +373,10 @@ macro_rules! sym {
         }
     }};
 }
+
+// After `sym!`, which it uses.
+#[cfg(not(target_os = "macos"))]
+mod gl_channel;
 
 impl Api {
     fn load(h: *mut c_void) -> Result<Api> {
@@ -2137,11 +2165,11 @@ pub struct ForkBuild {
 /// `fork_build_id_matches_the_real_library` compares a row with the library itself; Renderer compare's
 /// macOS job runs it on the pinned release whenever the pin changes.
 pub const FORK_BUILDS: &[ForkBuild] = &[ForkBuild {
-    release: "simee-2026.12.30",
-    archive_sha256: "3621877484a1e98f810161c207f87fab320e985959151f19f2ceabf5a5a278b8",
-    // 5ED1B7F6-FB67-3368-AE59-C17CAC8ED058. In this library (disassembled 2026-12-28),
+    release: "simee-2026.12.31",
+    archive_sha256: "81d258bcdb8edc177106dc2125aa5ebe100aa470ff3751036f66fe51d1c87ee8",
+    // 2FAA4FE9-982A-3B04-9CCA-1F357705C73B. In this library (disassembled 2026-12-29),
     // set_gfxstream_vm_operations copies 80 bytes and set_gfxstream_address_space_ops 128.
-    uuid: 0x5ed1_b7f6_fb67_3368_ae59_c17c_ac8e_d058_u128.to_be_bytes(),
+    uuid: 0x2faa_4fe9_982a_3b04_9cca_1f35_7705_c73b_u128.to_be_bytes(),
 }];
 
 /// Whether [`Renderer::run_ui_tasks_inline`] may write the renderer's window-ops table: only for
@@ -2278,7 +2306,7 @@ mod tests {
             assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
         }
         // The id as `otool -l` prints it, in the order the load command holds it.
-        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x5e, 0xd1, 0xb7, 0xf6]);
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x2f, 0xaa, 0x4f, 0xe9]);
         // A fork build nobody checked: refused, and the reason names the ones that were.
         let mut other = FORK_BUILDS[0].uuid;
         other[15] ^= 1;
