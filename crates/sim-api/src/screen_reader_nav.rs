@@ -442,7 +442,6 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
                         let (size, (x, y)) = aimed.map_err(|e| {
                             format!("{refused}, and no double tap was sent: {e} (`via: gesture` sends it without this check)")
                         })?;
-                        seen = now;
                         notes.push(format!("{refused}, so {title}'s double tap was sent"));
                         let sent = remote.gesture(g, size, (f64::from(x), f64::from(y)));
                         notes.extend(sent.map_err(|e| format!("{refused}, then: {e}"))?);
