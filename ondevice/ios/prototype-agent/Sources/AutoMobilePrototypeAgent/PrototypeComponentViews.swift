@@ -56,6 +56,7 @@
         @Environment(\.prototypePalette) private var palette
         private var colors: ComponentColors { ComponentColors(palette: palette) }
         private var options: PrototypeTextFieldOptions { PrototypeTextFieldOptions(node: node) }
+        private var platform: Bool { model.spec?.theme?.drawsPlatformInputs == true }
         let node: PrototypeNode
         let model: PrototypeModel
         @State private var draft: PrototypeTextDraft
@@ -72,8 +73,13 @@
         @ViewBuilder var body: some View {
             let _: Int = clippingRevision
             if node.type == "searchBar" {
+                let side: CGFloat = platform ? 44 : 48
+                let quiet = platform ? Color(UIColor.secondaryLabel) : nil
                 HStack(spacing: 8) {
-                    if let symbol = prototypeSymbol(node.leadingIcon) { PrototypeGlyph(symbol: symbol) }
+                    // iOS shows the glass in every search field.
+                    if let symbol = prototypeSymbol(node.leadingIcon) ?? (platform ? "magnifyingglass" : nil) {
+                        PrototypeGlyph(symbol: symbol).foregroundColor(quiet)
+                    }
                     field
                         .submitLabel(.search)
                         .prototypeIdentifier(node.testTag ?? node.id)
@@ -81,7 +87,8 @@
                     if !draft.text.isEmpty {
                         Button { draft.type("") } label: {
                             PrototypeGlyph(symbol: "xmark.circle.fill")
-                                .frame(width: 48, height: 48)
+                                .foregroundColor(quiet)
+                                .frame(width: side, height: side)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -93,7 +100,8 @@
                             ZStack {
                                 if let symbol = prototypeSymbol(action.icon) { PrototypeGlyph(symbol: symbol) }
                             }
-                            .frame(width: 48, height: 48)
+                            .foregroundColor(quiet)
+                            .frame(width: side, height: side)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -101,8 +109,8 @@
                         .prototypeIdentifier(node.partIdentifier("actions.\(index)"))
                     }
                 }
-                .padding(.leading, 16)
-                .frame(minHeight: 56)
+                .padding(.leading, platform ? 12 : 16)
+                .frame(minHeight: platform ? 44 : 56)
             } else if node.trailingIcon != nil || node.leadingIcon != nil {
                 HStack(spacing: 4) {
                     if let symbol = prototypeSymbol(node.leadingIcon) {
@@ -254,8 +262,31 @@
             }
         }
 
+        /// `filled` on the gray iOS puts under its search fields, else the system's bordered field.
+        @ViewBuilder private var platformInput: some View {
+            let shape = RoundedRectangle(cornerRadius: node.variant == "filled" ? 10 : 6, style: .continuous)
+            Group {
+                if node.variant == "filled" {
+                    accessibleInput.textFieldStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .background { shape.fill(Color(UIColor.tertiarySystemFill)).accessibilityHidden(true) }
+                } else {
+                    accessibleInput.textFieldStyle(.roundedBorder)
+                }
+            }
+            .overlay {
+                if model.fieldError(node).isError {
+                    shape.stroke(Color(UIColor.systemRed), lineWidth: 1).accessibilityHidden(true)
+                }
+            }
+        }
+
         @ViewBuilder private var chromedInput: some View {
-            if node.variant == "outlined" {
+            if platform {
+                platformInput
+            } else if node.variant == "outlined" {
                 accessibleInput.textFieldStyle(.plain)
                     .padding(12)
                     .overlay {
@@ -870,7 +901,7 @@
                         .accessibilityLabel("In progress")
                 }
             } else if let fraction {
-                ProgressView(value: fraction).progressViewStyle(.linear)
+                ProgressView(value: fraction).progressViewStyle(.linear).tint(colors.primary)
             } else {
                 IndeterminateBar(animated: animated)
             }

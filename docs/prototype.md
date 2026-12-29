@@ -718,6 +718,10 @@ mismatch and on a fixture that now matches but is still listed
 | `select` | a pop-up button with the system menu |
 | `checkbox` | a circle that fills with a checkmark: iOS has no checkbox |
 | `listItem` | the Material row, with the `switch` or `checkbox` above at its end; the whole row toggles it |
+| `textField` | the system's bordered field, or its gray fill for `filled`, with the label above it |
+| `searchBar` | drawn as the system's search field, which has no room for a spec's results and buttons |
+| `iconButton` | the system's round button; there is no outlined one, so `outlined` is gray |
+| `progress` | the system's bar and spinner; a bar without a value and a ring that fills are drawn |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
 | `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |

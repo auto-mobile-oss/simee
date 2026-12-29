@@ -1314,10 +1314,24 @@ type CrashAppResult struct {
 
 // CrashReportsResult is part of a result.
 type CrashReportsResult struct {
+	Details        []map[string]any                   `json:"details,omitzero"`
 	Pending        *bool                              `json:"pending"`
 	PendingUnknown *string                            `json:"pending_unknown,omitzero"`
 	Reports        []string                           `json:"reports"`
 	Unreported     []CrashReportsResultUnreportedItem `json:"unreported"`
+}
+
+// CrashReportsResultItem is part of a result.
+type CrashReportsResultItem struct {
+	At *string `json:"at"`
+	// One of "crash", "watchdog".
+	Kind    string   `json:"kind"`
+	Package *string  `json:"package"`
+	Path    string   `json:"path"`
+	PID     *float64 `json:"pid"`
+	Process *string  `json:"process"`
+	Summary *string  `json:"summary"`
+	Tag     *string  `json:"tag"`
 }
 
 // CrashReportsResultUnreportedItem is part of a result.
