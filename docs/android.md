@@ -168,7 +168,7 @@ On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll 
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623).
 With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same builds of the driver) they take 8 to 16% off a Settings scroll, and 9 to 21% off launcher swipes on all but API 36.1, which shows no clear change there
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). On the watch images of API 37.2, 36 and 34 they take 7 to 15% off a Settings scroll, and on the API 36 TV 22%
-([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured.
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured. So do the Play Store phones of API 35 and 36, whose `/vendor` is EROFS (#4729, below).
 
 **The log's own port, for less CPU (#2720).** simee keeps every device's log in `<avd>/simee/logcat.txt`. Android's `goldfish-logcat` service writes it to
 `/dev/hvc1`, which is a terminal: the guest's kernel sends the text before each tab, each tab and each line end by itself, and spins until the host has taken it.
@@ -182,7 +182,8 @@ close to what it saves to keep no log at all ([benchmarks.md](benchmarks.md#linu
 starts there: the saved log stays empty, and emu, which reads a phone's rotation from that log, takes a turned screen for an upright one. The image's SELinux policy does let init start
 a shell as `adb shell` runs one, and lets that shell run `logcat`. So on these images the new line of the service is that shell, which starts `logcat` on the port. The policy isn't changed, and the
 service keeps its user and groups. The Play Store images keep `/vendor` as EROFS, with this file compressed, so emu adds the new file in the unused blocks after the filesystem and has the directory point at it
-(`Editor::replace_file`), in memory like the rest. With `EMU_GUEST_LOG=stock` or `-unmodified-image` these images send no log.
+(`Editor::replace_file`), in memory like the rest. The fixes to an image's graphics files (`sim_core::vendor_fix`) go in the same way there (#4729):
+the allocator that videos need on API 35, and the driver's waits above. Every such patch of a boot is computed over the ones before it, so that they don't take the same blocks. With `EMU_GUEST_LOG=stock` or `-unmodified-image` these images send no log.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
