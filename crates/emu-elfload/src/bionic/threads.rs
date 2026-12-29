@@ -160,10 +160,65 @@ unsafe fn on_clock(n: c_int, to: *mut TimeSpec, ask: unsafe extern "C" fn(c_int,
     };
     super::put(unsafe { ask(n, to) })
 }
+/// The time a thread of this process has run, by a clock's number that names it: `~tid << 3 | 6`, as Linux makes them.
+fn ran(clock: c_int) -> Option<TimeSpec> {
+    // PROC_PIDTHREADID64INFO
+    const THREAD: c_int = 15;
+    let asked = !(clock >> 3);
+    if clock & 7 != 6 || asked < 0 {
+        return None;
+    }
+    // SAFETY: takes nothing.
+    let process = unsafe { sys::getpid() };
+    let time = |id: u64| {
+        // User and system time in nanoseconds, then what isn't needed.
+        let mut had = [0u64; 14];
+        // SAFETY: room for 112 bytes, its size.
+        let n = unsafe { sys::proc_pidinfo(process, THREAD, id, had.as_mut_ptr().cast(), 112) };
+        (n == 112).then(|| had[0] + had[1])
+    };
+    let here = mac_id();
+    let found = if asked == 0 || asked == gettid() {
+        time(here)
+    } else if asked == process {
+        time(MAIN.load(Ordering::Relaxed))
+    } else {
+        // The Mac's number, of which `gettid` answers the last 22 bits: one like this thread's, or some that came before.
+        let like = here & !0x3f_ffff | asked as u64;
+        [Some(like), like.checked_sub(1 << 22), like.checked_add(1 << 22)].into_iter().flatten().find_map(time)
+    }?;
+    Some(TimeSpec { seconds: (found / 1_000_000_000) as i64, nanoseconds: (found % 1_000_000_000) as i64 })
+}
+/// It answers an error's number.
+pub unsafe extern "C" fn getcpuclockid(thread: *mut c_void, to: *mut c_int) -> c_int {
+    let id = unsafe { gettid_of(thread) };
+    if id < 0 {
+        return 3;
+    }
+    unsafe { to.write(!id << 3 | 6) };
+    0
+}
 pub unsafe extern "C" fn clock_gettime(n: c_int, to: *mut TimeSpec) -> c_int {
+    if n < 0 {
+        let Some(ran) = ran(n) else {
+            set_errno(22);
+            return -1;
+        };
+        unsafe { to.write(ran) };
+        return 0;
+    }
     unsafe { on_clock(n, to, sys::clock_gettime) }
 }
 pub unsafe extern "C" fn clock_getres(n: c_int, to: *mut TimeSpec) -> c_int {
+    if n < 0 {
+        let known = ran(n).is_some();
+        if !known {
+            set_errno(22);
+        } else if let Some(to) = unsafe { to.as_mut() } {
+            *to = TimeSpec { seconds: 0, nanoseconds: 1 };
+        }
+        return if known { 0 } else { -1 };
+    }
     unsafe { on_clock(n, to, sys::clock_getres) }
 }
 
@@ -312,7 +367,9 @@ pub unsafe extern "C" fn attr_setstacksize(a: *mut Attributes, size: usize) -> c
 }
 /// Another thread's isn't known, as `setname` says.
 pub unsafe extern "C" fn gettid_of(thread: *mut c_void) -> c_int {
-    if thread == unsafe { sys::pthread_self() } { gettid() } else { -1 }
+    let mut id = 0;
+    // The Mac says ESRCH for one that ended.
+    if unsafe { sys::pthread_threadid_np(thread, &mut id) } == 0 { short(id) } else { -1 }
 }
 pub unsafe extern "C" fn attr_getguardsize(a: &Attributes, to: *mut usize) -> c_int {
     unsafe { to.write(a.guard_size) };
@@ -385,6 +442,16 @@ pub extern "C" fn equal(a: *mut c_void, b: *mut c_void) -> c_int {
 /// The thread of the app's main Looper, as the Mac numbers it.
 static MAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The number an app sees for the Mac's.
+fn short(id: u64) -> c_int {
+    // SAFETY: takes nothing.
+    let process = unsafe { sys::getpid() };
+    if id == MAIN.load(Ordering::Relaxed) {
+        return process;
+    }
+    let short = (id & 0x3f_ffff) as c_int;
+    if short == 0 || short == process { 1 } else { short }
+}
 fn mac_id() -> u64 {
     let mut id = 0;
     // SAFETY: this thread's own, and a place for one.
@@ -397,14 +464,7 @@ pub(crate) fn this_is_main() {
 /// The main thread's is the process's, and every one is below Linux's 2^22, as apps rely on; a Mac's grow without end.
 /// Two alike would take 4 million threads between them.
 pub extern "C" fn gettid() -> c_int {
-    let id = mac_id();
-    // SAFETY: takes nothing.
-    let process = unsafe { sys::getpid() };
-    if id == MAIN.load(Ordering::Relaxed) {
-        return process;
-    }
-    let short = (id & 0x3f_ffff) as c_int;
-    if short == 0 || short == process { 1 } else { short }
+    short(mac_id())
 }
 /// For `android.os.Process.myTid`.
 #[cfg_attr(in_process, unsafe(no_mangle))]

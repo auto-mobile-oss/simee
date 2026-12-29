@@ -520,8 +520,15 @@ pub unsafe extern "C" fn gettimeofday(to: *mut [i64; 2], zone: *mut [c_int; 2]) 
 }
 
 pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_int {
+    unsafe { set_times(path, times, 0) }
+}
+/// Of a link itself.
+pub unsafe extern "C" fn lutimes(path: Path, times: *const [[i64; 2]; 2]) -> c_int {
+    unsafe { set_times(path, times, 0x20) }
+}
+unsafe fn set_times(path: Path, times: *const [[i64; 2]; 2], flags: c_int) -> c_int {
     if times.is_null() {
-        return put(unsafe { sys::utimensat(-2, path, std::ptr::null(), 0) });
+        return put(unsafe { sys::utimensat(-2, path, std::ptr::null(), flags) });
     }
     let times = unsafe { *times };
     if times.iter().any(|t| !(0..1_000_000).contains(&t[1])) {
@@ -529,7 +536,7 @@ pub unsafe extern "C" fn utimes(path: Path, times: *const [[i64; 2]; 2]) -> c_in
         return -1;
     }
     let times = times.map(|t| TimeSpec { seconds: t[0], nanoseconds: t[1] * 1000 });
-    put(unsafe { sys::utimensat(-2, path, &times, 0) })
+    put(unsafe { sys::utimensat(-2, path, &times, flags) })
 }
 /// `struct utimbuf`: when it was read and written, in seconds.
 pub unsafe extern "C" fn utime(path: Path, times: *const [i64; 2]) -> c_int {
@@ -543,6 +550,13 @@ pub unsafe extern "C" fn rewinddir(d: *mut Directory) {
 pub unsafe fn length(file: c_int) -> Option<i64> {
     let mut s = MaybeUninit::<Stat>::uninit();
     (unsafe { fstat(file, s.as_mut_ptr()) } == 0).then(|| unsafe { s.assume_init() }.size)
+}
+
+/// What tells a file from every other: its disk and its number there.
+pub fn which(file: c_int) -> Option<(i32, u64)> {
+    let mut s = MaybeUninit::<sys::Stat>::uninit();
+    // SAFETY: a place for one, which is read when it was written.
+    unsafe { (sys::fstat(file, s.as_mut_ptr()) == 0).then(|| s.assume_init()).map(|s| (s.dev, s.ino)) }
 }
 
 /// An answer of its own for each caller. It answers an error's number.

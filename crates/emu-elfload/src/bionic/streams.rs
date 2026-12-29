@@ -223,6 +223,7 @@ variadic! {
     printf, printf_with;
     swprintf, swprintf_with;
     sscanf, sscanf_with;
+    fscanf, fscanf_with;
     log_print, log_print_with;
     log_assert, log_assert_with;
     syslog, syslog_with;
@@ -257,6 +258,28 @@ unsafe extern "C" fn sscanf_with(r: &mut Registers, stack: *const u8) {
     r.answer(i64::from(unsafe { super::print::vsscanf(text as *const c_char, format as *const c_char, &r.after(stack, 2)) }));
 }
 
+pub unsafe extern "C" fn vfscanf(f: *mut c_void, format: *const c_char, list: *const Arguments) -> c_int {
+    unsafe {
+        let r = super::print::scan(None, format, list, |format, slots| sys::vfscanf_l(file(f), utf8(), format, slots));
+        checked(r, r == -1, f)
+    }
+}
+unsafe extern "C" fn fscanf_with(r: &mut Registers, stack: *const u8) {
+    let [f, format] = r.first();
+    r.answer(i64::from(unsafe { vfscanf(f as *mut c_void, format as *const c_char, &r.after(stack, 2)) }));
+}
+pub unsafe extern "C" fn vprintf(format: *const c_char, a: &mut Arguments) -> c_int {
+    unsafe { print_to(STDOUT.0.cast_mut().cast(), format, a) }
+}
+/// The first three are this process's own, whose output simee reads: they stay.
+pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, f: *mut c_void) -> *mut c_void {
+    if file(f) != f {
+        super::unsupported("freopen", "the standard stream", (f as i64 - &raw const FIRST as i64) / 152);
+    }
+    let own = if path.is_null() { None } else { unsafe { super::fonts::file(path) } };
+    put(unsafe { sys::freopen(own.as_deref().map_or(path, CStr::as_ptr), mode, f) })
+}
+
 /// The log is this process's error output here: the Mac's own system log is not for an app's lines.
 fn log(priority: c_int, tag: &str, text: &str) {
     let letter = usize::try_from(priority).ok().and_then(|p| b"  VDIWEF".get(p)).copied().map_or('?', char::from);
@@ -284,8 +307,11 @@ unsafe extern "C" fn log_print_with(r: &mut Registers, stack: *const u8) {
 }
 unsafe extern "C" fn syslog_with(r: &mut Registers, stack: *const u8) {
     let [priority, format] = r.first();
+    unsafe { vsyslog(priority as c_int, format as *const c_char, &mut r.after(stack, 2)) };
+}
+pub unsafe extern "C" fn vsyslog(priority: c_int, format: *const c_char, a: &mut Arguments) {
     let priority = [7, 7, 6, 6, 5, 4, 4, 3][priority as usize & 7];
-    unsafe { log_made(priority, c"syslog".as_ptr(), format as *const c_char, &mut r.after(stack, 2)) };
+    unsafe { log_made(priority, c"syslog".as_ptr(), format, a) };
 }
 pub extern "C" fn openlog(_tag: *const c_char, _option: c_int, _facility: c_int) {}
 pub extern "C" fn closelog() {}
