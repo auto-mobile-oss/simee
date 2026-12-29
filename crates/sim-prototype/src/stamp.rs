@@ -83,9 +83,10 @@ pub struct IosApp {
     pub icon_background: Option<u32>,
 }
 
-/// The platform modules the viewer registers itself (`makeSystemRegistry` and its notifications), which the
+/// The platform modules the viewer registers itself (`makeSystemRegistry` and its notifications) and links, which the
 /// table doesn't say: its `ios` is what the renderer does in any app. A launched viewer advertises these.
-pub const VIEWER_CAPABILITIES: [&str; 14] = [
+pub const VIEWER_CAPABILITIES: [&str; 15] = [
+    "prototype_links_v1",
     "prototype_platform_audio_v1",
     "prototype_platform_battery_v1",
     "prototype_platform_biometric_v1",

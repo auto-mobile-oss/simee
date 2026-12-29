@@ -69,6 +69,14 @@ struct PrototypeViewerApp: App {
 
     var body: some Scene {
         WindowGroup {
+            // simee's (#4052): SwiftUI's own scene delegate can keep a link from the agent's hook.
+            screen.onOpenURL { PrototypeURLDelivery.receiveFromViewCallback($0) }
+        }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
+        Group {
             switch content {
             case .absent:
                 Text("No prototype saved")
