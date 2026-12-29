@@ -140,6 +140,32 @@ fn a_held_tap_waits_for_a_target_that_is_away_a_moment_and_misses_one_that_is_go
 }
 
 #[test]
+fn a_target_the_home_screen_still_covers_right_after_a_launch_is_waited_for() {
+    let ios = |home: Vec<Value>| {
+        let mut s = screen(vec![button("Save", 500)]);
+        s["platform"] = json!("ios");
+        let mut over = s["windows"][0].clone();
+        (over["id"], over["kind"], over["app"], over["focused"]) =
+            (json!(9), json!("system"), json!("com.apple.springboard"), json!(false));
+        over["root"]["children"] = json!(home);
+        s["windows"].as_array_mut().expect("windows").push(over);
+        s
+    };
+    let opening = ios(vec![node("icons", "group", "Home screen icons", [50, 100, 900, 1800], json!({}))]);
+    let ask = || json!({"device": "d", "selector": {"text": "Save"}});
+    let mut f = after_launch(vec![opening.clone(), opening.clone(), ios(vec![])]);
+    let r = f.call("tap", ask()).expect("tap");
+    assert_eq!((&f.sent[0].1["y"], &r["after_launch"]["held_still"]), (&json!(550), &json!(true)));
+    // With no launch, or when it stays covered, the answer names what is on top.
+    let mut f = Fake::showing([opening.clone()]);
+    let e = f.call("tap", ask()).expect_err("covered");
+    assert!(e.contains("is covered") && f.reads == 1, "{e}");
+    let mut f = after_launch(vec![opening]);
+    let e = f.call("tap", ask()).expect_err("still covered");
+    assert!(e.contains("Home screen icons") && f.sent.is_empty() && f.now >= HOLD_LIMIT_MS, "{e}");
+}
+
+#[test]
 fn typing_into_a_field_right_after_a_launch_holds_its_tap_too() {
     let field = |y, focused: bool| screen(vec![node("f", "text_field", "Name", [100, y, 200, 100], json!({"focused": focused}))]);
     let mut screens = vec![field(300, false)];

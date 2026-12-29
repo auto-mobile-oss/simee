@@ -1790,7 +1790,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "fold",
-        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, \
+        "{angle?: number|null, angle_source?: string, target?: number, posture?: string, device_state?: string, springboard_posture?: string, folded?: boolean, display?: string, display_source?: string, \
          width?: number, height?: number, postures?: [string], motion?: string, profile?: string|null, band?: string|null, \
          duration?: number|null, orientation?: string|null, seconds?: number}",
     ),
