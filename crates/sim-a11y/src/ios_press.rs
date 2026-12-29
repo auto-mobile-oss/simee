@@ -14,6 +14,12 @@ use super::{A11yNode, mark_clipped};
 /// The point of the node `key` of window `window` that a finger can press: in the part of its box
 /// that shows, with nothing else on top. `Err` says why there is none, naming what covers it.
 pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i32, i32), String> {
+    press_point_at(frame, window, key, None)
+}
+
+/// [`press_point`], trying first `activation`, the app's own point for the node as parts of its box
+/// ([`super::ios_act::press_point_at`]): a frame doesn't hold it.
+pub fn press_point_at(frame: &ObserveFrame, window: i64, key: &str, activation: Option<(f64, f64)>) -> Result<(i32, i32), String> {
     let gone = || "the node isn't in the frame any more: observe again".to_owned();
     let own = frame.windows.iter().find(|w| w.id == window).ok_or_else(gone)?;
     let display = frame.displays.iter().find(|d| d.id == own.display).ok_or_else(|| Blocked::OffScreen.reason())?;
@@ -40,7 +46,7 @@ pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i32,
         scale: None,
     };
     let (_, node) = locate_in(&o, &order, window, key).ok_or_else(gone)?;
-    press_point_in(&o, &order, (window, node), None, screen, 0).map_err(|b| b.reason())
+    press_point_in(&o, &order, (window, node), activation, screen, 0).map_err(|b| b.reason())
 }
 
 /// The window as the reader gave it; `None` when it holds no elements.

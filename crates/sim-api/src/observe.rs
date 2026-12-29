@@ -325,6 +325,9 @@ pub struct IosActed {
     pub press: Option<Result<(i32, i32), String>>,
     /// Whether VoiceOver was switched on when `press` was found; `None` when no read said.
     pub voiceover: Option<bool>,
+    /// The read `press` was found in as an observe frame, and the identity of the node there: what the
+    /// screen must still be for VoiceOver's double tap (#6046). `None` with VoiceOver off.
+    pub refused_in: Option<(Value, Option<String>)>,
     /// The link `activate_link` activated: its label.
     pub link: Option<String>,
     /// The control a `click` or a press held went to because the named node isn't one

@@ -79,7 +79,7 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     };
     let mut no_tap = None;
     let mut pressed = None;
-    let mut double_tap = None;
+    let mut double_tap = false;
     let (accepted, via) = match (&act.plan, &acted.press) {
         (Plan::Hold(ms), Some(Ok(at))) => {
             tap(s, *at, Some(*ms))?;
@@ -100,8 +100,9 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
                 Touch::Tap => tap(s, *at, None).map(|()| None)?,
                 Touch::DoubleTap => {
                     let node = (act.window, act.press_key(acted.owner.as_ref()));
-                    let done = press_ios(s, reader, udid, node, *at)
-                        .map_err(|e| coded(code::AMBIGUOUS, format!("VoiceOver's double tap may or may not have landed: {e}")))?;
+                    let done = press_ios(s, reader, udid, node, acted.refused_in.as_ref(), *at).map_err(|e| {
+                        coded(code::AMBIGUOUS, format!("VoiceOver's double tap on the element may or may not have pressed: {e}"))
+                    })?;
                     Some(match done {
                         Pressed::Nothing(why) => Pressed::Nothing(format!("{NOT_SENT}: {why}")),
                         sent => sent,
@@ -114,9 +115,13 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
                     no_tap = Some(why);
                     (false, "ax")
                 }
-                sent => {
+                Some(Pressed::Sent(at)) => {
+                    pressed = Some(at);
+                    double_tap = true;
+                    (true, "hid")
+                }
+                None => {
                     pressed = Some(*at);
-                    double_tap = sent;
                     (true, "hid")
                 }
             }
@@ -136,11 +141,9 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     if let Some((x, y)) = pressed {
         out["at"] = json!({"x": x, "y": y});
     }
-    if let Some(Pressed::Sent(note)) = double_tap {
+    if double_tap {
         out["gesture"] = json!("double_tap");
-        let note = note.map(|n| format!("; {n}")).unwrap_or_default();
-        out["note"] =
-            json!(format!("VoiceOver is on, so a tap put its focus on the element unless it was there, and its double tap was sent{note}"));
+        out["note"] = json!("VoiceOver is on, so a tap put its focus on the element unless it was there, and its double tap was sent");
     }
     Ok(out)
 }

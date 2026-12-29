@@ -687,7 +687,7 @@ impl Reader for IosReader {
             // Asked of the elements that read held: the next read lets go of them.
             let unread = match server.reader_focus() {
                 Ok(focus) if focus.ax_id.is_some() && !screen_reader::mark_focus(&mut o, &focus) => {
-                    Some("VoiceOver's focus is on an element the read left out".to_owned())
+                    Some(screen_reader::LEFT_OUT.to_owned())
                 }
                 Ok(focus) => focus.unread(&o),
                 Err(e) => Some(ios_error(e)),
@@ -741,9 +741,12 @@ impl Reader for IosReader {
                 acted.press = Some(match server.observe() {
                     Ok(mut again) => {
                         acted.voiceover = again.voiceover;
+                        let frame = (again.voiceover != Some(false)).then(|| h.frame(server, &again));
                         h.arrange(&mut again, &shown);
                         let key = act.press_key(acted.owner.as_ref());
                         let node = ios_wire::locate(&again, act.window, key).map(|(_, n)| n);
+                        let identity = node.and_then(|n| Some(n.native.get("ax_id")?.as_str()?.to_owned()));
+                        acted.refused_in = frame.map(|f| (f, identity));
                         let activation = node.and_then(|n| activation_point(server, n));
                         ios_act::fallback_point(&o, &again, act.window, key, activation, screen, rotation)
                     }
@@ -827,6 +830,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         custom_actions: acted.custom_actions.map(|names| names.iter().map(|n| ios_act::custom_name(n).to_owned()).collect()),
         press: None,
         voiceover: None,
+        refused_in: None,
         link,
         owner,
     })
