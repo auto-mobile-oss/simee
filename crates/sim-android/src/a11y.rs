@@ -56,28 +56,11 @@ impl Adb {
     }
 }
 
-/// What read a [`Adb::screen_tree`]: simee's UI server or a dump.
+/// What read a [`Screen`]: simee's UI server or a dump.
 pub const SOURCE_SERVER: &str = "uiautomation";
 pub const SOURCE_DUMP: &str = "uiautomator";
 
 impl Adb {
-    /// The screen's accessibility tree from whichever reader can have the device's one UiAutomation
-    /// connection (#2114): simee's UI server when it runs (started by `observe` or `watch`, which
-    /// hold the connection until `observe_stop`), read through it as one observe frame and turned
-    /// into the dump's shape (`ObserveFrame::a11y_tree`); otherwise [`Adb::a11y_tree`]'s dump. The
-    /// server isn't started here. With the source that read it: [`SOURCE_SERVER`] or [`SOURCE_DUMP`].
-    ///
-    /// A server of another simee build (another source version) is refused rather than read: an
-    /// older one sends no `extras` flag, so the nodes AutoMobile keeps for their extras would go
-    /// without a word, and a dump would be killed while it holds the connection.
-    pub fn screen_tree(&self) -> Result<(A11yNode, &'static str), String> {
-        self.screen_windows().map(|(tree, source, _)| (tree, source))
-    }
-
-    fn screen_windows(&self) -> Result<Screen, String> {
-        shared_tree(&crate::ui::version(), || self.ui_running_server(), || self.ui_connect()?.observe(), || self.a11y_tree())
-    }
-
     /// [`Adb::a11y_tree`]'s dump with what covers what. A dump lists no windows: its layers are its own
     /// trees and the keyboard over them, as the window manager says (API 30 and up); `None` when that
     /// can't be read.
@@ -129,25 +112,6 @@ fn dump_layers(tree: &A11yNode, text: &str) -> Option<Vec<Layer>> {
     let own = tree.children.iter().enumerate();
     let own = own.filter_map(|(i, c)| Some(Layer { kind: "part".into(), bounds: c.bounds?, child: Some(i) }));
     Some(own.chain(keyboard.map(|bounds| Layer { kind: "keyboard".into(), bounds, child: None })).collect())
-}
-
-/// [`Adb::screen_tree`] over its three reads; `version` is this build's server version. A server
-/// that runs but can't be read (it is going away) leaves the dump to say who holds the connection.
-fn shared_tree(
-    version: &str,
-    running: impl FnOnce() -> Result<Option<(u32, String)>, String>,
-    observe: impl FnOnce() -> Result<sim_a11y::wire::ObserveFrame, String>,
-    dump: impl FnOnce() -> Result<A11yNode, String>,
-) -> Result<Screen, String> {
-    if let Ok(Some((api, running))) = running() {
-        if running != version {
-            return Err(another_build(&running, version));
-        }
-        if let Ok(frame) = observe() {
-            return Ok(server_screen(&frame, api));
-        }
-    }
-    dump().map(|tree| (tree, SOURCE_DUMP, None))
 }
 
 /// A server's `frame` as a [`Screen`]. AutoMobile's rules depend on the API level (wrapper pruning
@@ -553,29 +517,13 @@ cat "$d/answer-$n"
         let _ = std::fs::remove_dir_all(dir2);
     }
 
-    /// #2114: while simee's UI server runs, the tree is read through it and no dump runs (one
-    /// would be killed); without it, or when it can't be read, the dump runs as before.
     #[test]
-    fn the_tree_is_read_through_the_ui_server_while_it_holds_the_connection() {
+    fn a_servers_frame_is_a_tree_with_its_windows() {
         let frame: serde_json::Value =
             serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
-        let frame = || sim_a11y::wire::ObserveFrame::from_value(&frame).map_err(|e| e.to_string());
-        let dumped = std::cell::Cell::new(0);
-        let dump = || {
-            dumped.set(dumped.get() + 1);
-            uiautomator::parse(FORM)
-        };
-        let ours = || Ok(Some((36, "v1".to_owned())));
-        let (tree, source, layers) = shared_tree("v1", ours, frame, dump).expect("through the server");
+        let (tree, source, layers) = server_screen(&sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame"), 36);
         assert!(layers.is_some_and(|l| l.iter().any(|l| l.child.is_some())));
-        assert_eq!((source, dumped.get()), (SOURCE_SERVER, 0));
-        assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
-        let (tree, source, _) = shared_tree("v1", || Ok(None), || panic!("no server to read"), dump).expect("dumped");
-        assert_eq!((source, tree.count(), dumped.get()), (SOURCE_DUMP, 9, 1));
-        let (_, source, _) = shared_tree("v1", ours, || Err("connection refused".into()), dump).expect("dumped");
-        assert_eq!((source, dumped.get()), (SOURCE_DUMP, 2), "a server going away leaves the dump to name the holder");
-        let (_, source, _) = shared_tree("v1", || Err("adb: device offline".into()), || panic!("not probed"), dump).expect("dumped");
-        assert_eq!(source, SOURCE_DUMP);
+        assert_eq!((source, tree.native["package"].as_str()), (SOURCE_SERVER, Some("com.google.android.permissioncontroller")));
     }
 
     /// A dump lists no windows: the keyboard over it is the window manager's word.
@@ -594,15 +542,6 @@ cat "$d/answer-$n"
         let hidden = dump_layers(&tree, &text.replace("visible=true", "visible=false")).expect("read");
         assert!(hidden.iter().all(|l| l.kind == "part"), "{hidden:?}");
         assert_eq!(dump_layers(&tree, "adb: device offline"), None, "nothing says whether it is up");
-    }
-
-    /// #2114: a server another simee build started sends no `extras` flag; reading it would drop
-    /// nodes without a word, and a dump would be killed, so the read is refused and says how to fix it.
-    #[test]
-    fn a_server_of_another_build_is_refused_not_read() {
-        let older = || Ok(Some((36, "v0".to_owned())));
-        let why = shared_tree("v1", older, || panic!("not read"), || panic!("not dumped")).expect_err("refused");
-        assert!(why.contains("version v0") && why.contains("observe_stop"), "{why}");
     }
 
     /// `backend: native`: a server started for the read is stopped after it, also when the read

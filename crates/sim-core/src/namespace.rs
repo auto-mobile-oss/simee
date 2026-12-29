@@ -166,8 +166,18 @@ fn has_devices(dir: &Path) -> Option<bool> {
 /// Whether a device set of the namespace whose state directory is `state` has the device `udid`, under
 /// either name: the sessions there are one list for both sets, and a command lists the devices of one.
 pub fn has_device(state: &Path, udid: &str) -> bool {
-    let kept = |set| state.join(set).join(udid).join("device.plist").is_file();
-    crate::device::is_udid(udid) && [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(kept)
+    set_of(state, udid).is_some()
+}
+
+/// The device set of the namespace whose state directory is `state` that has the device `udid`.
+pub fn set_of(state: &Path, udid: &str) -> Option<PathBuf> {
+    let sets = [DEVICE_SET, OLD_DEVICE_SET].map(|set| state.join(set));
+    sets.into_iter().find(|set| in_set(set, udid))
+}
+
+/// Whether the iOS device set at `set` has the device `udid`.
+pub fn in_set(set: &Path, udid: &str) -> bool {
+    crate::device::is_udid(udid) && set.join(udid).join("device.plist").is_file()
 }
 
 /// The shared-server guard: a client in an isolated environment (a namespace, or `SIMEE_STATE_DIR`)

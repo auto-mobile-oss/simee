@@ -1,11 +1,10 @@
 //! `biometric {action: "enroll"}` on Android (#2473): `sim_core::fingerprint_enroll`'s plan over
-//! adb and the console. Settings is opened and read (`uiautomator dump`) and tapped (`input tap`)
-//! over adb, the sensor touched with the console's `finger touch <id>` and `finger remove` (simee's
+//! adb and the console. Settings is opened and tapped (`input tap`) over adb and read through
+//! simee's UI server (#2114, #5160: the one `observe` runs, or one started for each read; else a
+//! `uiautomator dump`), the sensor touched with the console's `finger touch <id>` and `finger remove` (simee's
 //! emu and the stock emulator both have them), and the enrollment counted with `dumpsys
 //! fingerprint`. A device that already counts an enrollment answers `already: true` before
-//! Settings is opened, unless `finger_id` names another finger (#4426). Settings is read through
-//! simee's UI server while `observe` or `watch` holds UiAutomation (#2114), where a dump would be
-//! killed.
+//! Settings is opened, unless `finger_id` names another finger (#4426).
 //!
 //! The PIN is a secret: it is never in the result, an error or `help`, and `redact.rs` keeps only
 //! its size in the audit log. The line that types it goes through `Guest::sh_unlisted`, so it is
@@ -67,8 +66,8 @@ pub(crate) fn plan(p: &Value) -> Result<Plan, String> {
 /// Enrolls one fingerprint on the running device `d`.
 pub(crate) fn enroll(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     let plan = plan(p)?;
-    let adb = d.adb(android)?;
-    run(&mut OverAdb { adb: &adb, sensor: d, start: Instant::now(), sleep: std::thread::sleep }, &plan)
+    let phone = Phone { adb: d.adb(android)?, device: &d.info.udid, sdk: android.env.sdk_root.as_deref() };
+    run(&mut OverAdb { adb: &phone, sensor: d, start: Instant::now(), sleep: std::thread::sleep }, &plan)
 }
 
 /// How many fingerprints user 0 has.
@@ -143,11 +142,27 @@ pub(crate) trait Screen {
     fn tree(&self) -> Result<A11yNode, String>;
 }
 
-impl Screen for Adb {
-    /// uiautomator's dump, or simee's UI server's read while `observe` or `watch` holds the
-    /// device's one UiAutomation connection (#2114): a dump then would be killed.
+/// A device's shell and its screen.
+struct Phone<'a> {
+    adb: Adb,
+    /// What `observe` calls the device.
+    device: &'a str,
+    sdk: Option<&'a std::path::Path>,
+}
+
+impl Guest for Phone<'_> {
+    fn sh(&self, line: &str, limit: Duration) -> Result<(bool, String), String> {
+        self.adb.sh(line, limit)
+    }
+
+    fn sh_unlisted(&self, line: &str, limit: Duration) -> Result<(bool, String), String> {
+        self.adb.sh_unlisted(line, limit)
+    }
+}
+
+impl Screen for Phone<'_> {
     fn tree(&self) -> Result<A11yNode, String> {
-        self.screen_tree().map(|(tree, _)| tree)
+        crate::observe::android_screen_auto(self.device, &self.adb, self.sdk, false).map(|((tree, ..), _)| tree)
     }
 }
 
@@ -241,7 +256,7 @@ mod tests {
 
     /// A guest in Settings' enroll flow: each read is the uiautomator dump of its page; the PIN
     /// moves it past the confirm screen, More and I agree past the intro, and 3 touches enroll.
-    struct Phone {
+    struct Fake {
         seen: RefCell<Vec<String>>,
         page: RefCell<usize>,
         touches: RefCell<u32>,
@@ -256,9 +271,9 @@ mod tests {
         r#"<node text="Touch the sensor" resource-id="" class="android.widget.TextView" bounds="[0,300][1080,400]" />"#,
     ];
 
-    impl Phone {
-        fn new() -> Phone {
-            Phone { seen: RefCell::default(), page: RefCell::new(0), touches: RefCell::new(0), enrolled: 0 }
+    impl Fake {
+        fn new() -> Fake {
+            Fake { seen: RefCell::default(), page: RefCell::new(0), touches: RefCell::new(0), enrolled: 0 }
         }
 
         fn run(&self, line: &str) -> Result<(bool, String), String> {
@@ -283,7 +298,7 @@ mod tests {
         }
     }
 
-    impl Guest for Phone {
+    impl Guest for Fake {
         fn sh(&self, line: &str, _: Duration) -> Result<(bool, String), String> {
             self.seen.borrow_mut().push(line.to_owned());
             self.run(line)
@@ -295,14 +310,14 @@ mod tests {
         }
     }
 
-    impl Screen for Phone {
+    impl Screen for Fake {
         fn tree(&self) -> Result<A11yNode, String> {
             let page = PAGES[*self.page.borrow()];
             uiautomator::parse(&format!(r#"<?xml version="1.0"?><hierarchy rotation="0">{page}</hierarchy>"#))
         }
     }
 
-    impl Sensor for Phone {
+    impl Sensor for Fake {
         fn touch(&self, finger: u32) -> Result<(), String> {
             self.seen.borrow_mut().push(format!("finger touch {finger}"));
             *self.touches.borrow_mut() += 1;
@@ -312,7 +327,7 @@ mod tests {
 
     #[test]
     fn settings_is_driven_to_one_more_enrollment() {
-        let phone = Phone::new();
+        let phone = Fake::new();
         let plan = plan(&json!({"device": "x", "action": "enroll", "pin": "4821", "finger_id": 2})).expect("plan");
         let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
         let out = run(&mut e, &plan).expect("enrolled");
@@ -331,7 +346,7 @@ mod tests {
     /// #4426: the second enroll of a device (no `finger_id`) reads the count and stops there.
     #[test]
     fn a_second_enroll_answers_already_and_opens_nothing() {
-        let phone = Phone { enrolled: 1, ..Phone::new() };
+        let phone = Fake { enrolled: 1, ..Fake::new() };
         let plan = plan(&json!({"device": "x", "action": "enroll", "pin": "4821"})).expect("plan");
         let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
         let out = run(&mut e, &plan).expect("already");
@@ -341,7 +356,7 @@ mod tests {
         );
         assert_eq!(*phone.seen.borrow(), [COUNT_COMMAND], "only the count was read");
         // A named finger is enrolled beside it.
-        let phone = Phone { enrolled: 1, ..Phone::new() };
+        let phone = Fake { enrolled: 1, ..Fake::new() };
         let plan = super::plan(&json!({"pin": "4821", "finger_id": 2})).expect("plan");
         let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
         let out = run(&mut e, &plan).expect("enrolled");
@@ -416,7 +431,7 @@ mod tests {
                 Err("not read".into())
             }
         }
-        let mut e = OverAdb { adb: &Front, sensor: &Phone::new(), start: Instant::now(), sleep: |_| {} };
+        let mut e = OverAdb { adb: &Front, sensor: &Fake::new(), start: Instant::now(), sleep: |_| {} };
         assert_eq!(e.locale().as_deref(), Some("en-US"), "the image's when the user chose none");
         assert_eq!(
             e.foreground().as_deref(),
@@ -441,7 +456,7 @@ mod tests {
                 Err("no screen".into())
             }
         }
-        let mut e = OverAdb { adb: &Broken, sensor: &Phone::new(), start: Instant::now(), sleep: |_| {} };
+        let mut e = OverAdb { adb: &Broken, sensor: &Fake::new(), start: Instant::now(), sleep: |_| {} };
         let err = e.enter(&Pin::parse("4821").expect("pin")).expect_err("broken");
         assert!(!err.contains("4821") && err.contains("input text ***"), "{err}");
     }
