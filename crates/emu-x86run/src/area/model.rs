@@ -235,11 +235,19 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
             }
             10..=14 => {
                 let user = r.one_in(2);
-                // Often a page with the same slot as another, or the very one that is aside there.
-                let va = if r.one_in(2) { va ^ r.next(4) << 24 } else { va };
+                // Often one with the same slot as another page, or the very one that is aside there.
+                let mix = r.next(area::PAGES as u64) as usize;
+                let any = |of: &HashMap<(Option<usize>, usize), (u64, u32)>| {
+                    of.iter().filter(|((t, _), _)| *t == user.then_some(view)).min_by_key(|((_, slot), _)| slot ^ mix).map(|(_, it)| *it)
+                };
+                let (one, back) = match r.next(4) {
+                    0 => (None, any(&then.aside)),
+                    1 => (any(&then.pages).map(|(page, _)| page ^ (1 + r.next(3)) << 24), None),
+                    _ => (None, None),
+                };
+                let va = one.or(back.map(|(page, _)| page)).map_or(va, |page| page & PAGE_MASK | va & !PAGE_MASK);
+                last = va;
                 let slot = (user.then_some(view), area::page_offset(va) / 4);
-                let back = then.aside.get(&slot).copied().filter(|_| r.one_in(2));
-                let va = back.map_or(va, |(page, _)| page & PAGE_MASK | va & !PAGE_MASK);
                 let mut page = page(&mut r, va, globals);
                 if let Some((flags, _)) = back {
                     page.size = crate::held::page_size(flags);

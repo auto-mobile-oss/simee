@@ -878,29 +878,35 @@ impl Area {
         let page = key.pc & PAGE_MASK;
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
-        let old = self.code_pages(table).at(slot).page;
-        let number = self.page_number(table, slot);
-        if old == page | flags && number == id.0 {
-            return;
+        if self.code_pages(table).at(slot).page != page | flags || self.page_number(table, slot) != id.0 {
+            self.change_page(table, slot, page | flags, id.0);
         }
+    }
+
+    /// Puts `page`, with its flags, in `slot`, where it isn't yet or has another number or kind. By itself, so that the many times it is
+    /// there have less to save.
+    #[inline(never)]
+    fn change_page(&mut self, table: Option<usize>, slot: usize, page: u64, id: u32) {
+        let old = self.code_pages(table).at(slot).page;
         // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
         // again, they say which invalidation drops it, and another number is another page's code.
         if old != 0 && (old ^ page) & PAGE_MASK == 0 {
             self.drop_jumps(table, slot);
         } else if old != 0 {
+            let number = self.page_number(table, slot);
             let aside = self.code_pages(table).take_aside(slot);
             self.code_pages(table).put_aside(slot, number);
             if let Some((it, number)) = aside {
-                if it.page == page | flags && number == id.0 {
+                if it.page == page && number == id {
                     self.code_pages(table).put_back(slot, it);
-                    self.put_page_number(table, slot, id.0);
+                    self.put_page_number(table, slot, id);
                     return;
                 }
                 self.drop_jumps_of(table, it);
             }
         }
-        self.code_pages(table).put(slot, page | flags);
-        self.put_page_number(table, slot, id.0);
+        self.code_pages(table).put(slot, page);
+        self.put_page_number(table, slot, id);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
