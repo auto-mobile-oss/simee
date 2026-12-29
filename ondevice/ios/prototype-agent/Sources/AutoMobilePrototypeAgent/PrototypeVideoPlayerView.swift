@@ -78,13 +78,21 @@
                 }
             }
             .overlay(alignment: .bottom) {
-                if slot.video.controls != "none", picture.note == nil {
-                    PrototypeVideoControls(
-                        picture: picture, tag: tag, platform: model.spec?.theme?.drawsPlatformInputs == true
-                    ) {
-                        media.toggle(slot)
-                    } seek: {
-                        media.seek(slot, to: $0)
+                if picture.note == nil {
+                    VStack(spacing: 0) {
+                        if let caption = picture.caption { PrototypeVideoCaption(text: caption, tag: tag) }
+                        if slot.video.controls != "none" {
+                            PrototypeVideoControls(
+                                picture: picture, tag: tag, captions: slot.video.captions,
+                                platform: model.spec?.theme?.drawsPlatformInputs == true
+                            ) {
+                                media.toggle(slot)
+                            } seek: {
+                                media.seek(slot, to: $0)
+                            } nextCaptions: {
+                                media.nextCaptions(slot)
+                            }
+                        }
                     }
                 }
             }
@@ -155,13 +163,33 @@
         }
     }
 
+    private struct PrototypeVideoCaption: View {
+        let text: String
+        let tag: String
+
+        var body: some View {
+            Text(text)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundColor(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.75))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("\(tag)/caption")
+        }
+    }
+
     @MainActor
     private struct PrototypeVideoControls: View {
         let picture: PrototypeVideoPicture
         let tag: String
+        let captions: [JSONValue]
         let platform: Bool
         let toggle: () -> Void
         let seek: (Int) -> Void
+        let nextCaptions: () -> Void
         /// Where a finger holds the bar; the player seeks once, when it lets go.
         @State private var dragged: Double?
 
@@ -188,11 +216,24 @@
                 .disabled(end == 0)
                 .accessibilityLabel("Position")
                 .accessibilityIdentifier("\(tag)/seek")
+                if !captions.isEmpty { captionsButton }
             }
             .padding(.trailing, 12)
             .foregroundColor(.white)
             .tint(.white)
             .modifier(PrototypeVideoControlsSurface(platform: platform))
+        }
+
+        /// Goes through the caption tracks and off.
+        private var captionsButton: some View {
+            let on = captions.compactMap(\.objectFields).first {
+                $0["id"]?.stringValue?.utf16.elementsEqual(picture.captionTrack.utf16) == true
+            }
+            return Button(action: nextCaptions) {
+                Image(systemName: on == nil ? "captions.bubble" : "captions.bubble.fill").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Captions: \(on?["label"]?.stringValue ?? "off")")
+            .accessibilityIdentifier("\(tag)/captions")
         }
     }
 

@@ -3266,7 +3266,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let o = crate::observe_ios::on_screen(self.s.set()?, &device.info().udid)?;
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
-            let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
+            let scale = o.scale.or_else(|| device.device_type().ok().map(|t| t.screen_scale)).filter(|s| *s > 0.0);
             return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
@@ -3275,7 +3275,10 @@ impl crate::a11y::Target for A11yTarget<'_> {
         if !(0.5..=8.0).contains(&scale) {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
-        let tree = sim_a11y::ax::convert(&root, scale);
+        // Display Zoom stretches the picture a little more one way than the other (a zoomed iPhone 17
+        // by 3.769 and 3.784). A window that isn't the screen's shape says nothing about it.
+        let down = root.frame.map(|f| f64::from(height) / f.height).filter(|d| (d / scale - 1.0).abs() < 0.02).unwrap_or(scale);
+        let tree = sim_a11y::ax::convert_by(&root, (scale, down));
         Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
@@ -7085,7 +7088,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 s,
                 |_| None,
                 (
-                    |_: &mut Session| prototype::check(&bundle),
+                    |_: &mut Session| prototype::check(&bundle, Path::new(&d.data_path())),
                     |_: &mut Session, ready| {
                         // The in-app shim as `launch` inserts it (a mic source, #2948), then the agent.
                         add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), &bundle), || app_shim(&d))?;
@@ -8040,6 +8043,7 @@ mod tests {
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
+            scale: None,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");
@@ -9605,7 +9609,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 87);
+        assert_eq!(slim.disabled.len(), 90);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -9869,7 +9873,8 @@ mod tests {
         com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification \
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
-        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd";
+        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd \
+        com.apple.askpermissiond com.apple.ind com.apple.cdpd";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -9881,7 +9886,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 87);
+        assert_eq!(jobs.len(), 90);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -9986,29 +9991,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 87, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (87, 87, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 87);
+        assert_eq!(r, Applied { changed: 90, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (90, 90, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 90);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (87, 87, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (90, 90, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 87, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (87, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 90, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (90, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (86, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (89, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -10017,7 +10022,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 87 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
+        // 90 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

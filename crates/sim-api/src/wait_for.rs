@@ -201,8 +201,11 @@ pub(crate) fn run(io: &mut dyn Io, req: &Request) -> Result<Value, String> {
     loop {
         polls += 1;
         let raw = io.observe();
-        // Nothing to wait on: the device or its reader is not there.
-        if let (1, Err(e)) = (polls, &raw) {
+        // Nothing to wait on: the device or its reader is not there. A reader that answers it couldn't read the screen is,
+        // as on a device that has just booted: a later read may do.
+        if let (1, Err(e)) = (polls, &raw)
+            && !e.contains("the UI server refused `observe` (extract)")
+        {
             return Err(e.clone());
         }
         if let Ok(f) = &raw {

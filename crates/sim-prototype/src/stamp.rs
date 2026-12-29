@@ -1,4 +1,4 @@
-//! What a prototype's own Android app is (#4050), decided from its spec: a package and a link scheme of
+//! What a prototype's own Android app is (#4050), or its iOS simulator app (#4052), decided from its spec: a package and a link scheme of
 //! its own, the permissions its modules need and no others, the colors of its icon and splash screen, and
 //! whether the template app can show it at all. `sim_core::apk_stamp` writes the app.
 //!
@@ -21,6 +21,9 @@ const MAX_SLUG: usize = 48;
 const MAX_LABEL: usize = 120;
 /// Contract permission names, and the manifest permissions each is on Android.
 const PERMISSIONS: &str = include_str!("../contract/prototype-platform-permissions.json");
+
+/// What each renderer can do.
+const CAPABILITIES: &str = include_str!("../contract/prototype-capabilities.json");
 
 /// The app of one prototype.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,18 +61,108 @@ pub fn plan(spec: &Value, capabilities: &[String], options: Options<'_>) -> Resu
         return Err(format!("the template app can't show this spec: it lacks {}. Nothing was written", missing.join(", ")));
     }
     let (package, link_scheme) = identity(id);
-    let chosen = options
-        .icon_background
-        .map(|c| color(c).ok_or_else(|| format!("`icon_background` is #RRGGBB or #AARRGGBB, not `{c}`")))
-        .transpose()?;
+    let chosen = chosen(options)?;
     Ok(App {
         package,
         link_scheme,
         label: options.label.map_or_else(|| Ok(words(id)), label)?,
         permissions: permissions(spec)?,
-        icon_background: chosen.or_else(|| theme_color(spec, &["primary"]).or_else(|| color(spec["theme"]["colors"]["seed"].as_str()?))),
+        icon_background: icon_background(spec, chosen),
         splash: chosen.or_else(|| theme_color(spec, &["background", "surface"])),
     })
+}
+
+/// The iOS simulator app of one prototype (#4052).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IosApp {
+    pub bundle_id: String,
+    pub link_scheme: String,
+    pub label: String,
+    /// `Info.plist` usage descriptions by key: the spec's own purposes.
+    pub usage: Vec<(String, String)>,
+    pub icon_background: Option<u32>,
+}
+
+/// The platform modules the viewer registers itself (`makeSystemRegistry` and its notifications) and links, which the
+/// table doesn't say: its `ios` is what the renderer does in any app. A launched viewer advertises these.
+pub const VIEWER_CAPABILITIES: [&str; 15] = [
+    "prototype_links_v1",
+    "prototype_platform_audio_v1",
+    "prototype_platform_battery_v1",
+    "prototype_platform_biometric_v1",
+    "prototype_platform_connectivity_v1",
+    "prototype_platform_links_v1",
+    "prototype_platform_location_v1",
+    "prototype_platform_notifications_scheduled_v1",
+    "prototype_platform_notifications_v1",
+    "prototype_platform_permissions_v1",
+    "prototype_platform_power_v1",
+    "prototype_platform_secureStorage_v1",
+    "prototype_platform_sensors_v1",
+    "prototype_platform_settings_v1",
+    "prototype_platform_share_v1",
+];
+
+/// `spec`'s iOS app, or why it can't have one. `spec` is valid already.
+pub fn plan_ios(spec: &Value, options: Options<'_>) -> Result<IosApp, String> {
+    let id = spec["id"].as_str().filter(|id| !id.trim().is_empty()).ok_or("the spec has no `id`, which names the app")?;
+    let table: Value = serde_json::from_str(CAPABILITIES).map_err(|e| format!("the capability table: {e}"))?;
+    let on_ios = |name: &str| {
+        VIEWER_CAPABILITIES.contains(&name)
+            || table["capabilities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["name"] == name && strings(&c["on"]).iter().any(|on| on == "ios"))
+    };
+    let missing: BTreeSet<String> =
+        required_capabilities(spec, Some(Renderer::Ios)).into_iter().map(|r| r.capability).filter(|c| !on_ios(c)).collect();
+    if !missing.is_empty() {
+        let missing: Vec<String> = missing.into_iter().collect();
+        return Err(format!("the iOS viewer can't show this spec: it lacks {}. Nothing was written", missing.join(", ")));
+    }
+    let requires = &spec["requires"];
+    let background: Vec<String> = strings(&requires["background"]).into_iter().filter(|b| b != "remoteNotification").collect();
+    if !background.is_empty() {
+        return Err(format!(
+            "the spec asks to run in the background ({}), and the iOS viewer does nothing there. Nothing was written",
+            background.join(", ")
+        ));
+    }
+    let permissions: Value = serde_json::from_str(PERMISSIONS).map_err(|e| format!("the permission table: {e}"))?;
+    let mut usage = Vec::new();
+    for p in requires["permissions"].as_array().into_iter().flatten() {
+        let name = p["name"].as_str().unwrap_or_default();
+        let row = permissions.get(name).ok_or_else(|| format!("the spec asks for `{name}`, a permission iOS has no name for here"))?;
+        if let (Some(key), Some(purpose)) = (row["ios"]["usageKey"].as_str(), p["purpose"].as_str()) {
+            usage.push((key.to_owned(), purpose.to_owned()));
+        }
+    }
+    if strings(&requires["platform"]).iter().any(|m| m == "biometric") {
+        usage.push(("NSFaceIDUsageDescription".into(), "Confirm your identity when this prototype asks you to authenticate.".into()));
+    }
+    let (package, link_scheme) = identity(id);
+    Ok(IosApp {
+        // A bundle id has no underscores.
+        bundle_id: package.replace('_', "-"),
+        link_scheme,
+        label: options.label.map_or_else(|| Ok(words(id)), label)?,
+        usage,
+        icon_background: icon_background(spec, chosen(options)?),
+    })
+}
+
+/// The color the caller names behind the icon.
+fn chosen(options: Options<'_>) -> Result<Option<u32>, String> {
+    options.icon_background.map(|c| color(c).ok_or_else(|| format!("`icon_background` is #RRGGBB or #AARRGGBB, not `{c}`"))).transpose()
+}
+
+fn icon_background(spec: &Value, chosen: Option<u32>) -> Option<u32> {
+    chosen.or_else(|| theme_color(spec, &["primary"]).or_else(|| color(spec["theme"]["colors"]["seed"].as_str()?)))
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// The package and link scheme of the prototype `id`. The package always carries 8 hex digits of the id's
@@ -145,7 +238,6 @@ fn theme_color(spec: &Value, roles: &[&str]) -> Option<u32> {
 fn permissions(spec: &Value) -> Result<Vec<String>, String> {
     let table: Value = serde_json::from_str(PERMISSIONS).map_err(|e| format!("the permission table: {e}"))?;
     let requires = &spec["requires"];
-    let strings = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect() };
     let mut out = BTreeSet::from(["android.permission.INTERNET".to_owned()]);
     for name in requires["permissions"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()) {
         let row = table.get(name).ok_or_else(|| format!("the spec asks for `{name}`, a permission Android has no name for here"))?;
@@ -310,6 +402,27 @@ mod tests {
             app(&spec("a", json!({"data": {"upload": progress}}))).permissions.iter().any(|p| p.ends_with(".POST_PROMOTED_NOTIFICATIONS"))
         };
         assert!(live(true) && !live(false));
+    }
+
+    #[test]
+    fn an_ios_app_has_its_own_id_and_says_why_it_asks() {
+        let requires = json!({"platform": ["notifications", "biometric"], "permissions": [
+            {"name": "notifications", "purpose": "To remind you."}, {"name": "location", "purpose": "To show shops near you."}]});
+        let news = spec("news-reader", json!({"requires": requires, "theme": {"colors": {"seed": "#102030"}}}));
+        crate::validate_value(&news, &crate::ValidationOptions::default()).unwrap();
+        let app = plan_ios(&news, Options::default()).unwrap();
+        assert_eq!(app.bundle_id, "dev.jasonpearson.automobile.app.news-reader-9486cbbc");
+        assert_eq!(
+            (app.link_scheme.as_str(), app.label.as_str(), app.icon_background),
+            ("amp-news-reader", "News Reader", Some(0xff10_2030))
+        );
+        let keys: Vec<&str> = app.usage.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["NSLocationWhenInUseUsageDescription", "NSFaceIDUsageDescription"]);
+        assert_eq!(app.usage[0].1, "To show shops near you.");
+        let refused = |more: Value| plan_ios(&spec("a", more), Options::default()).unwrap_err();
+        assert!(refused(json!({"requires": {"background": ["audio"]}})).contains("audio"));
+        assert!(refused(json!({"requires": {"capabilities": ["prototype_unknown_v9"]}})).contains("prototype_unknown_v9"));
+        plan_ios(&spec("a", json!({"requires": {"background": ["remoteNotification"]}})), Options::default()).unwrap();
     }
 
     #[test]

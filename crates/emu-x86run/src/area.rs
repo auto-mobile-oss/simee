@@ -18,7 +18,7 @@ use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
 use crate::held::{CodePages, JUMPS_IN_LINE, Numbered, Owners, page_size};
-use crate::second::{Gone, PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
+use crate::second::{Gone, MOST_SETS, PAGE_MASK, SETS, SPACES, Second, WAYS, flag};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
 
@@ -78,7 +78,9 @@ pub(crate) mod own {
     pub const BOTH: usize = RUNTIME + 0xc0;
     /// Seven words that the stubs for `rep movs` and `repe cmps` keep registers in.
     pub const KEEP: usize = RUNTIME + 0xc8;
-    const _: () = assert!(BOTH + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
+    /// The bits of a set's offset in the second table, which can grow. 4 bytes.
+    pub const SETS: usize = RUNTIME + 0xc4;
+    const _: () = assert!(BOTH + 4 <= SETS && SETS + 4 <= KEEP && KEEP + 7 * 8 <= X87_IMAGE);
     /// An FXSAVE image, for its x87 part, and an XSAVE area whose header says that everything is in its initial state.
     pub const X87_IMAGE: usize = RUNTIME + 0x100;
     pub const X87_INITIAL: usize = X87_IMAGE + X87_SIZE;
@@ -575,8 +577,11 @@ impl Area {
     /// interpreter makes the kernel's writes to pages that are read-only.
     pub fn insert(&mut self, va: u64, entry: Entry, host: HostPage, writable: bool) {
         self.adopt(host.stamp);
+        if self.second.is_too_small(self.misses()) {
+            self.grow();
+        }
         let space = self.space(entry.pcid);
-        let set = set_of(va, space);
+        let set = self.second.set_of(va, space);
         // Any that would answer for the same address goes: two would leave the choice to chance.
         for i in set * WAYS..(set + 1) * WAYS {
             if self
@@ -630,7 +635,7 @@ impl Area {
     /// What this TLB has for the page `va` is in, for a report: each entry's space and frame, and which space is current.
     pub fn shown(&self, va: u64) -> String {
         let mut text = format!("space {} is current", self.spaces[usize::from(self.pcid)]);
-        for i in 0..SLOTS {
+        for i in 0..self.second.slots() {
             if let Some(s) = self.second.get(i).filter(|s| (s.va() ^ va) & PAGE_MASK == 0) {
                 let global = if s.has(flag::GLOBAL) { ", global" } else { "" };
                 text += &format!("; space {} has {:x}{global}", s.space(), self.second.frame(i));
@@ -641,7 +646,8 @@ impl Area {
 
     fn put_space(&mut self, space: u16) {
         self.put(own::SPACE, space.into());
-        self.put(own::TURN, (turn_of(space) * WAYS * 32) as u64);
+        self.put(own::TURN, (self.second.turn_of(space) * WAYS * 32) as u64);
+        self.put32(own::SETS, ((self.second.sets() - 1) * WAYS * 32) as u32);
     }
 
     /// Gives the current PCID, whose space was taken, a new one and an empty view.
@@ -796,9 +802,18 @@ impl Area {
         }
     }
 
+    /// Has the second table larger until all is dropped the next time: a guest that still needs it so then gets there again soon.
+    fn grow(&mut self) {
+        self.clear_all(MOST_SETS);
+    }
+
     /// Everything: both tables, kept entries, page numbers and jump caches, of every PCID.
     fn clear_tables(&mut self) {
-        let gone = self.second.clear();
+        self.clear_all(SETS);
+    }
+
+    fn clear_all(&mut self, sets: usize) {
+        let gone = self.second.clear(sets);
         self.gone(gone);
         self.clear_code(None);
         self.spaces.fill(0);

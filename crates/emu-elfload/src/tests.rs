@@ -13,6 +13,8 @@ mod java_gl;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;
 // Most of what it makes is for the tests that load it, on a Mac.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod fonts;
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
 pub mod guard;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

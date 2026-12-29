@@ -44,6 +44,7 @@ under "Changes from upstream", with simee's own unit tests:
 | `Sources/PrivacyInfo.xcprivacy` | the privacy manifest |
 | `contract-swift.sh` | simee's (#4056): writes `PrototypeContractData.swift`, the contract as text, before each build. Upstream commits two such files |
 | `Package.swift`, `BUILD.bazel`, `Tests/` | simee's: the core as a library and its unit tests on the Mac (#4059), run with the runner's |
+| `Viewer/` | the app that shows one prototype (#4052), imported from the same commit; `scripts/ondevice-build.sh ios:prototype-viewer` builds it, and `icons.py`, its plain icons, is simee's |
 | `Shaders/PrototypeEffects.metal` | the effect presets, compiled to a metallib and embedded in the dylib as base64 |
 
 `scripts/ondevice-build.sh ios:prototype-agent` builds it as upstream's
@@ -56,7 +57,7 @@ this host's architecture and the iOS 17 simulator, `-warnings-as-errors`, ad-hoc
 
 Not imported: upstream's `Package.swift` and `Tests/` (they read fixtures from AutoMobile's repository
 root, not all of which are here),
-`Goldens/`, the viewers (`ProtoViewer/`, `Viewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
+`Goldens/`, the library app (`ProtoViewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
 `api/` and `ICON-SYMBOLS.md`.
 
 ## The fixture apps
@@ -120,6 +121,9 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   reports a change since the baseline.
 - #4074, the prototype agent: under `theme.design: platform` a switch, a segmented button and a select are UIKit's
   controls, and a checkbox and a radio group follow iOS's checkmarks (`PrototypePlatformInputs.swift`).
+- #4052: the viewer opens the prototype in its own bundle (`prototype/`, written by `prototype_stamp`) when none is saved in its container,
+  and gets links from SwiftUI's `onOpenURL` too.
+  A tap on a notification no longer ends an app that was in the background: its answer reaches UIKit on the main thread (`UNUserNotificationCenterClient`).
 - AutoMobile's other iOS projects (`XCTestRunner`, the network shaper, the CarPlay and HID helpers)
   are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's

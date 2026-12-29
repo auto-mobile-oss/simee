@@ -7,10 +7,11 @@
 use emu_x86gen::area;
 use emu_x86walk::Size;
 
-use crate::second::{PAGE_MASK, SLOTS, flag};
+use crate::second::{PAGE_MASK, flag};
 
+const SLOTS: usize = area::PAGES;
 const WORDS: usize = SLOTS / 64;
-const _: () = assert!(SLOTS == area::PAGES && WORDS == 64);
+const _: () = assert!(WORDS == 64);
 
 /// Some of a table's 4,096 slots.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub(crate) struct Slots {
 }
 
 impl Slots {
+    pub const ROOM: usize = SLOTS;
     pub const NONE: Slots = Slots { words: [0; WORDS], some: 0 };
 
     pub fn is_empty(&self) -> bool {

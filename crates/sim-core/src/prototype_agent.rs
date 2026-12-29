@@ -34,6 +34,27 @@ pub const PROTOCOL_VERSION: u64 = 1;
 /// longer line is not one.
 pub const MAX_HELLO_BYTES: usize = 64 * 1024;
 
+/// The executable of the viewer (`ondevice/ios/prototype-agent/Viewer`, #4052) and of each app made
+/// from it: the agent is built in, so nothing is inserted into its launch.
+pub const VIEWER_EXECUTABLE: &str = "PrototypeViewer";
+/// The built viewer's name, and what names another one to stamp instead of the one found beside simee.
+pub const VIEWER_APP: &str = "PrototypeViewer.app";
+pub const VIEWER_ENV: &str = "SIMEE_PROTOTYPE_VIEWER";
+/// Where in its data container a viewer says how to reach its agent, once that listens
+/// (`PrototypeViewerEndpoint.relativePath`).
+pub const ENDPOINT_FILE: &str = "Library/AutoMobile/prototype-endpoint.json";
+
+/// The port and token in a viewer's [`ENDPOINT_FILE`].
+pub fn parse_endpoint(text: &str) -> Result<(u16, String), String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("the viewer's {ENDPOINT_FILE} isn't JSON: {e}"))?;
+    let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0);
+    let token = v["token"].as_str().filter(|t| !t.is_empty());
+    let (Some(port), Some(token)) = (port, token) else {
+        return Err(format!("the viewer's {ENDPOINT_FILE} has no port and token"));
+    };
+    Ok((port, token.to_owned()))
+}
+
 /// What the agent answered in `hello_result`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handshake {
@@ -124,15 +145,18 @@ pub fn candidates(explicit: Option<PathBuf>, exe: Option<&Path>) -> Vec<PathBuf>
     if let Some(path) = explicit {
         return vec![path];
     }
-    let Some(dir) = exe.and_then(Path::parent) else { return Vec::new() };
-    let mut out = vec![dir.join("prototype-agent").join(DYLIB)];
-    if let Some(up) = dir.parent() {
-        out.push(up.join("prototype-agent").join(DYLIB));
-        if let Some(root) = up.parent() {
-            out.push(root.join("ondevice/out/ios/prototype-agent").join(DYLIB));
-        }
-    }
-    out
+    built("prototype-agent", DYLIB, exe)
+}
+
+/// [`candidates`] for the viewer app, the template of `prototype_stamp` on iOS (#4052).
+pub fn viewer_candidates(explicit: Option<PathBuf>, exe: Option<&Path>) -> Vec<PathBuf> {
+    explicit.map_or_else(|| built("prototype-viewer", VIEWER_APP, exe), |path| vec![path])
+}
+
+fn built(dir: &str, name: &str, exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut up = exe.into_iter().flat_map(Path::ancestors).skip(1);
+    let beside: Vec<PathBuf> = up.by_ref().take(2).map(|d| d.join(dir).join(name)).collect();
+    beside.into_iter().chain(up.next().map(|root| root.join("ondevice/out/ios").join(dir).join(name))).collect()
 }
 
 /// Which of the built agents found (each with its modification time) to insert: the newest, so a
@@ -185,6 +209,18 @@ mod tests {
         let older =
             parse_hello_result(r#"{"type":"hello_result","agentVersion":"0.0.9","protocolVersion":1,"capabilities":[]}"#).expect("older");
         assert!(older.to_json(1, "t").get("app_instance_id").is_none());
+    }
+
+    #[test]
+    fn a_viewers_endpoint_is_a_port_and_a_token() {
+        assert_eq!(parse_endpoint(r#"{"port":40123,"token":"t"}"#), Ok((40123, "t".to_owned())));
+        for bad in [r#"{"port":0,"token":"t"}"#, r#"{"port":70000,"token":"t"}"#, r#"{"port":1,"token":""}"#, r#"{"port":1}"#, "[]"] {
+            assert!(parse_endpoint(bad).expect_err(bad).contains("no port and token"), "{bad}");
+        }
+        assert!(parse_endpoint("").expect_err("empty").contains("isn't JSON"));
+        let exe = Some(Path::new("/r/target/debug/simee"));
+        assert_eq!(viewer_candidates(None, exe).last(), Some(&PathBuf::from("/r/ondevice/out/ios/prototype-viewer").join(VIEWER_APP)));
+        assert_eq!(viewer_candidates(Some("/x.app".into()), exe), [PathBuf::from("/x.app")]);
     }
 
     #[test]

@@ -217,6 +217,9 @@ const LATE12: &str = "with the 11 others added with it: a clone settled in 20.1 
 const CUT3: &str = "with the other two: a settled slim clone 632.7 MB and 81 processes against 664.8 MB and 85 (median of 3 against 3, \
                     30 s after settling); mediaremoted 9.1, mobiletimerd 8.8 and biomed 7.7 MB, and AppIntentsLiveEntityService (5.8) \
                     no longer starts (smoke numbers, iOS 27.2, loaded host, #2735)";
+/// What the three account daemons at the table's end saved together (docs/farm.md).
+const ACCOUNT3: &str = "with the other two: a slim iPhone 17 Pro 747 MB and 73 processes against 785 MB and 77 on iOS 26.5, 581 MB and 78 \
+                        against 591 MB and 80 on 27.2 (median of 3 against 3, 30 s after settling; smoke numbers, loaded host, #2735)";
 
 /// The `slim` profile: daemons that burn CPU or memory on an idle booted device and that no
 /// AutoMobile tool or simee method needs (measured on iOS 27.2 and 18.6, iPhone 17; docs/farm.md).
@@ -417,6 +420,19 @@ pub const SLIM: &[Job] = &[
          one every few minutes, each a respawn and a host crash report (iOS 27.2, #3195, docs/farm.md)",
         "Apple Intelligence's maintenance tasks, which crash on iOS 27.2 without it; AutoMobile's catalog-cpu profile cuts it too",
     ),
+    measured(
+        "com.apple.askpermissiond",
+        "Ask to Buy requests, with no Family Sharing group on a test device",
+        ACCOUNT3,
+        "Ask to Buy requests",
+    ),
+    measured("com.apple.ind", "iCloud's sign-in and storage notices, with no Apple Account on a test device", ACCOUNT3, "iCloud notices"),
+    measured(
+        "com.apple.cdpd",
+        "iCloud's data protection (the iCloud Keychain circle), with no Apple Account on a test device",
+        ACCOUNT3,
+        "iCloud Keychain and end-to-end encrypted iCloud data; the device's own keychain stays (securityd is kept)",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -504,6 +520,10 @@ pub const KEPT: &[Kept] = &[
         needed_by: "settling: without it SpringBoard and mobiletimerd retry its mach service in a tight loop on every later boot \
                     (~350 % of a core) and the device never settles (iOS 27.2, docs/farm.md)",
     },
+    Kept {
+        label: "com.apple.dmd",
+        needed_by: "the boot: without it datamigrator often never ends on iOS 26.5, and the boot never finishes (docs/farm.md, #2735)",
+    },
     Kept { label: "com.apple.donotdisturbd", needed_by: "notification delivery and Focus" },
     Kept {
         label: "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent",
@@ -534,7 +554,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 87);
+        assert_eq!(SLIM.len(), 90);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -605,11 +625,20 @@ mod tests {
     }
 
     #[test]
+    fn the_three_account_jobs_are_off_and_dmd_which_the_boot_needs_is_not() {
+        // #2735 on iOS 26.5: each of the four was off alone for 3 boots. With dmd off 2 never finished
+        // (datamigrator stayed up); with any of the others off all did.
+        let labels: [&str; SLIM.len()] = labels(SLIM);
+        assert_eq!(labels[87..], ["com.apple.askpermissiond", "com.apple.ind", "com.apple.cdpd"]);
+        assert!(KEPT.iter().any(|k| k.label == "com.apple.dmd"));
+    }
+
+    #[test]
     fn intelligencetasksd_is_off_so_its_ios_27_2_crash_loop_never_starts() {
         // #3195: on iOS 27.2 intelligencetasksd traps (`XPCPeerRequirement.hasEntitlement`) on
         // every background task it is handed, on a default clone as on a slim one, and launchd
-        // respawns it 10 s apart while the task stays due. It is the table's last entry.
-        let job = SLIM.last().expect("a slim table");
+        // respawns it 10 s apart while the task stays due.
+        let job = &SLIM[86];
         assert_eq!(job.label, "com.apple.intelligencetasksd");
         assert!(!job.saves.is_empty() && !job.breaks.is_empty());
         assert!(KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != job.label));

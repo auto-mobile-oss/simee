@@ -135,6 +135,19 @@ fn a_first_read_that_fails_is_the_calls_error() {
 }
 
 #[test]
+fn a_first_read_the_reader_could_not_do_is_waited_through() {
+    let busy = "extract: the UI server refused `observe` (extract): IllegalStateException: the window list timed out and the active window \
+                couldn't be read";
+    let mut f = Fake { fail_first: Some(busy.into()), ..Fake::showing([screen(vec![button("Save", 0)])]) };
+    let r = wait(&mut f, json!({"selector": save()}));
+    assert_eq!((&r["matched"], &r["polls"]), (&json!(true), &json!(2)), "{r}");
+    let mut f = Fake { fail: Some(busy.into()), ..Fake::showing([screen(vec![])]) };
+    let r = wait(&mut f, json!({"selector": save(), "timeout_ms": 200}));
+    assert_eq!(r["matched"], false);
+    assert!(r["reason"].as_str().is_some_and(|why| why.contains("the window list timed out")), "{r}");
+}
+
+#[test]
 fn a_read_without_the_apps_window_does_not_show_that_an_element_is_gone() {
     // The status bar was read and the app's window wasn't (#5111).
     let partial = || {

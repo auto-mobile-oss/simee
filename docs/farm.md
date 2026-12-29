@@ -239,15 +239,16 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 87 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 90 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 16-17 poster extensions it keeps alive (233-345 MB together, below), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
 App Intents (linkd), account sync, Focus status, Memoji, Apple Intelligence's model catalog, Spotlight's
 indexers, accessibility asset downloads (with the speech units they start), Apple Media Services accounts,
 Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd), Biome's
-activity streams (biomed) and Apple Intelligence's maintenance tasks (intelligencetasksd,
-[below](#what-a-slim-clone-still-spent-its-boot-on)). Biome, Now Playing and alarms were checked by
+activity streams (biomed), Apple Intelligence's maintenance tasks (intelligencetasksd,
+[below](#what-a-slim-clone-still-spent-its-boot-on)), Ask to Buy (askpermissiond), iCloud notices (ind) and
+iCloud Keychain (cdpd; the device's own keychain stays) ([below](#three-account-daemons-and-why-dmd-stays-on)). Biome, Now Playing and alarms were checked by
 booting, settling and the AutoMobile harness on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
 Photos on 26.5 and 18.6 ([below](#what-a-slim-clone-still-holds-in-memory-2735)). The Now Playing controls
 (Control Center, the lock screen) and alarms and timers were not exercised: the simulator has no Clock
@@ -616,6 +617,25 @@ Checked and ruled out: macOS builds 26.5's dyld shared cache on the Mac, and at 
 leaves out about 1,650 libraries (`update_dyld_sim_shared_cache-stderr.txt` beside the cache). Those are not where the
 memory goes: in three daemons of a default 26.5 device at most 0.4 MB of 8 to 13 MB of dirty `__DATA_CONST` was in a
 library that was left out. Why 26.5 changes the pages isn't known.
+
+##### Three account daemons, and why dmd stays on
+
+Four daemons that serve an Apple Account, Family Sharing or a management server were tried next (2026-12-29, smoke, M3
+Max, 1-minute load 11 to 204, one iPhone 17 Pro per runtime): askpermissiond, ind, cdpd and dmd (device management).
+
+- **dmd stays on.** With all four off, one of three iOS 26.5 boots wasn't finished after 300 s and one took 110 s,
+  against 17 to 20 s. Each off alone for 3 boots: without dmd 2 of 3 weren't finished after 100 s, with datamigrator still
+  up; without any of the others all 9 finished in 16 to 28 s. On 27.2 all three boots without dmd finished.
+- **The other three are in `slim`** (90 jobs). Medians of 3 interleaved warm reboots each, 30 s after settling:
+
+| | before | with the three off |
+| --- | --- | --- |
+| iOS 26.5 | 785 MB, 77 processes | 747 MB, 73 processes |
+| iOS 27.2 | 591 MB, 80 processes | 581 MB, 78 processes |
+
+Boot and settle together took 19 to 24 s against 16 to 23 s on 26.5 and 23 to 34 s against 23 to 26 s on 27.2, on a host too busy to
+tell those apart. The AutoMobile harness passed on both (12 tools), and Settings, Safari, Maps, Photos and Contacts opened
+with all four off. iOS 18.6 wasn't tried. An app that tests Ask to Buy or iCloud Keychain should boot without `slim`.
 
 ### Leftover temp and log directories
 
