@@ -1537,7 +1537,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-      - if: matrix.part == 'crates' && (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') || matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true'
+      # The owner's Mac uses its own copy when the version matches (self-hosted-mac.sh): the download took 82 s there.
+      - if: env.SIMEE_MAC_NEXTEST != 'cargo-nextest@0.9.152' && (matrix.part == 'crates' && (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') || matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true')
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
@@ -1704,7 +1705,7 @@ jobs:
 
   # The nightly run's red alert: when the full macOS `lint-test` of a scheduled run fails, opens one
   # issue (or comments on the open one with the same title) naming the first failing step, the
-  # commits since the last green nightly and the run. Never closes one. The only job allowed to
+  # commits since the last green nightly and the run. Never closes one. The only job here allowed to
   # write issues; it runs this repository's script from the run's own commit (main).
   nightly-red:
     needs: lint-test

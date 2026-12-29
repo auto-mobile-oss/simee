@@ -5,8 +5,9 @@ enum AccessibilityGrouping: Equatable, Sendable {
 }
 
 /// Composite containers preserve each child's identifier; tappable layouts become one element.
-func prototypeAccessibilityGrouping(type: String, tappable: Bool) -> AccessibilityGrouping {
-    if type == "list" { return .contain }
+func prototypeAccessibilityGrouping(type: String, tappable: Bool, opensMenu: Bool = false) -> AccessibilityGrouping {
+    // A split button and a floating button with a menu are several buttons.
+    if type == "list" || opensMenu { return .contain }
     if [
         "radioGroup", "segmentedButton", "select", "menu", "contextMenu", "popover", "topAppBar", "tabBar",
         "bottomNav", "searchBar",

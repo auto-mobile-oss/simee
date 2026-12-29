@@ -9,6 +9,9 @@ use sim_core::broker::liveness::IDLE_MS;
 use super::*;
 
 mod alerts;
+mod another;
+#[cfg(unix)]
+mod boots;
 mod feed;
 mod liveness;
 mod requests;
@@ -35,6 +38,12 @@ struct Fake {
     look_ms: u64,
     /// The time from which nobody holds this device.
     free_at: Option<(u64, String)>,
+    /// The farm's ceiling on devices running.
+    ceiling: Option<u64>,
+    /// `farm_status`'s `limits`.
+    limits: Value,
+    /// Why `create` fails.
+    create_error: Option<String>,
     /// The time from which the host admits.
     admits_at: Option<u64>,
     /// Device id to its snapshots' names.
@@ -71,6 +80,9 @@ impl Fake {
             install_ms: 0,
             look_ms: 0,
             free_at: None,
+            ceiling: None,
+            limits: json!([]),
+            create_error: None,
             admits_at: None,
             snapshots: BTreeMap::new(),
             restore_answer: json!({"clean": true, "failed": []}),
@@ -172,9 +184,9 @@ impl Methods for Fake {
                     })
                     .collect(),
             )),
-            "farm_status" => {
-                Ok(json!({"headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]}))
-            }
+            "farm_status" => Ok(
+                json!({"ceiling": self.ceiling, "limits": self.limits, "running": self.devices.values().filter(|s| **s == "Booted").count(), "headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]}),
+            ),
             "runtimes" if self.platform == "ios" => Ok(json!([{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
                 "name": "iOS 27.2", "version": "27.2", "build": "1", "available": true, "platform": "ios"}])),
             "device_types" if self.platform == "ios" => Ok(json!([{"identifier": IPHONE, "name": "iPhone 17", "model": "iPhone18,3",
@@ -188,6 +200,7 @@ impl Methods for Fake {
                 "platform": "android", "form_factor": "tablet"},
                 {"identifier": "phone", "name": "Phone", "model": "", "product_family": "Android", "screen_width": 1.0,
                 "screen_height": 1.0, "screen_scale": 1.0, "platform": "android", "form_factor": "phone"}])),
+            "create" if self.create_error.is_some() => Err(self.create_error.clone().unwrap_or_default()),
             "create" => {
                 let name = params["name"].as_str().expect("name").to_owned();
                 self.devices.insert(name.clone(), "Shutdown");
@@ -336,7 +349,7 @@ fn session_open_a_second_time_gets_the_next_device_or_the_verdict() {
     let second = open(&mut t, &dir, &want(), 1_001).expect("second");
     assert_ne!(first["device"], second["device"]);
     // Every device is held: a retryable refusal naming the capacity.
-    let err = open(&mut t, &dir, &want(), 1_002).expect_err("third");
+    let err = open(&mut t, &dir, &create_never(want()), 1_002).expect_err("third");
     assert!(err.starts_with("device_cap:") && err.contains("retry_after_ms 5000"), "{err}");
     // A device held by someone else is skipped too.
     let dir = state_dir("second-other");
@@ -431,6 +444,26 @@ fn session_close_resets_and_releases_the_lease() {
     assert!(err.starts_with("session_not_found:"), "{err}");
     // The device is free for the next session.
     assert_eq!(open(&mut t, &dir, &want(), 4_000).expect("reopens")["device"], "a");
+}
+
+/// The close says what it took away (#5587), and says it again when it is asked again.
+#[test]
+fn session_close_lists_what_the_reset_removed() {
+    let dir = state_dir("took");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = open(&mut t, &dir, &want(), 1_000).expect("opens")["session"].clone();
+    t.reset_answer = json!({"clean": true, "uninstalled": ["com.mine"], "cleared": ["com.base"], "failed": [],
+        "files_removed": ["/sdcard/DCIM/simee/a.jpg"]});
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    // Nothing compared is null, not an empty list.
+    let next = open(&mut t, &dir, &want(), 2_500).expect("opens")["session"].clone();
+    t.reset_answer["files_removed"] = Value::Null;
+    let none = close(&mut t, &dir, &json!({"session": next}), 2_600).expect("closes");
+    assert_eq!(none.get("files_removed"), Some(&Value::Null), "{none}");
+    let lists = json!([out["uninstalled"], out["cleared"], out["failed"], out["files_removed"]]);
+    assert_eq!(lists, json!([["com.mine"], ["com.base"], [], ["/sdcard/DCIM/simee/a.jpg"]]), "{out}");
+    let again = close(&mut t, &dir, &json!({"session": id}), 3_000).expect("closes again");
+    assert_eq!(again["uninstalled"], json!(["com.mine"]), "{again}");
 }
 
 /// `reset` answering `clean: false` is not a clean close: it says so, and what was left.
@@ -803,6 +836,21 @@ fn session_open_records_a_baseline_on_a_device_that_has_none() {
         let second = t.open(&dir, &p).expect("opens again");
         assert_eq!(second["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "recorded"}));
         assert_eq!(t.resets("capture"), 1, "a device with a baseline keeps it");
+        // One without the names of the files in shared storage says so.
+        close(&mut t, &dir, &json!({"session": second["session"]}), 3_000).expect("closes");
+        let old = sim_core::device_baseline::Baseline { platform: "android".into(), device: "a".into(), ..Default::default() };
+        std::fs::write(dir.join("baselines/android/a.json"), json!(old).to_string()).expect("record");
+        let third = t.open(&dir, &p).expect("opens again");
+        let baseline = &third["receipt"]["acquisition"]["reset_baseline"];
+        assert!(
+            baseline["kind"] == "recorded" && baseline["error"].as_str().is_some_and(|e| e.contains("no names of the files")),
+            "{baseline}"
+        );
+        t.reset_answer = json!({"clean": true, "files_error": "no /sdcard"});
+        std::fs::remove_file(dir.join("baselines/android/a.json")).expect("forget");
+        close(&mut t, &dir, &json!({"session": third["session"]}), 4_000).expect("closes");
+        let fourth = t.open(&dir, &p).expect("opens again");
+        assert_eq!(fourth["receipt"]["acquisition"]["reset_baseline"]["error"], "no /sdcard", "{fourth}");
     }
 }
 
@@ -893,7 +941,7 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
     assert!(held["refusal"]["retryable"] == true && held["refusal"]["retry_after_ms"].is_u64(), "{held}");
     t.verdict = "admit";
     t.leases.insert("off".into(), "somebody".into());
-    assert_eq!(resolve(&mut t, &dir, phone)["refusal"]["code"], "device_cap");
+    assert_eq!(resolve(&mut t, &dir, phone)["create"]["form_factor"], "phone", "every one is held, and the host admits another");
     let tablet = resolve(&mut t, &dir, json!({"platform": "android", "form_factor": "tablet", "os": {"api_level_min": 30}}));
     assert_eq!((&tablet["create"]["api_level"], &tablet["create"]["form_factor"]), (&json!(35), &json!("tablet")));
     for (bad, code) in [
@@ -913,6 +961,33 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
         let reads = matches!(method.as_str(), "devices" | "runtimes" | "device_types" | "farm_status") || params["action"] == "status";
         assert!(reads, "{method} {params}");
     }
+}
+
+/// The releases an `os` can name (#5919), whichever way the answer goes.
+#[test]
+fn requirement_resolve_lists_the_runtimes_its_hardware_runs_on() {
+    let dir = state_dir("resolve-runtimes");
+    let mut t = Fake::new(&[("on", "Booted")]);
+    let image = |api: u64| format!("system-images;android-{api};google_apis;arm64-v8a");
+    let listed =
+        json!([{"runtime": image(36), "release": "16", "api_level": 36}, {"runtime": image(35), "release": "15", "api_level": 35}]);
+    for (more, outcome) in [
+        (json!({}), "device"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 35}}), "create"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 21}}), "refusal"),
+    ] {
+        let mut requirement = json!({"platform": "android"});
+        requirement.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        let found = resolve(&mut t, &dir, requirement);
+        assert!(found["runtimes"] == listed && found.get(outcome).is_some(), "{found}");
+    }
+    let unknown = resolve(&mut t, &dir, json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}));
+    assert_eq!((&unknown["refusal"]["code"], &unknown["runtimes"]), (&json!("unsupported_hardware"), &json!([])));
+    assert!(resolve(&mut t, &dir, json!({"platform": "android", "state": "nope"})).get("runtimes").is_none());
+    let mut limited = json!({"requirements": {"platform": "android"}});
+    limited[crate::WITHIN] = json!({"devices": ["on"], "create": false});
+    let found = super::resolve::resolve(&mut t, &dir, &limited, false).expect("answers");
+    assert_eq!((&found["device"], found.get("runtimes")), (&json!("on"), None));
 }
 
 /// A namespace's device set isn't made by asking (#5505). A set's path is a Mac's: Windows paths are refused.
@@ -1226,6 +1301,12 @@ fn queued_ahead(dir: &Path, method: &str) -> sim_host::farm::Ticket {
     sim_host::farm::Farm::at(dir.join("farm")).join(entry).expect("joins")
 }
 
+/// An open that takes only a device that is there.
+fn create_never(mut p: Value) -> Value {
+    p["create"] = json!("never");
+    p
+}
+
 fn waiting(timeout_s: u64) -> Value {
     json!({"requirements": {"platform": "android", "form_factor": "phone"}, "admission": "wait", "timeout_s": timeout_s, "one_shot": true})
 }
@@ -1238,7 +1319,7 @@ fn an_open_that_waits_gets_the_device_when_it_is_freed_and_says_how_long_it_wait
     // Each look takes a second; the holder lets go during the fourth.
     t.look_ms = 1_000;
     t.free_at = Some((5_000, "a".into()));
-    let out = t.open(&dir, &waiting(60)).expect("opens");
+    let out = t.open(&dir, &create_never(waiting(60))).expect("opens");
     assert_eq!((&out["device"], &out["admission"]), (&json!("a"), &json!("reuse")));
     let waited = out["receipt"]["acquisition"]["admission_wait_ms"].as_u64().expect("measured");
     assert!((3_000..=5_000).contains(&waited), "{out}");
@@ -1246,7 +1327,7 @@ fn an_open_that_waits_gets_the_device_when_it_is_freed_and_says_how_long_it_wait
     assert_eq!(acquires, 1, "no lease is asked for while it waits");
     assert!(sim_host::farm::Farm::at(dir.join("farm")).queue().expect("queue").is_empty(), "it left the queue");
     // An open that doesn't ask to wait measures nothing.
-    let plain = t.open(&state_dir("wait-plain"), &want());
+    let plain = t.open(&state_dir("wait-plain"), &create_never(want()));
     assert!(plain.expect_err("held").starts_with("device_cap:"));
 }
 
@@ -1283,7 +1364,7 @@ fn an_open_that_waits_leaves_the_ones_ahead_their_turn() {
     first.wait_for_devices(vec!["a".into()]).expect("says so");
     let second = t.open(&dir, &waiting(5)).expect("the other device is free");
     assert_eq!(second["device"], "b");
-    let err = t.open(&dir, &waiting(5)).expect_err("a is the first one's");
+    let err = t.open(&dir, &create_never(waiting(5))).expect_err("a is the first one's");
     assert!(err.starts_with("device_cap: no device was admitted within timeout_s 5"), "{err}");
     // One that hasn't said what it waits for may want any of them.
     first.wait_for_devices(Vec::new()).expect("says so");
@@ -1411,7 +1492,7 @@ fn a_golden_is_cloned_once_and_reset_after() {
     // The golden itself is never handed out, whatever the requirement.
     let plain = json!({"requirements": {"platform": "ios"}});
     assert_eq!(t.open(&dir, &plain).expect("the other")["device"], "other");
-    assert!(t.open(&dir, &plain).expect_err("nothing left but the golden").starts_with("device_cap:"));
+    assert!(t.open(&dir, &create_never(plain)).expect_err("nothing left but the golden").starts_with("device_cap:"));
     t.goldens = json!([{"udid": "GOLD", "name": "golden-17", "valid": false, "stale_reason": "its runtime changed"}]);
     let err = t.open(&dir, &p).expect_err("stale");
     assert!(err.starts_with("state_unavailable: the golden `golden-17` is stale (its runtime changed)"), "{err}");

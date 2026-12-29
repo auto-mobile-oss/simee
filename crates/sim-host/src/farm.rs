@@ -208,9 +208,22 @@ impl Farm {
     /// `over`, which takes one place past the cap. Counted and taken under one lock, so no two
     /// callers take the same place.
     pub fn start(&self, entry: Entry, platform: Platform, want: usize, cap: usize, over: bool) -> io::Result<Option<Ticket>> {
+        self.start_beside(entry, platform, want, cap, over, &[])
+    }
+
+    /// [`Farm::start`] that leaves room for the `pending` boots too.
+    pub fn start_beside(
+        &self,
+        entry: Entry,
+        platform: Platform,
+        want: usize,
+        cap: usize,
+        over: bool,
+        pending: &[Pending],
+    ) -> io::Result<Option<Ticket>> {
         let _held = self.lock()?;
         let (live, last) = self.scan_all()?;
-        let room = cap.saturating_sub(Booting::of(&live).get(platform)).max(usize::from(over));
+        let room = cap.saturating_sub(Booting::of(&live, pending).get(platform)).max(usize::from(over));
         match want.min(room) {
             0 => Ok(None),
             n => self.add(entry, Some((platform, n)), last).map(Some),
@@ -219,11 +232,25 @@ impl Farm {
 
     /// The boots in progress, of the platforms that had a cap on them when they started.
     pub fn booting(&self) -> io::Result<Booting> {
+        self.booting_beside(&[])
+    }
+
+    /// [`Farm::booting`] with the `pending` boots, each counted once.
+    pub fn booting_beside(&self, pending: &[Pending]) -> io::Result<Booting> {
         if !self.dir.exists() {
-            return Ok(Booting::default());
+            return Ok(Booting::of(&[], pending));
         }
         let _held = self.lock()?;
-        Ok(Booting::of(&self.scan_all()?.0))
+        Ok(Booting::of(&self.scan_all()?.0, pending))
+    }
+
+    /// The devices of the boots [`Farm::booting`] counts.
+    pub fn booting_devices(&self) -> io::Result<Vec<String>> {
+        if !self.dir.exists() {
+            return Ok(Vec::new());
+        }
+        let _held = self.lock()?;
+        Ok(self.scan_all()?.0.into_iter().filter(|(_, t)| t.boots.is_some()).flat_map(|(_, t)| t.entry.devices).collect())
     }
 
     /// A ticket numbered after `last`. Called under `queue.lock`.
@@ -399,6 +426,24 @@ impl Ticket {
     /// Says that this waits for the host's room, to boot one of `devices`: as a new ticket does.
     pub fn wait_for_host(&mut self, devices: Vec<String>) -> io::Result<()> {
         self.wait_for(devices, false)
+    }
+
+    /// Changes what the ticket says it is for.
+    pub fn is_for(&mut self, subject: &str) -> io::Result<()> {
+        if self.entry.subject == subject {
+            return Ok(());
+        }
+        let _held = self.farm.lock()?;
+        self.entry.subject = subject.to_owned();
+        self.write()
+    }
+
+    /// Changes what the ticket says it is for and the devices it names, together.
+    pub fn hold_for(&mut self, subject: &str, devices: Vec<String>) -> io::Result<()> {
+        let _held = self.farm.lock()?;
+        self.entry.subject = subject.to_owned();
+        self.entry.devices = devices;
+        self.write()
     }
 
     fn wait_for(&mut self, devices: Vec<String>, for_devices: bool) -> io::Result<()> {
@@ -585,6 +630,10 @@ impl From<&Item> for Running {
     }
 }
 
+/// A boot on its way that may not have started: its platform, and its device once that is known. One
+/// whose device a boot in progress names is that boot.
+pub type Pending = (Platform, Option<String>);
+
 /// Devices booting now, per platform ([`Farm::booting`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Booting {
@@ -593,9 +642,11 @@ pub struct Booting {
 }
 
 impl Booting {
-    fn of(live: &[(u64, TicketText)]) -> Booting {
+    fn of(live: &[(u64, TicketText)], pending: &[Pending]) -> Booting {
         let mut b = Booting::default();
-        for (platform, n) in live.iter().filter_map(|(_, t)| t.boots) {
+        let started = |id: &str| live.iter().any(|(_, t)| t.boots.is_some() && t.entry.devices.iter().any(|d| d.eq_ignore_ascii_case(id)));
+        let pending = pending.iter().filter(|(_, id)| !id.as_deref().is_some_and(started)).map(|(platform, _)| (*platform, 1));
+        for (platform, n) in live.iter().filter_map(|(_, t)| t.boots).chain(pending) {
             match platform {
                 Platform::Android => b.android += n,
                 Platform::Ios => b.ios += n,
@@ -694,7 +745,7 @@ impl Caps {
 
     /// What `d` counts against the cap `scope`: one device or its vCPUs, 0 when the cap isn't about it
     /// (a boots cap never is: a device running isn't a boot).
-    fn weight(scope: &str, d: &Running) -> usize {
+    pub fn weight(scope: &str, d: &Running) -> usize {
         match scope {
             "android" => usize::from(d.platform == Platform::Android),
             "ios" => usize::from(d.platform == Platform::Ios),

@@ -383,6 +383,7 @@
                     Slider(value: value, in: lower ... upper) { Text(node.label ?? "") }
                 }
             }
+            .tint(colors.primary)
         }
     }
 
@@ -682,6 +683,8 @@
         let model: PrototypeModel
         let style: Style?
         let label: String
+        var icon: String?
+        var tap: (() -> Void)?
 
         var body: some View {
             let (side, radius): (CGFloat, CGFloat) = switch node.label == nil ? node.size : nil {
@@ -689,9 +692,9 @@
             case "large": (96, 28)
             default: (56, 16)
             }
-            Button { model.activate(.node(node)) } label: {
+            Button { if let tap { tap() } else { model.activate(.node(node)) } } label: {
                 HStack(spacing: 12) {
-                    if let symbol = prototypeSymbol(node.icon) {
+                    if let symbol = prototypeSymbol(icon ?? node.icon) {
                         PrototypeGlyph(symbol: symbol).font(.system(size: side >= 96 ? 36 : 22))
                     }
                     if node.label != nil { Text(label).font(.body.weight(.medium)) }
@@ -703,6 +706,7 @@
                     RoundedRectangle(cornerRadius: radius).fill(colors.surfaceHigh)
                     RoundedRectangle(cornerRadius: radius).fill(colors.tonal)
                 })
+                .compositingGroup() // one shadow for the button, none for its label
                 .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

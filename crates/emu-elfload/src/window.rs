@@ -247,6 +247,7 @@ pub extern "C" fn post(w: &Window) -> c_int {
 }
 
 /// The size of the next picture; none once the window is gone.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "OpenGL's surfaces ask, on the Mac"))]
 pub fn size(w: &Window) -> Option<(c_int, c_int)> {
     let own = own(w)?;
     let asked = state(w).asked;

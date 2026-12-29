@@ -393,6 +393,65 @@ fn a_floating_bars_host_view_covers_nothing_but_its_search_field_does() {
     assert_eq!((c.role, c.label.as_deref(), c.at), (Role::TextField, Some("Search"), (603, 2467)), "named at the center");
 }
 
+#[test]
+fn an_ipad_columns_floating_bar_covers_nothing_but_what_is_on_it() {
+    // Contacts on an 11-inch iPad, iOS 27.2: the list's column (1180 of 2360 pixels) has a floating
+    // bar's container of its own, as large as the column, labeled and after what it lies over.
+    let screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
+    let page = |class: &str, on_it: Vec<A11yNode>| {
+        let mut o = landscape(vec![]);
+        let w = &mut o.windows[0];
+        w.bounds = Some(Bounds { x: 0, y: 0, width: 2360, height: 1640 });
+        w.root.bounds = w.bounds;
+        let add = boxed(Role::Button, "Add", "app/UIWindow[0]/column/button[1]", (1080, 72, 72, 72), vec![]);
+        let host = boxed(Role::Group, "", "app/UIWindow[0]/column/bar/host", (0, 0, 1180, 1640), on_it);
+        let mut bar = boxed(Role::Group, "Toolbar", "app/UIWindow[0]/column/bar", (0, 0, 1180, 1640), vec![host]);
+        bar.native.insert("class".into(), class.into());
+        w.root.children = vec![boxed(Role::Group, "", "app/UIWindow[0]/column", (0, 0, 1180, 1640), vec![add, bar])];
+        o
+    };
+    let press =
+        |o: &Observation| press_point(o, crate::ios_wire::window_ids(o)[0].1, &o.windows[0].root.children[0].children[0], screen, 1);
+    assert_eq!(press(&page("_UIFloatingBarContainerView", vec![])), Ok((1116, 108)));
+    let field = boxed(Role::TextField, "Search", "app/UIWindow[0]/column/bar/host/text_field[0]", (900, 40, 280, 120), vec![]);
+    assert_eq!(
+        covered_by(press(&page("_UIFloatingBarContainerView", vec![field]))).label.as_deref(),
+        Some("Search"),
+        "what is on the bar covers"
+    );
+    assert_eq!(covered_by(press(&page("UIView", vec![]))).label.as_deref(), Some("Toolbar"), "another labeled view does");
+}
+
+#[test]
+fn an_ipad_columns_navigation_bar_is_above_its_page() {
+    // Contacts on an 11-inch iPad, iOS 27.2: a column's navigation controller lists its bar before
+    // its page, whose list runs under the bar, and neither is as large as the window.
+    let screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
+    let classed = |class: &str, mut n: A11yNode| {
+        n.native.insert("base_class".into(), class.into());
+        n
+    };
+    let mut o = landscape(vec![]);
+    let w = &mut o.windows[0];
+    w.bounds = Some(Bounds { x: 0, y: 0, width: 2360, height: 1640 });
+    w.root.bounds = w.bounds;
+    let add = boxed(Role::Button, "Add", "app/bar/button[0]", (1080, 72, 72, 72), vec![]);
+    let bar = classed("UINavigationBar", boxed(Role::Group, "", "app/bar", (0, 64, 1180, 216), vec![add]));
+    // One row is scrolled under the button, one under the bar beside it.
+    let under = boxed(Role::ListItem, "under", "app/page/list/row[0]", (1084, 76, 64, 64), vec![]);
+    let beside = boxed(Role::ListItem, "beside", "app/page/list/row[1]", (100, 60, 600, 96), vec![]);
+    let list = boxed(Role::List, "", "app/page/list", (0, 0, 1180, 1640), vec![under, beside]);
+    let page = classed("UINavigationTransitionView", boxed(Role::Group, "", "app/page", (0, 0, 1180, 1640), vec![list]));
+    w.root.children = vec![boxed(Role::Group, "", "app/column", (0, 0, 1180, 1640), vec![bar, page])];
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let column = &o.windows[0].root.children[0];
+    let press = |n: &A11yNode| press_point(&o, id, n, screen, 1);
+    let rows = &column.children[1].children[0].children;
+    assert_eq!(press(&column.children[0].children[0]), Ok((1116, 108)), "the bar's button");
+    assert_eq!(covered_by(press(&rows[0])).label.as_deref(), Some("Add"), "a row under the button");
+    assert_eq!(press(&rows[1]), Ok((400, 108)), "a row that shows through the bar's empty part");
+}
+
 /// An app's window turned to landscape on the 1206x2622 screen: 2622x1206, as the helper reads it
 /// (#2822), with `rows` in its list.
 fn landscape(rows: Vec<A11yNode>) -> Observation {
@@ -1019,6 +1078,45 @@ fn control_center_is_above_the_app_and_covers_it() {
     let c = covered_by(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0));
     assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
+}
+
+/// An open cover sheet over an app iOS 26.5 still lists (#5850): above the app, under the keyboard a
+/// reply is typed on. One that shows nothing of its own is closed, and changes nothing.
+#[test]
+fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
+    let with_sheet = |marker: &str, editing: bool| {
+        let mut o = with_springboard(app(vec![row(0, 800, 200)], true));
+        let mut cell = boxed(Role::Button, "Order, Ready", "sheet/cell", (24, 900, 1158, 220), vec![]);
+        cell.identifier = Some(marker.into());
+        cell.focused = Some(editing);
+        let root = boxed(Role::Group, "", "com.apple.springboard/SBCoverSheetWindow[0]", (0, 0, 1206, 2622), vec![cell]);
+        let sheet = o.windows.last().expect("a window").clone();
+        o.windows.push(Window { class: Some("SBCoverSheetWindow".into()), root, ..sheet });
+        o
+    };
+    let id = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).into_iter().find(|w| w.0 == i).expect("listed").1;
+    let press = |o: &Observation, i: usize, n: &A11yNode| press_point(o, id(o, i), n, IPHONE_17, 0);
+
+    let mut o = with_sheet("ListCell", false);
+    let sheet = o.windows.len() - 1;
+    let place = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).iter().position(|w| w.0 == i).expect("listed");
+    assert!(place(&o, sheet) < place(&o, 0), "above the app");
+    assert_eq!(press(&o, sheet, &o.windows[sheet].root.children[0]), Ok((603, 1010)));
+    let c = covered_by(press(&o, 0, &o.windows[0].root.children[0].children[0]));
+    assert_eq!(c.label.as_deref(), Some("Order, Ready"), "{c:?}");
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(sheet));
+
+    let keyboard = Window { kind: WindowKind::Keyboard, ..o.windows[0].clone() };
+    o.windows.push(keyboard);
+    assert!(place(&o, sheet + 1) < place(&o, sheet), "under the keyboard");
+
+    let mut o = with_sheet("ListCell", true);
+    assert!(crate::ios_ax::focus(&mut o.windows).is_some_and(|f| f.window == sheet && f.key.is_some()), "the reply's field");
+
+    let mut o = with_sheet("", false);
+    assert!(place(&o, 0) < place(&o, sheet), "a closed one is under the app");
+    assert!(press(&o, 0, &o.windows[0].root.children[0].children[0]).is_ok());
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));
 }
 
 /// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.

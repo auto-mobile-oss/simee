@@ -462,7 +462,13 @@
                     if let into = node.into { model.paste(values.first ?? "", into: into) }
                 }
             case "button":
-                buttonView
+                if node.menuItems != nil {
+                    PrototypeSplitButtonView(node: node, model: model) { buttonView }
+                } else {
+                    buttonView
+                }
+            case "loadingIndicator":
+                PrototypeLoadingIndicatorView(node: node, model: model)
             case "list":
                 // A replacing show resets list state; stack pushes/pops keep this identity.
                 PrototypeLazyListView(node: node, model: model).id(model.showRevision)
@@ -510,13 +516,17 @@
                 }
             case "fab":
                 let label = node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
-                if platformInputs {
+                if node.fabItems != nil {
+                    PrototypeFabMenuView(node: node, model: model, style: style, label: label)
+                } else if platformInputs {
                     PrototypePlatformFabView(node: node, model: model, style: style, label: label)
                 } else {
                     PrototypeFabView(node: node, model: model, style: style, label: label)
                 }
             case "segmentedButton":
-                if platformInputs {
+                if node.variant == "connected" {
+                    PrototypeConnectedSegmentsView(node: node, model: model)
+                } else if platformInputs {
                     PrototypePlatformSegmentedView(node: node, model: model)
                 } else {
                     PrototypeSegmentedButtonView(node: node, model: model)
@@ -537,7 +547,11 @@
                     platform: platformInputs, system: platformInputs && model.spec?.theme?.colors == nil
                 )
             case "progress":
-                PrototypeProgressView(node: node, model: model)
+                if node.variant == "wavy" {
+                    PrototypeWavyProgressView(node: node, model: model)
+                } else {
+                    PrototypeProgressView(node: node, model: model)
+                }
             case "adaptive":
                 PrototypeAdaptiveView(node: node, model: model)
             case "map":
@@ -924,16 +938,23 @@
         /// Filled (default), tonal, elevated, outlined or text, with an optional leading icon.
         @ViewBuilder private var buttonView: some View {
             let button = Button { model.activate(.node(node)) } label: {
-                if let symbol = prototypeSymbol(node.icon) {
-                    // The icon is decoration: a hidden glyph, so the button is one element named by
-                    // its label rather than also exposing the icon's name (#10899).
-                    HStack(spacing: 6) {
-                        PrototypeGlyph(symbol: symbol)
+                Group {
+                    if let symbol = prototypeSymbol(node.icon) {
+                        // The icon is decoration: a hidden glyph, so the button is one element named by
+                        // its label rather than also exposing the icon's name (#10899).
+                        HStack(spacing: 6) {
+                            PrototypeGlyph(symbol: symbol)
+                            buttonLabel
+                        }
+                    } else {
                         buttonLabel
                     }
-                } else {
-                    buttonLabel
                 }
+                .modifier(PrototypeFilledButtonLabel(
+                    style: node.ios?.buttonStyle, variant: node.variant,
+                    color: ComponentColors(palette: palette).authored(style?.color)
+                        ?? ComponentColors(palette: palette).onPrimary
+                ))
             }
             .accessibilityLabel(node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext))
             // A button claims its label's width before its siblings shrink, so a tight row never cuts
@@ -1152,7 +1173,10 @@
                 ))
                 .modifier(PrototypeStylePaintModifier(
                     style: style, shape: shape, palette: palette,
-                    clipsContent: PrototypeStyleCorners.clipsContent(nodeType: node.type),
+                    clipsContent: PrototypeStyleCorners.clipsContent(
+                        nodeType: node.type,
+                        authorsShape: style?.cornerRadius != nil || style?.cornerStyle != nil || style?.surface == "glass"
+                    ),
                     styleAnimation: styleAnimation,
                     shimmerAnimated: PrototypeMotion(specMotion: model.spec?.motion, reduceMotion: reduceMotion)
                         .spatial,
@@ -1207,7 +1231,10 @@
         /// Containers get their own accessibility element so a testTag names the container instead of
         /// being copied onto every descendant. A tappable container reads as one button.
         private var grouping: AccessibilityGrouping {
-            prototypeAccessibilityGrouping(type: node.type, tappable: node.isInteractive)
+            prototypeAccessibilityGrouping(
+                type: node.type, tappable: node.isInteractive,
+                opensMenu: node.fabItems != nil || (node.type == "button" && node.menuItems != nil)
+            )
         }
 
         private var contentAlignment: Alignment {
@@ -1880,7 +1907,9 @@
                         NodeView(node: child, model: model)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) })
+                    .frame(
+                        height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) }, alignment: .top
+                    )
                     .background(palette.sheetSurface.map { Color($0) } ?? Color(UIColor.systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .contentShape(Rectangle())

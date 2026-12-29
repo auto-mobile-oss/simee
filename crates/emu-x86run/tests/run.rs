@@ -1078,6 +1078,9 @@ fn more_addresses_than_a_line_has_room_for_have_their_other_lines() {
         for (i, &pc) in run.iter().enumerate() {
             assert_eq!(guest.go(pc), Some(i as u64), "{pc:#x}");
         }
+        // None is left of a page that goes, though only these addresses say where its entries are.
+        guest.rig.area.flush(Flush::Page { va: page, pcid: 0 });
+        assert_eq!(run.map(|pc| guest.go(pc)), [None; 8]);
         // And soon, where every line of the page is full of others that nobody asks for.
         let mut guest = Numbers::new();
         (0..1024).for_each(|i| guest.set(page + 4 * i + 3, 9));
@@ -1090,7 +1093,6 @@ fn more_addresses_than_a_line_has_room_for_have_their_other_lines() {
             }
         }
         assert!(missed < 2000, "still missing at {missed}");
-        // None is left of a page that goes.
         guest.rig.area.flush(Flush::Page { va: page, pcid: 0 });
         assert_eq!(run.map(|pc| guest.go(pc)), [None; 8]);
     }
@@ -1099,17 +1101,22 @@ fn more_addresses_than_a_line_has_room_for_have_their_other_lines() {
 /// An address in two places would keep the older entry after the newer one is gone.
 #[test]
 fn an_address_is_in_the_jump_cache_once() {
-    let [first, second, others @ ..] = LINE;
-    let mut guest = Numbers::new();
-    guest.set(first, 1);
-    guest.set(second, 2);
-    // The first place in the line is empty again, and the second address stays where it is.
-    guest.rig.area.flush(Flush::Page { va: first, pcid: 0 });
-    guest.set(second, 3);
-    assert_eq!(guest.go(second), Some(3));
-    for (i, pc) in others.into_iter().chain([0x40_2002, 0x40_2003, 0x40_2004]).enumerate() {
-        guest.set(pc, 10 + i as u32);
-        assert!([None, Some(3)].contains(&guest.go(second)), "an older block of its address");
+    let [first, second, ..] = LINE;
+    // More than its two lines have room for, in other orders, as chance says which goes.
+    let others: Vec<u64> = (first + 1..first + 64).collect();
+    assert!(others.iter().all(|&pc| area::jump_offset(pc) / 64 == area::jump_offset(second) / 64));
+    for turn in 0..16 {
+        let mut guest = Numbers::new();
+        guest.set(first, 1);
+        guest.set(second, 2);
+        // The first place in the line is empty again, and the second address stays where it is.
+        guest.rig.area.flush(Flush::Page { va: first, pcid: 0 });
+        guest.set(second, 3);
+        assert_eq!(guest.go(second), Some(3));
+        for i in 0..others.len() {
+            guest.set(others[(i + 4 * turn) % others.len()], 10 + i as u32);
+            assert!([None, Some(3)].contains(&guest.go(second)), "an older block of its address, in turn {turn} after {i}");
+        }
     }
 }
 

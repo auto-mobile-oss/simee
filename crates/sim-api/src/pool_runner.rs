@@ -81,6 +81,11 @@ pub(crate) fn host(t: &mut dyn Methods, platform: Platform) -> Host {
         Ok(v) => v,
         Err(e) => return Host { verdict: Verdict::Hold, held_by: Some(format!("farm_status: {e}")), room: None },
     };
+    host_of(&status, platform)
+}
+
+/// [`host`] of a `farm_status` answer.
+pub(crate) fn host_of(status: &Value, platform: Platform) -> Host {
     let room = status["ceiling"].as_u64().map(|c| (c as usize).saturating_sub(status["running"].as_u64().unwrap_or(0) as usize));
     if room == Some(0) {
         let c = status["ceiling"].as_u64().unwrap_or(0);
@@ -360,15 +365,29 @@ fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now:
 fn capture_baselines(t: &mut dyn Methods, pool: &str, book: &mut Book, pass: &mut Pass) {
     for r in book.members.iter_mut().filter(|r| r.created && !r.baseline && r.member.state == MemberState::Idle && !r.member.lost) {
         match t.call("reset", &json!({"device": r.member.id, "action": "capture", "owner": owner_name(pool)})) {
-            Ok(_) => r.baseline = true,
+            // Not taken again: a session may have had the device by then, and its files would pass for the device's own.
+            Ok(v) => {
+                if let Some(e) = v["files_error"].as_str() {
+                    pass.errors.push(format!("the baseline of {} has no files, so a reset leaves those sessions add: {e}", r.member.id));
+                }
+                r.baseline = true;
+            }
             Err(e) => pass.errors.push(format!("recording the baseline of {}: {e}", r.member.id)),
         }
     }
 }
 
 /// One pass over a pool: refresh, plan, carry out, boot what was added. `waiting` is the sessions
-/// waiting for a member; `now` is seconds on the caller's clock.
-pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, waiting: u32, now: u64) -> Pass {
+/// waiting for a member; `now` is seconds on the caller's clock. `save` keeps the book each time a
+/// member was added: a pass killed while it boots must not leave a device no book names (#2466).
+fn run_pass(
+    t: &mut dyn Methods,
+    config: &PoolConfig,
+    book: &mut Book,
+    waiting: u32,
+    now: u64,
+    save: &dyn Fn(&Book) -> Result<(), String>,
+) -> Pass {
     let mut pass = Pass { pool: config.pool.name.clone(), ..Pass::default() };
     refresh(t, config, book, now, &mut pass);
     let host = host(t, config.platform);
@@ -419,10 +438,12 @@ pub(crate) fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book
                 book.remove(id);
                 pass.removed.push(id.clone());
                 add_next(t, book, config, &mut room, &mut pass);
+                pass.errors.extend(save(book).err());
             }
             Action::Boot { count } => {
                 for _ in 0..*count {
                     add_next(t, book, config, &mut room, &mut pass);
+                    pass.errors.extend(save(book).err());
                 }
             }
         }
@@ -659,7 +680,7 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
             let _held = lock_pool(state, &name)?;
             let mut book = load_book(state, &name)?;
             config.pool.draining = book.draining;
-            let pass = run_pass(t, &config, &mut book, 0, now);
+            let pass = run_pass(t, &config, &mut book, 0, now, &|b| save_book(state, &name, b));
             save_book(state, &name, &book)?;
             Ok(pass)
         });
@@ -709,7 +730,7 @@ pub(crate) fn drain(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool
     let mut book = load_book(state, name)?;
     (config.pool.draining, book.draining) = (true, true);
     save_book(state, name, &book)?;
-    let pass = run_pass(t, &config, &mut book, 0, now);
+    let pass = run_pass(t, &config, &mut book, 0, now, &|b| save_book(state, name, b));
     save_book(state, name, &book)?;
     let left = |of: fn(MemberState) -> bool| -> Vec<&str> {
         book.members.iter().filter(|r| of(r.member.state)).map(|r| r.member.id.as_str()).collect()
@@ -909,6 +930,11 @@ mod tests {
 
     use super::*;
 
+    /// A pass whose book is kept nowhere.
+    fn run_pass(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, waiting: u32, now: u64) -> Pass {
+        super::run_pass(t, config, book, waiting, now, &|_| Ok(()))
+    }
+
     /// A table with a few devices, a farm and a log of the calls it was made.
     struct Fake {
         /// Device id to state, as `devices` lists them.
@@ -923,6 +949,8 @@ mod tests {
         made: BTreeSet<String>,
         /// Methods that fail.
         failing: BTreeSet<&'static str>,
+        /// The method the process dies in.
+        dies_in: Option<&'static str>,
         /// The most devices one `boot_many` is admitted for.
         admits: usize,
         verdict: &'static str,
@@ -939,6 +967,7 @@ mod tests {
                 lease_errors: BTreeSet::new(),
                 made: BTreeSet::new(),
                 failing: BTreeSet::new(),
+                dies_in: None,
                 admits: usize::MAX,
                 verdict: "admit",
                 ceiling: None,
@@ -954,6 +983,7 @@ mod tests {
     impl Methods for Fake {
         fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
             self.calls.push((method.to_owned(), params.clone()));
+            assert!(self.dies_in != Some(method), "died in {method}");
             if self.failing.contains(method) {
                 return Err("it failed".to_owned());
             }
@@ -990,6 +1020,7 @@ mod tests {
                     self.devices.remove(params["device"].as_str().expect("device"));
                     Ok(Value::Null)
                 }
+                "reset" if self.failing.contains("reset files") => Ok(json!({"files": null, "files_error": "no /sdcard"})),
                 "erase" | "reset" => Ok(json!({})),
                 "runtimes" => Ok(json!([{"identifier": "system-images;android-36;google_apis;arm64-v8a", "name": "Android 36",
                     "version": "36", "build": "1", "available": true, "platform": "android"}])),
@@ -1190,6 +1221,15 @@ mod tests {
         run_pass(&mut t, &c, &mut book, 0, 5);
         assert_eq!((t.called("create").len(), t.called("reset").len()), (1, 1));
 
+        // One whose files couldn't be read is said once, and not taken again after a session had the device.
+        let (mut t, mut book) = (Fake::new(), Book::default());
+        t.failing.insert("reset files");
+        let one = config(r#"{"requirements":{"platform":"android","form_factor":"phone"},"warm_min":1}"#);
+        let pass = run_pass(&mut t, &one, &mut book, 0, 0);
+        assert!(pass.errors.iter().any(|e| e.contains("no /sdcard")) && book.members[0].baseline, "{pass:?}");
+        run_pass(&mut t, &one, &mut book, 0, 5);
+        assert_eq!(t.called("reset").len(), 1);
+
         // Candidates first.
         let c = config(r#"{"requirements":{"platform":"android"},"warm_min":2,"candidates":["a"]}"#);
         let (mut t, mut book) = (Fake::new(), Book::default());
@@ -1383,6 +1423,25 @@ mod tests {
         t.failing.insert("delete");
         let out = drain(&mut t, &dir, "p", true, 10).expect("drain");
         assert_eq!((&out["drained"], &out["cleanup_pending"]), (&json!([]), &json!(["new3"])), "{out}");
+    }
+
+    /// #2466: `pool_run` killed while its devices booted left them on the host, in no pool's book.
+    #[test]
+    fn a_pass_that_dies_while_booting_leaves_no_device_the_pool_forgot() {
+        for (tag, delete_only) in [("dies-drain", false), ("dies-delete", true)] {
+            let (dir, mut t) = (scratch(tag), Fake::new());
+            set(&dir, "p", &json!({"requirements": {"platform": "android"}, "warm_min": 2})).expect("set");
+            t.dies_in = Some("boot_many");
+            let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut t, &dir, Some("p"), 0)));
+            assert!(died.is_err() && t.devices.len() == 2, "{:?}", t.devices);
+            t.dies_in = None;
+            if delete_only {
+                assert_eq!(delete(&mut t, &dir, "p", true).expect("delete")["deleted"], json!(["new1", "new2"]));
+            } else {
+                assert_eq!(drain(&mut t, &dir, "p", true, 1).expect("drain")["drained"], json!(["new1", "new2"]));
+            }
+            assert!(t.devices.is_empty(), "{:?}", t.devices);
+        }
     }
 
     #[test]

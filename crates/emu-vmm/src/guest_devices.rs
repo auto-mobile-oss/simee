@@ -8,6 +8,7 @@ use emu_hvf::GuestRam;
 
 use crate::config::MachineConfig;
 use crate::disk::DiskMode;
+use crate::guest_kernel::{Release, vsock_window};
 use crate::layout::{VIRTIO_MMIO_SLOTS, slots};
 use crate::virtio::input::Inputs;
 use crate::{devices, disk, pipe, virtio};
@@ -47,12 +48,12 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
         // Port 0 is the console port (hvc0); named ports follow (qemu-props publishes them as
         // vendor.qemu.vport.<name>); the unnamed port 2 becomes hvc1, logcat's (init.ranchu.rc's
         // goldfish-logcat runs `logcat -f /dev/hvc1` and restarted every ~5 s without it).
-        use virtio::console::{Console, PortBackend, PortSpec, Sink, Writer};
+        use virtio::console::{Console, LogPort, PortBackend, PortSpec, Sink, Writer};
         let logcat: Box<dyn PortBackend> = match cfg.logcat.clone() {
             Some(w) => Box::new(Writer(w)),
             None => Box::new(Sink),
         };
-        let (vcon, handles) = Console::new(vec![
+        let ports = vec![
             PortSpec { name: String::new(), backend: Box::new(Sink) },
             PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
             PortSpec { name: String::new(), backend: logcat },
@@ -67,7 +68,9 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
                     crate::bt::address_for_disks(cfg.disks.iter().map(|d| d.path.as_path())),
                 ),
             },
-        ]);
+        ];
+        let log = cfg.log_port.zip(cfg.logcat.clone()).map(|(number, out)| (number, LogPort(out)));
+        let (vcon, handles) = Console::with_log_port(ports, log);
         if let Some(h) = handles.get(1) {
             cfg.telephony.attach(h.clone());
         }
@@ -180,11 +183,12 @@ pub(crate) fn input(cfg: &MachineConfig, slots: &mut Slots) {
     }
 }
 
-/// The pipe services and the vsock device that carries them, with adb; `None` without adb. The
+/// The pipe services and the vsock device that carries them, with adb, for a guest with this `kernel`; `None` without adb. The
 /// board also puts them behind a goldfish pipe where the guest looks for one, and announces adb's
 /// port once its devices are in place.
 pub(crate) fn pipes(
     cfg: &MachineConfig,
+    kernel: Option<Release>,
     slots: &mut Slots,
     as_area: Option<&Arc<GuestRam>>,
     on_last_ref: Option<devices::goldfish_pipe::OnLastRef>,
@@ -220,7 +224,7 @@ pub(crate) fn pipes(
     registry.register("qemud:gsm", Box::new(pipe::gsm::GsmService { telephony: cfg.telephony.clone() }));
     registry.register("logcat", Box::new(pipe::logcat::LogcatService { out: cfg.logcat.clone() }));
     let registry = Arc::new(registry);
-    slots[slots::VSOCK as usize] = Some(Box::new(virtio::vsock::Vsock::new(3, registry.clone(), events, rx)));
+    slots[slots::VSOCK as usize] = Some(Box::new(virtio::vsock::Vsock::new(3, vsock_window(kernel), registry.clone(), events, rx)));
     Some(registry)
 }
 
@@ -306,6 +310,7 @@ mod tests {
             console: Box::new(std::io::sink()),
             console_in: None,
             logcat: None,
+            log_port: None,
             launched: None,
         }
     }
@@ -315,7 +320,7 @@ mod tests {
         let mut slots = empty();
         virtio(cfg, &mut slots).expect("devices");
         input(cfg, &mut slots);
-        assert_eq!(pipes(cfg, &mut slots, None, None, None).is_some(), cfg.adb.is_some());
+        assert_eq!(pipes(cfg, None, &mut slots, None, None, None).is_some(), cfg.adb.is_some());
         slots.iter().zip(0..).filter_map(|(d, n)| Some((n, d.as_ref()?.device_id()))).collect()
     }
 

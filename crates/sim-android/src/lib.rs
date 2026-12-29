@@ -451,6 +451,14 @@ fn wait_stopped(
     Ok(())
 }
 
+/// `Ok` for a directory that can be listed and for one that isn't there.
+fn readable_or_absent(dir: &Path) -> std::io::Result<()> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl Android {
     /// The SDK and AVD home from the environment, resolved like the SDK tools do.
     pub fn from_env() -> Self {
@@ -613,6 +621,19 @@ impl Android {
         let avds = self.listed();
         let running = self.running_among(&avds);
         avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running)).collect()
+    }
+
+    /// Whether [`Android::listed_devices`] can see the AVDs: the error of an AVD folder that is
+    /// there and can't be read. No folder is no AVDs, and one broken AVD is that row's matter.
+    pub fn avds_readable(&self) -> Result<(), String> {
+        readable_or_absent(&self.env.avd_home).map_err(|e| format!("can't read the AVD folder {}: {e}", self.env.avd_home.display()))
+    }
+
+    /// Whether [`Android::runtimes`] can see the SDK's system images, as [`Android::avds_readable`].
+    pub fn images_readable(&self) -> Result<(), String> {
+        let Some(root) = &self.env.sdk_root else { return Ok(()) };
+        let images = root.join("system-images");
+        readable_or_absent(&images).map_err(|e| format!("can't read the system images folder {}: {e}", images.display()))
     }
 
     /// AVD `name` as a booted device, from its config alone (no emulator lookup: the caller saw
@@ -1251,7 +1272,8 @@ fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
-/// this executable unless that is a debug build's, else this checkout's `target/release/emu`;
+/// this executable unless that is a debug build's, else the one this app's package installed
+/// (`packaged_emu`), else this checkout's `target/release/emu`;
 /// a debug `emu` only when there is no release one (a debug guest boots several times slower, so
 /// a debug simee or desktop must not pick it up just because it sits beside them), else the PATH.
 /// A release `emu` in this checkout older than the sources is used, with a note on stderr that
@@ -1304,14 +1326,23 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 }
 
 /// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else, in order, an `emu`
-/// beside `exe` that is not a debug build's, `target/release/emu`, an `emu` beside `exe`, then
+/// beside `exe` that is not a debug build's, `packaged_emu`, `target/release/emu`, an `emu` beside `exe`, then
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
 }
 
+/// The `emu` a package installs for its desktop app: `<prefix>/libexec/<name>` when `exe` runs from
+/// `<prefix>/<name>.app/Contents/MacOS/`, as Homebrew's does (#5953). The app holds no `emu`, and
+/// the one on the `PATH` is a script there, or missing when the app is opened from Finder.
+fn packaged_emu(exe: &Path, name: &str) -> Option<PathBuf> {
+    let app = exe.parent().filter(|d| d.ends_with("Contents/MacOS"))?.parent()?.parent()?;
+    app.extension().filter(|e| *e == "app")?;
+    Some(app.with_file_name("libexec").join(name))
+}
+
 /// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
-/// debug build's, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
+/// debug build's, `packaged_emu`, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
 /// "looked in" list of [`check_emu`] comes from here.
 pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
     let name = sim_core::exe::file_name("emu", os);
@@ -1322,6 +1353,7 @@ pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) 
     if !beside_is_debug {
         out.extend(beside_entry.clone());
     }
+    out.extend(exe.and_then(|e| packaged_emu(e, &name)).map(|p| ("this app's package".to_owned(), p)));
     out.push(("a checkout's release build".to_owned(), target.join("release").join(&name)));
     if beside_is_debug {
         out.extend(beside_entry);
@@ -1351,6 +1383,9 @@ pub fn choose_emu_for(
     if let Some(b) = beside.clone().filter(|_| !beside_is_debug) {
         return b;
     }
+    if let Some(p) = exe.and_then(|e| packaged_emu(e, &name)).filter(|p| is_file(p)) {
+        return p;
+    }
     if is_file(&release) {
         return release;
     }
@@ -1378,9 +1413,21 @@ pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Pat
 }
 
 /// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
-/// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
+/// PATH as `Command` does), then [`launch_target`] for a path with a directory, then the program behind
+/// it when that is a script (`behind_script`). `None` when it isn't a file.
 pub fn emu_launch_preview() -> Option<PathBuf> {
-    preview_launch(emu_binary())
+    preview_launch(emu_binary()).map(behind_script)
+}
+
+/// The program a script at `emu` starts, else `emu`: Homebrew's `bin/emu` is a script, and a script
+/// has no signature for doctor to read (#5953).
+fn behind_script(emu: PathBuf) -> PathBuf {
+    use std::io::Read;
+    let mut head = Vec::new();
+    // A real emu is tens of megabytes: read only what a short script can hold.
+    let read = std::fs::File::open(&emu).and_then(|f| f.take(4096).read_to_end(&mut head));
+    let target = read.ok().and_then(|_| sim_core::emu_help::exec_target(std::str::from_utf8(&head).ok()?));
+    target.filter(|p| p.is_file()).unwrap_or(emu)
 }
 
 fn preview_launch(bin: PathBuf) -> Option<PathBuf> {
@@ -3935,13 +3982,31 @@ mod tests {
         let (rel, dbg) = (PathBuf::from("/src/target/release/emu"), PathBuf::from("/src/target/debug/emu"));
         assert_eq!(paths("/opt/bin/simee"), [PathBuf::from("/opt/bin/emu"), rel.clone(), dbg.clone()]);
         assert_eq!(paths("/x/target/debug/simee"), [rel.clone(), PathBuf::from("/x/target/debug/emu"), dbg.clone()]);
+        let app = "/opt/homebrew/Cellar/simee/0.7.0/simee.app/Contents/MacOS/simee-desktop";
+        let packaged = PathBuf::from("/opt/homebrew/Cellar/simee/0.7.0/libexec/emu");
+        assert_eq!(paths(app), [Path::new(app).with_file_name("emu"), packaged, rel.clone(), dbg.clone()]);
         // Whichever the resolver picks when only one file exists is that candidate.
-        for exe in ["/opt/bin/simee", "/x/target/debug/simee"] {
+        for exe in ["/opt/bin/simee", "/x/target/debug/simee", app] {
             for have in paths(exe) {
                 let pick = choose_emu_for(Os::Unix, None, Some(Path::new(exe)), t, |p| p == have);
                 assert_eq!(pick, have);
             }
         }
+    }
+
+    /// #5953: Homebrew's `bin/emu` is a script that starts the signed program.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reads_the_program_behind_homebrews_script() {
+        let dir = std::env::temp_dir().join(format!("sa-behind-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the folder");
+        let (script, program) = (dir.join("emu"), dir.join("libexec-emu"));
+        std::fs::write(&script, format!("#!/bin/bash\nexec \"{}\" \"$@\"\n", program.display())).expect("write the script");
+        assert_eq!(behind_script(script.clone()), script, "nothing there to start");
+        std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe]).expect("write the program");
+        assert_eq!(behind_script(script), program);
+        assert_eq!(behind_script(program.clone()), program, "a program is itself");
+        std::fs::remove_dir_all(dir).expect("remove the folder");
     }
 
     /// #1141: which hosts can boot which guests, and the old-API floor.

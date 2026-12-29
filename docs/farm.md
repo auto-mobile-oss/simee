@@ -126,7 +126,10 @@ itself returns in ~1-20 s). K sweep, 8 clones, time until all settled:
 | 8 | 528 s | 297 s |
 
 K = 8 starts eight storms at once and every device takes longer than four would in sequence; K = 2
-leaves the host idle. The default is a quarter of the logical CPUs, at least 2 (4 here).
+leaves the host idle. The default is a quarter of the logical CPUs, at least 2 (4 here). The answer's
+`concurrency` is how many booted at once at most, and `concurrency_why` says where that number comes
+from: the call's own `concurrency`, the default, or what allowed no more (`farm_ceiling`'s
+`android_boots` and `ios_boots`, or with `admission: "wait"` the host's verdict).
 
 A slot is held through the profile and the settle wait, not just the boot call: what K bounds is
 the number of boot storms in flight, which is what the sweep measured. Without the settle wait a
@@ -891,7 +894,7 @@ simee call farm_status                     # the ceiling, devices running, the q
   others too. `ignore` and `refuse` don't queue.
 - **Sessions in the queue.** `session_open {admission: "wait"}` (#5455) takes a ticket too. One that needs
   the host's room to boot a device waits as a boot does, and the boots behind it wait for it. One whose
-  matching devices are all held waits for those devices only: `devices` names them, later sessions leave
+  matching devices are all held makes another when the host admits it at one of its looks (#5918; not with `create: never`; the boots queued behind it don't wait for that), and meanwhile waits for those devices only: `devices` names them, later sessions leave
   them alone, and no boot waits for it. A free booted device costs the host nothing, so a session gets one
   without waiting for the boots ahead, only for the sessions ahead that wait for the same device.
 - **A stuck head.** Only the head's process ending frees its place; there is no age limit. A
@@ -918,6 +921,16 @@ simee call farm_status                     # the ceiling, devices running, the q
   ```sh
   simee call farm_ceiling '{"ceiling": 8, "android": 4, "ios": 6, "android_vcpus": 16, "by_form_factor": {"tablet": 1}}'
   ```
+- **Places** (#5918, #5922). A device being made or started doesn't run yet, so two callers at the same moment would
+  both find the last place free. While a ceiling or a cap is set, each `boot`, `boot_many` (a pool's pass too) and `boot
+  {companions}` therefore takes a place in `<state dir>/broker/places` before it looks at what runs, and counts the devices of
+  the places taken earlier as if they ran, against the ceiling and every cap. `session_open` takes one in the same book, with or
+  without a limit set. Of two callers for the last place, the one whose place is first gets it and the other is held, with the
+  number of devices on their way in its reason. A device counts once however many places name it, and never against its
+  own boot. The place ends when the device has booted or its boot failed, device by device in a `boot_many`; a process that
+  exits loses its own. `ignore` takes a place too, and boots past the limit. A boot that waits holds none until it is admitted.
+  `create` and `clone` outside a session boot nothing and take none. If the book can't be written, the boot goes on without a
+  place and says so on stderr.
 - **Boots at once** (#4244). `farm_ceiling`'s `android_boots` and `ios_boots` cap the boots of a
   platform in progress at once, whichever callers they come from; devices already running don't
   count. None by default, and then only the queue and `boot_many`'s K apply. While a cap is set,

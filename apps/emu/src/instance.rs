@@ -736,6 +736,9 @@ impl Instance {
         #[cfg(soft)]
         let sleeps = !emulated
             && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        // Without a stream the service has nothing to write.
+        let log_port = self.logcat.is_some()
+            && plan.log_through_a_port(&self.avd, std::env::var(emu_avd::log_port::ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -857,6 +860,7 @@ impl Instance {
             console,
             console_in: self.console_in.clone(),
             logcat,
+            log_port: log_port.then_some(emu_avd::log_port::PORT),
             launched: opts.verbose.then_some(launched),
         })
     }
@@ -1793,20 +1797,44 @@ impl BootPlan {
             eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
             Default::default()
         });
+        let changed = self.lay_over_system(patch);
+        if changed {
+            eprintln!(
+                "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+                emu_avd::vendor_fix::WAITS_ENV
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Has the guest's log service write to a port of its own instead of a terminal, in memory (#2720, `emu_avd::log_port`),
+    /// `var` being `EMU_GUEST_LOG`'s value. Whether this boot has it: not one as shipped, nor an image with another service.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn log_through_a_port(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::log_port::wanted(var)? || self.unmodified.is_some() || !takes_bootconfig(avd) {
+            return Ok(false);
+        }
+        let production = avd.build_props().get("ro.build.type").is_some_and(|t| t == "user");
+        let patch = emu_avd::log_port::patch(&self.patch_source, &self.over_system(), production).unwrap_or_else(|why| {
+            eprintln!("emu: Android's log goes through its terminal on this boot: {why}");
+            Default::default()
+        });
         Ok(self.lay_over_system(patch))
     }
 
+    /// What the system disk's in-memory copy gets so far.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn over_system(&self) -> std::sync::Arc<DiskPatch> {
+        self.disks.iter().find(|d| d.serial == "system").and_then(|d| d.patch.clone()).unwrap_or_default()
+    }
+
     /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
-    #[cfg_attr(not(soft), allow(dead_code))]
+    #[cfg_attr(not(boots), allow(dead_code))]
     fn lay_over_system(&mut self, patch: emu_avd::vendor_fix::Patch) -> bool {
         let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system").filter(|_| !patch.is_empty()) else { return false };
         let mut writes = system.patch.take().map(|p| p.to_vec()).unwrap_or_default();
         writes.extend(patch.writes);
         system.patch = Some(std::sync::Arc::new(writes));
-        eprintln!(
-            "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
-            emu_avd::vendor_fix::WAITS_ENV
-        );
         true
     }
 
@@ -2878,8 +2906,7 @@ struct AngleImage {
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
     /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
-    /// screenshots and videos are right. Not Automotive with the Play Store: its vendor partition is EROFS, which no
-    /// vendor fix is written to, so videos don't play on it.
+    /// screenshots and videos are right.
     draws_34: bool,
     /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
     /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
@@ -2891,7 +2918,7 @@ struct AngleImage {
 fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
     let tags = avd.image_tags();
     if avd.is_car() {
-        return !tags.contains("playstore");
+        return true;
     }
     tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
 }
@@ -3768,14 +3795,14 @@ mod tests {
             let avd = s.env.load(name).expect("load");
             assert_eq!(egls(&avd, true), [want, on_x86_linux], "{name}");
         }
-        // The Play Store car can't have the fix its videos need.
+        // The Play Store car too: its videos need a fix, which its EROFS vendor partition can have (#4729).
         let config = s.root.join("avd/car.avd/config.ini");
         let ini = std::fs::read_to_string(&config).expect("config.ini");
         let ini: String = ini.lines().filter(|l| !l.starts_with("tag.ids")).map(|l| format!("{l}\n")).collect();
         std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
         let play = s.env.load("car").expect("load");
         assert!(play.is_car());
-        assert_eq!(egls(&play, true), ["emulation"; 2]);
+        assert_eq!(egls(&play, true), ["emulation", "angle"]);
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
         for tags in [
             "google_apis",
@@ -4045,6 +4072,37 @@ mod tests {
         let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
         assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
         assert_eq!(system(&shipped), None);
+    }
+
+    /// The guest's log goes through a port on images that have the service for it (#2720), but not on a boot as shipped, with
+    /// `EMU_GUEST_LOG=stock`, or on API 30 and older, whose service is another. The other patches stay.
+    #[test]
+    fn the_guests_log_goes_through_a_port() {
+        let s = sdk("log-port");
+        let avd = s.env.load("x86").expect("load");
+        let rc =
+            "# a comment that is long enough to make room\nservice goldfish-logcat /system/bin/logcat -f /dev/hvc1 ${ro.boot.logcat}\n";
+        let dir = s.root.join("log-port-image");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let image = emu_avd::testing::vendor_image(&dir, "/etc/init/hw/init.ranchu.rc", rc.as_bytes());
+        let plan = |opts: &Opts| {
+            let mut p = BootPlan::new(&avd, opts, None);
+            p.patch_source = image.clone();
+            p
+        };
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = plan(&Opts::default());
+        assert_eq!(p.log_through_a_port(&avd, Some("stock")), Ok(false));
+        assert!(p.log_through_a_port(&avd, Some("hvc1")).is_err());
+        assert_eq!(system(&p), None);
+        p.lay_over_system(emu_avd::vendor_fix::Patch { writes: vec![(7, vec![1])], fixed: vec!["waits"] });
+        assert_eq!(p.log_through_a_port(&avd, None), Ok(true));
+        assert_eq!(system(&p).map(|w| (w.len(), w[0].clone())), Some((2, (7, vec![1]))));
+
+        let mut shipped = plan(&Opts { unmodified_image: true, ..Opts::default() });
+        assert_eq!(shipped.log_through_a_port(&avd, None), Ok(false));
+        p.patch_source = s.root.join("none.img");
+        assert_eq!(p.log_through_a_port(&avd, None), Ok(false), "an image that can't be read boots all the same");
     }
 
     /// sim-core's test root CA (`0297e8ef.0`).
