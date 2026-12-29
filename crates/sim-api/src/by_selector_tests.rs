@@ -36,6 +36,8 @@ pub(crate) struct Fake {
     pub(crate) fail: Option<String>,
     /// How long the first read takes: a reader being started.
     pub(crate) first_read_ms: u64,
+    /// How long the second does: a busy app.
+    pub(crate) second_read_ms: u64,
     /// An app was just launched here.
     pub(crate) launched: bool,
 }
@@ -56,6 +58,9 @@ impl Io for Fake {
         self.reads += 1;
         if self.reads == 1 {
             self.now += self.first_read_ms;
+        }
+        if self.reads == 2 {
+            self.now += self.second_read_ms;
         }
         if let Some(e) = &self.fail {
             return Err(e.clone());
@@ -100,6 +105,14 @@ fn the_first_tap_after_a_launch_waits_until_its_target_holds_still_and_later_one
     let (reads, now) = (f.reads, f.now);
     let r = f.call("tap", ask()).expect("again");
     assert_eq!((f.reads - reads, f.now - now, r.get("after_launch")), (1, 0, None), "one look, no wait");
+}
+
+#[test]
+fn a_read_an_app_was_too_busy_to_answer_is_no_proof_that_its_target_held_still() {
+    let at = |y| screen(vec![button("Save", y)]);
+    let mut f = Fake { second_read_ms: 900, ..after_launch(vec![at(500), at(500), at(624)]) };
+    let r = f.call("tap", json!({"device": "d", "selector": {"text": "Save"}})).expect("tap");
+    assert_eq!((&f.sent[0].1["y"], &r["after_launch"]["held_still"]), (&json!(674), &json!(true)));
 }
 
 #[test]

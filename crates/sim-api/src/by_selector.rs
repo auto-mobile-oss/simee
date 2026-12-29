@@ -59,6 +59,9 @@ const FOCUS_MS: u64 = 3_000;
 /// How long the first element tapped after an iOS `launch` must keep its place. For about half a second
 /// after an app can first be read it may drop a touch, or move its rows (iOS 27.2's Settings, #5927).
 const HOLD_MS: u64 = 500;
+/// The most the time between two reads counts for: a read that takes longer means the app was busy, and
+/// says nothing of where its rows were meanwhile.
+const HOLD_GAP_MS: u64 = 200;
 /// The longest that tap is held. It is sent then all the same.
 const HOLD_LIMIT_MS: u64 = 4_000;
 /// How long after a launch a first tap is still held: an app this long up is ready.
@@ -490,13 +493,14 @@ fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Seen) -> Result<(Se
         return Ok((first, None));
     }
     let start = io.now_ms();
-    let (mut seen, mut since, mut reads) = (Ok(first), start, 0u32);
+    let (mut seen, mut kept_ms, mut reads) = (Ok(first), 0, 0u32);
     loop {
         if io.canceled() {
             return Err(format!("{}: canceled while waiting for {} to hold still", sim_android::ui::NOT_SENT, target.name));
         }
-        let waited = io.now_ms().saturating_sub(start);
-        let still = seen.is_ok() && io.now_ms().saturating_sub(since) >= HOLD_MS;
+        let read_at = io.now_ms();
+        let waited = read_at.saturating_sub(start);
+        let still = seen.is_ok() && kept_ms >= HOLD_MS;
         if still || waited >= HOLD_LIMIT_MS {
             return seen.map(|s| (s, Some(json!({"held_still": still, "waited_ms": waited, "reads": reads}))));
         }
@@ -504,9 +508,7 @@ fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Seen) -> Result<(Se
         let next = look(io, target, 0, goal);
         reads += 1;
         let kept = matches!((&seen, &next), (Ok(a), Ok(b)) if same_place(a.bounds, b.bounds));
-        if !kept {
-            since = io.now_ms();
-        }
+        kept_ms = if kept { kept_ms + io.now_ms().saturating_sub(read_at).min(HOLD_GAP_MS) } else { 0 };
         seen = next;
     }
 }
