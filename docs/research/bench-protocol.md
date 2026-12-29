@@ -144,44 +144,34 @@ record still says what the gate did.
 ### Many calls in one round
 
 `ios-command.sh` and `android-command.sh` time a command of 10 to 500 ms many times in each round
-(`BENCH_ROUND_MEDIANS=1`, `summarize.py finish --round-medians 1`). For them:
+(`BENCH_ROUND_RANGE=1`, `summarize.py finish --round-range 1`). The check above holds for them as it is: the
+IQR over all calls. Added to it:
 
-- a round's value is the median of its calls, and the published number is the median of the rounds,
-- a measure is noisy when the full range of its rounds' values (largest minus smallest, over their
-  median) is over its budget, which stays the one in the table above,
+- the medians of the rounds must lie within the same budget, largest minus smallest over the median:
+  one slow round of five stays outside the IQR,
 - the run needs 5 rounds, and one call that failed makes it not publishable,
-- every call stays in the result (`samples`, `calls`), and the table shows their middle half, so how
-  much single calls scatter is still seen.
+- the table shows each round's median and the middle half of the calls; every call is in the result.
 
-**Why not every call.** The IQR over all calls says how much one call differs from the next. It stays
-the same with 15 calls or 1,500, so a command of 12 ms whose calls scatter by 3 ms could never pass,
-however well its median is known. The rounds' values say whether the published number comes out the
-same again. This is more lenient about single calls, and stricter about drift: with the IQR a slow
-first round passes, with the full range it doesn't.
+**No idle moment before a call.** The scripts keep their core busy for 50 ms before every call, and for the
+half second after a change of the picture, the same for every arm. A run on a quiet M3 Max on 2026-12-28
+was not publishable: 6 of 11 timings were over the budget. More calls could not have helped, since the IQR of
+single calls doesn't shrink with their number. A test of the pause itself (35 calls each, in turn, on one
+simulator): for its last five turns a screenshot after half a second of `sleep` took 20 to 36 ms in 8 of 10
+calls instead of 12 to 18, and one after half a second of busy waiting stayed as before in all 10. With
+the busy wait the IQR of every row was under 10% of its median, on a host that was not checked for quiet.
 
-**What it rests on.** One run on a quiet M3 Max (2026-12-28, simee 0.6.0, iOS 27.2, 3 rounds of 5 calls;
-not published: 6 of its 11 timings were over their budget). In it, and in three of
-four earlier runs of 3 rounds on busy hosts, the first round after the boot was the slowest for `simee
-screenshot` in its own process (15% over the fastest round on the quiet host). So the settle after the boot is longer, and a whole
-round before the first isn't recorded. That the simulator was still settling is likely, not shown.
+So these rows say what a call takes on a core that is awake, as in a script that calls one command after
+the other. After an idle moment a call of simee's can take 10 to 20 ms more; the stock tool's was not tested for it.
 
-**How many calls.** From resampling that run's 15 calls per row, smoothed, 5 rounds: the chance that a
-steady host passes.
+**How many calls.** 60 a round, 5 rounds: resampling the 80 calls per row of the last trial gives all rows of
+`ios-command.sh` together a 99% chance to pass, against 96% with 40 calls and 88% with 20. That is for a host
+that behaves as it did then. `android-command.sh` takes the same number, not yet tested.
 
-| Calls a round | `half-scale JPEG` through the server (the hardest row) | all rows |
-| --- | --- | --- |
-| 20 | 16% | 2% |
-| 60 | 58% | 46% |
-| 120 | 91% | 89% |
-| 150 | 96% | 96% |
-| 200 | 99% | 99% |
+**After a boot** the first round was the slowest in most runs, so the scripts wait longer (120 s on iOS, 60 s on
+Android). iOS then runs a whole round that isn't recorded, Android 20 uncounted calls of each command.
 
-With 150 calls, rounds that drift by 15% in all pass at most 7% of the time in any row. 15 calls are few to
-resample from, so the first full run is the real test. Android's fast rows scattered less (IQR 5% of
-the median on a busy host), so 60 calls a round are taken there, not yet tested.
-
-The number of calls, the rounds and the settle are the scripts' defaults, set before a run. Don't
-raise them after seeing a run's numbers to get it published.
+The calls, the rounds and the waits are the scripts' defaults, set before a run. Don't change them after
+seeing a run's numbers to get it published.
 
 ## What is publishable
 

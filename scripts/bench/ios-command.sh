@@ -7,10 +7,9 @@
 #
 # Creates a simulator, boots it (`simctl bootstatus -b`, headless), waits --settle s (120) for it to
 # quieten, starts its own `simee serve` on a private socket, runs one round that isn't recorded, and
-# then each of 5 rounds runs every arm --calls times (150) in turn, each call a new process timed
-# from spawn to exit. A round's value is the median of its calls, and the run is noisy when a
-# measure's rounds differ by more than its budget (docs/research/bench-protocol.md "Many calls in
-# one round"):
+# then each of 5 rounds runs every arm --calls times (60) in turn, each call a new process timed
+# from spawn to exit. The run is noisy when a measure's calls scatter, or its rounds differ, by more
+# than its budget (docs/research/bench-protocol.md "Many calls in one round"):
 #   screenshot  `simee screenshot <udid> f.png` with SIMEE_SOCKET (forwarded to the server,
 #               SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
 #               `xcrun simctl io <udid> screenshot f.png`
@@ -21,9 +20,11 @@
 #               not changed, so the rows above don't encode one there
 #   tap         `simee tap <udid> 600 2500` forwarded and in-process (simctl has no tap); on an
 #               iPhone 17 that point is the gap between the dock's icons, so nothing changes
+# Before every call the script keeps its core busy for 50 ms (half a second after a change), the same
+# for every arm: a call after an idle moment can take 10 to 20 ms more.
 # Then stops the server and deletes the device.
 #
-# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. About 35 minutes. --quick:
+# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. About 20 minutes. --quick:
 # one round, 1 call, a 10 s wait.
 # Reproduces docs/benchmarks.md "iOS: simee against simctl" (one screenshot as a command) and
 # docs/farm.md "Forwarding to simee serve".
@@ -31,10 +32,10 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 type="iPhone 17"
 runtime=""
-calls=150
+calls=60
 settle=120
 BENCH_ROUNDS=5
-BENCH_ROUND_MEDIANS=1
+BENCH_ROUND_RANGE=1
 while [ $# -gt 0 ]; do
   case $1 in
     --device-type)
@@ -83,7 +84,7 @@ png="$BENCH_WORK/shot.png"
 # per-device worker, the HID client), and the first round after a boot was the slowest in most runs.
 for BENCH_ROUND in 0 $(seq 1 "$BENCH_ROUNDS"); do
   [ "$BENCH_ROUND" = 0 ] && out=/dev/null || out=$BENCH_SAMPLES
-  python3 -I - "$BENCH_ROUND" "$calls" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF'
+  python3 -I - "$BENCH_ROUND" "$calls" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF' || bench_die "round $BENCH_ROUND broke off: the run has no result"
 import os, subprocess, sys, time
 rnd, calls, simee, sock, udid, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
 jpg = png[:-3] + 'jpg'
@@ -103,17 +104,28 @@ arms = [
     ('simee via simee serve', 'tap, ms', served, [simee, 'tap', udid, '600', '2500']),
     ('simee in its own process', 'tap, ms', alone, [simee, 'tap', udid, '600', '2500']),
 ]
+
+def busy(seconds):
+    """Waits without letting this core idle. After an idle moment (a pause, or simctl, which mostly
+    waits) a call of 10 to 25 ms took up to twice as long for minutes at a time, then didn't again."""
+    until = time.perf_counter() + seconds
+    while time.perf_counter() < until:
+        pass
+
+
 minute = 0
 for _ in range(calls):
     for arm, metric, env, argv in arms:
         picture = argv[3] if argv[1] == 'screenshot' else png if arm == 'simctl' else None
         if 'after a change' in metric:
             minute += 1
-            clock = f'9:{(int(rnd) * 2 * calls + minute) % 60:02}'
+            # 9:01 to 9:59 in turn: simctl refuses 9:00 ("Invalid, non-ISO date/time string", Xcode 27.2).
+            clock = f'9:{1 + (int(rnd) * 2 * calls + minute) % 59:02}'
             subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'override', '--time', clock], check=True)
-            time.sleep(0.5)
+            busy(0.5)  # for the picture to change
         if picture and os.path.exists(picture):
             os.unlink(picture)
+        busy(0.05)
         t = time.perf_counter()
         r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         ms = (time.perf_counter() - t) * 1000

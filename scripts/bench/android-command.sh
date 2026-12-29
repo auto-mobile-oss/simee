@@ -10,8 +10,8 @@
 # (first-boot work isn't a screenshot). Each round then warm-boots it under every arm in turn
 # (order alternating), lets it settle --settle s (60), runs --warm-up uncounted calls of each command
 # (20), then --calls (60) of each in turn, each a new process timed from spawn to exit with the PNG
-# written to a file. A round's value is the median of its calls, and the run is noisy when a
-# measure's 5 rounds differ by more than its budget (docs/research/bench-protocol.md "Many calls in
+# written to a file. The run is noisy when a measure's calls scatter, or its
+# 5 rounds differ, by more than its budget (docs/research/bench-protocol.md "Many calls in
 # one round"):
 #   emu    `simee screenshot <avd> f.png` with SIMEE_SOCKET (forwarded to this run's
 #          `simee serve`, SIMEE_REQUIRE_SERVER=1), the same with SIMEE_IN_PROCESS=1, and
@@ -37,7 +37,7 @@ calls=60
 warm_up=20
 settle=""
 BENCH_ROUNDS=5
-BENCH_ROUND_MEDIANS=1
+BENCH_ROUND_RANGE=1
 port=5724
 while [ $# -gt 0 ]; do
   case $1 in
@@ -128,7 +128,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       rm -f "$sock"
       serve_start "$BENCH_SIMEE" "$sock"
     fi
-    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" "$(arm_label "$arm")" "$warm_up" >>"$BENCH_SAMPLES" <<'EOF'
+    python3 -I - "$BENCH_ROUND" "$calls" "$arm" "$BENCH_SIMEE" "$sock" "$avd" "$BENCH_ADB" "emulator-$port" "$png" "$(arm_label "$arm")" "$warm_up" >>"$BENCH_SAMPLES" <<'EOF' || bench_die "round $BENCH_ROUND broke off: the run has no result"
 import os, subprocess, sys, time
 rnd, calls, arm, simee, sock, avd, adb, serial, png, label, warm_up = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
 jpg = png[:-3] + 'jpg'
@@ -154,6 +154,10 @@ def run(env, argv, written):
     out = written or png
     if os.path.exists(out):
         os.unlink(out)
+    # Without letting this core idle: a call after an idle moment can take 10 to 20 ms more.
+    until = time.perf_counter() + 0.05
+    while time.perf_counter() < until:
+        pass
     t = time.perf_counter()
     if written is None:
         with open(out, 'wb') as f:
