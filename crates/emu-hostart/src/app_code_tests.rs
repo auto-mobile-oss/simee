@@ -118,6 +118,8 @@ cat "$p" > "$o"; echo "$@" > "${o%.odex}.vdex"
     std::fs::create_dir_all(dir.join("out/arm64")).expect("dirs");
     let sample = apk(&[("AndroidManifest.xml", b"x"), ("classes.dex", b"dex\n039\0")]);
     std::fs::write(dir.join("same.apk"), &sample).expect("written");
+    // A run reads who signed the system's.
+    std::fs::write(dir.join("framework-res.apk"), &sample).expect("written");
     let same = dexes(&dir.join("same.apk")).expect("an APK").expect("code");
     with(&dir, Some(&dir.join("boot/k-1/boot.art")), &|host| {
         let e = put(&sample, "classes.dex 0 0", &work, &|| false).expect_err("another app's").to_string();
