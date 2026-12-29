@@ -900,7 +900,8 @@ when it merges.
 
 `deny.toml` configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)'s advisories check
 (RustSec only: no license or duplicate-version checks, #3944). `scripts/ci/audit.sh` runs it over
-every tracked `Cargo.lock` (the root's, `desktop/`, `website/` and `tear/`; found with `git ls-files`):
+every tracked `Cargo.lock` (the root's, `desktop/`, `website/` and `tear/`; found with `git ls-files`),
+with all features, so that the optional crates (the codecs) are checked too:
 
 ```bash
 cargo install cargo-deny --locked      # once
