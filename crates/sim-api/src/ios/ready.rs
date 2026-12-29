@@ -15,7 +15,11 @@ use sim_core::boot_ready::{self, Miss, PollEnd};
 use sim_core::idle::HostClock;
 use sim_coresim::Device;
 
+use crate::progress::call_canceled;
 use crate::settle::round;
+
+/// Why a wait whose call was canceled ended (#6042).
+const CANCELED: &str = "the call was canceled";
 
 /// How often a UI wait reads the screen.
 const EVERY: Duration = Duration::from_millis(250);
@@ -61,6 +65,9 @@ fn native_with(
 ) -> Result<Value, String> {
     let mut read_once = false;
     let got = boot_ready::poll_until(deadline, EVERY, clock, || {
+        if call_canceled() {
+            return Err(Miss::Stop(CANCELED.to_owned()));
+        }
         let seen = match read() {
             Ok(seen) => seen,
             Err(e) if !read_once && structural(&e) => return Err(Miss::Stop(e)),
@@ -72,6 +79,8 @@ fn native_with(
     match got {
         Ok(_) => Ok(answered(start)),
         Err(PollEnd::TimedOut(why)) => Ok(timed_out(start, &why)),
+        // An answer, as running out of time is: the stock path must not start (it boots a device that is off).
+        Err(PollEnd::Stopped(why)) if why == CANCELED => Ok(timed_out(start, CANCELED)),
         Err(PollEnd::Stopped(why)) => Err(why),
     }
 }
@@ -100,14 +109,23 @@ pub(super) fn stock(d: &Device, deadline: Instant, start: Instant) -> Result<Val
     if left.is_zero() {
         return Ok(timed_out(start, "no time was left for the stock path"));
     }
+    if call_canceled() {
+        return Ok(timed_out(start, CANCELED));
+    }
     let mut cmd = super::simctl_for(d);
     cmd.args(["bootstatus", &udid, "-b"]);
-    let out = crate::memtools::run_command(cmd, "xcrun simctl bootstatus", left)?;
+    let out = match crate::memtools::run_command_unless(cmd, "xcrun simctl bootstatus", left, &call_canceled) {
+        Err(_) if call_canceled() => return Ok(timed_out(start, CANCELED)),
+        out => out?,
+    };
     if out.code != Some(0) {
         // An answer, not an error: the boot's timings aren't lost to it.
         return Ok(timed_out(start, &format!("simctl bootstatus: {}", out.stderr.trim())));
     }
     let got = boot_ready::poll_until(deadline, EVERY, &mut HostClock, || {
+        if call_canceled() {
+            return Err(Miss::Stop(CANCELED.to_owned()));
+        }
         let png = super::simctl_png(d).map_err(Miss::Again)?;
         sim_core::frame::png_size(&png).ok_or_else(|| Miss::Again("simctl io screenshot wrote no PNG".to_owned()))
     });
@@ -254,6 +272,22 @@ mod tests {
         let ui = run_ui(&json!({}), (|| Ok(()), native), (|| Ok(()), never)).expect("an answer");
         assert_eq!(ui["backend_used"], "native");
         assert!(not_ready(&ui).expect("not ready").contains("not_booted: display not up"));
+    }
+
+    #[test]
+    fn a_canceled_call_ends_the_wait_and_never_runs_stock() {
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = reads.clone();
+        let hooks = crate::CallHooks { canceled: Box::new(move || seen.get() == 2), progress: Box::new(|_| {}) };
+        let t = Instant::now();
+        let native = || {
+            native_with(t + Duration::from_secs(600), t, &mut Fake(t), || {
+                reads.set(reads.get() + 1);
+                Ok(Err("no labeled button".to_owned()))
+            })
+        };
+        let ui = crate::with_call_hooks(hooks, || run_ui(&json!({}), (|| Ok(()), native), (|| Ok(()), never))).expect("an answer");
+        assert_eq!((not_ready(&ui), reads.get()), (Some(CANCELED), 2), "no read after the cancel");
     }
 
     #[test]
