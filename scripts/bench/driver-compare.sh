@@ -5,7 +5,9 @@
 #                                   [--rounds N] [--quick] [--no-quiet-gate] [--out DIR]
 #
 # SPEC is RENDERER+DRIVER, such as `pinned+lavapipe`, `simee-2026.12.29+swiftshader`, `pinned+lavapipe-26.2.8-11` or
-# `google+swiftshader` (driver-compare.py's header has them all). The same spec twice is a check of the benchmark
+# `google+swiftshader` (driver-compare.py's header has them all). A third part changes how emu runs: `+dmabuf` shares the
+# driver's memory as dma-bufs (the host needs a /dev/udmabuf that emu may open), `+x11` gives emu an X display (Xvfb, started
+# here) and `+software` boots with `-accel off`, on simee's own CPU. The same spec twice is a check of the benchmark
 # itself: it should find no difference. Releases come from auto-mobile-oss/gfxstream and auto-mobile-oss/mesa with `gh`,
 # each archive checked against its release's SHA256SUMS, and are laid over a copy of the renderer `emu -provision-renderer`
 # installed.
@@ -50,7 +52,9 @@ case $tag in '' | *[!A-Za-z0-9_-]*) bench_die "--tag $tag: expected an image tag
 read -r -a spec_list <<<"$specs"
 plan=$(python3 -I "$BENCH_DIR/driver-compare.py" arms ${spec_list[@]+"${spec_list[@]}"}) || exit 2
 [ "$(uname -s)" = Linux ] || bench_skip "it needs Linux with KVM"
-[ -w /dev/kvm ] || bench_skip "no writable /dev/kvm"
+if grep -qv 'software$' <<<"$plan"; then [ -w /dev/kvm ] || bench_skip "no writable /dev/kvm"; fi
+if grep -q 'dmabuf$' <<<"$plan"; then [ -w /dev/udmabuf ] || bench_skip "no writable /dev/udmabuf"; fi
+if grep -q 'x11$' <<<"$plan"; then command -v Xvfb >/dev/null || bench_skip "no Xvfb"; fi
 android_env
 image_dir "system-images/android-$api/$tag/x86_64"
 android_port "$port"
@@ -89,8 +93,8 @@ lay() {
 google=$(find "$BENCH_SDK/simee/renderer" -mindepth 2 -maxdepth 2 -type d -name lib64 2>/dev/null | sort | tail -1)
 marker=$(find "$BENCH_SDK/simee/renderer-fork" -name fork.properties 2>/dev/null | sort | tail -1)
 pinned=${marker%/*}
-labels=() libs=() gpus=()
-while IFS=$'\t' read -r label renderer driver release; do
+labels=() libs=() gpus=() modes=()
+while IFS=$'\t' read -r label renderer driver release mode; do
   dir="$BENCH_WORK/arms/${label%%:*}"
   mkdir -p "$dir"
   if [ "$renderer" = google ]; then
@@ -113,8 +117,20 @@ while IFS=$'\t' read -r label renderer driver release; do
   case $driver in lavapipe) so=libvulkan_lvp.so ;; *) so=libvk_swiftshader.so ;; esac
   [ -f "$lib64/vulkan/$so" ] || bench_die "$label: no $so in $lib64/vulkan"
   sha256sum "$lib64/libgfxstream_backend.so" "$lib64/vulkan/$so" | sed "s|^|$label |" >>"$evidence/facts.txt"
-  labels+=("$label") libs+=("$lib64") gpus+=("$driver")
+  labels+=("$label") libs+=("$lib64") gpus+=("$driver") modes+=("$mode")
 done <<<"$plan"
+
+# An X display for the arms that have one, for as long as the script runs.
+xdisplay=:97
+if [[ " ${modes[*]} " == *" x11 "* ]]; then
+  Xvfb "$xdisplay" -screen 0 1280x1024x24 -nolisten tcp >"$evidence/xvfb.txt" 2>&1 &
+  bench_track $! Xvfb
+  for _ in $(seq 1 50); do
+    [ -S "/tmp/.X11-unix/X${xdisplay#:}" ] && break
+    sleep 0.1
+  done
+  [ -S "/tmp/.X11-unix/X${xdisplay#:}" ] || bench_die "Xvfb didn't start: $(tail -1 "$evidence/xvfb.txt")"
+fi
 
 # --- one boot ----------------------------------------------------------------------------------
 all_cpu() { sed 's/^.*) //' "/proc/$BOOT_PID/stat" 2>/dev/null | awk -v t="$(getconf CLK_TCK)" '{ printf "%.2f", ($12 + $13) / t }'; }
@@ -223,12 +239,19 @@ finish_boot() {
   bench_sample "$ARM" problems "$problems"
 }
 measure() {
-  local lib64=$2 gpu=$3 log so
+  local lib64=$2 gpu=$3 mode=$4 log so accel=on shared=OpaqueFd
   ARM=$1 problems=0
+  local env="SIMEE_RENDERER=$lib64"
   shot="$BENCH_ROUND-${1%%:*}" avd="bench-drivers-$$-$BENCH_ROUND-${1%%:*}"
   log="$evidence/$shot-emu.log"
   avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
-  if ! BOOT_TIMEOUT=300 android_boot "emu:SIMEE_RENDERER=$lib64" "$avd" "$port" "$log" -accel on -gpu "$gpu"; then
+  case $mode in
+    dmabuf) env+=,EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf shared=DmaBuf ;;
+    x11) env+=,DISPLAY=$xdisplay ;;
+    software) accel=off ;;
+    *) ;;
+  esac
+  if ! BOOT_TIMEOUT=300 android_boot "emu:$env" "$avd" "$port" "$log" -accel "$accel" -gpu "$gpu"; then
     problem "no boot"
     bench_sample "$ARM" "cold boot, s" failed
     finish_boot
@@ -237,6 +260,10 @@ measure() {
   bench_sample "$ARM" "cold boot, s" "$BOOT_S"
   bench_renderer "$ARM" "$log"
   case $gpu in lavapipe) so=libvulkan_lvp.so ;; *) so=libvk_swiftshader.so ;; esac
+  grep -E '^emu: (rendering on |.*guest CPU )' "$log" | sed "s|^|$BENCH_ROUND $ARM |" >>"$evidence/facts.txt"
+  # Google's renderer and simee's older ones don't say how they share memory.
+  if grep -q 'memory shared as' "$log" && ! grep -q "memory shared as $shared" "$log"; then problem "memory isn't shared as $shared"; fi
+  if [ "$mode" = software ] && ! grep -q "guest CPU is simee's own" "$log"; then problem "the guest didn't run on simee's own CPU"; fi
   loaded libgfxstream_backend.so "$lib64/libgfxstream_backend.so"
   loaded "$so" "$lib64/vulkan/$so"
   sleep "$settle"
@@ -255,7 +282,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   bench_round_start || break
   for k in $(seq 0 $((n - 1))); do
     i=$(((k + BENCH_ROUND - 1 + offset) % n))
-    measure "${labels[i]}" "${libs[i]}" "${gpus[i]}"
+    measure "${labels[i]}" "${libs[i]}" "${gpus[i]}" "${modes[i]}"
   done
   bench_round_end
   bench_checkpoint "$(column)" "$note" >/dev/null

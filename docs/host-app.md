@@ -248,7 +248,7 @@ on the network and a native library that doesn't load here always make a run ine
   there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
   A browser can then show its home page, and no web page.
 - A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
-  app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
+  app's own pages too ([#6084](https://github.com/auto-mobile-oss/simee/issues/6084)). Its settings, history and cookies work as on
   a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.
 - An app that asks to be the phone's app for messages, calls, the home screen and so on (a role) becomes it, with no dialog shown
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
@@ -265,6 +265,9 @@ on the network and a native library that doesn't load here always make a run ine
   broadcasts only the battery's is sent, full and on a charger as on an emulator. Registering for another that a phone
   answers at once (the ringer mode, the state of Wi-Fi, USB or Bluetooth audio) is listed as `outside`; the rest are not,
   as if nothing had happened.
+- On a Mac, `android.system.OsConstants` has Android's numbers for errors, signals, options and flags, and the calls in
+  `android.system.Os` take them and fail with them. `AF_INET6` is still the Mac's 30, and what an error or a signal is called
+  in a message is in the Mac's words. A flag or an option a Mac has nothing for is refused with that error's number, never passed on.
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.

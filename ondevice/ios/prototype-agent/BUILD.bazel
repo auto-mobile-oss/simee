@@ -37,6 +37,8 @@ mac_swift_test(
 # crates/sim-api's tests stamp an app from these (#4052).
 exports_files(
     [
+        "Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift",
+        "Sources/AutoMobilePrototypeAgentCore/PrototypeSpecModels.generated.swift",
         "Viewer/Info.plist",
         "Viewer/Viewer.entitlements",
     ],

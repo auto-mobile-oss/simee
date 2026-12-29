@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-peermem"
-description = "Whether a mapping fits the file behind it, and a vhost-user or vfio-user peer's memory regions, rings and accesses, proved in Lean with Aeneas."
+description = "Whether a mapping fits the file behind it, proved in Lean with Aeneas."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "../../README.md"
-keywords = ["vhost-user", "vfio-user", "emulator", "verification"]
+keywords = ["virtio", "emulator", "verification"]
 categories = ["emulators", "no-std"]
 include = ["/Cargo.toml", "/LICENSE", "/src"]
 

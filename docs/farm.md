@@ -812,7 +812,8 @@ when sizing a farm, or have apps ask for a smaller size (`SIMEE_CAMERA_SIZE`, do
 A device set can be any directory (`--set <dir>` on every command, `SIMEE_IOS_DEVICE_SET` for a
 whole farm; `golden ensure --set` and `boot-many --set` work there). Spotlight skips a directory
 whose name ends in `.noindex`, so a farm set such as `~/Library/Developer/simee-farm.noindex`
-keeps the host's `mds_stores` and `mdworker` off what its devices write, at no cost on hosts that
+keeps the host's `mds_stores` and `mdworker` off what its devices write (a namespace's own set is
+named so already, see "Namespaces" below), at no cost on hosts that
 don't index. What that saves on a host that does index is not yet measured (#2737; this farm's Mac
 has indexing off on every volume). Xcode, `xcodebuild` and Simulator.app see only the default set,
 so devices in such a set are driven through simee or `simctl --set <dir>`.
@@ -1271,7 +1272,7 @@ in a namespace.
 Namespaces: a name is 1 to 64 letters, digits, `.`, `_` or `-`. With hash = the first 10 hex digits of its SHA-256, the
 socket is `$TMPDIR/simee-<hash>.sock` (under `/tmp` when `$TMPDIR` would push it past 103 bytes, so a deep state directory
 never matters), the state directory `<user state dir>/namespaces/<name>` (else `$TMPDIR/simee-<hash>`), the iOS device
-set `<state dir>/ios-set` (made by the first `create` or iOS `session_open`), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
+set `<state dir>/ios-set.noindex` (made by the first `create` or iOS `session_open`; see below), and the console ports a block of 16 (eight emulators) from the pool 6000-6511, clear of
 stock's 5554-5682. The block starts at a stable hash of the name and moves on to the next when another live namespace
 holds it; claims are files in `$TMPDIR/simee-ns/`, held while that namespace's socket exists or for ten minutes. Each
 of `SIMEE_SOCKET`, `SIMEE_STATE_DIR`, `SIMEE_IOS_DEVICE_SET` and `SIMEE_EMU_PORTS` still overrides its part. The CLI
@@ -1280,6 +1281,18 @@ resolved values. The guard: with a namespace or `SIMEE_STATE_DIR` set, a command
 `$TMPDIR/simee.sock` (named with `SIMEE_SOCKET` or `--socket`: the default is the state directory's own; a server answers there, or auto-start would start one; `serve` always) is refused unless
 `--allow-shared` or `SIMEE_ALLOW_SHARED=1`. Not yet: the pool is fixed, ports are claimed only by `simee`'s own CLI (an
 `emu` started by hand in the range isn't seen), and the guard is not applied on Windows pipes.
+
+A namespace's iOS device set is named `.noindex` so that Spotlight skips it (#6026). simee called it `ios-set` before,
+and one that is there stays in use under that name: simee never renames it, since the simulator service may have it open.
+With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
+an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
+it as `another set`, and `--set <state dir>/ios-set` reaches its devices. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
+move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
+the next `create` makes `ios-set.noindex`.
+
+Until the set is made, `devices` (`simee list`) answers with no simulators, `runtimes` and `device_types` with what the
+host has, and `farm_status` with no reusable ones; none of them makes the directory (#6025). A call that needs a simulator
+says that the set doesn't exist.
 
 | AutoMobile setting (env var / file / default, source file:line) | what it does | simee equivalent | Status | Issue |
 | --- | --- | --- | --- | --- |

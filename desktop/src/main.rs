@@ -133,6 +133,7 @@ mod prefs_pane;
 mod presentation;
 mod rank;
 mod reader_controls;
+mod reader_outline;
 mod record;
 mod recordings;
 mod registry;
@@ -1891,6 +1892,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     list::note_focus(s);
     // A dev overlays' snapshot nothing can read any more goes (#190).
     overlays::tidy(s);
+    // Nor does the screen reader's box outlast the picture it was drawn on (#6047).
+    changed |= reader_controls::tidy(s);
     for input in coalesce_moves(std::mem::take(&mut s.inputs)) {
         if s.offline || (s.live.is_none() && s.screen.is_none()) {
             continue;

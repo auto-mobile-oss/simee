@@ -25,6 +25,10 @@ internal object PrototypeMediaQueue {
       (it as? JsonObject)?.containsKey("queue") == true
     }
 
+  /** Whether [node] asks for the button that prototype_platform_media_fullscreen_v1 gates. */
+  fun fullscreen(node: JsonObject): Boolean =
+    node.text("type") == "videoPlayer" && node["fullscreen"] == JsonPrimitive(true)
+
   /** The first queue rule a spec's `media.players` break. */
   fun error(root: JsonObject): PrototypeSpecError? =
     root.member("media")?.member("players").orEmpty().firstNotNullOfOrNull { (id, raw) ->

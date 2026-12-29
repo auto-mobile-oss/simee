@@ -346,7 +346,9 @@ fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, 
         Platform::Android => "android",
         Platform::Ios => "ios",
     };
-    let v = t.call("devices", &json!({"platform": platform, "brief": true})).map_err(|e| format!("devices: {e}"))?;
+    let mut list = || t.call("devices", &json!({"platform": platform, "brief": true}));
+    let v = if platform == "ios" { crate::methods::listed_in(&crate::default_device_set(), list) } else { list() };
+    let v = v.map_err(|e| format!("devices: {e}"))?;
     Ok(v.as_array().into_iter().flatten().filter_map(Listed::new).collect())
 }
 
@@ -477,7 +479,7 @@ fn check(req: &Requirement) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes the namespace's own device set, `<state>/ios-set`, when an iOS open finds it is the
+/// Makes the namespace's own device set ([`sim_core::namespace::device_set`]) when an iOS open finds it is the
 /// environment's `set` and nothing has made it (#5505). Any other missing set stays refused: only
 /// `create` makes a set somebody named, so a mistyped one fails (#409).
 fn make_own_set(state: &Path, set: Option<&str>, p: &Value) -> Result<(), String> {
@@ -491,10 +493,12 @@ fn lacks_own_set(state: &Path, set: &str, p: &Value) -> bool {
     ios && is_own_set(state, set) && !Path::new(set).is_dir()
 }
 
-/// Whether `set`, as a call resolves it, is the one a namespace with this state directory derives.
-fn is_own_set(state: &Path, set: &str) -> bool {
-    let own = state.join(sim_core::namespace::DEVICE_SET);
-    own.to_str().is_some_and(|own| crate::params::device_set_with(&json!({"set": own}), None).is_ok_and(|own| own.as_deref() == Some(set)))
+/// Whether `set`, as a call resolves it, is one a namespace with this state directory derives, now or
+/// in an older simee.
+pub(crate) fn is_own_set(state: &Path, set: &str) -> bool {
+    use sim_core::namespace::{DEVICE_SET, OLD_DEVICE_SET};
+    let resolved = |name| crate::params::device_set_with(&json!({"set": state.join(name).to_str()?}), None).ok().flatten();
+    [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(|name| resolved(name).as_deref() == Some(set))
 }
 
 /// The profile key receipts group by: the requirement as the device must be, without its apps.
@@ -1641,10 +1645,16 @@ fn exited(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
             .is_ok_and(|all| all.iter().any(|i| i.observed_at_ms >= opened_ms(r)))
 }
 
+/// Whether the session's local device is there: listed, or in the namespace's other iOS device set,
+/// which an older simee uses and this command doesn't list (#6026).
+fn there(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
+    found.is_some() || (r.platform == Platform::Ios && sim_core::namespace::has_device(&store.state, &r.device))
+}
+
 /// Whether the session's local device is lost.
 fn gone(store: &Store, r: &Record, listed: &[Listed]) -> bool {
     let found = listed.iter().find(|d| d.id == r.device);
-    found.is_none() || exited(store, r, found)
+    !there(store, r, found) || exited(store, r, found)
 }
 
 /// Runs the recovery decisions over the store's open sessions and the devices the table lists:
@@ -1727,7 +1737,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
                 let found = listed.iter().find(|d| d.id == r.device);
                 let (exists, booted) = match &r.remote {
                     Some(_) => (!lost.contains(&r.session.as_str()), !lost.contains(&r.session.as_str())),
-                    None => (found.is_some(), found.is_some_and(|d| d.booted)),
+                    None => (there(store, r, found), found.is_some_and(|d| d.booted)),
                 };
                 DeviceRow {
                     id: r.device.clone(),

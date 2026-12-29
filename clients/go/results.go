@@ -137,10 +137,12 @@ type ActResult struct {
 	AxError       *int64       `json:"ax_error,omitzero"`
 	BackendUsed   *string      `json:"backend_used,omitzero"`
 	CustomActions []string     `json:"custom_actions,omitzero"`
+	Gesture       *string      `json:"gesture,omitzero"`
 	Key           string       `json:"key"`
 	// Nil is null or absent: both mean no value.
 	Link         *string        `json:"link,omitzero"`
 	NoTap        *string        `json:"no_tap,omitzero"`
+	Note         *string        `json:"note,omitzero"`
 	Offered      *bool          `json:"offered"`
 	Secure       *bool          `json:"secure,omitzero"`
 	Settle       map[string]any `json:"settle,omitzero"`
@@ -270,6 +272,7 @@ type ApkCheckResult struct {
 	Package     *string                        `json:"package"`
 	Verdict     ApkCheckResultVerdict          `json:"verdict"`
 	VersionCode *int64                         `json:"version_code"`
+	VersionName *string                        `json:"version_name"`
 }
 
 // ApkCheckResultDevice is part of a result.
@@ -2684,7 +2687,9 @@ type GetpropResult struct {
 type GlobalActionResult struct {
 	Accepted bool    `json:"accepted"`
 	Action   string  `json:"action"`
+	Showing  *bool   `json:"showing,omitzero"`
 	Via      *string `json:"via,omitzero"`
+	Warning  *string `json:"warning,omitzero"`
 }
 
 // Golden is part of a result.

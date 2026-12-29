@@ -447,3 +447,27 @@ fn a_reader_gives_what_decode_gives_for_random_bytes() {
         reads_as_decode(&Model::ANDROID_SHA_AES, &bytes[..n % 65], state);
     }
 }
+
+#[test]
+fn next_with_gives_the_same_lengths_and_the_instructions_that_have_the_byte() {
+    // mov eax, 0x64; mov rax, fs:[0x10]; nop; 06 (no instruction in 64-bit mode); add rax, 0x64
+    let bytes = [0xb8, 0x64, 0, 0, 0, 0x64, 0x48, 0x8b, 0x04, 0x25, 0x10, 0, 0, 0, 0x90, 0x06, 0x48, 0x83, 0xc0, 0x64];
+    for model in [Model::ANDROID, Model::EVERY, Model::none()] {
+        let plain = Reader::new(&model, &bytes, 0x40);
+        let mut lean = Reader::new(&model, &bytes, 0x40);
+        for insn in plain {
+            let (len, with) = lean.next_with(0x64).expect("as many instructions");
+            assert_eq!(len, insn.len());
+            assert_eq!(with, insn.bytes().contains(&0x64).then_some(insn), "{:02x?}", insn.bytes());
+        }
+        assert_eq!(lean.next_with(0x64), None);
+    }
+}
+
+#[test]
+fn a_model_with_every_feature_misses_none_and_one_without_misses_the_first() {
+    let all = Model::EVERY;
+    let form = Form::VEX_Vpaddb_xmm_xmm_xmmm128;
+    assert_eq!(all.missing(form), None);
+    assert_eq!(Model::none().missing(form), form.cpuid_features().first().copied());
+}
