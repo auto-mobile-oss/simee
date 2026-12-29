@@ -462,7 +462,13 @@
                     if let into = node.into { model.paste(values.first ?? "", into: into) }
                 }
             case "button":
-                buttonView
+                if node.menuItems != nil {
+                    PrototypeSplitButtonView(node: node, model: model) { buttonView }
+                } else {
+                    buttonView
+                }
+            case "loadingIndicator":
+                PrototypeLoadingIndicatorView(node: node, model: model)
             case "list":
                 // A replacing show resets list state; stack pushes/pops keep this identity.
                 PrototypeLazyListView(node: node, model: model).id(model.showRevision)
@@ -510,13 +516,17 @@
                 }
             case "fab":
                 let label = node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext)
-                if platformInputs {
+                if node.fabItems != nil {
+                    PrototypeFabMenuView(node: node, model: model, style: style, label: label)
+                } else if platformInputs {
                     PrototypePlatformFabView(node: node, model: model, style: style, label: label)
                 } else {
                     PrototypeFabView(node: node, model: model, style: style, label: label)
                 }
             case "segmentedButton":
-                if platformInputs {
+                if node.variant == "connected" {
+                    PrototypeConnectedSegmentsView(node: node, model: model)
+                } else if platformInputs {
                     PrototypePlatformSegmentedView(node: node, model: model)
                 } else {
                     PrototypeSegmentedButtonView(node: node, model: model)
@@ -537,7 +547,11 @@
                     platform: platformInputs, system: platformInputs && model.spec?.theme?.colors == nil
                 )
             case "progress":
-                PrototypeProgressView(node: node, model: model)
+                if node.variant == "wavy" {
+                    PrototypeWavyProgressView(node: node, model: model)
+                } else {
+                    PrototypeProgressView(node: node, model: model)
+                }
             case "adaptive":
                 PrototypeAdaptiveView(node: node, model: model)
             case "map":
@@ -1217,7 +1231,10 @@
         /// Containers get their own accessibility element so a testTag names the container instead of
         /// being copied onto every descendant. A tappable container reads as one button.
         private var grouping: AccessibilityGrouping {
-            prototypeAccessibilityGrouping(type: node.type, tappable: node.isInteractive)
+            prototypeAccessibilityGrouping(
+                type: node.type, tappable: node.isInteractive,
+                opensMenu: node.fabItems != nil || (node.type == "button" && node.menuItems != nil)
+            )
         }
 
         private var contentAlignment: Alignment {

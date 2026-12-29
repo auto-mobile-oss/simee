@@ -43,7 +43,7 @@
     {"name": "prototype_links_v1", "spec": true, "on": ["app_shell"], "about": "Inbound URLs. Only the app shell delivers them."},
     {"name": "prototype_loading_states_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"], "about": "{data, empty} conditions and style shimmer for loading placeholders."},
     {"name": "prototype_loops_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell"]},
-    {"name": "prototype_m3_expressive_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell"], "about": "Material 3 Expressive components drawn from stable Compose primitives."},
+    {"name": "prototype_m3_expressive_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"], "about": "Material 3 Expressive components, drawn from stable Compose and SwiftUI primitives."},
     {"name": "prototype_menus_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"], "about": "In-window menus and select option lists."},
     {"name": "prototype_motion_tokens_v1", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"]},
     {"name": "prototype_motion_v2", "spec": true, "on": ["ctrlproxy", "renderer", "app_shell", "ios"], "about": "Node animate, style scale and rotation, slideStart, slideEnd and scale transitions, zoomable images."},
