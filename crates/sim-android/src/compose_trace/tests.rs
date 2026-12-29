@@ -260,7 +260,7 @@ fn the_apps_own_trace_names_composables_and_their_causes_and_is_stopped_and_remo
     assert_eq!(
         *read,
         format!(
-            "exec-out tail -c +5001 {dir}/perfetto-2026-11-28-21-52-33-0.perfetto-trace; tail -c +1 {dir}/perfetto-2026-11-28-22-00-00-0.perfetto-trace"
+            "exec-out tail -c +5001 {dir}/perfetto-2026-11-28-21-52-33-0.perfetto-trace; tail -c +1 {dir}/perfetto-2026-11-28-22-00-00-0.perfetto-trace; echo; echo simee-end"
         )
     );
     assert_eq!(
@@ -359,6 +359,25 @@ fn a_perfetto_that_writes_nothing_fails_with_what_it_said() {
     );
     rig.set("trace", "this is not a trace");
     assert!(rig.measure(PLAIN, 4, None).expect_err("not a trace").starts_with("perfetto's output: not a Perfetto trace"));
+}
+
+/// #5894: `exec-out` exits 0 when adb loses the device halfway, so a trace without its end mark is an error.
+#[test]
+fn a_trace_that_adb_cut_short_is_an_error_and_an_own_one_costs_only_the_names() {
+    let rig = Rig::new("cut");
+    rig.set("pid", "4473\n");
+    rig.set("START", "Broadcast completed: result=1\n");
+    rig.set("FLUSH_TRACES_GET_PATH", "Broadcast completed: result=2, data=\"/x\"\n");
+    rig.set("stat-1", "/d/a.perfetto-trace 900\n");
+    rig.set("stat-2", "/d/a.perfetto-trace 300\n");
+    rig.fixture("trace", "sections-own-tail-release-compose-1.13-api36.pftrace");
+    rig.fixture("in-process", "in-process-tail-release-compose-1.13-api36.perfetto-trace");
+    rig.set("cut-own", "");
+    let got = rig.measure(TRACED, 4, None).expect("measured");
+    assert!(!got.summary.named && got.summary.limits.iter().any(|l| l.contains("adb lost its connection")), "{:?}", got.summary.limits);
+    rig.set("cut", "");
+    let e = rig.measure(TRACED, 4, None).expect_err("cut");
+    assert!(e.contains("ended early") && e.contains("adb lost its connection"), "{e}");
 }
 
 #[test]
