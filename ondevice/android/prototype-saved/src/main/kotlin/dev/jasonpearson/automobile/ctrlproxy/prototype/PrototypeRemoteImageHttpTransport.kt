@@ -34,7 +34,7 @@ internal class PrototypeRemoteImageHttpTransport(
   override suspend fun download(url: String): ByteArray = read(follow(url, IMAGE_TIMEOUT_MS))
 
   /** The response at the end of the redirects of [url], each of them checked; close its body. */
-  suspend fun follow(url: String, timeoutMs: Int): Response<ResponseBody> {
+  suspend fun follow(url: String, timeoutMs: Long): Response<ResponseBody> {
     var destination = checkedUrl(url, allowLoopback)
     val requestAllowsLoopback = allowLoopback && !destination.isHttps
     for (hop in 0..MAX_REDIRECTS) {
@@ -122,7 +122,7 @@ internal class PrototypeRemoteImageHttpTransport(
       }
     }
 
-    const val IMAGE_TIMEOUT_MS = 30_000
+    const val IMAGE_TIMEOUT_MS = 30_000L
     const val MAX_REDIRECTS = 5
     val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
   }

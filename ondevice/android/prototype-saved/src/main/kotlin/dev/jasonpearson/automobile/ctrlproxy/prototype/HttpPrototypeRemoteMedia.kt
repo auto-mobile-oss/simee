@@ -128,7 +128,7 @@ class HttpPrototypeRemoteMedia(
   private companion object {
     /** The most an uploaded video may have, too. */
     const val MAX_FILE_BYTES = 67_108_864L
-    const val TIMEOUT_MS = 60_000
+    const val TIMEOUT_MS = 60_000L
     const val CHUNK = 65_536L
   }
 }
