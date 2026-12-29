@@ -192,8 +192,10 @@ private fun PrototypeVideoSurface(
 internal fun PrototypeFullscreenVideo(session: PrototypeMediaSession, slot: PrototypeVideoSlot) {
   val picture = slot.picture
   val tag = slot.node?.let { it.testTag ?: it.id } ?: slot.playerId
-  // The small window has no bars, and only the system hears its touches.
-  if (!slot.small) HidePrototypeSystemBars()
+  // A video that filled the window keeps the bars hidden through the small one, which has none: asked
+  // on the way back, that window says there is nothing to hide.
+  val filled = remember(slot) { !slot.small }
+  if (filled) HidePrototypeSystemBars()
   Box(
     Modifier.fillMaxSize()
       .background(Color.Black)
