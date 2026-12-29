@@ -133,17 +133,25 @@ pub enum Sent {
 }
 
 /// Whether this build has a DTLS backend: Apple targets always (but in the macOS cross-lint from a
-/// host with no Apple SDK, `simee_no_apple_sdk`), Linux with the `rust-crypto` feature.
+/// host with no Apple SDK, `simee_no_apple_sdk`), Linux and Windows too (but in the cross-lints with no C compiler, `simee_no_cross_c`).
 pub fn crypto_available() -> bool {
     crypto_provider().is_some()
 }
 
-#[cfg(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto"))]
+#[cfg(any(
+    all(target_vendor = "apple", not(simee_no_apple_sdk)),
+    all(not(target_vendor = "apple"), not(simee_no_cross_c)),
+    feature = "rust-crypto"
+))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     Some(Arc::new(str0m::crypto::from_feature_flags()))
 }
 
-#[cfg(not(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto")))]
+#[cfg(not(any(
+    all(target_vendor = "apple", not(simee_no_apple_sdk)),
+    all(not(target_vendor = "apple"), not(simee_no_cross_c)),
+    feature = "rust-crypto"
+)))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     None
 }
@@ -223,8 +231,11 @@ impl Publisher {
             return Err(Error::InvalidInput(format!("MTU {} is too small", config.mtu)));
         }
         let whip = WhipClient::new(&config.endpoint, config.whip.clone())?;
-        let crypto = crypto_provider()
-            .ok_or_else(|| Error::Unsupported("no DTLS backend in this build: enable simee-rtc's `rust-crypto` feature on Linux".into()))?;
+        let crypto = crypto_provider().ok_or_else(|| {
+            Error::Unsupported(
+                "no DTLS backend in this build: it was compiled with `--cfg simee_no_cross_c` or `simee_no_apple_sdk`".into(),
+            )
+        })?;
 
         let ip = local_ip(whip.endpoint(), config.local_ip)?;
         let socket = UdpSocket::bind(SocketAddr::new(ip, 0))?;

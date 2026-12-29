@@ -1,6 +1,7 @@
-//! Apps that a killed simee left running. An app ends when its socket does, but that is its own process's doing, and
-//! what an app is made of isn't trusted with it. So each running app has a record: its process and the simee it belongs
-//! to, both by PID and start time, and its folders. The next `show` of any simee ends those whose simee is gone.
+//! Apps that a killed simee left running (`prototype`'s on host ART, `host_app`'s for iOS). An app ends when its socket or its
+//! launcher's parent does, but what an app is made of isn't trusted with that, and its folders stay. So each running app has a
+//! record: its process and the simee it belongs to, both by PID and start time, and its folders. The next call of the same kind,
+//! of any simee, ends those whose simee is gone.
 
 use std::path::{Path, PathBuf};
 
@@ -31,13 +32,13 @@ struct App {
     folders: Vec<PathBuf>,
 }
 
-/// The records' folder; none where simee has no state directory, and then nothing is kept.
-pub(super) fn records() -> Option<PathBuf> {
-    Some(crate::state_dir()?.join("prototype-apps/running"))
+/// The folder of the records of this kind; none where simee has no state directory, and then nothing is kept.
+pub(crate) fn records(kind: &str) -> Option<PathBuf> {
+    Some(crate::state_dir()?.join(kind).join("running"))
 }
 
 /// A running app's record, gone with this.
-pub(super) struct Record(PathBuf);
+pub(crate) struct Record(PathBuf);
 
 impl Drop for Record {
     fn drop(&mut self) {
@@ -46,7 +47,7 @@ impl Drop for Record {
 }
 
 /// Records the app that runs as `pid` for this process.
-pub(super) fn record(records: &Path, host: &dyn Host, pid: u32, folders: &[&Path]) -> Option<Record> {
+pub(crate) fn record(records: &Path, host: &dyn Host, pid: u32, folders: &[&Path]) -> Option<Record> {
     let app = App {
         app: Process::now(host, pid)?,
         simee: Process::now(host, std::process::id())?,
@@ -59,7 +60,7 @@ pub(super) fn record(records: &Path, host: &dyn Host, pid: u32, folders: &[&Path
 }
 
 /// Ends what is left of each simee that is gone, with `kill` for a process group, and forgets it.
-pub(super) fn end(records: &Path, host: &dyn Host, kill: &dyn Fn(u32)) {
+pub(crate) fn end(records: &Path, host: &dyn Host, kill: &dyn Fn(u32)) {
     for entry in std::fs::read_dir(records).into_iter().flatten().flatten() {
         let Some(left) = std::fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<App>(&b).ok()) else { continue };
         if left.simee.runs(host) {
@@ -77,13 +78,10 @@ pub(super) fn end(records: &Path, host: &dyn Host, kill: &dyn Fn(u32)) {
 }
 
 /// Ends the process group `pid` leads: an app is started as the head of its own.
-pub(super) fn kill_group(pid: u32) {
-    #[cfg(unix)]
-    if let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1).and_then(rustix::process::Pid::from_raw) {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+pub(crate) fn kill_group(pid: u32) {
+    if pid > 1 {
+        crate::procgroup::kill_id(pid);
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 #[cfg(test)]

@@ -367,7 +367,7 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, method: &str, p: &Value) 
     let call = stripped(p);
     match ask {
         Ask::Tap { target, search_ms, checked: None } => {
-            let seen = look(io, &target, search_ms, Goal::Tap)?;
+            let seen = look(io, &target, search_ms, Goal::Tap);
             let (seen, held) = hold(io, &target, Goal::Tap, seen)?;
             let answer = tap(io, call, &seen)?;
             Ok(with_held(with_target(answer, seen.at), held))
@@ -450,14 +450,34 @@ fn elsewhere(frame: &ObserveFrame, q: &Query, e: lookup::Error) -> lookup::Error
     }
 }
 
+/// Why an element can't be aimed at.
+#[derive(Debug)]
+struct Miss {
+    why: String,
+    /// It is on the screen, under something else.
+    covered: bool,
+}
+
+impl From<String> for Miss {
+    fn from(why: String) -> Self {
+        Miss { why, covered: false }
+    }
+}
+
+impl From<Miss> for String {
+    fn from(miss: Miss) -> Self {
+        miss.why
+    }
+}
+
 /// Reads the screen until `target` is on it, for `search_ms` (0: one look). A selector that can't be
 /// used, or that names several where it asked for one, won't change by waiting.
-fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<Seen, String> {
+fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<Seen, Miss> {
     let start = io.now_ms();
     loop {
         let frame = io.observe()?;
         let typed = parsed(&frame)?;
-        let mut absent = false;
+        let (mut absent, mut covered) = (false, false);
         let missed = match pick(&typed, &target.query, goal) {
             Ok(found) => match found.tap_point(&typed) {
                 Ok(point) => {
@@ -465,9 +485,12 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
                     let bounds = found.bounds;
                     return Ok(Seen { point, bounds, at, frame, typed });
                 }
-                Err(why) => format!("selector {}: {why}", target.name),
+                Err(why) => {
+                    covered = why.starts_with(sim_core::a11y::ios_act::COVERED);
+                    format!("selector {}: {why}", target.name)
+                }
             },
-            Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(&target.name, &e)),
+            Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(&target.name, &e).into()),
             Err(e) => {
                 let e = elsewhere(&typed, &target.query, e);
                 absent = matches!(e, lookup::Error::NotFound);
@@ -478,10 +501,10 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
         if spent >= search_ms {
             let waited = if search_ms > 0 { format!(" within {search_ms} ms") } else { String::new() };
             let hidden = if absent { hidden_content(&typed) } else { String::new() };
-            return Err(format!("{missed}{waited}; nothing was sent. {}{hidden}", on_screen(&typed)));
+            return Err(Miss { why: format!("{missed}{waited}; nothing was sent. {}{hidden}", on_screen(&typed)), covered });
         }
         if io.canceled() {
-            return Err(format!("{}: canceled while looking for {}", sim_android::ui::NOT_SENT, target.name));
+            return Err(format!("{}: canceled while looking for {}", sim_android::ui::NOT_SENT, target.name).into());
         }
         io.sleep_ms(POLL_MS.min(search_ms - spent));
     }
@@ -489,13 +512,14 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
 
 /// `seen`, found again until it has kept its place for [`HOLD_MS`] when this is the first tap after a
 /// launch, with what the answer says of that. Past [`HOLD_LIMIT_MS`] the tap goes where the element was
-/// last seen, `held_still: false`; one that is gone or covered by then is a miss as ever.
-fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Seen) -> Result<(Seen, Option<Value>), String> {
-    if !io.just_launched() {
-        return Ok((first, None));
+/// last seen, `held_still: false`; one that is gone or covered by then is a miss as ever. One covered
+/// at first is waited for too: while an app opens, the home screen can still be over it (#5917).
+fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Result<Seen, Miss>) -> Result<(Seen, Option<Value>), String> {
+    if first.as_ref().is_err_and(|miss| !miss.covered) || !io.just_launched() {
+        return Ok((first?, None));
     }
     let start = io.now_ms();
-    let (mut seen, mut kept_ms, mut reads) = (Ok(first), 0, 0u32);
+    let (mut seen, mut kept_ms, mut reads) = (first, 0, 0u32);
     loop {
         if io.canceled() {
             return Err(format!("{}: canceled while waiting for {} to hold still", sim_android::ui::NOT_SENT, target.name));
@@ -504,7 +528,7 @@ fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Seen) -> Result<(Se
         let waited = read_at.saturating_sub(start);
         let still = seen.is_ok() && kept_ms >= HOLD_MS;
         if still || waited >= HOLD_LIMIT_MS {
-            return seen.map(|s| (s, Some(json!({"held_still": still, "waited_ms": waited, "reads": reads}))));
+            return Ok((seen?, Some(json!({"held_still": still, "waited_ms": waited, "reads": reads}))));
         }
         io.sleep_ms(POLL_MS);
         let next = look(io, target, 0, goal);
@@ -619,7 +643,7 @@ pub(crate) fn ensure_checked(
     search_ms: u64,
     want: bool,
 ) -> Result<Value, String> {
-    let seen = look(io, target, search_ms, Goal::Tap)?;
+    let seen = look(io, target, search_ms, Goal::Tap);
     let (mut seen, held) = hold(io, target, Goal::Tap, seen)?;
     let found = lookup::resolve(&seen.typed, &target.query, Intent::Tap).map_err(|e| lookup_error(&target.name, &e))?;
     let knob = toggle(&seen.typed, &found).map_err(|e| format!("selector {}: {e}; nothing was sent", target.name))?;
@@ -685,11 +709,20 @@ pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result
 }
 
 fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, target: &Target, search_ms: u64) -> Result<Value, String> {
-    let mut seen = look(io, target, search_ms, Goal::Field)?;
     let (mut alerts, mut held) = (None, None);
+    let mut seen = match look(io, target, search_ms, Goal::Field) {
+        Ok(seen) => seen,
+        covered => {
+            let seen;
+            (seen, held) = hold(io, target, Goal::Field, covered)?;
+            seen
+        }
+    };
     let mut key = seen.at["key"].as_str().unwrap_or_default().to_owned();
     if !has_focus(&seen.typed, &key, seen.point) {
-        (seen, held) = hold(io, target, Goal::Field, seen)?;
+        if held.is_none() {
+            (seen, held) = hold(io, target, Goal::Field, Ok(seen))?;
+        }
         seen.at["key"].as_str().unwrap_or_default().clone_into(&mut key);
         let keys: &[&str] = if platform == Platform::Android {
             &["device", "platform", "system_alerts"]

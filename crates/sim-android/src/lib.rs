@@ -284,7 +284,8 @@ impl LogTail {
         self.partial.extend_from_slice(&new);
         let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return false };
         let done: Vec<u8> = self.partial.drain(..=end).collect();
-        String::from_utf8_lossy(&done).lines().any(|l| l.starts_with("emu: boot completed"))
+        // Anywhere in a line: the renderer writes to the same log, and half a line of its own can come first.
+        String::from_utf8_lossy(&done).contains("emu: boot completed in ")
     }
 }
 
@@ -3316,10 +3317,11 @@ impl Device {
     }
 
     /// Turns the rotary input (Wear OS crown or bezel) by `ticks` clicks, which the emulator
-    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`). Watches only.
+    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`); positive turns forward,
+    /// down a list. Watches only.
     pub fn rotary(&self, ticks: i32) -> Result<(), String> {
         self.require(InputMethod::Rotary, "rotary input")?;
-        self.with_display(self.avd()?, |d| d.send(&Input::Wheel(ticks)))
+        self.with_display(self.avd()?, |d| d.send(&Input::crown(ticks)))
     }
 
     /// An XR control (head pose, environment, input mode, pointer) through simee's `xr` console
@@ -6481,6 +6483,8 @@ esac
         file.write_all(b"leted in 9.1s\nmore\n").expect("write");
         assert!(tail.saw_boot());
         assert!(!tail.saw_boot(), "seen lines aren't read again");
+        std::fs::write(&path, "gfxstream: emu: boot completed in 15.5s\n").expect("log");
+        assert!(LogTail::new(&path).saw_boot(), "half a line of the renderer's came first");
         std::fs::remove_dir_all(dir).ok();
     }
 

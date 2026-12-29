@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_a11y::A11yNode;
 use sim_a11y::ios_act::{self, IosAct, Plan};
-use sim_a11y::ios_ax::{self, AppOrder, Observation, Panel, Screen, Turn};
+use sim_a11y::ios_ax::{AppOrder, Observation, Panel, Screen, Turn};
 use sim_a11y::ios_wire::{self, Read};
 use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
@@ -178,15 +178,11 @@ impl Helper {
     /// Puts `o`, as the helper gave it, on the screen as `shown`: its apps front to back
     /// ([`AppOrder`]), their windows and SpringBoard's where they are.
     fn arrange(&self, o: &mut Observation, shown: &Shown) {
-        // An iPhone Duo's inner panel turns its windows itself (`Shown::place`).
-        let rotation = if shown.panel.is_some() { 0 } else { shown.rotation };
         let mut order = self.order.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(pid) = LAUNCHES.take_for(&self.udid, Instant::now(), |pid| o.windows.iter().any(|w| w.pid == pid)) {
             order.launched(pid);
         }
-        order.apply(o, rotation);
-        drop(order);
-        shown.place(o);
+        order.apply_on(o, shown.rotation, shown.panel);
     }
 
     /// The helper's reader instance now.
@@ -243,7 +239,7 @@ impl Helper {
 }
 
 /// What an observation is read on: the interface's turn, and on an iPhone Duo showing its inner
-/// screen, that screen's panel (#2998), whose windows [`Shown::place`] puts upright.
+/// screen, that screen's panel (#2998), whose windows [`AppOrder::apply_on`] puts upright.
 struct Shown {
     rotation: u8,
     /// Why the rotation couldn't be read now (it is then the last one read).
@@ -258,13 +254,6 @@ impl Shown {
     /// device type's, the helper's).
     fn screen(&self, main: Screen) -> Screen {
         self.panel.map_or(main, Panel::screen)
-    }
-
-    /// `o`'s windows in the shown screen's upright pixels ([`ios_ax::upright_on`]).
-    fn place(&self, o: &mut Observation) {
-        if let Some(panel) = self.panel {
-            ios_ax::upright_on(o, panel);
-        }
     }
 }
 

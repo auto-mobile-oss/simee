@@ -32,6 +32,8 @@ sim-api-core.workspace = true
 # The encoder and the WHIP publisher.
 sim-encode.workspace = true
 sim-rtc.workspace = true
+# The size an SPS gives: the shape of the frames a stream sends.
+sim-recording.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # An iOS device's display, read on the encode thread.

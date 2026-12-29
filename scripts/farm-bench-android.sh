@@ -223,7 +223,7 @@ while :; do
       state[i]=failed; failures=$((failures + 1)); active=$((active - 1)); kill -INT "$pid" 2>/dev/null; continue
     fi
     if [ "${state[i]}" = booting ]; then
-      if grep -q '^emu: boot completed' "$run/emu-${names[i]}.log" 2>/dev/null &&
+      if grep -q 'emu: boot completed in' "$run/emu-${names[i]}.log" 2>/dev/null &&
         [ "$("$adb" -s "emulator-${ports[i]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
         state[i]=booted; booted_at[i]=$t
         echo "$t $(cpu_s "$pid")" > "$run/cpu-${names[i]}.tsv"

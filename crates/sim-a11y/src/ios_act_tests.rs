@@ -554,6 +554,39 @@ fn the_place_a_keyboard_had_covers_nothing() {
     assert_eq!(at(&o), Ok((603, 2400)));
 }
 
+/// An unfolded iPhone Duo's SpringBoard still lists the outer screen's home screen window, icons
+/// and all, and that screen is dark (iOS 27.2: UIKit's display 1, the inner screen its display 3).
+#[test]
+fn a_duos_dark_home_screen_covers_nothing() {
+    let inner = Screen { scale: 3.0, width_px: 2007, height_px: 2853 };
+    let mut o = app(vec![row(0, 1151, 156)], false);
+    let full = Some(Bounds { x: 0, y: 0, width: 2007, height: 2853 });
+    (o.windows[0].bounds, o.windows[0].root.bounds) = (full, full);
+    let icon = boxed(Role::Button, "Health", "sb/home/health", (0, 1000, 1206, 400), vec![]);
+    o.windows.push(Window {
+        pid: 1,
+        bundle_id: Some("com.apple.springboard".into()),
+        kind: WindowKind::System,
+        class: Some("SBHomeScreenWindow".into()),
+        bounds: Some(Bounds { x: 0, y: 0, width: 1398, height: 2034 }),
+        focused: false,
+        root: boxed(Role::Group, "", "com.apple.springboard/SBHomeScreenWindow[0]", (0, 0, 1398, 2034), vec![icon]),
+    });
+    let press = |o: &Observation| {
+        let id = crate::ios_wire::window_ids(o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+        press_point(o, id, &o.windows[0].root.children[0].children[0], inner, 0)
+    };
+    let on = |o: &mut Observation, app: i64, home: i64| {
+        o.windows[0].root.native.insert("window_display".into(), json!(app));
+        o.windows[1].root.native.insert("window_display".into(), json!(home));
+    };
+    assert_eq!(covered_by(press(&o)).label.as_deref(), Some("Health"), "a read that names no displays");
+    on(&mut o, 3, 1);
+    assert_eq!(press(&o), Ok((603, 1229)));
+    on(&mut o, 3, 3);
+    assert_eq!(covered_by(press(&o)).label.as_deref(), Some("Health"), "the same screen");
+}
+
 #[test]
 fn springboards_own_nodes_are_not_covered_by_springboard() {
     // A SpringBoard node (the status bar's clock) counts only the windows above its own: the
@@ -1117,6 +1150,39 @@ fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
     assert!(place(&o, 0) < place(&o, sheet), "a closed one is under the app");
     assert!(press(&o, 0, &o.windows[0].root.children[0].children[0]).is_ok());
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));
+}
+
+/// A notification banner over the home screen (#5989), whose window SpringBoard lists after the home screen's: it
+/// is above it, and takes the press. The window without a banner covers nothing.
+#[test]
+fn a_notification_banner_is_above_the_home_screen() {
+    let home = |banner: &str| {
+        let mut o = with_springboard(app(vec![], false));
+        o.windows.retain(|w| w.kind != WindowKind::Application);
+        let any = o.windows.last().expect("a window").clone();
+        let window = |class: &str, children| Window {
+            class: Some(class.into()),
+            root: boxed(Role::Group, "", &format!("com.apple.springboard/{class}[0]"), (0, 0, 1206, 2622), children),
+            ..any.clone()
+        };
+        let icons = boxed(Role::Group, "", "home/icons", (60, 200, 1086, 1900), vec![]);
+        let fitness = boxed(Role::Button, "Fitness", "home/fitness", (90, 270, 190, 190), vec![]);
+        let short_look = boxed(Role::Button, banner, "banner/look", (24, 176, 1158, 198), vec![]);
+        let shown = if banner.is_empty() { vec![] } else { vec![short_look] };
+        o.windows = vec![window("SBHomeScreenWindow", vec![icons, fitness]), window("SBBannerWindow", shown)];
+        o
+    };
+    let ids = crate::ios_wire::window_ids;
+    let press =
+        |o: &Observation, i: usize, n: &A11yNode| press_point(o, ids(o).into_iter().find(|w| w.0 == i).expect("listed").1, n, IPHONE_17, 0);
+    let mut o = home("now, Later title");
+    assert_eq!(ids(&o)[0].0, 1, "topmost");
+    assert_eq!(press(&o, 1, &o.windows[1].root.children[0]), Ok((603, 275)));
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0), "the home screen keeps the focus");
+
+    let o = home("");
+    assert_eq!(ids(&o)[0].0, 0);
+    assert_eq!(press(&o, 0, &o.windows[0].root.children[1]), Ok((185, 365)));
 }
 
 /// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.

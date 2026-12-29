@@ -42,9 +42,32 @@ on the list is refused before a process starts, unless `force`.
 
 ## The sandbox
 
-Always on. The profile is the one Android's `host_app` uses: the app reads and writes only its run's folder, reads the runtime, its own
-`.app` and the system's files, and can't use the network, start a program or signal one. The launcher confines itself
-with it and then becomes the app; if either fails, nothing runs. Before each run it checks that something forbidden is stopped.
+Always on, and nothing lifts it: `sandbox: false` is refused, and `force` is about the iOS version alone. A run is three confined
+programs, each with a profile of its own (`sim_core::host_app_ios::profiles`):
+
+| Program | What it may do |
+| --- | --- |
+| The app | as with Android's `host_app`: read and write its run's folder, read the runtime, its own `.app` and the system's files. No network unless asked for, no starting a program, no signals |
+| The shader compiler, the runtime's `MTLCompilerService` | the same, with a folder of its own for temporary files and no network |
+| The launcher, which serves the GPU to the app through macOS's `MTLSimImplementation`, as CoreSimulator does | the GPU, its own shader cache, one file saying how the run ended, and signals to its own children |
+
+The launcher runs each program through itself: that process confines itself, tries to read and write a file outside, 127.0.0.1, starting a
+program and signaling its parent, and becomes the program only if all five were stopped. The app starts suspended, and runs only once the
+launcher has confined itself too. If any of it fails, nothing of the app runs.
+
+None of the three can leave the run's process group, which is how a run is ended; the app is also ended by its own PID and start time. The launcher
+watches the process that started it and ends the run when that is gone. simee keeps a record of each run, so the next one removes the folder a killed
+simee left.
+
+The launcher's source has no switch for a test: the tests that need one without a sandbox change a copy of its text. Xcode's compiler gets none of
+simee's environment, and is always the one of macOS's own `xcrun`.
+
+**What no profile stops [verified]**, on macOS 27.3.1 with SIP off: the app can read the start commands and the environment of the user's other
+programs. Every rule we tried left it so. Without a network, the default, the app can't send them out. The owner decided to say so plainly and to
+ship it as experimental: [host-app.md](../host-app.md) says it for iOS and for Android's `host_app` on a Mac, where it is the same.
+
+The profiles hold back a mistake or a curious library, not a determined attacker: the app has the GPU driver and the
+launcher's Metal service to attack. So only your own apps.
 
 Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**, on macOS 27.3.1 with System Integrity Protection off:
 
@@ -52,9 +75,9 @@ Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**,
 - Reading and writing a file outside, connecting to 127.0.0.1, starting a program and signaling the launcher were each refused.
   Without the profile each one worked.
 
-**What is outside it:** the launcher serves the GPU to the app through macOS's own `MTLSimImplementation`, as CoreSimulator does,
-and that runs as you. So a hostile app would have the GPU service to attack: another reason for only your own apps. The
-shader compiler is to get the profile too; in the trial it ran without it.
+Then with the launcher that `host_app` uses and all three confined **[verified]**, same Mac and day: Playground screens on both versions were
+pixel for pixel those of a run with the GPU service open. The checks are tests in `crates/sim-hostapp/src/run_tests.rs`, each also
+with a launcher that was changed to confine nothing, where each one works.
 
 ## System Integrity Protection
 
