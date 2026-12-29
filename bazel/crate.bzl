@@ -10,6 +10,12 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 # rustc leaves debug assertions and overflow checks out of optimized code unless it is told not to, and tests need both.
 _OPTIMIZED = ["-Copt-level=2", "-Cdebug-assertions=on", "-Coverflow-checks=on"]
 
+# Absolute, as a test's child may run elsewhere; `/proc/self/cwd` is a test's runfiles root.
+_FFMPEG_ENV = {
+    "PATH": "/proc/self/cwd/../%s/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" % Label("@ffmpeg//:ffmpeg").repo_name,
+    "SIMEE_REQUIRE_FFMPEG": "1",
+}
+
 def _flags(cfgs, optimized):
     """rustc's flags for a crate: the cfgs its build script sets on x86_64 Linux, and optimizations."""
     flags = _OPTIMIZED if optimized else []
@@ -53,7 +59,7 @@ def _common(test_skip):
         args += ["--skip", t]
     return files, src_files, env, test_env, args
 
-def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = [], integration = {}, integration_data = []):
+def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False, cfgs = [], integration = {}, integration_data = [], codecs = [], ffmpeg = False):
     """A library crate and its `:unit` tests.
 
     `crate_name` is the name the workspace's other crates use (`sim_core` for `simee-core`).
@@ -64,10 +70,16 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
     names unit tests Bazel doesn't run. `optimized` compiles the library and its tests with optimizations, checks kept.
     `cfgs` are what the crate's build script sets on x86_64 Linux. `integration` is the crate's
     integration tests, name to root file, each a target of its own (`:test_<name>`), and
-    `integration_data` the files outside the crate that only they read.
+    `integration_data` the files outside the crate that only they read. `codecs` are the crates its
+    codec features need, and `ffmpeg` puts ffmpeg and ffprobe on its tests' PATH.
     """
     rustc_flags = _flags(cfgs, optimized)
     files, src_files, env, test_env, args = _common(test_skip)
+    deps = deps + codecs
+    tools = []
+    if ffmpeg:
+        tools = ["@ffmpeg//:ffmpeg"]
+        test_env = test_env | _FFMPEG_ENV
     rust_library(
         name = name,
         srcs = native.glob(["src/**/*.rs"]),
@@ -93,7 +105,7 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         # The test compiles the library's sources again, with features of its own: the library's.
         crate_features = crate_features + test_features,
         compile_data = files + src_files + test_data,
-        data = files + test_data,
+        data = files + test_data + tools,
         env = test_env,
         rustc_env = env,
         rustc_flags = rustc_flags,
@@ -113,7 +125,7 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
             crate_root = root,
             srcs = native.glob(["tests/**/*.rs"]),
             compile_data = files + src_files + test_data + integration_data,
-            data = files + test_data + integration_data + native.glob(["src/**/*.rs"]),
+            data = files + test_data + integration_data + native.glob(["src/**/*.rs"]) + tools,
             env = test_env,
             # Cargo's folder for a crate's integration tests, where theirs can make files.
             rustc_env = env | {"CARGO_TARGET_TMPDIR": "/tmp"},
