@@ -9,9 +9,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(any(all(test, unix), all(target_os = "linux", target_arch = "x86_64")))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use sim_core::child_wait::Pace;
 use sim_core::host_test::Ending;
 
 use crate::launch::{self, Leftovers};
@@ -21,7 +23,7 @@ const PROFILE: &str = include_str!("../app/confine.sb");
 const ENV: &str = "/usr/bin/env";
 /// What the profile lets no process start, to see that it holds.
 const FORBIDDEN: &str = "/usr/bin/true";
-/// How long each look at whether it holds gets: it takes about 10 ms.
+/// How long each of the two looks at whether it holds gets: it takes about 20 ms, most of it to compile the profile.
 const LOOK: Duration = Duration::from_secs(20);
 
 /// The host's way to confine a process.
@@ -119,13 +121,16 @@ impl Sandbox {
         };
         let tmp = run.join("tmp");
         std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
-        let look = |program: &str| launch::supervise(&mut under(Path::new(program)), Leftovers::Kill, LOOK, 4 << 10, &|_| {}, canceled);
-        let allowed = look(ENV)?;
+        let look = |program: &str, canceled: &(dyn Fn() -> bool + Sync)| {
+            launch::supervise(&mut under(Path::new(program)), Leftovers::Kill, LOOK, 4 << 10, &|_| {}, canceled)
+        };
+        let (allowed, forbidden) = at_once(|c| look(ENV, c), |c| look(FORBIDDEN, c), canceled);
+        let (allowed, forbidden) = (allowed?, forbidden?);
         if allowed.ending != Ending::Completed {
             let said = String::from_utf8_lossy(&allowed.output);
             return Err(refused(format!("{} failed: {}", exec.display(), said.trim())));
         }
-        if look(FORBIDDEN)?.ending == Ending::Completed {
+        if forbidden.ending == Ending::Completed {
             return Err(refused(format!("{} ran a program it was told not to", exec.display())));
         }
         let mut c = under(&program);
@@ -135,6 +140,32 @@ impl Sandbox {
         }
         Ok(c)
     }
+}
+
+/// Both answers, the second made on another thread. `canceled` is only asked on this one, as a call's cancel is known only
+/// on its own thread; each is told what it said.
+fn at_once<A, B: Send>(
+    here: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> A,
+    there: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> B + Send,
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> (A, B) {
+    let told = AtomicBool::new(false);
+    let ask = || {
+        if canceled() {
+            told.store(true, Ordering::Relaxed);
+        }
+        told.load(Ordering::Relaxed)
+    };
+    std::thread::scope(|s| {
+        let there = s.spawn(|| there(&|| told.load(Ordering::Relaxed)));
+        let here = here(&ask);
+        let pace = Pace::new(Duration::from_millis(5));
+        while !there.is_finished() {
+            ask();
+            pace.rest();
+        }
+        (here, there.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    })
 }
 
 /// `inner` for the kernel's sandbox: the same program and arguments, the environment `inner` sets with a `HOME` and a
