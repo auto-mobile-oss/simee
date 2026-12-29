@@ -6,16 +6,13 @@
 # An image is `<api>:<tag>[:<cores>x<ram MB>]`, 4x4096 by default. Each is downloaded, booted from a
 # fresh AVD to `sys.boot_completed`, looked at 20 s later (a screenshot that isn't one
 # color, native crashes, kernel faults, emu's memory) and deleted. A row per boot goes to
-# <output dir>/boots.tsv. Fails if an image didn't boot, drew nothing, or its kernel faulted. An image emu
-# itself turns down on a Linux host fails nothing.
+# <output dir>/boots.tsv. Fails if an image didn't boot, drew nothing, or its kernel faulted.
 set -uo pipefail
 emu=${1:?emu} out=${2:?output dir}
 shift 2
 here=$(dirname "$0")
 adb_bin=${ANDROID_HOME:?}/platform-tools/adb
 port=5554 bad=0 pid=
-# An image whose GL needs a host GLES, which emu has none of on Linux (#2239, #2270).
-refused="this image draws with the host's GL"
 export EMU_X86_BOARD=native
 mkdir -p "$out"
 adb() { timeout "${limit:-20}" "$adb_bin" -s "emulator-$port" "$@"; }
@@ -106,7 +103,7 @@ for spec in "$@"; do
     row=$(printf -- '-\tno\t-\t-\t-\tprovision: %s' "$(tail -1 "$out/provision.log" | cut -c1-200)")
   fi
   printf '%s:%s\t%s\t%s\n' "$api" "$tag" "$shape" "$row" | tee -a "$out/boots.tsv"
-  if [ "$ok" = no ] && ! grep -q -e "$refused" <<<"$row"; then
+  if [ "$ok" = no ]; then
     echo "::error::$spec failed"
     bad=1
   fi

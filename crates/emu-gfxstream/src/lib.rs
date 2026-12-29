@@ -28,7 +28,9 @@ mod pe;
 mod shm;
 
 #[cfg(target_os = "macos")]
-pub use channel::{ChannelRead, ChannelWrite, RenderChannel};
+pub use channel::RenderChannel;
+#[cfg(not(target_os = "macos"))]
+pub use gl_channel::RenderChannel;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsString, c_char, c_int, c_void};
@@ -322,6 +324,28 @@ struct Api {
     resume: unsafe extern "C" fn() -> c_int,
 }
 
+/// What [`RenderChannel::read`] got.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChannelRead {
+    /// This many bytes were appended.
+    Data(usize),
+    /// Nothing within the timeout.
+    Timeout,
+    /// The channel is stopped and drained.
+    Closed,
+}
+
+/// What [`RenderChannel::try_write`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChannelWrite {
+    /// The render thread has the bytes.
+    Done,
+    /// Its queue is full; nothing was taken.
+    Full,
+    /// The channel is stopped (or the bytes couldn't be copied).
+    Stopped,
+}
+
 macro_rules! sym {
     // A name chosen per platform (a `&'static str` constant without the NUL).
     ($h:expr, @$name:expr) => {{
@@ -349,6 +373,10 @@ macro_rules! sym {
         }
     }};
 }
+
+// After `sym!`, which it uses.
+#[cfg(not(target_os = "macos"))]
+mod gl_channel;
 
 impl Api {
     fn load(h: *mut c_void) -> Result<Api> {
