@@ -61,6 +61,9 @@ minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answerin
 minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
 the time an action runs. Bazel fails a build whose first call, for the server's capabilities, is never answered.
 
+When grotz itself fails a build (Bazel's exit codes 32, 34 and 39: a restart, a lost file, a broken connection), the `bazel`
+check runs Bazel once more, which builds only what the first run didn't finish. A failed test or compile isn't repeated.
+
 ### Rust tests from a Mac
 
 ```bash
@@ -112,10 +115,12 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
   port stays closed (another test thread can take it), and the tests that run
   `curl` (in 4 crates), which grotz's build machine image lacks.
-- **Tests share a process.** A Bazel test target runs its crate's tests as `cargo test` does, on
+- **Tests share a process, except on grotz.** A Bazel test target runs its crate's tests as `cargo test` does, on
   threads of one process; CI's `cargo nextest` gives each test a process. Tests that hold a file
   lock or a port while another test spawns a child can flake under threads
-  (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`.
+  (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`. With `--config=rbe-rust`,
+  `bazel/one_process.sh` starts each test in a process of its own too. That costs nothing that shows: 9,286 tests of 7
+  crates took 50 to 74 s together and 51 to 59 s apart (3 rounds each, 2026-12-29).
 - **Integration tests.** Each file of `tests/` is a target, `:test_<name>`, for the crates in `INTEGRATION` in
   `scripts/bazel-gen.py`, which also says what is left to Cargo and why. The check's `cargo test` runs none of them.
 - **The codecs.** The features are those of CI's `linux` job, the codecs included (`CODECS` in the generator). Their crates

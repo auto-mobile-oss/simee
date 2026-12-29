@@ -103,10 +103,9 @@ jobs:
       # OpenH264's x86 assembly (#2024), as release.yml's desktop leg installs it.
       - name: Install nasm
         if: inputs.release == ''
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # The profile release.yml builds with: `dist`, the CLI's and the desktop's own.
       - name: Build simee and emu
         if: inputs.release == ''
