@@ -212,6 +212,8 @@ pub enum Cause {
     None,
     /// The simulator service can't be reached: Xcode is missing, not selected, or too old.
     Xcode,
+    /// The simulator service hasn't answered yet; the scanner keeps asking (#5898).
+    Waiting,
     /// The scan failed for another reason.
     Scan,
     /// No Android SDK resolves, so no AVD or image can be found.
@@ -228,6 +230,14 @@ pub struct Empty {
     pub fix: Fix,
 }
 
+const WAITING_TITLE: &str = "Waiting for Apple's simulator service";
+
+/// The line over a list that has devices while the simulators are still to come.
+pub fn waiting_line(s: &crate::State, t: Theme) -> Option<El> {
+    let waiting = !s.devices.is_empty() && s.scan.error.as_ref().is_some_and(|e| e.cause == ScanCause::Waiting);
+    waiting.then(|| text(format!("{WAITING_TITLE}…")).key("devices-waiting").font(type_::LABEL).color(t.text_secondary).padding(8.0).wrap())
+}
+
 /// What to show for a list with no devices: `error` is the last scan's, `sdk_missing` that no
 /// Android SDK root resolved. The button follows the error's cause, never its text.
 pub fn classify(error: Option<&ScanError>, sdk_missing: bool) -> Empty {
@@ -236,6 +246,9 @@ pub fn classify(error: Option<&ScanError>, sdk_missing: bool) -> Empty {
     match error {
         Some(e) if matches!(e.cause, ScanCause::Xcode | ScanCause::Service) => {
             Empty { cause: Cause::Xcode, title: "iOS simulators are unavailable", detail: e.message.clone(), fix: Fix::OpenHealth }
+        }
+        Some(e) if e.cause == ScanCause::Waiting => {
+            Empty { cause: Cause::Waiting, title: WAITING_TITLE, detail: e.message.clone(), fix: Fix::OpenHealth }
         }
         Some(e) => Empty { cause: Cause::Scan, title: "Couldn't list devices", detail: e.message.clone(), fix: Fix::OpenTooling },
         None if sdk_missing => Empty {
@@ -302,6 +315,9 @@ mod tests {
         assert_eq!((other.cause, other.fix, Fix::OpenTooling.label(other.cause)), (Cause::Scan, Fix::OpenTooling, "Open Tooling"));
         let sdk = classify(None, true);
         assert_eq!((sdk.cause, sdk.fix, Fix::ChooseSdk.label(sdk.cause)), (Cause::NoSdk, Fix::ChooseSdk, "Choose SDK folder…"));
+        let slow = classify(Some(&crate::service_link::waiting()), true);
+        assert_eq!((slow.cause, slow.fix, slow.title), (Cause::Waiting, Fix::OpenHealth, "Waiting for Apple's simulator service"));
+        assert!(slow.detail.contains("keeps trying"), "{}", slow.detail);
         // An error outranks a missing SDK, and a host with no iOS is no Xcode problem.
         assert_eq!(classify(Some(&ScanError::other("boom")), true).cause, Cause::Scan);
         assert_eq!(classify(Some(&ScanError::new(ScanCause::NoIos, "needs a Mac")), false).cause, Cause::None);
@@ -348,6 +364,33 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    /// A slow simulator service (#5898) on screen: said in the empty list and over the Android
+    /// devices, gone once it answers, and no saved setting is dropped for a device not listed yet.
+    #[test]
+    fn a_slow_simulator_service_is_said_until_it_answers() {
+        use crate::scan::Scan;
+        let mut rt = runtime(|_| {});
+        let show = |rt: &mut rune::Runtime<crate::State>, scan: Scan| {
+            assert!(rt.state.apply_scan(scan), "the window redraws");
+            rt.invalidate();
+            rt.frame(1.0);
+            rt.frame(2.0);
+        };
+        let slow = |devices| Scan { devices, error: Some(crate::service_link::waiting()), ios_unknown: true, ..Scan::default() };
+        show(&mut rt, slow(vec![]));
+        assert_eq!(current(&rt.state).cause, Cause::Waiting);
+        assert!(rt.find("devices-empty").is_some() && rt.find("devices-waiting").is_none());
+        let (phone, off) = (sim_core::form_factor::FormFactor::Phone, sim_core::device::DeviceState::Shutdown);
+        let pixel = crate::android_info("Pixel_9", phone, "android-36;google_apis", off);
+        show(&mut rt, slow(vec![pixel.clone()]));
+        assert!(rt.find("devices-waiting").is_some() && rt.find("device-row:Pixel_9").is_some(), "Android meanwhile");
+        assert!(rt.state.scan_error, "not a complete list");
+        assert_eq!(rt.state.status.as_deref(), Some(crate::service_link::WAITING));
+        show(&mut rt, Scan { devices: vec![pixel], ..Scan::default() });
+        assert!(rt.find("devices-waiting").is_none());
+        assert_eq!((rt.state.scan_error, rt.state.status.as_deref()), (false, None));
     }
 
     #[test]
