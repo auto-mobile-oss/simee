@@ -96,7 +96,7 @@ crown() {
   local was
   was=$(level)
   [ -n "$was" ] || { echo "the picker shows no level" && return 1; }
-  s rotary "$device" -- -3 # on Wear OS a negative turn goes forward (#5972)
+  s rotary "$device" 3 # forward, down a list (#5972)
   turned() { [ -n "$(level)" ] && [ "$(level)" != "$was" ]; }
   until_true 15 turned || { echo "the picker stayed at $was" && return 1; }
 }

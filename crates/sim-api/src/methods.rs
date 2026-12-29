@@ -4181,9 +4181,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotary",
         "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
-        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary \
-         controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or \
-         selects",
+        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, \
+         and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
+         clockwise; or press nudges it up, down, left or right, or selects",
     ),
     (
         "vehicle",
