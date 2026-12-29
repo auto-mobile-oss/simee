@@ -9,6 +9,7 @@ alias simee=target/debug/simee
 
 simee list                                   # every device, grouped by runtime, labeled
 simee list --platform android --form-factor watch
+simee list --json                            # an array; {devices, missing: [{platform, error}]} and exit 1 when a platform can't be listed
 simee devices                                # the same command: `devices` is the API method's and the MCP tool's name
 simee form-factors
 simee doctor                                 # this host's setup: features on or off and why, each finding with a fix (--json)

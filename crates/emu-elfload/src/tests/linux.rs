@@ -1,17 +1,16 @@
 //! Android's C library over glibc, called by name as a library's code would call it.
 
 use std::arch::x86_64::{__m128i, _mm_set_epi64x};
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 
-use crate::bionic::{self, loaded};
+use crate::bionic;
 use crate::sys;
 use crate::thread::{self, Index, Variables};
 
 /// Whoever takes the next block of thread-local variables holds this until it has published them: one at a time does, as
-/// the loader's own lock has it.
+/// the loader's own lock has it. Shared with the tests that load through the loader, which take blocks too.
 fn blocks() -> std::sync::MutexGuard<'static, ()> {
-    static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    super::java::ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn address(name: &CStr) -> usize {
@@ -154,34 +153,6 @@ fn each_thread_has_its_own_copy_of_the_variables_of_a_library() {
     .unwrap();
     assert_ne!(other.0, first);
     assert_eq!(other.1, 1, "another thread starts from the image, not from what this one wrote");
-}
-
-unsafe extern "C" fn count(info: *const c_void, size: usize, data: *mut c_void) -> c_int {
-    // SAFETY: `data` is the counter of the test; the structure is `dl_phdr_info`'s, whose first word is the base.
-    unsafe {
-        assert!(size >= 56);
-        let base = *(info as *const u64);
-        let all = &mut *(data as *mut Vec<u64>);
-        all.push(base);
-        c_int::from(base == 0x2000)
-    }
-}
-
-#[test]
-fn dl_iterate_phdr_lists_the_libraries_loaded() {
-    let name = CString::new("/made.so").unwrap();
-    loaded::register(0x1000, &name, &[[1, 0, 0, 0, 0x100, 0x100, 0x1000]]);
-    loaded::register(0x2000, &name, &[]);
-    loaded::register(0x3000, &name, &[]);
-    let mut seen: Vec<u64> = Vec::new();
-    // SAFETY: the callback takes what the function passes, and the vector is the test's.
-    let stopped = unsafe {
-        let iterate: unsafe extern "C" fn(unsafe extern "C" fn(*const c_void, usize, *mut c_void) -> c_int, *mut c_void) -> c_int =
-            std::mem::transmute(address(c"dl_iterate_phdr"));
-        iterate(count, std::ptr::from_mut(&mut seen).cast())
-    };
-    assert_eq!(stopped, 1, "its answer is what the callback's was");
-    assert!(seen.ends_with(&[0x1000, 0x2000]) && !seen.contains(&0x3000), "{seen:x?}: it stops where the callback says");
 }
 
 // What a library built by the NDK does here: loaded, relocated and called.
@@ -392,7 +363,8 @@ const CPP: &[u8] = include_bytes!("x86_64/libcpp.so");
 
 #[test]
 fn a_library_with_the_cpp_runtime_inside_it_throws_and_catches() {
-    let l = load(c"/libcpp.so", CPP).unwrap();
+    // Through the loader, which `dl_iterate_phdr` lists the library from.
+    let l = super::loaded::through_the_loader(CPP, c"run").unwrap();
     // SAFETY: the functions of cpp.cpp.
     unsafe {
         let run: extern "C" fn(c_int, *mut c_int) -> c_int = std::mem::transmute(function(l, c"run"));
@@ -438,7 +410,7 @@ fn the_fixtures_are_what_build_sh_makes() {
     std::fs::create_dir_all(&out).unwrap();
     let done = std::process::Command::new("bash").arg(here.join("build.sh")).env("NDK", ndk).env("OUT", &out).status().unwrap();
     assert!(done.success(), "build.sh failed: {done}");
-    for name in ["libfixture.so", "libtls.so", "libcpp.so"] {
+    for name in ["libfixture.so", "libtls.so", "libcpp.so", "libjnidemo.so"] {
         assert!(
             std::fs::read(out.join(name)).unwrap() == std::fs::read(here.join(name)).unwrap(),
             "{name} is not what build.sh makes: run it and commit"
@@ -517,34 +489,6 @@ fn a_numbered_argument_beside_a_long_double_ends_the_run_and_does_not_print_a_wr
     unreachable!("the run ends");
 }
 
-unsafe extern "C" fn remember(info: *const c_void, _size: usize, data: *mut c_void) -> c_int {
-    // SAFETY: `dl_phdr_info`'s first words are the base and the name's address, then the headers'.
-    unsafe {
-        let words = info as *const u64;
-        (*(data as *mut Vec<[u64; 3]>)).push([*words, *words.add(1), *words.add(2)]);
-    }
-    0
-}
-
-#[test]
-fn dl_iterate_phdr_gives_the_same_names_and_headers_each_time() {
-    let name = CString::new("/same.so").unwrap();
-    loaded::register(0x7000, &name, &[[1, 0, 0, 0, 0x10, 0x10, 0x1000]]);
-    let all = |v: &mut Vec<[u64; 3]>| {
-        // SAFETY: the callback takes what the function passes.
-        unsafe {
-            let iterate: unsafe extern "C" fn(unsafe extern "C" fn(*const c_void, usize, *mut c_void) -> c_int, *mut c_void) -> c_int =
-                std::mem::transmute(address(c"dl_iterate_phdr"));
-            iterate(remember, std::ptr::from_mut(v).cast());
-        }
-    };
-    let (mut first, mut second) = (Vec::new(), Vec::new());
-    all(&mut first);
-    all(&mut second);
-    let mine = |v: &Vec<[u64; 3]>| *v.iter().find(|e| e[0] == 0x7000).unwrap();
-    assert_eq!(mine(&first), mine(&second), "the unwinder asks for each frame: nothing is copied");
-}
-
 fn numbered_star(test: &str, format: &CStr) {
     if !ends(test, "numbered argument in a format with a long double") {
         return;
@@ -600,4 +544,54 @@ fn a_condition_variable_number_out_of_range_ends_the_run_and_does_not_panic() {
 #[test]
 fn a_condition_variable_used_after_it_was_destroyed_ends_the_run() {
     bad_condition("a_condition_variable_used_after_it_was_destroyed_ends_the_run", 0, true);
+}
+
+/// The function of this name, as a pointer of the type.
+macro_rules! f {
+    ($name:expr, $t:ty) => {
+        std::mem::transmute::<usize, $t>(address($name))
+    };
+}
+
+/// What a thread's Looper does for a library, on glibc's own `eventfd` and `epoll` (`os/linux/bionic/events.rs`): Android's
+/// documentation of `ALooper_pollOnce` and `ALooper_addFd` is what each answer is.
+#[test]
+fn a_looper_calls_back() {
+    // Once a Java has been there, a Looper asks it for the thread's own, which the stand-in has none of.
+    let _java = super::java::Case::new();
+    extern "C" fn came(file: c_int, events: c_int, data: *mut c_void) -> c_int {
+        let mut n = 0u64;
+        // SAFETY: the counter that the test gave.
+        unsafe {
+            f!(c"eventfd_read", unsafe extern "C" fn(c_int, *mut u64) -> c_int)(file, &mut n);
+            *data.cast::<u64>() += n * 10 + events as u64;
+        }
+        c_int::from(n < 3)
+    }
+    // SAFETY: files and structures of this test's.
+    unsafe {
+        let looper = f!(c"ALooper_prepare", unsafe extern "C" fn(c_int) -> *const c_void)(0);
+        assert_eq!(f!(c"ALooper_forThread", unsafe extern "C" fn() -> *const c_void)(), looper);
+        let add = f!(c"ALooper_addFd", unsafe extern "C" fn(*const c_void, c_int, c_int, c_int, *const c_void, *mut c_void) -> c_int);
+        let once = f!(c"ALooper_pollOnce", unsafe extern "C" fn(c_int, *mut c_int, *mut c_int, *mut *mut c_void) -> c_int);
+        let write = f!(c"eventfd_write", unsafe extern "C" fn(c_int, u64) -> c_int);
+        let poll = || once(0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        let (count, mut seen) = (f!(c"eventfd", unsafe extern "C" fn(u32, c_int) -> c_int)(0, 0x800), 0u64);
+        assert_eq!(add(looper, count, 0, 1, came as *const c_void, (&raw mut seen).cast()), 1);
+        assert_eq!(poll(), -3, "ALOOPER_POLL_TIMEOUT");
+        write(count, 2);
+        assert_eq!((poll(), seen, poll()), (-2, 21, -3), "ALOOPER_POLL_CALLBACK");
+        write(count, 3);
+        assert_eq!((poll(), seen), (-2, 52));
+        write(count, 3);
+        assert_eq!((poll(), seen), (-3, 52), "its callback was through with it");
+        f!(c"ALooper_wake", unsafe extern "C" fn(*const c_void))(looper);
+        assert_eq!((poll(), poll()), (-1, -3), "ALOOPER_POLL_WAKE");
+        let (mut file, mut events, mut data) = (0, 0, std::ptr::null_mut());
+        assert_eq!(add(looper, count, 4, 1, std::ptr::null(), 0x77 as *mut c_void), 1);
+        assert_eq!((once(-1, &mut file, &mut events, &mut data), file, events, data as usize), (4, count, 1, 0x77));
+        let remove = f!(c"ALooper_removeFd", unsafe extern "C" fn(*const c_void, c_int) -> c_int);
+        assert_eq!((remove(looper, count), remove(looper, count), poll()), (1, 0, -3));
+        f!(c"close", unsafe extern "C" fn(c_int) -> c_int)(count);
+    }
 }
