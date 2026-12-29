@@ -282,6 +282,16 @@ pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
     with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
 
+/// Whether somebody could lease the device now: tried, and given up again.
+#[cfg(all(test, unix))]
+pub(crate) fn table_test_acquire(platform: sim_core::platform::Platform, id: &str) -> Result<(), String> {
+    let key = if platform == sim_core::platform::Platform::Ios { id.to_ascii_lowercase() } else { id.to_owned() };
+    with_table(|t| {
+        t.acquire(&key, "an-intruder", None, 60_000, now_ms()).map_err(|r| r.message(&key))?;
+        t.release(&key, "an-intruder", now_ms()).map(drop).map_err(|r| r.message(&key))
+    })?
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn table_action<'o>(
     table: &mut Leases,
@@ -417,6 +427,97 @@ pub(crate) fn trusted<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Who the call on this thread acts as: the connection it came on and the `owner` it names.
+pub(crate) type Acting = (Option<ConnId>, Option<String>);
+
+thread_local! {
+    static ACTING: std::cell::RefCell<Acting> = const { std::cell::RefCell::new((None, None)) };
+}
+
+/// Puts the caller before the call it is inside of back when dropped.
+pub(crate) struct ActingAs(Acting);
+
+impl Drop for ActingAs {
+    fn drop(&mut self) {
+        ACTING.with(|a| *a.borrow_mut() = std::mem::take(&mut self.0));
+    }
+}
+
+/// The call on this thread is `conn`'s and names `owner` until the guard goes: what [`hold_for_undo`]
+/// tells the caller's own lease by. A call inside another that names no owner acts as the outer one.
+pub(crate) fn acting(conn: Option<ConnId>, owner: Option<&str>) -> ActingAs {
+    ACTING.with(|a| {
+        let mut a = a.borrow_mut();
+        let now = (conn.or(a.0), owner.map(str::to_owned).or_else(|| a.1.clone()));
+        ActingAs(std::mem::replace(&mut a, now))
+    })
+}
+
+/// Who the call on this thread acts as, for the thread that does its work ([`acting`]).
+pub(crate) fn acting_now() -> Acting {
+    ACTING.with(|a| a.borrow().clone())
+}
+
+/// How long the lease of an undo lasts without [`UndoLease::keep`]: a process that dies holds a
+/// device no longer than this.
+const UNDO_TTL_MS: u64 = 120_000;
+
+/// The owner of this process's [`UndoLease`]s.
+fn undo_owner() -> String {
+    format!("simee-undo-{}", std::process::id())
+}
+
+/// A device a canceled call shuts down again: nobody else can take its lease, nor boot it through
+/// simee, until this goes.
+pub(crate) struct UndoLease {
+    key: String,
+    /// Taken for the undo, so given up after it; else the caller's own.
+    taken: bool,
+}
+
+impl UndoLease {
+    /// Holds it for another [`UNDO_TTL_MS`].
+    pub(crate) fn keep(&self) {
+        if self.taken {
+            let _ = with_table(|t| t.acquire(&self.key, &undo_owner(), None, UNDO_TTL_MS, now_ms()).map(drop));
+        }
+    }
+}
+
+impl Drop for UndoLease {
+    fn drop(&mut self) {
+        if self.taken {
+            let _ = with_table(|t| t.release(&self.key, &undo_owner(), now_ms()).map(drop));
+        }
+    }
+}
+
+/// The device `id` of `platform` held for the undo of a canceled call (#6042), in one step with the look
+/// at who holds it: `Err` says who else does, and then the device is theirs and left as it is. The caller's own
+/// lease ([`acting`]) is enough, extended to last the undo.
+pub(crate) fn hold_for_undo(platform: sim_core::platform::Platform, id: &str) -> Result<UndoLease, String> {
+    let key = if platform == sim_core::platform::Platform::Ios { id.to_ascii_lowercase() } else { id.to_owned() };
+    let (conn, owner) = acting_now();
+    let me = undo_owner();
+    let taken = with_table(|t| {
+        let now = now_ms();
+        match t.status(&key, now).holder {
+            Some(h) if h.owner != me => {
+                if owner.as_deref() != Some(h.owner.as_str()) && (h.conn.is_none() || h.conn != conn) {
+                    return Err(format!("`{}` holds its lease", h.owner));
+                }
+                if h.expires_ms < now.saturating_add(UNDO_TTL_MS) {
+                    let _ = t.renew(&key, &h.owner, UNDO_TTL_MS, now);
+                }
+                Ok(false)
+            }
+            _ => t.acquire(&key, &me, None, UNDO_TTL_MS, now).map(|_| true).map_err(|r| r.message(&key)),
+        }
+    })
+    .map_err(|e| format!("who holds its lease can't be told ({e})"))??;
+    Ok(UndoLease { key, taken })
+}
+
 /// What a mutating call holds while it runs: its place in its device's queue, if it has one.
 pub(crate) struct Admitted(#[allow(dead_code)] Option<Ticket<'static>>, #[allow(dead_code)] Option<Inside>);
 
@@ -504,6 +605,30 @@ mod tests {
             p["owner"] = json!(o);
         }
         call(s, "tap", &p).expect_err("no simulator on this host")
+    }
+
+    #[test]
+    fn an_undo_leaves_another_owners_device_and_keeps_others_off_its_own() {
+        use sim_core::platform::Platform::{Android, Ios};
+        let act = |action: &str, device: &str, owner: &str| {
+            with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table")
+        };
+        // Nobody's: held until the undo ends, so nobody takes it in between.
+        let undo = hold_for_undo(Android, "undo-free").expect("free");
+        assert!(act("acquire", "undo-free", "b").expect_err("held").starts_with("device_owned_by_other: "));
+        undo.keep();
+        drop(undo);
+        act("acquire", "undo-free", "b").expect("free again");
+        // Another's: left to it, whatever case an iOS UDID is written in.
+        let e = hold_for_undo(Android, "undo-free").map(drop).expect_err("b's");
+        assert_eq!(e, "`b` holds its lease");
+        act("acquire", "undo-ios", "b").expect("free");
+        assert!(hold_for_undo(Ios, "UNDO-IOS").is_err());
+        // The caller's own, named on the call or on the one it is inside of: kept by it after the undo.
+        let _outer = acting(None, Some("b"));
+        let _inner = acting(None, None);
+        drop(hold_for_undo(Android, "undo-free").expect("its own"));
+        assert_eq!(holder("undo-free").as_deref(), Some("b"));
     }
 
     #[test]

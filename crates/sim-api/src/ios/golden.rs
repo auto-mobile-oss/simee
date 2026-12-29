@@ -188,7 +188,12 @@ impl Devices for Service<'_> {
 
     fn boot(&self, udid: &str, p: &Value, launched: &Cell<bool>) -> Result<Value, String> {
         let plan = boot_plan(&boot_params(p), 1, true, || Ok(Vec::new()))?;
-        let launching = || crate::progress::launching().inspect(|()| launched.set(true));
+        let launching = || {
+            if crate::progress::call_canceled() {
+                return Err(format!("{} before the boot", crate::settle::CANCELED));
+            }
+            crate::progress::launching().inspect(|()| launched.set(true))
+        };
         boot_device(&self.0.device(udid).map_err(err)?, &plan, &launching, &crate::progress::call_canceled)
     }
 
@@ -219,7 +224,8 @@ impl Devices for Service<'_> {
 }
 
 /// Shuts down a device this call `launched`, if it is on. `Err` is why it was left as it is: its
-/// boot call is still outstanding, or another call booted it.
+/// boot call is still outstanding, or another call booted it. The caller holds it for its undo
+/// ([`hold`]).
 fn stop_ours(devices: &dyn Devices, udid: &str, launched: bool) -> Result<(), String> {
     if let Some(kept) = devices.stuck(udid) {
         return Err(kept);
@@ -233,9 +239,19 @@ fn stop_ours(devices: &dyn Devices, udid: &str, launched: bool) -> Result<(), St
     crate::progress::undoing(|| devices.shut_down(udid)).map_err(|e| format!("{KEPT}: shutting {udid} down failed ({e})"))
 }
 
+/// `udid` held while this call undoes it, or why it is left as it is: another owner has leased it.
+fn hold(udid: &str) -> Result<crate::lease::UndoLease, String> {
+    crate::lease::hold_for_undo(sim_core::platform::Platform::Ios, udid)
+        .map_err(|theirs| format!("{KEPT}: {theirs}, so {udid} was left as it is"))
+}
+
 /// Deletes a device a build or a farm made and couldn't finish, shutting it down first
 /// ([`stop_ours`]). One that won't shut down is still tried: the service may delete it.
 fn discard(devices: &dyn Devices, udid: &str, launched: bool) -> String {
+    let _held = match hold(udid) {
+        Ok(held) => held,
+        Err(kept) => return kept,
+    };
     let stopped = stop_ours(devices, udid, launched);
     if let Err(kept) = stopped
         && (devices.stuck(udid).is_some() || !launched)
@@ -352,7 +368,8 @@ fn boot_once(devices: &dyn Devices, udid: &str, p: &Value, keep: bool) -> Result
         }
         if timed["settled"] != json!(true) && !keep {
             return Err(format!(
-                "the golden booted but didn't settle ({}); raise settle_timeout_s on a busy host, or settle_cpu_pct where that                  load is the device's steady state, or keep it with on_unsettled `keep`",
+                "the golden booted but didn't settle ({}); raise settle_timeout_s on a busy host, or settle_cpu_pct where that \
+                 load is the device's steady state, or keep it with on_unsettled `keep`",
                 settle_error(&timed)
             ));
         }
@@ -389,7 +406,7 @@ fn settle_again(devices: &dyn Devices, state: &Path, want: &Want, p: &Value, mut
     let what = format!("settling the kept golden {} ({}) again", g.name, g.udid);
     let start = Instant::now();
     let boot = boot_once(devices, &g.udid, p, true).map_err(|failed| {
-        let left = match stop_ours(devices, &g.udid, failed.launched) {
+        let left = match hold(&g.udid).and_then(|_held| stop_ours(devices, &g.udid, failed.launched)) {
             Ok(()) => "it is shut down and still kept, unsettled".to_owned(),
             Err(why) => why,
         };
@@ -416,9 +433,23 @@ fn build(devices: &dyn Devices, state: &Path, want: &Want, p: &Value, stale: Opt
     {
         return Err(format!("the golden {} ({}) is running; shut it down before it is rebuilt", old.name, old.udid));
     }
+    // An unsettled golden never takes a settled one's place.
+    let settled = stale.as_ref().filter(|(old, why)| old.settled && *why == Validity::Valid).map(|(old, _)| old);
     let start = Instant::now();
     let udid = devices.create(&want.name, &want.device_type, &want.runtime)?;
-    let boot = boot_once(devices, &udid, p, want.keep).map_err(|failed| {
+    let boot = boot_once(devices, &udid, p, want.keep).and_then(|boot| match settled {
+        Some(old) if boot["settled"] != json!(true) => Err(Failed {
+            why: format!(
+                "it didn't settle ({}), and the golden it was to replace, {} ({}), did: that one stays",
+                settle_error(&boot),
+                old.name,
+                old.udid
+            ),
+            launched: true,
+        }),
+        _ => Ok(boot),
+    });
+    let boot = boot.map_err(|failed| {
         failed.error(&format!("building the golden {} ({udid})", want.name), start, &discard(devices, &udid, failed.launched))
     })?;
     let created_unix = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -559,6 +590,11 @@ impl ClonePlan {
         self.record(name, Outcome::Skipped);
     }
 
+    /// The clone made as `name`.
+    pub(crate) fn udid_of(&self, name: &str) -> Option<String> {
+        self.slots().made().into_iter().find(|(n, ..)| *n == name).map(|(_, udid, _)| udid.to_owned())
+    }
+
     /// `cloned`: each clone made, `{device, name, clone_s}`, in boot order.
     pub(crate) fn cloned(&self) -> Vec<Value> {
         self.slots().made().into_iter().map(|(name, udid, clone_s)| json!({"device": udid, "name": name, "clone_s": clone_s})).collect()
@@ -619,13 +655,17 @@ fn unsettled_warning(g: &Golden) -> Option<String> {
     ))
 }
 
-/// Deletes the clones `plan` made, when the boot that was to use them failed as a whole.
-pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan) -> String {
-    let made = plan.slots().made().into_iter().map(|(_, udid, _)| udid.to_owned()).collect::<Vec<_>>();
-    let Ok(ctx) = s.ctx() else { return "the clones it made couldn't be reached to delete them".into() };
+/// Deletes the clones `plan` made but those in `keep`, when the boot that was to use them failed as a
+/// whole or was canceled. What it did; `None` when there were none, but for a boot that keeps none.
+pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan, keep: &[String]) -> Option<String> {
+    let made = plan.slots().made().into_iter().map(|(_, udid, _)| udid.to_owned()).filter(|u| !keep.contains(u)).collect::<Vec<_>>();
+    if made.is_empty() && !keep.is_empty() {
+        return None;
+    }
+    let Ok(ctx) = s.ctx() else { return Some("the clones it made couldn't be reached to delete them".into()) };
     let outcomes: Vec<String> =
         made.iter().filter(|udid| ctx.device(udid).is_ok()).map(|udid| discard(&Service(ctx), udid, true)).collect();
-    clones_discarded(&outcomes, made.len())
+    Some(clones_discarded(&outcomes, made.len()))
 }
 
 /// What [`discard_clones`] says, from each reachable clone's [`discard`] outcome: how many went,
@@ -914,6 +954,41 @@ mod tests {
         assert_eq!(ensure_in(&fake, &state, &want(false), &p).expect("used")["built"], false);
         assert!(fake.log().is_empty());
         assert_lock_free(&state);
+    }
+
+    #[test]
+    fn an_unsettled_rebuild_never_replaces_a_settled_golden() {
+        let (state, fake) = (state_dir("rebuild"), Fake { settles: true.into(), ..Fake::default() });
+        ensure_in(&fake, &state, &want(false), &json!({})).expect("built");
+        fake.settles.store(false, Ordering::SeqCst);
+        fake.log();
+        let again = Want { rebuild: true, ..want(true) };
+        let p = json!({"settle_timeout_ms": 500});
+        let e = ensure_in(&fake, &state, &again, &p).expect_err("not kept");
+        assert!(e.contains("golden (U-1), did: that one stays") && e.ends_with("the device was deleted"), "{e}");
+        assert_eq!(fake.log(), ["create U-2", "boot U-2", "shutdown U-2", "delete U-2"]);
+        let goldens = reg::read(&state).expect("registry").goldens;
+        assert_eq!((goldens.len(), goldens[0].udid.as_str(), goldens[0].settled), (1, "U-1", true));
+        assert_lock_free(&state);
+    }
+
+    #[test]
+    fn a_golden_another_owner_leased_meanwhile_is_kept_when_canceled() {
+        let (state, fake) = (state_dir("leased"), Fake::default());
+        // A UDID of its own: the lease table is the process's.
+        fake.on.lock().expect("on").extend((1..=6).map(|n| (format!("gone-{n}"), false)));
+        let hooks = crate::CallHooks { canceled: Box::new(|| crate::lease::holder("u-7").is_some()), progress: Box::new(|_| {}) };
+        let e = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                settling(&fake);
+                crate::lease::act_in_test("acquire", "u-7", "someone-else");
+            });
+            crate::with_call_hooks(hooks, || ensure_in(&fake, &state, &want(false), &json!({}))).expect_err("canceled")
+        });
+        assert!(e.ends_with("kept: `someone-else` holds its lease, so U-7 was left as it is"), "{e}");
+        assert_eq!((fake.log(), fake.is_off("U-7")), (vec!["create U-7".to_owned(), "boot U-7".to_owned()], Some(false)));
+        assert_lock_free(&state);
+        crate::lease::act_in_test("release", "u-7", "someone-else");
     }
 
     #[test]

@@ -780,7 +780,11 @@ a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
     admitted) is left as it was. Its result has the devices that finished, a reason for every
     other one and `canceled: true`, and the canceled task keeps it as its `result`: listeners
     hear the task again (`notifications/tasks`, still `cancelled`) once that result is in.
+    A blocked call that is canceled, and any call whose client goes, has nobody to read its result:
+    then those that finished are shut down too, and the clones of `clone_from` deleted.
   - `boot` shuts down the device it was booting, if it started it (by the same rule).
+  - A device another owner has leased since (`device_lease`, `session_open`) is left running in
+    every case, and the error says so.
   - `golden_ensure` stops at the next settle sample, shuts down and deletes the device it was
     building and frees the build lock; `session_open` gives back the device it was preparing.
   - `create`, `clone` and `import` delete the device they made, if the cancel came while they ran.

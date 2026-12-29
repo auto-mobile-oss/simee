@@ -1133,7 +1133,9 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)), &|| {
+        false
+    })
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -5267,7 +5269,16 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 /// with the time left, the wait gets what remains after it, each stage reached is a `call_step`,
 /// and a boot that runs out of time says how far it got. A boot call abandoned at the deadline is
 /// followed by a bounded shutdown, so the device doesn't boot on with no caller.
-fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budget: Budget) -> Result<(), String> {
+///
+/// A call `canceled` once the service's boot call is over ends the wait at its next look, with
+/// [`crate::settle::CANCELED_BOOTING`].
+fn boot(
+    device: &Device,
+    opts: &sim_coresim::BootOptions<'_>,
+    stock: bool,
+    budget: Budget,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let udid = device.udid();
     // A device stuck between states gets a way out, not the service's "current state" error (#2381).
     match sim_core::device_stuck::boot_start(&device.info().name, &device_arg(device), device.state()) {
@@ -5299,16 +5310,29 @@ fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budge
             Err(e) => return Err(err(e)),
         }
     }
+    wait_booted(&udid, &budget, || boot_look(device), canceled)
+}
+
+/// Looks at a booting device until it is up, `budget` is spent or its call is `canceled`.
+fn wait_booted(
+    udid: &str,
+    budget: &Budget,
+    mut look: impl FnMut() -> boot_watch::Sample,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let mut seen = Seen::at(Stage::BootRequested);
     loop {
-        for stage in seen.observe(&boot_look(device)) {
-            boot_step(stage, &udid);
+        for stage in seen.observe(&look()) {
+            boot_step(stage, udid);
         }
         if seen.ready() {
             return Ok(());
         }
+        if canceled() {
+            return Err(crate::settle::CANCELED_BOOTING.to_owned());
+        }
         if budget.over_at(Instant::now()) {
-            return Err(boot_watch::timed_out(&udid, budget.total, &seen));
+            return Err(boot_watch::timed_out(udid, budget.total, &seen));
         }
         sleep(Duration::from_millis(100));
     }
@@ -5534,8 +5558,8 @@ pub(crate) fn mem_deadline(p: &Value) -> Duration {
 /// `canceled` is asked while the device settles: a yes ends the wait at its next sample (#6042)
 /// with an error that starts with [`crate::settle::CANCELED`] and has the timings so far. The
 /// device is left as it is: the caller knows whether the call started it, and shuts it down. The
-/// boot before it isn't cut short, since a device can't be shut down cleanly while it is booting:
-/// a call canceled by then ends once it is up, with [`crate::settle::CANCELED_BOOTING`].
+/// service's own boot call isn't cut short: a call canceled by then ends as soon as it returns,
+/// with [`crate::settle::CANCELED_BOOTING`].
 fn boot_device(
     device: &Device,
     plan: &BootPlan,
@@ -5570,7 +5594,7 @@ fn boot_device(
     // A device booted (by another caller) since `was_booted` was read gets no options: it only
     // waits.
     let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
-    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged))?;
+    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged), canceled)?;
     let boot_s = start.elapsed().as_secs_f64();
     if settling.is_some() && canceled() {
         return Err(format!("{}; it had booted in {} s", crate::settle::CANCELED_BOOTING, round(boot_s)));
@@ -7919,6 +7943,24 @@ mod tests {
         assert!(super::replaces_shot(&(0, png, Deg0), &(0, png, Deg90)), "another turn");
         assert!(!super::replaces_shot(&(0, png, Deg0), &(0, half, Deg0)));
         assert!(!super::replaces_shot(&(1, half, Deg0), &(0, half, Deg0)), "the other screen's");
+    }
+
+    #[test]
+    fn a_canceled_boot_stops_looking_at_its_device() {
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            sim_core::boot_watch::Sample {
+                state: "Booting".into(),
+                booted: false,
+                boot_finished: Some(false),
+                display: false,
+                surface: false,
+            }
+        };
+        let budget = super::Budget::new(std::time::Instant::now(), std::time::Duration::from_secs(600));
+        let e = super::wait_booted("U", &budget, look, &|| looks.get() == 2).expect_err("canceled");
+        assert_eq!((e.as_str(), looks.get()), (crate::settle::CANCELED_BOOTING, 2));
     }
 
     #[test]

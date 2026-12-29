@@ -51,13 +51,14 @@ pub fn set_timeouts(stream: &Stream, timeout: Option<std::time::Duration>) -> st
 /// Whether the reader of what is written to `fd` (a socket, a pipe) has gone: closed, not only done
 /// sending. A client that shut down its sending side still reads its reply, so it isn't gone. Asks
 /// for writability alone, which a half-closed peer still has (asking to read would report its end
-/// of input as a hangup on macOS).
+/// of input as a hangup on macOS). What macOS can't poll (`/dev/null` answers `POLLNVAL`) has no reader
+/// to lose.
 #[cfg(unix)]
 pub fn hung_up(fd: impl std::os::fd::AsFd) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
     let now = Timespec { tv_sec: 0, tv_nsec: 0 };
-    poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0) && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL)
+    poll(&mut fds, Some(&now)).is_ok_and(|n| n > 0) && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
 }
 
 /// A check of whether the client on `stream` has gone ([`hung_up`]), to keep apart from the stream
@@ -162,6 +163,8 @@ mod unix_tests {
         assert!(gone(), "closed, with its request still unread");
         let (reader, writer) = std::io::pipe().expect("pipe");
         assert!(!hung_up(&writer));
+        let null = std::fs::OpenOptions::new().write(true).open("/dev/null").expect("/dev/null");
+        assert!(!hung_up(&null), "nobody reads it, and nobody left");
         drop(reader);
         assert!(hung_up(&writer), "a pipe nobody reads");
     }

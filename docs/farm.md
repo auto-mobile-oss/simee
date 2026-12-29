@@ -220,7 +220,9 @@ over with a new device.
 A `golden_ensure` canceled while it settles, or whose client has gone, stops at the next settle
 sample (#6042): the device it was building is shut down and deleted, the build lock is free, and the
 error starts with `canceled` and has the timings so far. `boot`, `boot_many` and `session_open` shut
-down the devices they started in the same way, never one another call booted.
+down the devices they started in the same way, never one another call booted or another owner has
+leased since. A `rebuild` with `on_unsettled: "keep"` never puts an unsettled golden in a settled one's
+place: the new one is deleted and the call fails.
 
 `golden_ensure {profile: "slim"}` (`simee golden ensure --profile slim`) is the golden's recipe
 (#2736): its one boot runs with that launchd profile, so it stores only what a slim first boot

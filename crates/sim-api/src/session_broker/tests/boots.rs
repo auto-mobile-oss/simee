@@ -28,6 +28,8 @@ struct Boots {
     of: BTreeMap<String, Goes>,
     rest: Option<Goes>,
     begun: Vec<String>,
+    /// The devices a canceled boot shut down.
+    stopped: Vec<String>,
     booting: usize,
     /// The most devices that ran or booted at once.
     most: usize,
@@ -54,6 +56,7 @@ impl Host {
         let how: Arc<(Mutex<Boots>, Condvar)> = Arc::default();
         let boots = Arc::new_cyclic(|this: &std::sync::Weak<FakeBoots>| {
             let (this, how) = (this.clone(), how.clone());
+            let (stopped, ended) = (this.clone(), how.clone());
             FakeBoots {
                 running: Mutex::new(running.iter().map(|id| phone(id)).collect()),
                 boot: Box::new(move |id| {
@@ -68,6 +71,17 @@ impl Host {
                     b.booting -= 1;
                     assert!(!late.timed_out(), "{id} was never let go");
                     if goes(&b) == Goes::Fails { Err("the emulator exited".into()) } else { Ok(()) }
+                }),
+                stop: Box::new(move |id| {
+                    stopped.upgrade().expect("the host").running.lock().expect("running").retain(|r| r["id"] != id);
+                    let mut b = ended.0.lock().expect("boots");
+                    // One still booting ends.
+                    if b.of.get(id).copied().or(b.rest) == Some(Goes::Held) {
+                        b.of.insert(id.to_owned(), Goes::Fails);
+                    }
+                    b.stopped.push(id.to_owned());
+                    ended.1.notify_all();
+                    Ok(())
                 }),
             }
         });
@@ -411,8 +425,89 @@ fn a_canceled_open_undoes_the_boot_it_waits_for() {
         assert_eq!(t.undone, if off.is_empty() { vec!["shutdown", "delete"] } else { vec![] }, "{refused}");
         assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
         assert_eq!((host.running(), host.places().len()), (0, 0), "and its places");
-        host.set(None, Goes::Fails);
+        assert_eq!(host.how.0.lock().expect("boots").booting, 0, "and its boot is over");
     }
+}
+
+/// One canceled as its device has booted, before anyone knows of its session: nothing of it is left.
+#[test]
+fn an_open_canceled_after_its_boot_gives_the_device_back() {
+    let host = Host::new("canceled-late", &[], &[], &json!({"ceiling": 1}));
+    let boots = host.boots.clone();
+    let hooks = crate::CallHooks { canceled: Box::new(move || !boots.running().is_empty()), progress: Box::new(|_| {}) };
+    let mut t = host.table();
+    let refused = crate::with_call_hooks(hooks, || open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000))
+        .expect_err("canceled");
+    assert!(refused.contains("canceled"), "{refused}");
+    assert_eq!((host.running(), host.places().len()), (0, 0), "{refused}");
+    assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
+    // The name is free for the next one.
+    assert_eq!(host.open().expect("opens")["created"], true);
+}
+
+/// Sends `method` on a connection, hangs up once `when` returns, and returns what the call answered nobody.
+fn hang_up(
+    host: &Host,
+    method: &str,
+    p: &Value,
+    when: impl FnOnce(),
+    call: impl Fn(&Host, &str, &Value) -> Result<Value, String> + Sync,
+) -> Result<Value, String> {
+    use std::io::Write as _;
+    let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
+    let answer = Mutex::new(None);
+    std::thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            crate::serve_waiting(server, |method, p| {
+                let r = call(host, method, p);
+                *answer.lock().expect("answer") = Some(r.clone());
+                r
+            });
+        });
+        writeln!(client, "{}", json!({"id": 1, "method": method, "params": p})).expect("sends");
+        when();
+        assert!(answer.lock().expect("answer").is_none(), "it still runs");
+        drop(client);
+        served.join().expect("no panic");
+    });
+    answer.into_inner().expect("answer").expect("answered")
+}
+
+/// A client that hangs up on `boot`, `boot_many` or `session_open` leaves nothing of it on (#6042).
+#[test]
+fn a_client_that_hangs_up_on_a_boot_leaves_no_device_on() {
+    let real = |host: &Host, method: &str, p: &Value| host.call(method, p.clone());
+    let stopped = |host: &Host| host.how.0.lock().expect("boots").stopped.clone();
+    // Ids of their own: the lease table is the process's.
+    let host = Host::new("hang-boot", &[], &["hang-x"], &json!({"ceiling": 3}));
+    host.set(None, Goes::Held);
+    let e = hang_up(&host, "boot", &json!({"device": "hang-x"}), || host.begun(1), real).expect_err("canceled");
+    assert!(e.contains("canceled") && e.ends_with("this call had started it, so it was shut down"), "{e}");
+    assert_eq!((host.running(), stopped(&host), host.places().len()), (0, vec!["hang-x".to_owned()], 0));
+
+    // One is up by then, the other boots.
+    let host = Host::new("hang-many", &[], &["hang-y", "hang-z"], &json!({"ceiling": 3}));
+    host.set(Some("hang-z"), Goes::Held);
+    let up = || {
+        host.begun(2);
+        let deadline = Instant::now() + LONG;
+        while host.running() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let p = json!({"devices": ["hang-y", "hang-z"], "concurrency": 2});
+    let r = hang_up(&host, "boot_many", &p, up, real).expect("a partial result");
+    let mut off = stopped(&host);
+    off.sort();
+    assert_eq!((host.running(), off, host.places().len()), (0, vec!["hang-y".to_owned(), "hang-z".to_owned()], 0), "{r}");
+    assert_eq!((&r["failed"], &r["canceled"]), (&json!(2), &json!(true)), "{r}");
+
+    let host = Host::new("hang-open", &[], &[], &json!({"ceiling": 1}));
+    host.set(None, Goes::Held);
+    let e = hang_up(&host, "session_open", &want(), || host.begun(1), |host, _, p| host.open_as(p)).expect_err("canceled");
+    assert!(e.contains("canceled"), "{e}");
+    assert_eq!((host.running(), host.places().len()), (0, 0), "{e}");
+    assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
 }
 
 /// A cap on boots at once counts a boot once, though its place and its count both name it.

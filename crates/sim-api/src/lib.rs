@@ -534,7 +534,7 @@ pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs, with_unparked};
-pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
+pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks, with_client_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
@@ -840,7 +840,9 @@ pub(crate) fn serve_waiting(stream: Stream, mut call: impl FnMut(&str, &Value) -
     serve_stream(stream, true, |m, p| match &gone {
         Some(gone) if matches!(m, "boot" | "boot_many" | "golden_ensure" | "session_open") => {
             let gone = std::rc::Rc::clone(gone);
-            with_call_hooks(CallHooks { canceled: Box::new(move || gone()), progress: Box::new(|_| {}) }, || call(m, p))
+            let canceled = std::rc::Rc::clone(&gone);
+            let hooks = CallHooks { canceled: Box::new(move || canceled()), progress: Box::new(|_| {}) };
+            with_client_hooks(hooks, move || gone(), || call(m, p))
         }
         _ => call(m, p),
     });

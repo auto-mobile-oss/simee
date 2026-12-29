@@ -271,10 +271,15 @@ library's timeout or canceled context closes the connection too, so give these c
 covers the boot.
 
 The call stops at its next safe point (a settle wait's next sample) and shuts down the devices it
-started, never one another call booted. Every other method runs to its end. A `session_open` with a
-`request_id` may be asked again on a new connection: it waits for the canceled one to undo itself,
-then opens the session. On Windows a pipe doesn't say that its client has gone until it is written
-to, so there the call runs on.
+started, never one another call booted, nor one that another owner has leased since (`device_lease`,
+`session_open`): that one runs on, and the error says so. With its client gone, `boot_many` also shuts
+down the devices that had already booted, and deletes the clones it made. While a device is shut down
+this way its lease is held by `simee-undo-<pid>`, so another call for it is refused with
+`device_owned_by_other` for those few seconds. Every other method runs to its end.
+
+A `session_open` with a `request_id` may be asked again on a new connection: it waits for the
+canceled one to undo itself, then opens the session. On Windows a pipe doesn't say that its client has
+gone until it is written to, so there the call runs on.
 
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.
 A call in flight stops at its next safe point and gets up to 10 s. Every call after the signal,

@@ -232,7 +232,7 @@ pub(super) fn prepare(
             p["ready"] = json!("ui");
         }
         let booted = t.call("boot", &p);
-        ready.boot_undone = booted.is_err() && crate::progress::call_canceled();
+        ready.boot_undone = booted.as_ref().is_err_and(|e| crate::progress::call_canceled() && crate::methods::boot_undid_itself(e));
         deadline.check("boot")?;
         let booted = booted.map_err(|e| Fail::Device(format!("boot: {e}")))?;
         if booted["ui_ready"] == false {
@@ -246,6 +246,7 @@ pub(super) fn prepare(
     let mut before = loop {
         match apps(t, id) {
             Ok(list) => break list,
+            Err(e) if crate::progress::call_canceled() => return Err(Fail::Device(format!("canceled before it answered: {e}"))),
             Err(e) => {
                 deadline.check("waiting for the device to answer")?;
                 if deadline.now().saturating_sub(started) >= ANSWER_MS {
@@ -317,10 +318,11 @@ pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, instal
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
 /// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
-/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone. A session
+/// counts it when the device is at `fault` (never for a canceled open). The lease goes last. What couldn't be undone. A session
 /// whose opening was canceled is undone all the same ([`crate::progress::undoing`]): a canceled
 /// `shutdown` stops nothing.
 pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
+    let fault = fault && !crate::progress::call_canceled();
     crate::progress::undoing(|| undo(t, target, installed, fault))
 }
 

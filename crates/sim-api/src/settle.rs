@@ -68,6 +68,9 @@ pub(crate) const CANCELED_BOOTING: &str = "canceled while it booted";
 /// of the call stopped it, and another call may have booted it since (#6042).
 pub(crate) const CANCELED_SETTLING: &str = "canceled while it settled";
 
+/// How the error of a `boot {ready: "ui"}` canceled once its device was up starts.
+pub(crate) const CANCELED_READING: &str = "canceled before its screen could be read";
+
 /// The last window as a wait's error gives it: the judged load, and the busiest process
 /// (`name (pid, N % of a core)`) when its name was read.
 fn last_load(settler: &Settler, rule: Rule) -> String {
@@ -132,7 +135,7 @@ impl Settled {
 
     /// What a boot canceled while its device settled answers: the wait's last load and the timings
     /// so far, the device up `boot_s` into the call and the call now `at_s` old.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", all(test, unix)))]
     pub fn canceled_after(&self, rule: Rule, boot_s: f64, at_s: f64) -> String {
         format!("{}; it had booted in {} s and settled for {} s", self.error(rule, Duration::ZERO), round(boot_s), round(at_s - boot_s))
     }

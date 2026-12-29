@@ -38,14 +38,26 @@ thread_local! {
 
 /// Runs `f` (calls on this thread) with `hooks` in place; the previous ones come back after.
 pub fn with_call_hooks<R>(hooks: CallHooks, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<CallHooks>);
+    with_client_hooks(hooks, || false, f)
+}
+
+/// [`with_call_hooks`] for a caller that may go: `gone` says that nobody will read the call's
+/// result ([`client_gone`]), so a canceled call keeps nothing of what it had finished.
+pub fn with_client_hooks<R>(hooks: CallHooks, gone: impl Fn() -> bool + 'static, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<CallHooks>, Option<Box<dyn Fn() -> bool>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             HOOKS.with(|h| *h.borrow_mut() = self.0.take());
+            GONE.with(|g| *g.borrow_mut() = self.1.take());
         }
     }
-    let _restore = Restore(HOOKS.with(|h| h.borrow_mut().replace(hooks)));
+    let _restore = Restore(HOOKS.with(|h| h.borrow_mut().replace(hooks)), GONE.with(|g| g.borrow_mut().replace(Box::new(gone))));
     f()
+}
+
+/// Whether the client of the call on this thread has gone, so nobody reads its result.
+pub fn client_gone() -> bool {
+    GONE.with(|g| g.borrow().as_ref().is_some_and(|gone| gone()))
 }
 
 /// Whether a caller watches the call on this thread (it can cancel it and hears its steps).
@@ -54,6 +66,7 @@ pub fn has_call_hooks() -> bool {
 }
 
 thread_local! {
+    static GONE: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     static LEFT: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
     static UNDOING: Cell<bool> = const { Cell::new(false) };
 }
@@ -252,11 +265,21 @@ impl<T> Handoff<T> {
 /// [`interruptible_watching`] with nothing to report while it waits.
 #[cfg(test)]
 pub fn interruptible<T: Send + 'static>(name: &str, job: impl FnOnce(&Handoff<T>) + Send + 'static) -> Result<Option<T>, String> {
-    interruptible_watching(name, job, || ())
+    interruptible_watching(name, job, || ()).map(Result::ok)
+}
+
+/// A job whose caller has let go of it ([`interruptible_watching`]).
+pub struct Left(std::thread::JoinHandle<()>);
+
+impl Left {
+    /// Whether its thread has ended, so it does nothing more.
+    pub fn ended(&self) -> bool {
+        self.0.is_finished()
+    }
 }
 
 /// Runs `job` on a thread of its own while this thread watches the caller's cancel flag: the result
-/// the job gives, or `None` as soon as the caller cancels (checked every 20 ms). A job given back
+/// the job gives, or `Err` with the job as soon as the caller cancels (checked every 20 ms). A job given back
 /// its result by [`Handoff::give`] undoes it: its caller is gone. From then on [`call_canceled`] is
 /// true on the job's thread, so its own waits end too. Without hooks on this thread
 /// (nothing can cancel), runs `job` here. Calls `watch` on this thread each time it looks at the
@@ -266,11 +289,11 @@ pub fn interruptible_watching<T: Send + 'static>(
     name: &str,
     job: impl FnOnce(&Handoff<T>) + Send + 'static,
     mut watch: impl FnMut(),
-) -> Result<Option<T>, String> {
+) -> Result<Result<T, Left>, String> {
     let (handoff, rx) = Handoff::new();
     if !has_call_hooks() {
         job(&handoff);
-        return rx.try_recv().map(Some).map_err(|_| format!("`{name}` gave no result"));
+        return rx.try_recv().map(Ok).map_err(|_| format!("`{name}` gave no result"));
     }
     let handoff = std::sync::Arc::new(handoff);
     let theirs = handoff.clone();
@@ -289,10 +312,10 @@ pub fn interruptible_watching<T: Send + 'static>(
             watch();
         }
         match got {
-            Ok(result) => return Ok(Some(result)),
+            Ok(result) => return Ok(Ok(result)),
             // This thread's handoff holds a sender too, so the end is the thread's, not the channel's.
-            Err(RecvTimeoutError::Timeout) if thread.is_finished() => return rx.try_recv().map(Some).map_err(|_| ended()),
-            Err(RecvTimeoutError::Timeout) if call_canceled() => return Ok(handoff.leave(&rx)),
+            Err(RecvTimeoutError::Timeout) if thread.is_finished() => return rx.try_recv().map(Ok).map_err(|_| ended()),
+            Err(RecvTimeoutError::Timeout) if call_canceled() => return Ok(handoff.leave(&rx).ok_or(Left(thread))),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(ended()),
         }
@@ -421,6 +444,10 @@ mod tests {
         assert_eq!(said(), (true, true), "once its caller left");
         assert_eq!(said(), (false, true), "not while it undoes, and again after");
         with_call_hooks(hooks(&flag, &heard), || assert!(call_canceled() && !caller_left() && !undoing(call_canceled)));
+        // A cancel whose client still reads the answer isn't a client that has gone.
+        with_call_hooks(hooks(&flag, &heard), || assert!(call_canceled() && !client_gone()));
+        with_client_hooks(hooks(&flag, &heard), || true, || assert!(client_gone()));
+        assert!(!client_gone(), "and not after the call");
     }
 
     #[test]

@@ -886,9 +886,7 @@ impl Inner {
             let name = call.name.clone();
             let created = self.tasks.create_with(&name, move |ctl| {
                 let _held = held;
-                sim_api::with_call_hooks(ctl.hooks(), || {
-                    call.run(&safety, &drain, backend, (&pages, Some(&outputs)), &prepared, Era::Modern)
-                })
+                ctl.run_task(|| call.run(&safety, &drain, backend, (&pages, Some(&outputs)), &prepared, Era::Modern))
             });
             let result = match created {
                 Ok(mut handle) => {
@@ -906,7 +904,7 @@ impl Inner {
             Some(beat) => ctl.clone().on_step(beat.steps()),
             None => ctl.clone(),
         };
-        let result = sim_api::with_call_hooks(ctl.hooks(), || {
+        let result = ctl.run_blocking(|| {
             let outputs = ctx.output_schemas().then_some(&*self.outputs);
             call.run(&self.safety, &self.drain, self.backend.clone(), (&self.pages, outputs), &prepared, era)
         });

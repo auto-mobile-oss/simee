@@ -102,6 +102,10 @@ impl ClonePlan {
     pub(crate) fn cloned(&self) -> Vec<Value> {
         Vec::new()
     }
+
+    pub(crate) fn udid_of(&self, _: &str) -> Option<String> {
+        None
+    }
 }
 
 /// No goldens here: `clone_from` is refused, and without it there is nothing to clone.
@@ -118,8 +122,8 @@ pub(crate) fn boot_many_cloning(s: &mut Session, p: &Value, _: &dyn crate::progr
 }
 
 /// Never reached: no clones are made here.
-pub(crate) fn discard_clones(_: &mut Session, _: &ClonePlan) -> String {
-    String::new()
+pub(crate) fn discard_clones(_: &mut Session, _: &ClonePlan, _: &[String]) -> Option<String> {
+    None
 }
 
 /// No goldens on this host.
