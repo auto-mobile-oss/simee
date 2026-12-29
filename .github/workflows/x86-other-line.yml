@@ -1,0 +1,52 @@
+name: x86 other line
+# Throwaway (#4837): the second version again, as a run of 3 rounds was over the limit in one case (1.053) and one round was slow throughout.
+# Rule, before the run, on medians of 7 alternated rounds: with 8 addresses in one line at most 40 ns a call, and no case of at most 4 addresses,
+# and no miss case (1 place, 3 pages), over 1.05 of before. This run counts, whatever it says.
+on:
+  push:
+    branches: [x86-scaling/other-line-3]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'
+          cargo clippy --locked -p simee-emu-x86gen -p simee-emu-x86run --all-targets -- -D warnings
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86run
+          cargo test --locked --release --no-fail-fast -p simee-emu-x86soft
+          cargo test --locked -p simee-emu-x86run --lib
+          scripts/x86-coherence-mistakes.sh a-jump-has-two-places a-jump-is-in-both-lines other-line-is-not-noted jumps-go-from-the-first-place-only forgotten-jumps-stay-in-other-places
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - shell: bash
+        run: |
+          lscpu | grep 'Model name'
+          build() {
+            touch crates/emu-x86run/src/*.rs crates/emu-x86gen/src/*.rs
+            cp "$(cargo test --locked --release -p simee-emu-x86soft --test speed --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "speed").executable')" "speed-$1"
+          }
+          build fixed
+          git checkout -q fcc3d8dd7522a4df19c1eadb0ecc612946ef32c2 -- crates/emu-x86run/src crates/emu-x86gen/src
+          build main
+          ! cmp speed-main speed-fixed
+          speed() { "./speed-$1" --ignored --exact --nocapture --test-threads=1 speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep -o '[^.]*: [0-9.]* ns a call.*' | sed "s/^/SPEED $1 $2: /"; }
+          for n in 1 2 3 4 5 6 7; do
+            if [ $((n % 2)) = 1 ]; then speed fixed "$n"; speed main "$n"; else speed main "$n"; speed fixed "$n"; fi
+          done
