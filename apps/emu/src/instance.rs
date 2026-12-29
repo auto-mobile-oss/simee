@@ -678,11 +678,10 @@ impl Instance {
             height: self.avd.lcd().1,
             verbose: opts.verbose,
             display: display.clone(),
-            // The x86 board draws with Vulkan alone, whatever the image.
-            vulkan_only: cfg!(soft) || guest_on_angle(&self.avd),
-            virtual_queue: cfg!(soft) || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
+            vulkan_only: guest_on_angle(&self.avd),
+            virtual_queue: cfg!(soft) && guest_on_angle(&self.avd) || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
             // Their GLES encoder's transport (see `pipe_gles`).
-            pipe_gles: !cfg!(soft) && pipe_gles(&self.avd),
+            pipe_gles: pipe_gles(&self.avd),
             #[cfg(not(soft))]
             image_features: image_renderer_features(&self.avd),
             #[cfg(soft)]
@@ -1227,7 +1226,7 @@ impl std::io::Write for RotatingFile {
 
 /// Why a boot has no graphics although a renderer may be installed ([`host_gl_missing`]).
 #[cfg(boots)]
-const NO_HOST_GL: &str = "this image draws with the host's GL, which simee has none of on Linux (#2239); booting without \
+const NO_HOST_GL: &str = "this image draws with the host's GL, which simee has none of on arm64 Linux (#2239); booting without \
      graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
@@ -1281,10 +1280,10 @@ fn draws_on_host_gpu(avd: &Avd, opts: &Opts) -> bool {
 }
 
 /// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
-/// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without ANGLE, and x86_64 Linux's
-/// board starts it on Vulkan alone ([`Instance::gpu_spec`]).
+/// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without a host ANGLE. x86_64 Linux's has
+/// one, on lavapipe (#6013).
 pub fn host_gl_missing(avd: &Avd) -> bool {
-    cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
+    cfg!(hv_kvm) && !guest_on_angle(avd)
 }
 
 /// The pages the guest maps the renderer's memory in: x86_64's 16 KiB images emulate theirs, which
@@ -1767,7 +1766,11 @@ impl BootPlan {
             out.push("virtio-snd");
         }
         if self.hda {
-            out.push("Intel HDA (ICH6, QEMU's duplex codec) at 00:01.0");
+            out.push(if self.x86_board.is_some() {
+                "Intel HDA (ICH6, QEMU's duplex codec) at 00:18.0"
+            } else {
+                "Intel HDA (ICH6, QEMU's duplex codec) at 00:01.0"
+            });
         }
         if self.wifi {
             out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
@@ -2148,10 +2151,10 @@ fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
 /// Intel HDA (ICH6 with QEMU's duplex codec) as ALSA card 0, as stock gives API 29, 30 and 31 (its
 /// `-soundhw hda`; the images don't enable `VirtioSndCard`, and 29 and 30 have no virtio-snd
 /// driver). Without a card 0, API 31's ranchu audio HAL aborts (`!mSource`) and restarts each time
-/// something opens the mic (#2094). Only on the arm64 board and never beside virtio-snd.
-/// `EMU_INTEL_HDA=0` leaves it out, `1` adds it to any other arm64 image without virtio-snd.
+/// something opens the mic (#2094), and API 29's audio service crashes (#6080). Never beside virtio-snd.
+/// `EMU_INTEL_HDA=0` leaves it out, `1` adds it to any other image without virtio-snd.
 fn intel_hda(avd: &Avd, virtio_snd: bool, hda_override: Option<&str>) -> bool {
-    let fits = !avd.is_x86_64() && !virtio_snd;
+    let fits = !virtio_snd;
     match hda_override {
         Some("0" | "off" | "no") => false,
         Some("1" | "on" | "yes") => fits,
@@ -2204,6 +2207,9 @@ fn guest_ram_bytes(avd: &Avd, opts: &Opts) -> u64 {
     }
 }
 
+/// The PCI or platform devices whose partitions init links in `/dev/block/by-name`.
+const BOOT_DEVICES: &str = "androidboot.boot_devices";
+
 const CAMERA_HQ_EDGE: &str = "androidboot.qemu.camera_hq_edge_processing";
 
 fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
@@ -2212,7 +2218,7 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
     let heap = if opts.guest.low_ram { guest_flags::heap_mb(guest_ram_bytes(avd, opts) >> 20) } else { 576 };
     let mut bc = BootConfig::new();
     bc.set("androidboot.hardware", "ranchu")
-        .set("androidboot.boot_devices", if avd.is_x86_64() { emu_vmm::layout::x86::BOOT_DEVICES } else { "a003600.virtio_mmio" })
+        .set(BOOT_DEVICES, if avd.is_x86_64() { emu_vmm::layout::x86::BOOT_DEVICES } else { "a003600.virtio_mmio" })
         .set("androidboot.qemu", "1")
         .set("androidboot.qemu.avd_name", avd.name.as_str())
         .set("androidboot.serialno", opts.serialno.as_deref().unwrap_or(DEFAULT_SERIALNO))
@@ -2726,7 +2732,8 @@ pub fn allow_old_images() -> bool {
 /// whose kernels lack bootconfig), from the same entries: `androidboot.qemu.*` as `qemu.*`, the
 /// few properties bootconfig renamed back to their `qemu.*` names, the rest as they are. Init
 /// splits the command line on spaces without quoting, so a value with a space (the adb key) is
-/// left out; those images' adbd doesn't read it. ANGLE isn't on these images: GLES is the
+/// left out; those images' adbd doesn't read it. Several boot devices are a list with commas, which
+/// is how init reads them here. ANGLE isn't on these images: GLES is the
 /// image's own `emulation` driver (`qemu.gles=1`).
 fn legacy_cmdline(bc: &BootConfig, graphics: bool) -> String {
     let mut out = vec!["android.qemud=1".to_string(), "qemu.encrypt=1".to_string()];
@@ -2734,6 +2741,10 @@ fn legacy_cmdline(bc: &BootConfig, graphics: bool) -> String {
         out.push("qemu.gles=1".to_string());
     }
     for (k, v) in bc.entries() {
+        if k == BOOT_DEVICES {
+            out.push(format!("{k}={}", v.split_whitespace().collect::<Vec<_>>().join(",")));
+            continue;
+        }
         if v.contains(char::is_whitespace) || k == "androidboot.hardwareegl" || ANGLE_UI_KEYS.contains(&k.as_str()) {
             continue;
         }
@@ -2831,7 +2842,7 @@ fn default_egl(api: Option<u32>, image: AngleImage, angle_34: bool) -> &'static 
 }
 
 /// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
-/// Linux, where there is no host GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE
+/// Linux, where they were checked. What left API 34 screens black on lavapipe was the memory ANGLE
 /// writes its vertices to, which the GPU never saw (#5317), and the phones' unfinished screenshots were a fence the
 /// renderer lost (#5355). Other hosts have the encoder, or weren't checked (arm64 Linux).
 const ANGLE_34: bool = cfg!(soft);
@@ -2883,10 +2894,6 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
 fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
-        Some(34) if cfg!(target_arch = "x86_64") => {
-            "of API 34's images, only the current phone and Wear OS images and Automotive with Google APIs are \
-             known to work on their own ANGLE (EMU_GUEST_EGL=angle tries another)"
-        }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
     }
@@ -3032,14 +3039,15 @@ fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
 }
 
-/// [`image_renderer_features`] for the x86 board. An image before API 36 goes without the
+/// [`image_renderer_features`] for the x86 board. A guest on ANGLE before API 36 goes without the
 /// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
 /// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
-/// and the display restarts, where without the cache only the decoder crashes (#4723).
+/// and the display restarts, where without the cache only the decoder crashes (#4723). A guest on the
+/// GLES encoder imports nothing: it keeps the cache, which its decoder needs (#6013).
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     let mut features = image_renderer_features(avd);
-    if !fixed && avd.api_level().is_some_and(|api| api < 36) {
+    if !fixed && guest_on_angle(avd) && avd.api_level().is_some_and(|api| api < 36) {
         features.retain(|&f| f != "YuvCache");
     }
     features
@@ -3287,6 +3295,8 @@ mod tests {
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
         assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+        add_image(&s, "encoder", 33, "YUVCache = on\n");
+        assert_eq!(of("encoder"), ["YuvCache"], "its GLES isn't ANGLE");
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
         let mut p = plan(&s, "x86-35");
@@ -3499,6 +3509,9 @@ mod tests {
         assert!(!p("r").cmdline.split(' ').any(|w| w == switch), "API 30 records from the card");
         assert!(!p("q").cmdline.contains(SIMULATE_INPUT));
         assert!(p("r").devices().iter().any(|d| d.starts_with("Intel HDA")));
+        // The x86 board has it too (#6080), in a slot of its own.
+        add_image_for(&s, "x86-r", 30, "x86_64", "");
+        assert!(p("x86-r").hda && p("x86-r").devices().iter().any(|d| d.starts_with("Intel HDA") && d.ends_with("00:18.0")));
         let off = |name: &str| BootPlan::with_overrides(&s.env.load(name).expect("load"), &Opts::default(), None, false, Some("0"));
         assert!(!off("q").hda && !off("r").hda && !off("s").hda, "EMU_INTEL_HDA=0 leaves the card out");
         // Without the card (EMU_INTEL_HDA=0) API 30 falls back to #2094's generated mic.
@@ -3529,6 +3542,11 @@ mod tests {
         // No ANGLE on these images: neither its driver nor what the UI draws with under it.
         assert_eq!(line, "android.qemud=1 qemu.encrypt=1 qemu.gles=1 qemu.gltransport=pipe androidboot.vbmeta.size=4352");
         assert!(!legacy_cmdline(&bc, false).contains("qemu.gles"));
+
+        // The x86 board has two boot devices. Without them init links no partition by name, and restarts (#6013).
+        bc.set(BOOT_DEVICES, emu_vmm::layout::x86::BOOT_DEVICES);
+        let line = legacy_cmdline(&bc, true);
+        assert!(line.ends_with(" androidboot.boot_devices=pci0000:00/0000:00:03.0,pci0000:00/0000:00:06.0"), "{line}");
     }
 
     #[test]
@@ -3602,10 +3620,10 @@ mod tests {
         }
     }
 
-    /// Linux boots have no host GL ([`host_gl_missing`]), so they take guests on ANGLE only.
+    /// arm64 Linux boots have no host GL ([`host_gl_missing`]), so they take guests on ANGLE only.
     /// Every other host boots the guests on the GLES encoder too.
     #[test]
-    fn only_linux_lacks_the_host_gl_an_encoder_guest_needs() {
+    fn only_arm64_linux_lacks_the_host_gl_an_encoder_guest_needs() {
         let s = sdk("kvm-host-gl");
         add_image(&s, "t", 33, "AndroidbootProps2 = on\n");
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
@@ -3615,7 +3633,7 @@ mod tests {
         for (name, encoder) in [("t", true), ("u", true), ("car", !cfg!(soft)), ("w", false)] {
             let avd = s.env.load(name).expect("load");
             assert_eq!(guest_on_angle(&avd), !encoder, "{name}");
-            assert_eq!(host_gl_missing(&avd), cfg!(any(hv_kvm, soft)) && encoder, "{name}");
+            assert_eq!(host_gl_missing(&avd), cfg!(hv_kvm) && encoder, "{name}");
         }
     }
 
@@ -3787,7 +3805,7 @@ mod tests {
             let props = s.root.join("sdk/system-images").join(dir).join("arm64-v8a/source.properties");
             std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
         }
-        // Automotive and the phones only on x86-64 Linux, which has no host GL and where they were checked (#5317).
+        // Automotive and the phones only on x86-64 Linux, where they were checked (#5317).
         for (name, want, on_x86_linux) in
             [("phone", "angle", "angle"), ("tv", "emulation", "emulation"), ("car", "emulation", "angle"), ("headset", "angle", "angle")]
         {
@@ -3830,7 +3848,6 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("current phone and Wear OS images"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 

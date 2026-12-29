@@ -5,6 +5,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidBiometricSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationPrompt
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidLocationSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidNotificationSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPictureInPicture
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMicrophone
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidShareSheet
 import dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi
@@ -50,6 +51,7 @@ internal fun appShellPlatform(
       PrototypeMediaModule(
         Media3PrototypeVideoEngine(activity),
         appShellMediaFiles(activity.assets, media),
+        pictureInPicture = AndroidPictureInPicture(activity),
       ),
       PrototypeAudioRecorderModule(
         AndroidPrototypeMicrophone(activity.applicationContext),

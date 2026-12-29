@@ -210,6 +210,8 @@ pub fn drain(s: &mut crate::State) -> bool {
 pub enum Cause {
     /// Nothing is wrong: the host has no devices yet.
     None,
+    /// Nothing is wrong: nothing has made the device set the window is scoped to yet (#6071).
+    NoSet,
     /// The simulator service can't be reached: Xcode is missing, not selected, or too old.
     Xcode,
     /// The simulator service hasn't answered yet; the scanner keeps asking (#5898).
@@ -249,6 +251,9 @@ pub fn classify(error: Option<&ScanError>, sdk_missing: bool) -> Empty {
         }
         Some(e) if e.cause == ScanCause::Waiting => {
             Empty { cause: Cause::Waiting, title: WAITING_TITLE, detail: e.message.clone(), fix: Fix::OpenHealth }
+        }
+        Some(e) if e.cause == ScanCause::NoSet => {
+            Empty { cause: Cause::NoSet, title: "No simulators yet", detail: e.message.clone(), fix: Fix::NewDevice }
         }
         Some(e) => Empty { cause: Cause::Scan, title: "Couldn't list devices", detail: e.message.clone(), fix: Fix::OpenTooling },
         None if sdk_missing => Empty {
@@ -391,6 +396,32 @@ mod tests {
         show(&mut rt, Scan { devices: vec![pixel], ..Scan::default() });
         assert!(rt.find("devices-waiting").is_none());
         assert_eq!((rt.state.scan_error, rt.state.status.as_deref()), (false, None));
+    }
+
+    /// A window scoped to a device set nothing has made (a new namespace, #6071): an empty list that names
+    /// the set and offers New device, no error, and looking at it makes no directory.
+    #[test]
+    fn a_device_set_not_made_yet_is_an_empty_list() {
+        use crate::scan::Scan;
+        let set = std::env::temp_dir().join(format!("simee-unmade-set-{}", std::process::id()));
+        let path = set.to_str().expect("utf-8");
+        let unmade = ScanError::unmade_set(Some(path)).expect("not made");
+        assert_eq!(unmade.cause, ScanCause::NoSet);
+        assert!(!set.exists(), "looking makes nothing");
+        assert!(ScanError::unmade_set(None).is_none() && ScanError::unmade_set(std::env::temp_dir().to_str()).is_none());
+
+        let mut rt = runtime(|_| {});
+        rt.state.apply_scan(Scan { error: Some(unmade), ..Scan::default() });
+        rt.invalidate();
+        rt.frame(1.0);
+        rt.frame(2.0);
+        let e = current(&rt.state);
+        assert_eq!((e.cause, e.title), (Cause::NoSet, "No simulators yet"));
+        assert!(e.detail.contains(path), "{}", e.detail);
+        assert_eq!((rt.state.scan_error, rt.state.status.as_deref()), (false, None), "not an error");
+        press(&mut rt, "empty-state-action");
+        assert!(rt.state.new_device.form.is_some(), "the New device sheet opened");
+        assert!(!set.exists());
     }
 
     #[test]

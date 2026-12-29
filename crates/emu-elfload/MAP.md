@@ -17,6 +17,7 @@ which library comes next, and this crate maps, writes and calls.
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
 - `errno.rs` (what Android calls its error numbers; the host's own are mapped by `os/`)
 - `exports.rs` (what a library gives to others: names, addresses, thread-local variables)
+- `film.rs` (`SurfaceTexture.updateTexImage`: the last picture of one, as a texture of the app's own OpenGL)
 - `gl.rs` (EGL and OpenGL ES for an app's own renderer, from simee's ANGLE on SwiftShader; a window's surface is drawn off screen and copied at each swap)
 - `input.rs` (`AInputQueue`, `AInputEvent`: the touches and keys of a window an activity in a library draws)
 - `java_gl.rs` (Java's own OpenGL ES and EGL classes: one function for all their natives, over `gl.rs`)

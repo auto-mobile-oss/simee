@@ -29,6 +29,10 @@ internal object PrototypeMediaQueue {
   fun fullscreen(node: JsonObject): Boolean =
     node.text("type") == "videoPlayer" && node["fullscreen"] == JsonPrimitive(true)
 
+  /** The same for prototype_platform_media_pip_v1. */
+  fun pictureInPicture(node: JsonObject): Boolean =
+    node.text("type") == "videoPlayer" && node["pictureInPicture"] == JsonPrimitive(true)
+
   /** The first queue rule a spec's `media.players` break. */
   fun error(root: JsonObject): PrototypeSpecError? =
     root.member("media")?.member("players").orEmpty().firstNotNullOfOrNull { (id, raw) ->

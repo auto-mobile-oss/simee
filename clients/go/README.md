@@ -58,7 +58,9 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
 - A failed call returns a `*simee.APIError` with the server's `error_detail`: `Code`, `Class`, `Retryable`, `RetryAfter`
   and `SameDevice` ([api.md](../../docs/api.md) "Typed errors"; `simee.ErrorCodes` is the table). A missing server or a
   broken connection is a `*simee.ConnectError`, a reply that is not a response a `*simee.ProtocolError`.
-- Canceling a call's context returns at once and drops the connection; the next call connects again.
+- Canceling a call's context returns at once and drops the connection; the next call connects again. For `Boot`,
+  `BootMany`, `GoldenEnsure` and `OpenSession` that cancels the call in the server too: the devices it started are shut
+  down.
 
 ## Find, install and start
 
