@@ -139,9 +139,11 @@ type ActResult struct {
 	AxError       *float64       `json:"ax_error,omitzero"`
 	BackendUsed   *string        `json:"backend_used,omitzero"`
 	CustomActions []string       `json:"custom_actions,omitzero"`
+	Gesture       *string        `json:"gesture,omitzero"`
 	Key           string         `json:"key"`
 	Link          *string        `json:"link,omitzero"`
 	NoTap         *string        `json:"no_tap,omitzero"`
+	Note          *string        `json:"note,omitzero"`
 	Offered       *bool          `json:"offered"`
 	Secure        *bool          `json:"secure,omitzero"`
 	Settle        map[string]any `json:"settle,omitzero"`

@@ -323,6 +323,8 @@ pub struct IosActed {
     /// (`sim_a11y::ios_act::press_point`), or why there is none (covered, off screen, changed
     /// after the refusal). `None` when no press is considered.
     pub press: Option<Result<(i32, i32), String>>,
+    /// Whether VoiceOver was switched on when `press` was found; `None` when no read said.
+    pub voiceover: Option<bool>,
     /// The link `activate_link` activated: its label.
     pub link: Option<String>,
     /// The control a `click` or a press held went to because the named node isn't one

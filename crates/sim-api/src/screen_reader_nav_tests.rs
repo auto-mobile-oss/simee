@@ -25,6 +25,10 @@ struct Form {
     refuses: Option<Acted>,
     /// A row put in above the form after each gesture, which moves every key: how many.
     above: Option<usize>,
+    /// Whether the page scrolls when a tap moves the focus.
+    scrolls: bool,
+    /// The element a tap moves the focus to when it isn't the one under the finger.
+    lands: Option<usize>,
     clock: Duration,
 }
 
@@ -44,6 +48,8 @@ fn form(reader: sr::Reader, at: Option<usize>) -> Form {
         reads: None,
         refuses: None,
         above: None,
+        scrolls: false,
+        lands: None,
         clock: Duration::ZERO,
     }
 }
@@ -118,6 +124,13 @@ impl Remote for Form {
             Gesture::TopTap { .. } => self.go(0),
         }
         Ok(None)
+    }
+
+    fn tap(&mut self, (_, y): (f64, f64)) -> Result<(), String> {
+        self.log.push("tap".into());
+        self.page += usize::from(self.scrolls);
+        self.go(self.lands.unwrap_or((y / 100.0) as usize));
+        Ok(())
     }
 
     fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String> {
@@ -297,6 +310,9 @@ fn a_focus_that_cant_be_read_is_never_guessed() {
         fn gesture(&mut self, g: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
             self.0.gesture(g, size, at)
         }
+        fn tap(&mut self, _: (f64, f64)) -> Result<(), String> {
+            unreachable!()
+        }
         fn act(&mut self, _: i64, _: &str, _: &str) -> Result<Acted, String> {
             unreachable!()
         }
@@ -366,4 +382,36 @@ fn gestures_are_the_touch_calls_a_reader_takes() {
     }
     assert!(slow_taps(Duration::from_millis(120)).is_none());
     assert!(slow_taps(Duration::from_millis(480)).unwrap().contains("480 ms apart"));
+}
+
+#[test]
+fn a_press_puts_voiceovers_focus_on_the_node_and_then_double_taps_it() {
+    let at = (380, 250);
+    // Its focus is elsewhere: a double tap before it moved would activate that element.
+    let mut f = form(sr::Reader::VoiceOver, Some(0));
+    assert_eq!(press(&mut f, 1, "k2", at), Ok(Pressed::Sent(None)));
+    assert_eq!((f.log.as_slice(), f.tapped, f.on), (["tap".to_owned(), "double_tap".to_owned()].as_slice(), Some((380.0, 250.0)), true));
+    assert!(f.clock >= SELECT_GAP, "never three taps in a row");
+    // It is there already.
+    let mut f = form(sr::Reader::VoiceOver, Some(2));
+    assert_eq!(press(&mut f, 1, "k2", at), Ok(Pressed::Sent(None)));
+    assert_eq!((f.log.as_slice(), f.on), (["double_tap".to_owned()].as_slice(), true));
+}
+
+#[test]
+fn a_press_that_cant_be_aimed_sends_no_tap_and_says_why() {
+    let nothing = |mut f: Form, why: &str| {
+        match press(&mut f, 1, "k2", (380, 250)) {
+            Ok(Pressed::Nothing(said)) => assert!(said.contains(why), "{said}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert!(f.tapped.is_none() && !f.log.contains(&"double_tap".to_owned()), "{why}: {:?}", f.log);
+    };
+    let on = |at| form(sr::Reader::VoiceOver, at);
+    nothing(Form { lag: 100, ..on(Some(0)) }, "didn't reach the element within 2 s");
+    nothing(Form { lands: Some(1), ..on(Some(0)) }, "didn't reach the element");
+    nothing(Form { unread: Some("AX error -25205"), ..on(Some(0)) }, "-25205");
+    nothing(Form { reads: Some(0), ..on(Some(2)) }, "went away");
+    nothing(Form { reads: Some(2), ..on(Some(0)) }, "went away");
+    nothing(Form { scrolls: true, ..on(Some(0)) }, "moved as VoiceOver's focus reached it");
 }

@@ -214,6 +214,8 @@ struct Answer {
     #[serde(default)]
     automation: Option<bool>,
     #[serde(default)]
+    voiceover: Option<bool>,
+    #[serde(default)]
     screen: Option<LiveScreen>,
     #[serde(default)]
     processes: Vec<RawProcess>,
@@ -463,6 +465,9 @@ pub struct Observation {
     /// Whether the device's automation mode was on at the read (`ios_automation`); `None` from a
     /// helper that doesn't say.
     pub automation: Option<bool>,
+    /// Whether VoiceOver was switched on at the read; `None` from a helper that can't say.
+    #[serde(skip)]
+    pub voiceover: Option<bool>,
     /// How long the helper took, in milliseconds.
     pub helper_ms: f64,
     /// The interface's turn over the read, from who made it (`turn_over_read`); `None` when it
@@ -591,6 +596,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         errors,
         enabled_app_accessibility: answer.enabled_app_accessibility,
         automation: answer.automation,
+        voiceover: answer.voiceover,
         helper_ms: answer.ms,
         turn: None,
         card_hits: answer.card_hits,

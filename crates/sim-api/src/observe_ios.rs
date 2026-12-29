@@ -740,6 +740,7 @@ impl Reader for IosReader {
             if act.taps_when_refused() && !acted.accepted && acted.ax_error.is_some() {
                 acted.press = Some(match server.observe() {
                     Ok(mut again) => {
+                        acted.voiceover = again.voiceover;
                         h.arrange(&mut again, &shown);
                         let key = act.press_key(acted.owner.as_ref());
                         let node = ios_wire::locate(&again, act.window, key).map(|(_, n)| n);
@@ -825,6 +826,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         ax_error: Some(acted.ax_error),
         custom_actions: acted.custom_actions.map(|names| names.iter().map(|n| ios_act::custom_name(n).to_owned()).collect()),
         press: None,
+        voiceover: None,
         link,
         owner,
     })
