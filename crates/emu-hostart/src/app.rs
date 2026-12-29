@@ -426,18 +426,26 @@ struct Extra<'a> {
     more: More<'a>,
 }
 
+/// Where the runner gets the system's fonts from, the image's folder if there is one, and where it writes them.
+fn fonts(image: Option<&Path>, to: Option<&Path>) -> Vec<String> {
+    let mut args = Vec::new();
+    #[cfg(unix)]
+    if let Some(folder) = image.and_then(Path::parent) {
+        args.extend(["--font-table".to_owned(), folder.join(crate::image::FONTS).display().to_string()]);
+    }
+    #[cfg(not(unix))]
+    let _ = image;
+    if let Some(to) = to {
+        args.extend(["--write-font-table".to_owned(), to.display().to_string()]);
+    }
+    args
+}
+
 /// Starts the program in `work`, over the runner.
 fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits: &Limits<'_>) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
-    let mut runner = Vec::new();
-    #[cfg(unix)]
-    if let Some(table) = host.image.and_then(Path::parent).map(|dir| dir.join(crate::image::FONTS)) {
-        runner.extend(["--font-table".to_owned(), table.display().to_string()]);
-    }
-    if let Some(to) = with.more.fonts_to {
-        runner.extend(["--write-font-table".to_owned(), to.display().to_string()]);
-    }
+    let mut runner = fonts(host.image, with.more.fonts_to);
     runner.extend(["--main".to_owned(), MAIN.to_owned()]);
     runner.extend_from_slice(args);
     let mut classpath = vec![dex];
