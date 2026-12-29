@@ -23,6 +23,19 @@ jobs:
           lscpu | grep 'Model name'
           cargo test --locked --release --no-fail-fast -p simee-emu-x86run
           cargo test --locked -p simee-emu-x86run --lib
+          scripts/x86-coherence-mistakes.sh a-jump-has-two-places other-line-is-not-noted jumps-go-from-the-first-place-only forgotten-jumps-stay-in-other-places
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-toolchain
+      - shell: bash
+        run: |
+          lscpu | grep 'Model name'
           speed() { cargo test --locked --release -p simee-emu-x86soft --test speed -- --ignored --exact --nocapture speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep 'ns a call' | sed "s/^/SPEED $1: /"; }
           for n in 1 2 3; do
             speed "fixed $n"
@@ -32,4 +45,3 @@ jobs:
             git checkout -q HEAD -- crates
             touch crates/emu-x86run/src/*.rs crates/emu-x86gen/src/*.rs
           done
-          scripts/x86-coherence-mistakes.sh a-jump-has-two-places other-line-is-not-noted jumps-go-from-the-first-place-only forgotten-jumps-stay-in-other-places
