@@ -1,7 +1,8 @@
 //! `simee host-app` (#4487, experimental): the `host_app` method (docs/host-app.md). An APK's activity started on
-//! host ART with no emulator, or an iOS app built for the simulator started with none booted, steps done in it, and a line for each with what the screen says. What only a stand-in
-//! answered is listed after the step that first used it, but for the reviewed harmless ones; the command exits
-//! non-zero unless every step was done. `--json` prints the method's answer instead.
+//! host ART with no emulator, or an iOS app built for the simulator started with none booted, steps done in it, and a
+//! line for each with what the screen says. What only a stand-in answered is listed after the step that first used it,
+//! but for the reviewed harmless ones; the command exits non-zero unless every step was done. `--json` prints the
+//! method's answer instead.
 
 use std::io::Write;
 use std::path::Path;
@@ -36,7 +37,7 @@ pub struct HostAppArgs {
     /// Android: end the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
-    /// Android: run the app's code as you, with your files and network: only for an app of your own. Needed on Linux, which has no sandbox yet.
+    /// Android: run the app's code as you, with your files and network: only for an app of your own.
     #[arg(long)]
     pub no_sandbox: bool,
     /// How long the run may take (default 120).

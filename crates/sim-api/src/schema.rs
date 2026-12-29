@@ -427,7 +427,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
-        "absent" if method == "notification" => Bool,
+        "absent" | "unlock" if method == "notification" => Bool,
         "picture" | "importance" if method == "notification_post" => Str,
         // Its buttons: {label, intent}.
         "actions" if method == "notification_post" => Objects,
