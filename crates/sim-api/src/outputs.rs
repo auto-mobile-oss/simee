@@ -184,7 +184,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
-            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, lease_ttl_s: number, lease_expires_in_s: number,
+            state: "starting"|"running"|"ended", reason?: string, input: boolean, input_note?: string, level_note?: string, lease_ttl_s: number, lease_expires_in_s: number,
             stages: [{stage: string, ms: number}], stats: {encoded: number, sent: number, heartbeats: number, keyframes: number,
             bytes: number, fps: number|null, bitrate_bps: number|null, bitrate_estimate_bps: number|null, pli: number, fir: number,
             input_events: number, input_errors: number, last_input_error?: string}"#,

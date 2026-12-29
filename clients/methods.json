@@ -16816,6 +16816,9 @@
           "lease_ttl_s": {
             "type": "number"
           },
+          "level_note": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -16993,6 +16996,9 @@
           },
           "lease_ttl_s": {
             "type": "number"
+          },
+          "level_note": {
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -17176,6 +17182,9 @@
             },
             "lease_ttl_s": {
               "type": "number"
+            },
+            "level_note": {
+              "type": "string"
             },
             "name": {
               "type": "string"

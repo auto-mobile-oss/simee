@@ -7783,6 +7783,7 @@ class _StreamStatusResult(TypedDict):
 
 class StreamStatusResult(_StreamStatusResult, total=False):
     input_note: str
+    level_note: str
     reason: str
 
 
@@ -7829,6 +7830,7 @@ class _StreamStopResult(TypedDict):
 class StreamStopResult(_StreamStopResult, total=False):
     delete_error: str
     input_note: str
+    level_note: str
     reason: str
 
 
@@ -7873,6 +7875,7 @@ class _StreamsResultItem(TypedDict):
 
 class StreamsResultItem(_StreamsResultItem, total=False):
     input_note: str
+    level_note: str
     reason: str
 
 
