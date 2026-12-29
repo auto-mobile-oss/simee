@@ -5874,7 +5874,7 @@ type GlobalActionParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// GlobalAction calls `global_action`: Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's Platforms: Android, iOS.
+// GlobalAction calls `global_action`: Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid, and for the last three showing: whether it came up, with a warning when it didn't); the others answer unsupported. Errors as observe's Platforms: Android, iOS.
 func (c *Client) GlobalAction(ctx context.Context, params GlobalActionParams) (result GlobalActionResult, err error) {
 	err = c.do(ctx, "global_action", params, params.Extra, true, &result)
 	return result, err

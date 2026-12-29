@@ -2676,7 +2676,9 @@ class _GlobalActionResult(TypedDict):
 
 
 class GlobalActionResult(_GlobalActionResult, total=False):
+    showing: bool
     via: str
+    warning: str
 
 
 class _Golden(TypedDict):
