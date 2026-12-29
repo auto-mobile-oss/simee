@@ -1,0 +1,14 @@
+{
+ "label": "boot-full-r2",
+ "avd": "exp",
+ "opts": "-profile full",
+ "boot_completed_ms": 100395,
+ "launcher_ms": 118877,
+ "host_jiffies": {
+  "busy": 33093,
+  "idle": 14852,
+  "steal": 4,
+  "total": 47949
+ },
+ "emu_rss": "VmHWM:=2815560 VmRSS:=2815560 "
+}

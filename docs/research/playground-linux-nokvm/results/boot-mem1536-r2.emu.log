@@ -1,0 +1,170 @@
+emu: display profile software-lite (540x960 at 240 dpi, 30 Hz): the default for a headless boot on x86_64 Linux (no display on this host); -profile full keeps the AVD's own display
+emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board
+emu: not on KVM, which is several times faster: -accel off
+emu: gfxstream renderer from /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64 (simee's gfxstream release simee-2026.12.30 (preferred; rest of lib64 from simee r37.3.10))
+emu: exp on emulator-5554 (adb port 5555)
+emu: Android's /init is changed in memory: it doesn't wait 2 s for a link that never comes (EMU_INIT_WAIT=stock boots it as shipped)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(904)] Gfxstream Renderer Version: Meson Build
+gfxstream: [features.cpp(215)] Gfxstream feature RefCountPipe enabled
+gfxstream: [features.cpp(215)] Gfxstream feature GlDirectMem enabled
+gfxstream: [features.cpp(215)] Gfxstream feature GuestVulkanMaxApiVersion 1.3.0
+gfxstream: [features.cpp(215)] Gfxstream feature VulkanVirtualQueue enabled
+gfxstream: [features.cpp(215)] Gfxstream feature HasSharedSlotsHostMemoryAllocator enabled
+gfxstream: [features.cpp(215)] Gfxstream feature YuvCache enabled
+gfxstream: [vulkan_dispatch.cpp(127)] initIcdPaths: ICD set to 'lavapipe', using Lavapipe ICD
+gfxstream: [vulkan_dispatch.cpp(92)] Setting ICD filenames for the loader = /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/lvp_icd.json
+gfxstream: [shared_library.cpp(43)] SharedLibrary::open for [/workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/libvulkan.so.1]
+gfxstream: [vulkan_dispatch.cpp(219)] Added library: /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/libvulkan.so.1
+gfxstream: [vk_common_operations.cpp(1184)] llvmpipe (LLVM 22.1.8, 256 bits) can't export dma-bufs, so they aren't used.
+gfxstream: [vk_common_operations.cpp(1366)] Selecting Vulkan device: llvmpipe (LLVM 22.1.8, 256 bits), Version: 1.4.354
+gfxstream: [vk_common_operations.cpp(1370)] Using Vulkan externalMemoryMode: OpaqueFd for VkEmulation
+gfxstream: [vk_utils.cpp(318)] Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16 does not support YCbCr sampler conversion
+gfxstream: [vk_common_operations.cpp(1722)] Initializing VkEmulation features:
+gfxstream: [vk_common_operations.cpp(1724)]     glInteropSupported: false
+gfxstream: [vk_common_operations.cpp(1725)]     useDeferredCommands: true
+gfxstream: [vk_common_operations.cpp(1727)]     createResourceWithRequirements: true
+gfxstream: [vk_common_operations.cpp(1729)]     useVulkanComposition: true
+gfxstream: [vk_common_operations.cpp(1731)]     useVulkanNativeSwapchain: true
+gfxstream: [vk_common_operations.cpp(1732)]     enable guestRenderDoc: false
+gfxstream: [vk_common_operations.cpp(1734)]     enable Ycbcr emulation: false
+gfxstream: [vk_common_operations.cpp(1735)]     guestVulkanOnly: true
+gfxstream: [vk_common_operations.cpp(1737)]     useDedicatedAllocations: false
+gfxstream: [vk_common_operations.cpp(1741)]     guestVulkanMaxApiVersion: 1.3.0
+gfxstream: [vk_common_operations.cpp(1743)]     enableProtectedMemoryEmulation: false
+gfxstream: [vk_common_operations.cpp(1747)]     VulkanDisableShaderFloatControls2: disabled (Default reason)
+emu: vCPUs started 573 ms after launch (159 ms in machine setup)
+gfxstream: [compositor_vk.cpp(200)] Created CompositorVk
+gfxstream: [frame_buffer.cpp(1681)] Graphics Adapter Vendor llvmpipe (Vendor 0x10005)
+gfxstream: [frame_buffer.cpp(1682)] Graphics Adapter llvmpipe (LLVM 22.1.8, 256 bits)
+gfxstream: [frame_buffer.cpp(1683)] Graphics API Version Vulkan 1.4.344, Mesa 26.2.8 (git-5f6766a8f1) (LLVM 22.1.8), Mesa 26.2.8 (git-5f6766a8f1) (LLVM 22.1.8) (VK_DRIVER_ID_MESA_LLVMPIPE Driver Version 0x6802008 Decoded As 26.2.8)
+gfxstream: [frame_buffer.cpp(1684)] Graphics API Extensions VK_KHR_device_group_creation VK_KHR_external_fence_capabilities VK_KHR_external_memory_capabilities VK_KHR_external_semaphore_capabilities VK_KHR_get_physical_device_properties2 VK_KHR_get_surface_capabilities2 VK_KHR_surface VK_KHR_surface_maintenance1 VK_KHR_surface_protected_capabilities VK_KHR_xcb_surface VK_KHR_xlib_surface VK_EXT_debug_report VK_EXT_debug_utils VK_EXT_headless_surface VK_EXT_surface_maintenance1 VK_EXT_swapchain_colorspace VK_KHR_portability_enumeration VK_LUNARG_direct_driver_loading
+gfxstream: [frame_buffer.cpp(1685)] Graphics Device Extensions VK_KHR_8bit_storage VK_KHR_16bit_storage VK_KHR_acceleration_structure VK_KHR_bind_memory2 VK_KHR_buffer_device_address VK_KHR_compute_shader_derivatives VK_KHR_cooperative_matrix VK_KHR_copy_commands2 VK_KHR_copy_memory_indirect VK_KHR_create_renderpass2 VK_KHR_dedicated_allocation VK_KHR_deferred_host_operations VK_KHR_depth_stencil_resolve VK_KHR_descriptor_update_template VK_KHR_device_address_commands VK_KHR_device_group VK_KHR_draw_indirect_count VK_KHR_driver_properties VK_KHR_dynamic_rendering VK_KHR_dynamic_rendering_local_read VK_KHR_external_fence VK_KHR_external_fence_fd VK_KHR_external_memory VK_KHR_external_memory_fd VK_KHR_external_semaphore VK_KHR_external_semaphore_fd VK_KHR_format_feature_flags2 VK_KHR_get_memory_requirements2 VK_KHR_global_priority VK_KHR_image_format_list VK_KHR_imageless_framebuffer VK_KHR_incremental_present VK_KHR_index_type_uint8 VK_KHR_line_rasterization VK_KHR_load_store_op_none VK_KHR_maintenance1 VK_KHR_maintenance2 VK_KHR_maintenance3 VK_KHR_maintenance4 VK_KHR_maintenance5 VK_KHR_maintenance6 VK_KHR_maintenance7 VK_KHR_maintenance8 VK_KHR_maintenance9 VK_KHR_maintenance10 VK_KHR_maintenance11 VK_KHR_map_memory2 VK_KHR_multiview VK_KHR_pipeline_library VK_KHR_push_descriptor VK_KHR_ray_query VK_KHR_ray_tracing_maintenance1 VK_KHR_ray_tracing_pipeline VK_KHR_ray_tracing_position_fetch VK_KHR_relaxed_block_layout VK_KHR_robustness2 VK_KHR_sampler_mirror_clamp_to_edge VK_KHR_sampler_ycbcr_conversion VK_KHR_separate_depth_stencil_layouts VK_KHR_shader_atomic_int64 VK_KHR_shader_clock VK_KHR_shader_draw_parameters VK_KHR_shader_expect_assume VK_KHR_shader_float16_int8 VK_KHR_shader_float_controls VK_KHR_shader_float_controls2 VK_KHR_shader_integer_dot_product VK_KHR_shader_maximal_reconvergence VK_KHR_shader_non_semantic_info VK_KHR_shader_quad_control VK_KHR_shader_relaxed_extended_instruction VK_KHR_shader_subgroup_extended_types VK_KHR_shader_subgroup_rotate VK_KHR_shader_terminate_invocation VK_KHR_shader_untyped_pointers VK_KHR_spirv_1_4 VK_KHR_storage_buffer_storage_class VK_KHR_swapchain VK_KHR_swapchain_maintenance1 VK_KHR_swapchain_mutable_format VK_KHR_synchronization2 VK_KHR_timeline_semaphore VK_KHR_unified_image_layouts VK_KHR_uniform_buffer_standard_layout VK_KHR_variable_pointers VK_KHR_vertex_attribute_divisor VK_KHR_vulkan_memory_model VK_KHR_workgroup_memory_explicit_layout VK_KHR_zero_initialize_workgroup_memory VK_EXT_4444_formats VK_EXT_attachment_feedback_loop_dynamic_state VK_EXT_attachment_feedback_loop_layout VK_EXT_blend_operation_advanced VK_EXT_border_color_swizzle VK_EXT_calibrated_timestamps VK_EXT_color_write_enable VK_EXT_conditional_rendering VK_EXT_custom_border_color VK_EXT_debug_marker VK_EXT_depth_bias_control VK_EXT_depth_clip_control VK_EXT_depth_clip_enable VK_EXT_depth_range_unrestricted VK_EXT_descriptor_buffer VK_EXT_descriptor_heap VK_EXT_descriptor_indexing VK_EXT_device_generated_commands VK_EXT_dynamic_rendering_unused_attachments VK_EXT_extended_dynamic_state VK_EXT_extended_dynamic_state2 VK_EXT_extended_dynamic_state3 VK_EXT_external_memory_dma_buf VK_EXT_external_memory_host VK_EXT_fragment_shader_interlock VK_EXT_global_priority VK_EXT_global_priority_query VK_EXT_graphics_pipeline_library VK_EXT_hdr_metadata VK_EXT_host_image_copy VK_EXT_host_query_reset VK_EXT_image_2d_view_of_3d VK_EXT_image_robustness VK_EXT_image_sliced_view_of_3d VK_EXT_image_view_min_lod VK_EXT_index_type_uint8 VK_EXT_inline_uniform_block VK_EXT_legacy_vertex_attributes VK_EXT_line_rasterization VK_EXT_load_store_op_none VK_EXT_memory_budget VK_EXT_memory_priority VK_EXT_mesh_shader VK_EXT_multi_draw VK_EXT_multisampled_render_to_single_sampled VK_EXT_multisampled_render_to_swapchain VK_EXT_mutable_descriptor_type VK_EXT_nested_command_buffer VK_EXT_non_seamless_cube_map VK_EXT_pageable_device_local_memory VK_EXT_pipeline_creation_cache_control VK_EXT_pipeline_creation_feedback VK_EXT_pipeline_library_group_handles VK_EXT_pipeline_protected_access VK_EXT_pipeline_robustness VK_EXT_post_depth_coverage VK_EXT_primitive_restart_index VK_EXT_primitive_topology_list_restart VK_EXT_primitives_generated_query VK_EXT_private_data VK_EXT_provoking_vertex VK_EXT_queue_family_foreign VK_EXT_rasterization_order_attachment_access VK_EXT_robustness2 VK_EXT_sample_locations VK_EXT_sampler_filter_minmax VK_EXT_scalar_block_layout VK_EXT_separate_stencil_usage VK_EXT_shader_atomic_float VK_EXT_shader_atomic_float2 VK_EXT_shader_demote_to_helper_invocation VK_EXT_shader_image_atomic_int64 VK_EXT_shader_object VK_EXT_shader_replicated_composites VK_EXT_shader_stencil_export VK_EXT_shader_subgroup_ballot VK_EXT_shader_subgroup_vote VK_EXT_shader_viewport_index_layer VK_EXT_subgroup_size_control VK_EXT_swapchain_maintenance1 VK_EXT_texel_buffer_alignment VK_EXT_tooling_info VK_EXT_transform_feedback VK_EXT_vertex_attribute_divisor VK_EXT_vertex_input_dynamic_state VK_EXT_ycbcr_2plane_444_formats VK_EXT_ycbcr_image_arrays VK_EXT_zero_initialize_device_memory VK_AMDX_shader_enqueue VK_ANDROID_external_memory_android_hardware_buffer VK_ARM_rasterization_order_attachment_access VK_GOOGLE_decorate_string VK_GOOGLE_hlsl_functionality1 VK_GOOGLE_user_type VK_NV_cooperative_matrix2
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(963)] Gfxstream features:
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     AsyncComposeSupport: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     BypassVulkanDeviceFeatureOverrides: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     EglOnEgl: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_EGL_BIT || gfxstream::base::getEnvironmentVariable("ANDROID_EGL_ON_EGL") == "1")
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     ExternalBlob: enabled (Required by SystemBlob)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlAsyncSwap: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDirectMem: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDma: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDma2: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlPipeChecksum: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlProgramBinaryLinkStatus: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlesDynamicVersion: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GrallocSync: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GuestVulkanMaxApiVersion: 1.3.0 (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GuestVulkanOnly: enabled ((rendererFlags & STREAM_RENDERER_FLAGS_USE_VK_BIT) && !(rendererFlags & STREAM_RENDERER_FLAGS_USE_GLES_BIT))
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HasSharedSlotsHostMemoryAllocator: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HostComposition: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HwcMultiConfigs: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Minigbm: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     MinimalLogging: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     NativeTextureDecompression: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     NoDelayCloseColorBuffer: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     RefCountPipe: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Surfaceless: disabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     SystemBlob: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_SYSTEM_BLOB)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuFenceContexts: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuNativeSync: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuNext: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Vulkan: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_VK_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateDeviceMemoryOnly: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateHostMemory: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateHostVisibleAsUdmabuf: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateUncachedHostVisibleAsCached: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAstcEmulation: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAsyncColorBufferImport: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanBatchedDescriptorSetUpdate: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanCommandBufferCheckpoints: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDebugUtils: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDisableCoherentMemoryAndEmulate: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDisableShaderFloatControls2: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanEnsureCachedCoherentMemoryAvailable: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanEtc2Emulation: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanExternalMemoryMode: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanExternalSync: enabled (rendererFlags & STREAM_RENDERER_FLAGS_VULKAN_EXTERNAL_SYNC)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanIgnoredHandles: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanMaxSafeHeapSize: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanNativeSwapchain: enabled (rendererFlags & STREAM_RENDERER_FLAGS_VULKAN_NATIVE_SWAPCHAIN_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanNullOptionalStrings: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanProtectedMemoryEmulation: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanQueueSubmitWithCommands: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanRobustness: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanShaderFloat16Int8: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanSnapshots: disabled (gfxstream::base::getEnvironmentVariable("ANDROID_GFXSTREAM_CAPTURE_VK_SNAPSHOT") == "1")
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanUseDedicatedAhbMemoryType: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidation: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidationExcludeFilter: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidationIncludeFilter: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanVirtualQueue: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Yuv420888ToNv21: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     YuvCache: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(978)] Gfxstream initialized successfully!
+emu: rendering on llvmpipe (LLVM 22.1.8, 256 bits), memory shared as OpaqueFd
+emu: renderer initialized in 190 ms (off the boot path)
+emu: renderer ready 30 ms after the vCPUs started (they didn't wait)
+emu: guest wrote unmapped port 0xcfb
+emu: guest read unmapped port 0x87
+emu: gpu: released 0 resources in 0 ms and 0 contexts in 0 ms of the last boot
+emu: gpu: first command 0x0108 0 ms after activation
+gfxstream: [virtio_gpu_frontend.cpp(712)] Format support:
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B5G6R5_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B8G8R8A8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B8G8R8X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_NV12: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_P010: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_P210: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R10G10B10A2_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R16_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R16G16B16A16_FLOAT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8A8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_YV12: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z16_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z24_UNORM_S8_UINT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z24X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z32_FLOAT_S8X24_UINT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z32_FLOAT: supported
+emu: gpu: first fence signaled 0 ms after it was made (33766 ms after activation)
+emu: camera: factory query "list"
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x562932de15e0 for application:'surfaceflinger' engine:'android platform' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x562932de15e0 (ctx_id:2, process:'', app:'surfaceflinger') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x562932e1ef80 for application:'surfaceflinger' instance:0x562932de15e0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x562932e48cf0 for application:'surfaceflinger' engine:'android platform' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x562932e48cf0 (ctx_id:2, process:'', app:'surfaceflinger') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f0c40025f60 for application:'bootanimation' engine:'ANGLE' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f0c40025f60 (ctx_id:5, process:'', app:'bootanimation') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f0c400957b0 for application:'bootanimation' instance:0x7f0c40025f60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f0584738d70 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f0584738d70 (ctx_id:8, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f058474f9d0 for application:'android framework' instance:0x7f0584738d70. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f0c386fbf40 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f0c386fbf40 (ctx_id:11, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f0c383ae7a0 for application:'android framework' instance:0x7f0c386fbf40. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7f0c400957b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7f0c40025f60 for application:'bootanimation' engine:'ANGLE'.
+emu: boot completed in 100.6s
+emu: at boot completed:  vcpu0: mmio_read=1567 mmio_write=12536 pio_read=1853 pio_write=2473
+emu: at boot completed:  vcpu1: mmio_read=226 mmio_write=9319 pio_read=10 pio_write=10
+emu: at boot completed:  vcpu2: mmio_read=293 mmio_write=10048
+emu: at boot completed:  vcpu3: mmio_read=1097 mmio_write=9615 pio_read=1153 pio_write=1323
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7f0c3583c2e0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7f0c3583c2e0 (ctx_id:6, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7f0c3586e3b0 for application:'android framework' instance:0x7f0c3583c2e0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x56293d83c390 for application:'system_server' engine:'ANGLE' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x56293d83c390 (ctx_id:13, process:'', app:'system_server') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x56293d83ee60 for application:'system_server' instance:0x56293d83c390. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x56293d83ee60
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x56293d83c390 for application:'system_server' engine:'ANGLE'.
+emu: simee's own x86-64 CPU: vcpu0 Counters { tlb_misses: 7472399, walks: 7472399, blocks: 1688803, copied: 851295, unfit: 6169, refused: 1066, lookups: 8280348, entries: 15423485, interpreted: 2643872, polls_taken: 59742, invalidated: 10383, watched_writes: 2773, after_retired: 0, beside_code: 33191, let_through: 31339, return_misses: 0, evictions: 28, split_locks: 0, yields: 9065, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 114110.4 ms: 216.6 grace (5443), 17.0 exclusive (38), 78.0 parked (112), 6575.0 lock (588955), 267.4 serialize (32269), 41.1 spinning (9065), 36390.3 halted (14739), 70524.9 running or not accounted for }; vcpu1 Counters { tlb_misses: 7137608, walks: 7137608, blocks: 1761371, copied: 777134, unfit: 5916, refused: 1014, lookups: 7961587, entries: 14563017, interpreted: 2154902, polls_taken: 63556, invalidated: 3953, watched_writes: 216, after_retired: 0, beside_code: 2471, let_through: 2152, return_misses: 0, evictions: 34, split_locks: 0, yields: 7921, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 114113.6 ms: 348.1 grace (7878), 28.1 exclusive (50), 60.2 parked (82), 6727.4 lock (619362), 267.2 serialize (33706), 42.3 spinning (7921), 33435.7 halted (14171), 1079.4 unstarted (2), 72125.3 running or not accounted for }; vcpu2 Counters { tlb_misses: 7567151, walks: 7567151, blocks: 1714522, copied: 854769, unfit: 6872, refused: 1122, lookups: 8338166, entries: 15243465, interpreted: 2406003, polls_taken: 71264, invalidated: 448, watched_writes: 115, after_retired: 0, beside_code: 1629, let_through: 1395, return_misses: 0, evictions: 31, split_locks: 0, yields: 9029, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 114123.8 ms: 311.4 grace (5944), 32.8 exclusive (50), 61.1 parked (94), 7000.5 lock (629282), 282.8 serialize (32259), 58.9 spinning (9029), 35407.4 halted (14234), 1091.0 unstarted (1), 69877.9 running or not accounted for }; vcpu3 Counters { tlb_misses: 6842912, walks: 6842912, blocks: 1565686, copied: 757276, unfit: 5736, refused: 1012, lookups: 7589478, entries: 13826598, interpreted: 2157989, polls_taken: 64642, invalidated: 23312, watched_writes: 3986, after_retired: 0, beside_code: 58927, let_through: 57621, return_misses: 0, evictions: 31, split_locks: 0, yields: 8890, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 114106.9 ms: 258.5 grace (5954), 32.4 exclusive (47), 72.3 parked (98), 6313.9 lock (561611), 255.8 serialize (30076), 34.4 spinning (8890), 35664.1 halted (13408), 1076.2 unstarted (1), 70399.3 running or not accounted for }
+emu: gpu reset: 19 mappings removed in 0 ms, 14 contexts and 28 resources left for the next boot; 0 of 0 fences never signaled
+emu: stopped after 114.3s: Requested
+emu:   vcpu0: mmio_read=1625 mmio_write=15070 pio_read=1853 pio_write=2473
+emu:   vcpu1: mmio_read=247 mmio_write=10773 pio_read=10 pio_write=10
+emu:   vcpu2: mmio_read=315 mmio_write=12808
+emu:   vcpu3: mmio_read=1150 mmio_write=11922 pio_read=1153 pio_write=1323
+emu:   logcat bytes dropped (its output fell behind): 0

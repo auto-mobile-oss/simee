@@ -1,0 +1,14 @@
+{
+ "label": "boot-nobootanim-r2",
+ "avd": "exp",
+ "opts": "-no-boot-anim",
+ "boot_completed_ms": 96157,
+ "launcher_ms": 110147,
+ "host_jiffies": {
+  "busy": 28869,
+  "idle": 16167,
+  "steal": 3,
+  "total": 45039
+ },
+ "emu_rss": "VmHWM:=2745672 VmRSS:=2745672 "
+}

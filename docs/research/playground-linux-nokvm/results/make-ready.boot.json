@@ -1,0 +1,14 @@
+{
+ "label": "make-ready",
+ "avd": "ready",
+ "opts": "-no-boot-anim",
+ "boot_completed_ms": 91271,
+ "launcher_ms": 107149,
+ "host_jiffies": {
+  "busy": 28503,
+  "idle": 15053,
+  "steal": 3,
+  "total": 43559
+ },
+ "emu_rss": "VmHWM:=2736664 VmRSS:=2735208 "
+}

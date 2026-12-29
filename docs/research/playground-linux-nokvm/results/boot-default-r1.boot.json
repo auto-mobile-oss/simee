@@ -1,0 +1,14 @@
+{
+ "label": "boot-default-r1",
+ "avd": "exp",
+ "opts": "",
+ "boot_completed_ms": 105443,
+ "launcher_ms": 121886,
+ "host_jiffies": {
+  "busy": 34401,
+  "idle": 15640,
+  "steal": 4,
+  "total": 50045
+ },
+ "emu_rss": "VmHWM:=2784268 VmRSS:=2784268 "
+}

@@ -1,0 +1,14 @@
+{
+ "label": "boot-mem1536-r1",
+ "avd": "exp",
+ "opts": "-memory 1536",
+ "boot_completed_ms": 100359,
+ "launcher_ms": 116745,
+ "host_jiffies": {
+  "busy": 31723,
+  "idle": 15474,
+  "steal": 5,
+  "total": 47202
+ },
+ "emu_rss": "VmHWM:=2564624 VmRSS:=2564624 "
+}

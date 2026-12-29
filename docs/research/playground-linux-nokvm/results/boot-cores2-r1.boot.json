@@ -1,0 +1,14 @@
+{
+ "label": "boot-cores2-r1",
+ "avd": "exp",
+ "opts": "-cores 2",
+ "boot_completed_ms": 112233,
+ "launcher_ms": 140248,
+ "host_jiffies": {
+  "busy": 32736,
+  "idle": 26931,
+  "steal": 5,
+  "total": 59672
+ },
+ "emu_rss": "VmHWM:=2702800 VmRSS:=2701068 "
+}

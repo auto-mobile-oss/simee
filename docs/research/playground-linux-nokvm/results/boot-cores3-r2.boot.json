@@ -1,0 +1,14 @@
+{
+ "label": "boot-cores3-r2",
+ "avd": "exp",
+ "opts": "-cores 3",
+ "boot_completed_ms": 101581,
+ "launcher_ms": 119584,
+ "host_jiffies": {
+  "busy": 31483,
+  "idle": 18516,
+  "steal": 4,
+  "total": 50003
+ },
+ "emu_rss": "VmHWM:=2742160 VmRSS:=2742160 "
+}

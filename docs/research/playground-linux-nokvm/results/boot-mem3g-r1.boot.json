@@ -1,0 +1,14 @@
+{
+ "label": "boot-mem3g-r1",
+ "avd": "exp",
+ "opts": "-memory 3072",
+ "boot_completed_ms": 101227,
+ "launcher_ms": 115462,
+ "host_jiffies": {
+  "busy": 31384,
+  "idle": 15276,
+  "steal": 3,
+  "total": 46663
+ },
+ "emu_rss": "VmHWM:=2864064 VmRSS:=2864064 "
+}
