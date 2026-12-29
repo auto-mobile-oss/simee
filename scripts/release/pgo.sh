@@ -73,7 +73,8 @@ boots() {
 
 # A step that fails or runs out of time leaves no emu behind: the job goes on.
 guest=
-trap '[ -z "$guest" ] || kill -KILL "$guest" 2>/dev/null || true' EXIT
+# Waits for it too: a killed emu nobody waited for stays until the machine's PID 1 cleans it up.
+trap '[ -z "$guest" ] || { kill -KILL "$guest" 2>/dev/null; wait "$guest" 2>/dev/null; } || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
