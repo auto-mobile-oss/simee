@@ -23,33 +23,35 @@ const DUMP: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { ti
 
 /// `crash_reports` for the running device `d`: every crash report, or `bundle_id`'s app's.
 pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    crash_reports_request(p)?;
-    let (app, wait) = (watched_app(p)?, crash_drain::wait_ms(p)?);
+    let (app, details, wait) = request(p)?;
     // Best effort: a log that can't be read leaves the reports as they are, and `stand_ins` says why.
     let stand_ins = || crate::android_stand_ins::read(android, d, &json!({})).map(|(found, _)| found).unwrap_or_default();
     let adb = d.adb(android)?;
     match wait {
-        None => reports(&adb, app, DUMP, stand_ins),
-        Some(limit) => drained(&mut HostClock, limit, &adb, app, stand_ins),
+        None => reports(&adb, app, details, DUMP, stand_ins),
+        Some(limit) => drained(&mut HostClock, limit, &adb, app, details, stand_ins),
     }
 }
 
 /// What `crash_reports` refuses by its parameters alone ([`crate::android::EARLY`]).
 pub(crate) fn crash_reports_request(p: &Value) -> Result<(), String> {
-    watched_app(p)?;
-    if crate::params::opt_bool(p, "details")? == Some(true) {
-        return Err("`details` is only for iOS: each Android report's first line has its time, tag, process and pid".into());
-    }
-    crash_drain::wait_ms(p).map(drop)
+    request(p).map(drop)
+}
+
+/// `crash_reports`' app, `details` and wait.
+pub(crate) fn request(p: &Value) -> Result<(Option<&str>, bool, Option<Duration>), String> {
+    Ok((watched_app(p)?, crate::params::opt_bool(p, "details")?.unwrap_or(false), crash_drain::wait_ms(p)?))
 }
 
 /// `crash_reports {wait_ms}`: the reports once they name every process the device's crash log says
-/// crashed lately (`app`'s processes when given), or `limit` has passed.
+/// crashed lately (`app`'s processes when given), or `limit` has passed. With `details` the entries
+/// are beside them.
 fn drained(
     clock: &mut impl Clock,
     limit: Duration,
     adb: &sim_android::apps::Adb,
     app: Option<&str>,
+    details: bool,
     stand_ins: impl FnOnce() -> Vec<StandIn>,
 ) -> Result<Value, String> {
     let (since, ended) = match crashed(adb, app) {
@@ -67,6 +69,9 @@ fn drained(
     let ((mut entries, cut), mut answer) = crash_drain::drain(clock, poll, ended, read, crate::progress::call_canceled)?;
     if !entries.is_empty() {
         repeat(&mut entries, &stand_ins());
+    }
+    if details {
+        answer["details"] = detailed(&mut entries, &cut, DUMP);
     }
     answer["reports"] = listing(entries, &cut, DUMP);
     Ok(answer)
@@ -96,6 +101,7 @@ fn crashed(adb: &sim_android::apps::Adb, app: Option<&str>) -> Result<(String, V
 fn reports(
     adb: &sim_android::apps::Adb,
     app: Option<&str>,
+    details: bool,
     limits: sim_android::procs::ExecLimits,
     stand_ins: impl FnOnce() -> Vec<StandIn>,
 ) -> Result<Value, String> {
@@ -103,7 +109,17 @@ fn reports(
     if !entries.is_empty() {
         repeat(&mut entries, &stand_ins());
     }
-    Ok(listing(entries, &cut, limits))
+    Ok(if details { detailed(&mut entries, &cut, limits) } else { listing(entries, &cut, limits) })
+}
+
+/// [`listing`] with `details` (#5874): each report as `failures_watch` answers it, its text included,
+/// as no host file has it. The note is an entry too, of kind `incomplete`.
+fn detailed(entries: &mut [sim_core::dropbox::Entry], cut: &[&str], limits: sim_android::procs::ExecLimits) -> Value {
+    entries.sort_by(|a, b| b.time.cmp(&a.time));
+    let note = (!cut.is_empty()).then(|| {
+        json!({"at": null, "kind": "incomplete", "tag": null, "process": null, "pid": null, "package": null, "summary": incomplete(cut, limits)})
+    });
+    Value::Array(note.into_iter().chain(entries.iter().map(failure)).collect())
 }
 
 /// Puts each of `stand_ins` that an entry's app had used by the time it crashed above the entry's
@@ -317,7 +333,7 @@ mod tests {
     fn every_crash_comes_back_newest_first_as_a_report() {
         let rig = GuestRig::new("crash-all");
         dropbox(&rig);
-        let got = reports(&rig.adb(SERIAL), None, DUMP, Vec::new).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, false, DUMP, Vec::new).expect("reports");
         let firsts: Vec<&str> =
             got.as_array().expect("list").iter().map(|r| r.as_str().expect("string").lines().next().unwrap_or("")).collect();
         assert_eq!(
@@ -362,7 +378,7 @@ mod tests {
         rig.guest_file("logcat.txt", &java(4321));
         let limit = Duration::from_secs(10);
         let mut clock = Slept(Instant::now(), Duration::ZERO, || dropbox(&rig));
-        let got = drained(&mut clock, limit, &rig.adb(SERIAL), None, Vec::new).expect("drained");
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), None, false, Vec::new).expect("drained");
         assert_eq!((&got["pending"], &got["unreported"]), (&json!(false), &json!([])), "{got}");
         assert_eq!((got["reports"].as_array().map(Vec::len), clock.1), (Some(3), POLL));
         let asked = rig.guest_calls();
@@ -373,11 +389,11 @@ mod tests {
         window(&rig); // `dropbox` put its own `date` there.
         rig.guest_file("logcat.txt", &java(4000));
         let mut clock = Slept(Instant::now(), Duration::ZERO, || {});
-        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example.app"), Vec::new).expect("drained");
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example.app"), false, Vec::new).expect("drained");
         let left = json!([{"pid": 4000, "process": "com.example.app", "reason": "java.lang.RuntimeException: boom"}]);
         assert_eq!((&got["pending"], &got["unreported"], clock.1), (&json!(true), &left, limit), "{got}");
         // It is another app's.
-        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example"), Vec::new).expect("drained");
+        let got = drained(&mut clock, limit, &rig.adb(SERIAL), Some("com.example"), false, Vec::new).expect("drained");
         assert_eq!((&got["pending"], &got["reports"], clock.1), (&json!(false), &json!([]), limit), "{got}");
     }
 
@@ -388,9 +404,32 @@ mod tests {
         window(&rig);
         rig.guest_program("logcat", "echo 'no such buffer'; exit 1\n");
         let mut clock = Slept(Instant::now(), Duration::ZERO, || {});
-        let got = drained(&mut clock, Duration::from_secs(10), &rig.adb(SERIAL), None, Vec::new).expect("reports");
+        let got = drained(&mut clock, Duration::from_secs(10), &rig.adb(SERIAL), None, false, Vec::new).expect("reports");
         assert_eq!((&got["pending"], got["reports"].as_array().map(Vec::len), clock.1), (&Value::Null, Some(3), Duration::ZERO));
         assert!(got["pending_unknown"].as_str().is_some_and(|w| w.contains("no such buffer")), "{got}");
+    }
+
+    /// `details` (#5874) lists the default's reports, in its order, as `failures_watch` answers each.
+    #[test]
+    fn details_are_the_feeds_entries_of_the_same_reports() {
+        let rig = GuestRig::new("crash-details");
+        dropbox(&rig);
+        let adb = rig.adb(SERIAL);
+        for app in [None, Some("com.example.app")] {
+            let plain = reports(&adb, app, false, DUMP, Vec::new).expect("reports");
+            let details = reports(&adb, app, true, DUMP, Vec::new).expect("details");
+            let texts: Vec<_> = details.as_array().expect("list").iter().map(|e| e["report"].clone()).collect();
+            assert_eq!(json!(texts), plain);
+            let mut feed: Vec<Value> = entries(&adb, app, DUMP).expect("entries").0.iter().map(failure).collect();
+            feed.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+            assert_eq!(details, json!(feed));
+        }
+        let ours = &reports(&adb, Some("com.example.app"), true, DUMP, Vec::new).expect("details")[0];
+        assert_eq!((&ours["kind"], &ours["package"], &ours["pid"]), (&json!("crash"), &json!("com.example.app"), &json!(4321)), "{ours}");
+        // With a wait the list stays text, and the entries are beside it.
+        let got = drained(&mut HostClock, Duration::ZERO, &adb, None, true, Vec::new).expect("drained");
+        assert_eq!(got["reports"], reports(&adb, None, false, DUMP, Vec::new).expect("reports"));
+        assert_eq!(got["details"], reports(&adb, None, true, DUMP, Vec::new).expect("details"));
     }
 
     #[test]
@@ -401,7 +440,10 @@ mod tests {
         let anr = "========================================\n2026-11-29 09:00:00 data_app_anr (text, 100 bytes)\nProcess: com.example.app\nPID: 4000\nSubject: Input dispatching timed out\n\n";
         let stack = "  at a.b.C.d(C.kt:1)\n".repeat(CUT.max_bytes / 20 + 10);
         rig.guest_file("dropbox.data_app_anr", &format!("{anr}{stack}"));
-        let got = reports(&rig.adb(SERIAL), None, CUT, Vec::new).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, false, CUT, Vec::new).expect("reports");
+        let entries = reports(&rig.adb(SERIAL), None, true, CUT, Vec::new).expect("details");
+        assert_eq!((&entries[0]["kind"], &entries[0]["summary"]), (&json!("incomplete"), &got[0]), "the note is an entry");
+        assert_eq!(entries.as_array().map(Vec::len), got.as_array().map(Vec::len));
         let list = got.as_array().expect("list");
         assert_eq!(
             list[0].as_str(),
@@ -428,11 +470,11 @@ mod tests {
     fn an_app_gets_its_own_crashes_and_a_device_with_none_an_empty_list() {
         let rig = GuestRig::new("crash-app");
         dropbox(&rig);
-        let mine = reports(&rig.adb(SERIAL), Some("com.example.app"), DUMP, Vec::new).expect("reports");
+        let mine = reports(&rig.adb(SERIAL), Some("com.example.app"), false, DUMP, Vec::new).expect("reports");
         assert_eq!(mine.as_array().map(Vec::len), Some(2), "{mine}");
         assert!(mine.as_array().expect("list").iter().all(|r| r.as_str().is_some_and(|r| r.contains(" com.example.app pid "))), "{mine}");
         let empty = GuestRig::new("crash-none");
-        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP, Vec::new), Ok(json!([])));
+        assert_eq!(reports(&empty.adb(SERIAL), None, false, DUMP, Vec::new), Ok(json!([])));
     }
 
     #[test]
@@ -448,7 +490,7 @@ mod tests {
             assert_eq!(found.len(), 2);
             found
         };
-        let got = reports(&rig.adb(SERIAL), None, DUMP, stand_ins).expect("reports");
+        let got = reports(&rig.adb(SERIAL), None, false, DUMP, stand_ins).expect("reports");
         let list: Vec<&str> = got.as_array().expect("list").iter().filter_map(Value::as_str).collect();
         let told = |r: &str| r.lines().filter(|l| l.starts_with("Stand-in: ")).map(str::to_owned).collect::<Vec<_>>();
         // The system app's crash, and the app's ANR from before it asked for anything.
@@ -463,7 +505,7 @@ mod tests {
         assert_eq!((back.package.as_deref(), back.pid), (Some("com.example.app"), Some(4321)));
         // No crash: the log isn't read.
         let empty = GuestRig::new("crash-standins-none");
-        assert_eq!(reports(&empty.adb(SERIAL), None, DUMP, || panic!("read the log")), Ok(json!([])));
+        assert_eq!(reports(&empty.adb(SERIAL), None, false, DUMP, || panic!("read the log")), Ok(json!([])));
     }
 
     #[test]
