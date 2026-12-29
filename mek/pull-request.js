@@ -236,6 +236,9 @@ await Promise.all([
   test({
     when: rust && macTerms.length > 0,
     on: "mac",
+    // A failure, or no runner asking for work, leaves `mek` green: its title then counts "1 advisory job failed" and its
+    // table names the job. Take this out when something is to rely on the job.
+    advisory: true,
     profile: "ci",
     packages: macCrates,
     filter: macTerms.join(" | "),
