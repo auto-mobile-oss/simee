@@ -250,12 +250,10 @@ class PrototypeRuntimeIsolationTest {
     private val debugModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host
-     * refuses those calls: notifications are only posted at once (#4092), and a player has one
-     * source, not a queue (#4078).
+     * refuses those calls: a player has one source, not a queue (#4078).
      */
     private val EXEMPT_CALL_CAPABILITIES =
       mapOf(
-        "notifications" to setOf("prototype_platform_notifications_scheduled_v1"),
         "media" to setOf("prototype_platform_media_queue_v1"),
       )
     /** Of [debugModules], the ones whose calls need permissions. */

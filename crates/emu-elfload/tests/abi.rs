@@ -98,10 +98,12 @@ fn entries() -> Vec<Entry> {
 }
 
 /// The names of `bionic::find`'s table, as the source writes them, and of the functions written for Linux
-/// (`os/linux/bionic/mod.rs`), whose `__tls_get_addr` is the one name that Android's arm64 libraries don't import.
+/// (`os/linux/bionic/mod.rs`) and of the NDK's libraries (`ndk.rs`), whose `__tls_get_addr` is the one name that Android's arm64 libraries don't import.
 fn source_names() -> BTreeSet<String> {
     let mut found = names_in(&text("src/bionic/mod.rs"), "Some(names! {", "\n    })");
     found.extend(names_in(&text("src/os/linux/bionic/mod.rs"), "Some(names! {", "\n    })"));
+    // The NDK's own libraries, which both hosts answer alike.
+    found.extend(names_in(&text("src/ndk.rs"), "Some(names! {", "\n    })"));
     found
 }
 
