@@ -3,8 +3,10 @@
 //! and no compiler is asked for on the user's machine.
 //!
 //! Cargo can't embed one crate's `cdylib` in another's `lib` (artifact dependencies are unstable), so this runs the
-//! compiler Cargo names: on the sources of `emu-elfmath` and `emu-libset`, which those crates give out as text (their
-//! `SOURCES`: the same in a workspace, a published package and a sandbox), and then on this crate's.
+//! compiler Cargo names: on the sources of `emu-elfmath` and `emu-libset` (and, on x86-64 Linux, `emu-x86dec`), which those
+//! crates give out as text (their `SOURCES`: the same in a workspace, a published package and a sandbox), and then on
+//! this crate's. `iced-x86`, which `emu-x86dec` decodes with, is a crate of the registry: Cargo is asked where its
+//! sources are, as there is no text of them to give.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,40 +15,88 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
-    // An Apple library is linked only on a Mac: elsewhere this target is linted, never shipped.
-    if get("CARGO_CFG_TARGET_OS") != "macos" || get("CARGO_CFG_TARGET_ARCH") != "aarch64" || !get("HOST").ends_with("-apple-darwin") {
-        return;
-    }
+    // The library is linked on the host it is for, a Mac or a x86-64 Linux one: elsewhere this target is linted, never shipped.
+    let host = get("HOST");
+    let (file, link) = match (get("CARGO_CFG_TARGET_OS").as_str(), get("CARGO_CFG_TARGET_ARCH").as_str()) {
+        ("macos", "aarch64") if host.ends_with("-apple-darwin") => {
+            ("libsimee_loader.dylib", "-Clink-arg=-Wl,-install_name,@rpath/libsimee_loader.dylib")
+        }
+        ("linux", "x86_64") if host.starts_with("x86_64-") && host.ends_with("-linux-gnu") => {
+            ("libsimee_loader.so", "-Clink-arg=-Wl,-soname,libsimee_loader.so")
+        }
+        _ => return,
+    };
     let out = PathBuf::from(get("OUT_DIR"));
-    let mut args = [
-        "--crate-type=cdylib",
-        "--crate-name=simee_loader",
-        "--cfg=in_process",
-        "-Clto=fat",
-        "-Clink-arg=-Wl,-install_name,@rpath/libsimee_loader.dylib",
-    ]
-    .map(String::from)
-    .to_vec();
-    for (name, sources) in [("emu_elfmath", &emu_elfmath::SOURCES[..]), ("emu_libset", &emu_libset::SOURCES[..])] {
+    let mut args = ["--crate-type=cdylib", "--crate-name=simee_loader", "--cfg=in_process", "-Clto=fat", link].map(String::from).to_vec();
+    #[allow(unused_mut, reason = "x86-64 Linux has a third")]
+    let mut crates = vec![("emu_elfmath", &emu_elfmath::SOURCES[..]), ("emu_libset", &emu_libset::SOURCES[..])];
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if file.ends_with(".so") {
+        decoder(&out, &mut args);
+        crates.push(("emu_x86dec", &emu_x86dec::SOURCES[..]));
+    }
+    for (name, sources) in crates {
         let dir = out.join(name);
         std::fs::create_dir_all(&dir).expect("OUT_DIR is writable");
         for (file, text) in sources {
             std::fs::write(dir.join(file), text).expect("OUT_DIR is writable");
         }
         let library = out.join(format!("lib{name}.rlib"));
-        rustc(&["--crate-type=rlib".into(), format!("--crate-name={name}")], &dir.join("lib.rs"), &library);
+        let mut compile = vec!["--crate-type=rlib".to_owned(), format!("--crate-name={name}")];
+        compile.extend(args.iter().filter(|a| a.starts_with("--extern=iced_x86") || a.starts_with("-Ldependency=")).cloned());
+        rustc(&compile, &dir.join("lib.rs"), &library);
         args.push(format!("--extern={name}={}", library.display()));
     }
-    rustc(&args, &Path::new(&get("CARGO_MANIFEST_DIR")).join("src/lib.rs"), &out.join("libsimee_loader.dylib"));
+    rustc(&args, &Path::new(&get("CARGO_MANIFEST_DIR")).join("src/lib.rs"), &out.join(file));
     // The path is from that file. scripts/ci-scope.py reads every inclusion written in the tree, and can't follow
     // OUT_DIR, so the macro's name is put together here.
+    let kind = if file.ends_with(".dylib") { "a Mach-O" } else { "an ELF" };
     let embeds = format!(
-        "/// The library for ART's process, a Mach-O one.\npub const LIBRARY: Option<&[u8]> = Some({}!({:?}));\n",
+        "/// The library for ART's process, {kind} one.\npub const LIBRARY: Option<&[u8]> = Some({}!({file:?}));\n",
         ["include", "bytes"].join("_"),
-        "libsimee_loader.dylib"
     );
     std::fs::write(out.join("library.rs"), embeds).expect("OUT_DIR is writable");
     println!("cargo:rustc-cfg=library");
+}
+
+/// Builds `iced-x86`'s decoder, and the `lazy_static` it has for its tables, as the library of x86-64 Linux has them:
+/// `args` gets how to find them.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn decoder(out: &Path, args: &mut Vec<String>) {
+    let metadata = Command::new(get("CARGO"))
+        .args(["metadata", "--format-version=1", "--offline", "--filter-platform"])
+        .arg(get("TARGET"))
+        .arg("--manifest-path")
+        .arg(Path::new(&get("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .output()
+        .expect("Cargo starts");
+    assert!(metadata.status.success(), "cargo metadata failed: {}", String::from_utf8_lossy(&metadata.stderr));
+    let all: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("Cargo's metadata is JSON");
+    let package = |name: &str| {
+        let found = all["packages"].as_array().into_iter().flatten().find(|p| p["name"] == name);
+        let found = found.unwrap_or_else(|| panic!("{name} is a dependency"));
+        let manifest = Path::new(found["manifest_path"].as_str().expect("a path"));
+        (manifest.parent().expect("a folder").join("src/lib.rs"), found["version"].as_str().expect("a version").to_owned())
+    };
+    // The crates are compiled once for an `OUT_DIR`, by name and version.
+    let build = |name: &str, edition: &str, features: &[&str], needs: &[(&str, &Path)]| -> PathBuf {
+        let (source, version) = package(name);
+        let library = out.join(format!("lib{}-{version}.rlib", name.replace('-', "_")));
+        let mut compile =
+            vec![format!("--edition={edition}"), "--crate-type=rlib".into(), format!("--crate-name={}", name.replace('-', "_"))];
+        compile.extend(features.iter().map(|f| format!("--cfg=feature=\"{f}\"")));
+        compile.extend(needs.iter().map(|(n, at)| format!("--extern={n}={}", at.display())));
+        compile.push(format!("-Ldependency={}", out.display()));
+        if !library.is_file() {
+            rustc(&compile, &source, &library);
+        }
+        library
+    };
+    let lazy = build("lazy_static", "2015", &[], &[]);
+    // What emu-x86dec uses of it: Cargo.toml of the workspace names the same features, and more for tests.
+    let iced = build("iced-x86", "2021", &["std", "decoder", "instr_info", "no_evex", "no_xop", "no_d3now"], &[("lazy_static", &lazy)]);
+    args.push(format!("--extern=iced_x86={}", iced.display()));
+    args.push(format!("-Ldependency={}", out.display()));
 }
 
 fn get(name: &str) -> String {
@@ -56,7 +106,11 @@ fn get(name: &str) -> String {
 /// Always optimized, whatever the profile: a debug build of `simee` loads the same library as a release.
 fn rustc(args: &[String], source: &Path, to: &Path) {
     let mut c = Command::new(get("RUSTC"));
-    c.arg("--edition=2024").args(args);
+    // The workspace's edition, unless the arguments say another.
+    if !args.iter().any(|a| a.starts_with("--edition=")) {
+        c.arg("--edition=2024");
+    }
+    c.args(args);
     c.args(["-Copt-level=3", "-Cpanic=abort", "-Ccodegen-units=1", "-Cstrip=symbols", "--cap-lints=warn"]);
     c.arg(format!("--target={}", get("TARGET")));
     // No path of the machine that built it, nor of its Rust.

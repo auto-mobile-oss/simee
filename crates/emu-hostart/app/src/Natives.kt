@@ -105,6 +105,10 @@ object Natives {
   /** System.loadLibrary takes Android's own libraries too (crates/emu-elfload); original is what it was. */
   @JvmStatic external fun loader(runtime: Class<*>, system: Class<*>, original: Long): Boolean
 
+  /** Whether NativeActivity's and InputQueue's natives are the loader's. */
+  var hasActivities = false
+    private set
+
   /** Whether the loader is there, which also answers what follows. */
   var hasLoader = false
     private set
@@ -115,13 +119,19 @@ object Natives {
   /** This thread's number as on Android, where the main one's is the process's. */
   @JvmStatic external fun threadId(): Int
 
-  /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
+  /** The folder of an APK's libraries that this host runs: Android's name for the instruction set of the runtime. */
+  val abi = if (dalvik.system.VMRuntime.getRuntime().vmInstructionSet() == "arm64") "arm64-v8a" else "x86_64"
+
+  /** The loader's file beside the program's native library: a Mac's is a dylib. */
+  val loaderFile = if (abi == "arm64-v8a") "libsimee_loader.dylib" else "libsimee_loader.so"
+
+  /** Has System.loadLibrary load the app's libraries for this host's ABI, unpacked into dir, with the loader in that file. */
   fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File, gl: File?) {
     dir.mkdirs()
     for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
         val name = e.name.substringAfterLast('/')
-        if (e.name != "lib/arm64-v8a/$name" || !name.endsWith(".so")) continue
+        if (e.name != "lib/$abi/$name" || !name.endsWith(".so")) continue
         // The base's, as the package manager keeps the first of two with one name.
         if (File(dir, name).exists()) continue
         zip.getInputStream(e).use { from -> File(dir, name).outputStream().use { from.copyTo(it) } }
@@ -130,7 +140,8 @@ object Natives {
     System.load(file.path)
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
     check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
-    check(activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)) { "NativeActivity's natives were not replaced" }
+    // Where the loader has no window or input of its own, an activity in a library ends in an UnsatisfiedLinkError that names its native.
+    hasActivities = activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)
     hasLoader = true
     systemFonts(fonts.path)
     if (gl != null) {

@@ -385,6 +385,7 @@ pub fn dlopen(name: &str, only_loaded: bool, from: u64) -> Result<LibId, String>
 }
 
 /// Opens the library of a NativeActivity, for its app's class loader.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's NativeActivity opens its library"))]
 pub fn open_for(e: Env, path: &str, class_loader: Object) -> Result<LibId, String> {
     let mut held = lock();
     let loader = held.get_or_insert_default().class_loader(e, class_loader);
@@ -448,6 +449,7 @@ pub fn owner(address: u64) -> Option<&'static Loaded> {
 }
 
 /// As `owner`, for a handler of signals: none when a thread is at work here, which may be the very one it interrupted.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's handler of signals asks"))]
 pub fn owner_if_free(address: u64) -> Option<&'static Loaded> {
     let l = LOADS.try_lock().ok()?;
     let l = l.as_ref()?;
