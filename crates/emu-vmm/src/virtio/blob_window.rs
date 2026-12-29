@@ -205,6 +205,7 @@ pub struct BlobWindow {
     fds: BlobFds,
     pages: HostPages,
     /// Puts 2 MiB pages behind the blobs (#5900).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     large: bool,
     /// Says once that blobs come without descriptors.
     told: Once,

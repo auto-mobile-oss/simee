@@ -3547,7 +3547,7 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   warm boots with it and in 9 of 24 without (eight machines). There, and on kernels before 6.11, a headset's blobs come in 2 MB pages
   (`MADV_COLLAPSE`, Linux 6.1), so the guest stops once for each 2 MB
   ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)). Host address, guest address and blob have to line up for it, so the
-  capsets ask for 2 MB blobs and `deferredMapping` is off. On six Intel machines with the bits turned off, 2026-12-29, SystemUI crashed
+  capsets ask for 2 MB blobs and `deferredMapping` is off. On eight Intel machines with the bits turned off, 2026-12-29, SystemUI crashed
   in 0 of 16 warm boots with aligned 2 MB pages and in 10 of 32 without
   ([one](https://github.com/auto-mobile-oss/simee/actions/runs/52611433250), [two](https://github.com/auto-mobile-oss/simee/actions/runs/52618202349)).
   The pages took about 0.9 s of a boot to make, and emu's peak was about 200 MB (3%) higher.
