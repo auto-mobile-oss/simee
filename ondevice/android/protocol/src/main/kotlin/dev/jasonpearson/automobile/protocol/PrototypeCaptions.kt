@@ -16,8 +16,8 @@ object PrototypeCaptions {
   data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
   private const val HEADER = "WEBVTT"
-  private const val TIME = "(?:([0-9]{2,3}):)?([0-5][0-9]):([0-5][0-9])\\.([0-9]{3})"
-  private val TIMING = Regex("[ \\t]*$TIME[ \\t]+-->[ \\t]+$TIME(?:[ \\t].*)?")
+  private val TIME = Regex("(?:([0-9]{2,3}):)?([0-5][0-9]):([0-5][0-9])\\.([0-9]{3})")
+  private val TIMING = Regex("[ \\t]*([^ \\t]+)[ \\t]+-->[ \\t]+([^ \\t]+)(?:[ \\t].*)?")
   private val TAG = Regex("<[^>]*>")
   private val ENTITIES =
     listOf(
@@ -52,13 +52,14 @@ object PrototypeCaptions {
   private fun cue(block: List<String>): Cue? {
     val at = block.take(2).indexOfFirst { "-->" in it }
     if (at < 0) return null
-    val times = TIMING.matchEntire(block[at])?.groupValues ?: return null
-    return valid(ms(times, 1), ms(times, 5), plain(block.drop(at + 1).joinToString("\n")))
+    val (start, end) = TIMING.matchEntire(block[at])?.destructured ?: return null
+    val text = plain(block.drop(at + 1).joinToString("\n"))
+    return valid(ms(start) ?: return null, ms(end) ?: return null, text)
   }
 
-  private fun ms(groups: List<String>, first: Int): Long {
-    val (hours, minutes, seconds, millis) =
-      groups.subList(first, first + 4).map { it.toLongOrNull() ?: 0 }
+  private fun ms(time: String): Long? {
+    val groups = TIME.matchEntire(time)?.groupValues ?: return null
+    val (hours, minutes, seconds, millis) = groups.drop(1).map { it.toLongOrNull() ?: 0 }
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
   }
 
