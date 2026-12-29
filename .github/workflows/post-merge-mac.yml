@@ -163,7 +163,8 @@ jobs:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
-      - if: matrix.part == 'crates' && (needs.scope.outputs.lint == 'true' || needs.scope.outputs.streaming_mac == 'true') || matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true'
+      # The owner's Mac uses its own copy when the version matches (self-hosted-mac.sh): the download took 82 s there.
+      - if: env.SIMEE_MAC_NEXTEST != 'cargo-nextest@0.9.152' && (matrix.part == 'crates' && (needs.scope.outputs.lint == 'true' || needs.scope.outputs.streaming_mac == 'true') || matrix.part == 'apps' && needs.scope.outputs.desktop_mac == 'true')
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152

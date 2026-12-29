@@ -1800,8 +1800,8 @@ checkout and at the end):
   `rust-toolchain` action's check running before any `cargo` or `rustc`. A step that runs cargo
   before that check, or a toolchain override the check doesn't read (`RUSTUP_TOOLCHAIN`, a nested
   `rust-toolchain.toml`), would install into the owner's `~/.rustup`. After a toolchain bump, the Mac's jobs fail saying what to run on the Mac
-  (`rustup toolchain install` in a simee checkout, or `rustup component add`). `cargo-nextest`
-  installs into the job's home, not `~/.cargo/bin`;
+  (`rustup toolchain install` in a simee checkout, or `rustup component add`). The jobs use the Mac's
+  own `cargo-nextest` when it's the pinned version, and otherwise install one into the job's home, not `~/.cargo/bin`;
 - `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
   never `xcode-select`;
 - every step that builds or tests waits its turn in the Mac's own build queue, waaagh
