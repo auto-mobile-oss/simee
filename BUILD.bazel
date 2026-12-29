@@ -210,6 +210,7 @@ filegroup(
         "//ondevice/android/prototype-app-shell:src/base/assets/capabilities.json",
         "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeCapabilityLists.generated.swift",
         "//ondevice/ios/prototype-agent:Sources/AutoMobilePrototypeAgentCore/PrototypeSpecModels.generated.swift",
+        "Cargo.toml",
         "clients/go/methods.go",
         "clients/go/results.go",
         "clients/methods.json",

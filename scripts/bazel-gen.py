@@ -94,6 +94,8 @@ LOCAL = {
 # Files above `crates/` that the scan can't see, by crate: named in files a crate includes from another.
 EXTRA = {
     "simee-whep-tests": ["tests/mediamtx/mediamtx.yml"],
+    # Its test that it finds the repository root.
+    "xtask": ["Cargo.toml"],
 }
 # Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
 # grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
