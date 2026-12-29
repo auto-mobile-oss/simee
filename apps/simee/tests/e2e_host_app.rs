@@ -379,7 +379,7 @@ fn an_app_draws_in_its_own_surfaces() {
 #[ignore = "needs host ART, a system image, simee's Android renderer and the SDK's aapt2 and a platform"]
 fn an_app_draws_with_opengl() {
     if cfg!(not(target_os = "macos")) {
-        return eprintln!("skipped: an app's native libraries load on a Mac only so far");
+        return eprintln!("an app's native libraries load on a Mac only so far");
     }
     let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-opengl");
     let apk = dir.join("opengl.apk");
