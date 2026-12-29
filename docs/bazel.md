@@ -61,6 +61,9 @@ minutes. It allows 10 minutes again. The trade-off: if grotz ever stops answerin
 minutes. If you see it, note the time in UTC; it's a bug in grotz. The limit holds for `--config=rbe` too, and doesn't count
 the time an action runs. Bazel fails a build whose first call, for the server's capabilities, is never answered.
 
+When grotz itself fails a build (Bazel's exit codes 32, 34 and 39: a restart, a lost file, a broken connection), the `bazel`
+check runs Bazel once more, which builds only what the first run didn't finish. A failed test or compile isn't repeated.
+
 ### Rust tests from a Mac
 
 ```bash
