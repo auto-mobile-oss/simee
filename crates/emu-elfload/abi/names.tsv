@@ -345,7 +345,7 @@ inotify_add_watch	same	yes	inotify_event #event	measured
 inotify_init	same	yes	inotify_event #event	measured	
 inotify_init1	same	yes	inotify_event #event	measured	
 inotify_rm_watch	same	yes	inotify_event #event	measured	
-getnameinfo	shim	yes	sockaddr socklen_t #ni #eai	measured	other numbers: #ni #eai
+getnameinfo	shim	yes	sockaddr socklen_t #ni #eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the numbers of NI_*
 nice	same	yes	-	read	
 readdir_r	same	yes	dirent	measured	
 strlcat	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
@@ -386,12 +386,12 @@ ctime_r	same	yes	-	read
 strptime	same	yes	tm	measured	
 getprogname	shim	no	-	read	the process's name as Android has it (o::name), not glibc's
 clock	same	yes	#cps	measured	
-setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-_setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-sigsetjmp	struct	no	sigjmp_buf	measured	glibc spells it __sigsetjmp, a macro; sigjmp_buf differs; the call must not return through a wrapper
-longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-_longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-siglongjmp	struct	yes	sigjmp_buf	measured	differs: sigjmp_buf
+setjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+_setjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+sigsetjmp	struct	no	sigjmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+longjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+_longjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+siglongjmp	struct	yes	sigjmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
 strlcpy	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
 timezone	same	yes	-	read	
 daylight	same	yes	-	read	
@@ -582,9 +582,9 @@ accept	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage s
 accept4	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 bind	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 connect	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
-freeaddrinfo	struct	yes	addrinfo	measured	differs: addrinfo
-gai_strerror	shim	yes	#eai	measured	other numbers: #eai
-getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	differs: addrinfo
+freeaddrinfo	struct	yes	addrinfo	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; frees the list getaddrinfo made
+gai_strerror	shim	yes	#eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the texts of bionic's ai_errlist
+getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; differs: addrinfo (ai_canonname before ai_addr)
 gethostname	same	yes	-	read	
 getpeername	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 getsockname	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
@@ -744,14 +744,14 @@ fprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format i
 printf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 snprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 sprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-sscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-swprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+sscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+swprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vswprintf; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 vasprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vfprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsnprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vsscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vswprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vsscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vswprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vswprintf; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 strtod_l	same	yes	-	read	
 strtof_l	same	yes	-	read	
 strtod	same	yes	-	read	
@@ -859,9 +859,9 @@ __pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (thre
 __pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
 __tls_get_addr	ours	no	-	read	x86-64 only: where a thread-local variable of a library is, from its module and offset (os/linux/thread.rs)
 pthread_getcpuclockid	same	yes	-	read	
-fscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vfscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+fscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vfscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (printf.rs)
 freopen	shim	yes	-	read	answers /system/fonts itself (phone_fonts.rs), and refuses the three streams simee reads
 vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 lutimes	same	yes	timeval	measured	
