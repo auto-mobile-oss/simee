@@ -1514,7 +1514,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_stamp",
-        "spec, path, template?, label?, icon?, icon_background?, assets?, overwrite?",
+        "spec, path, platform?(android|ios), template?, label?, icon?, icon_background?, assets?, overwrite?",
         "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
          launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from a template app. The \
          package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
@@ -1525,8 +1525,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
          checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
          simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
-         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. Not yet: \
-         https links, iOS",
+         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. \
+         platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds \
+         (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, \
+         permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and \
+         `prototype` drives it. Not yet: https links; on iOS video, audio and background work",
     ),
     (
         "demo_list",
@@ -4074,7 +4077,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "prototype_launch",
         "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
         "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
-         `scripts/ondevice-build.sh ios:prototype-agent` builds (SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (an app `prototype_stamp` made has it built in, so nothing is inserted; SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
          newer of a copy beside simee and the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
          apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
          app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
@@ -4191,9 +4194,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotary",
         "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
-        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary \
-         controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or \
-         selects",
+        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, \
+         and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
+         clockwise; or press nudges it up, down, left or right, or selects",
     ),
     (
         "vehicle",

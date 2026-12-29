@@ -5878,20 +5878,21 @@ type PrototypeResultScreen struct {
 type PrototypeStampResult struct {
 	Assets           []string                     `json:"assets"`
 	AssetsMissing    []string                     `json:"assets_missing"`
-	Bytes            int64                        `json:"bytes"`
+	BundleID         *string                      `json:"bundle_id,omitzero"`
+	Bytes            *int64                       `json:"bytes,omitzero"`
 	DurationMs       int64                        `json:"duration_ms"`
 	Icon             PrototypeStampResultIcon     `json:"icon"`
 	IconBackground   string                       `json:"icon_background"`
 	ID               string                       `json:"id"`
 	Label            string                       `json:"label"`
 	LinkScheme       string                       `json:"link_scheme"`
-	Package          string                       `json:"package"`
+	Package          *string                      `json:"package,omitzero"`
 	Path             string                       `json:"path"`
 	Permissions      []string                     `json:"permissions"`
 	Platform         Platform                     `json:"platform"`
-	Sha256           string                       `json:"sha256"`
-	Signer           string                       `json:"signer"`
-	SplashBackground string                       `json:"splash_background"`
+	Sha256           *string                      `json:"sha256,omitzero"`
+	Signer           *string                      `json:"signer,omitzero"`
+	SplashBackground *string                      `json:"splash_background,omitzero"`
 	Template         PrototypeStampResultTemplate `json:"template"`
 }
 

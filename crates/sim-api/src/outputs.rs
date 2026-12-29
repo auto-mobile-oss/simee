@@ -1636,9 +1636,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "prototype_stamp",
-        r#"{id: string, platform: "android", package: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
-            icon_background: string, splash_background: string, assets: [string], assets_missing: [string], signer: string,
-            template: {name: string, path: string, sha256: string}, path: string, bytes: integer, sha256: string, duration_ms: integer}"#,
+        r#"{id: string, platform: "android"|"ios", package?: string, bundle_id?: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
+            icon_background: string, splash_background?: string, assets: [string], assets_missing: [string], signer?: string,
+            template: {name: string, path: string, sha256: string}, path: string, bytes?: integer, sha256?: string, duration_ms: integer}"#,
     ),
     (
         "demo_list",
