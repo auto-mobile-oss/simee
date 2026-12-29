@@ -360,6 +360,10 @@ fn boot_creating(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now:
 fn capture_baselines(t: &mut dyn Methods, pool: &str, book: &mut Book, pass: &mut Pass) {
     for r in book.members.iter_mut().filter(|r| r.created && !r.baseline && r.member.state == MemberState::Idle && !r.member.lost) {
         match t.call("reset", &json!({"device": r.member.id, "action": "capture", "owner": owner_name(pool)})) {
+            // Taken again in the next pass, while no session has the device: without the files' names they would stay.
+            Ok(v) if v["files_error"].is_string() => {
+                pass.errors.push(format!("recording the baseline of {}: {}", r.member.id, v["files_error"].as_str().unwrap_or_default()));
+            }
             Ok(_) => r.baseline = true,
             Err(e) => pass.errors.push(format!("recording the baseline of {}: {e}", r.member.id)),
         }

@@ -433,6 +433,21 @@ fn session_close_resets_and_releases_the_lease() {
     assert_eq!(open(&mut t, &dir, &want(), 4_000).expect("reopens")["device"], "a");
 }
 
+/// The close says what it took away (#5587), and says it again when it is asked again.
+#[test]
+fn session_close_lists_what_the_reset_removed() {
+    let dir = state_dir("took");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = open(&mut t, &dir, &want(), 1_000).expect("opens")["session"].clone();
+    t.reset_answer = json!({"clean": true, "uninstalled": ["com.mine"], "cleared": ["com.base"], "failed": [],
+        "files_removed": ["/sdcard/DCIM/simee/a.jpg"]});
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    let lists = json!([out["uninstalled"], out["cleared"], out["failed"], out["files_removed"]]);
+    assert_eq!(lists, json!([["com.mine"], ["com.base"], [], ["/sdcard/DCIM/simee/a.jpg"]]), "{out}");
+    let again = close(&mut t, &dir, &json!({"session": id}), 3_000).expect("closes again");
+    assert_eq!(again["uninstalled"], json!(["com.mine"]), "{again}");
+}
+
 /// `reset` answering `clean: false` is not a clean close: it says so, and what was left.
 #[test]
 fn session_close_says_the_device_is_not_clean_when_reset_did() {
