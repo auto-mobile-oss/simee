@@ -70,7 +70,8 @@ rc=0
 "$simee" plan-run "$device" "$work/orders.yaml" --screens "$work/orders.screens" >"$work/changed.json" 2>"$work/changed.err" || rc=$?
 cat "$work/changed.err"
 [ "$rc" = 4 ] || {
-  echo "the changed build ended with $rc, not 4"; exit 1
+  echo "the changed build ended with $rc, not 4"
+  exit 1
 }
 python3 -I - "$work/changed.json" <<'PY'
 import json, os, sys
