@@ -274,7 +274,8 @@ const DEFS: &[(&str, &str)] = &[
             set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null, settled: boolean, unsettled?: {settle_error: string, cpu_pct: number|null,
             foreground_cpu_pct: number|null, busiest: [@busy]}}",
     ),
-    // A process of an unsettled boot, by the CPU the settle rule judges (#6023).
+    // A process of an unsettled boot, by the CPU the settle rule judges (#6023). `boot` lists the same
+    // ones as plain objects, for the core tools/list's size budget.
     (
         "busy",
         "{name: string|null, pid: integer, cpu_pct: number}",
@@ -483,7 +484,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "boot",
         "{device?: string, boot_s?: number, was_booted?: boolean, profile?: object, settled?: boolean, settle_s?: number,
-            settle_error?: string, busiest?: [@busy], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
+            settle_error?: string, busiest?: [object], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
     ),
     (
         "boot_many",

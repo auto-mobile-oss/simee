@@ -1642,7 +1642,9 @@ fn a_client_that_goes_cancels_its_call_within_a_second_or_two() {
     std::thread::sleep(super::PEER_LOOK * 5);
     gate.release();
     rig.until_answered("boot");
-    assert_eq!(*rig.fake.saw_cancel.lock().expect("saw_cancel"), [("boot".to_owned(), true)]);
+    let saw = rig.fake.saw_cancel.lock().expect("saw_cancel");
+    let boots: Vec<bool> = saw.iter().filter(|(m, _)| m == "boot").map(|(_, canceled)| *canceled).collect();
+    assert_eq!(boots, [true]);
 }
 
 #[test]

@@ -259,6 +259,10 @@ server's HID client outlives the command). The output is byte for byte the same.
   methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, `simee host-app`, and `simee record start` in the foreground for a
   take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
+**A boot that doesn't settle** (#6023). Its result has `settled: false`, `settle_error` and, on iOS,
+`busiest`: up to five processes, busiest first, each `{name, pid, cpu_pct}` with its percent of a core
+over the settle window. `boot`'s output schema gives them as plain objects to stay small; `boot_many`'s names the fields.
+
 **A client that goes** (#6042). Closing the connection cancels a `boot`, `boot_many`, `golden_ensure`
 or `session_open` that is still running on it. **A script that sends `boot` and hangs up loses its
 boot**: the device it started is shut down again. Keep the connection open until the reply arrives.

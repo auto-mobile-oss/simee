@@ -413,9 +413,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
          settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
-        "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
+        "Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
          ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits",
+         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait",
     ),
     (
         "boot_many",
@@ -1850,12 +1850,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
-         hardware keyboard for the call, and `hardware_keyboard` says so",
+         hardware keyboard for the call (`hardware_keyboard` says so)",
     ),
     (
         "key",
         "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
-        "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
+        "Press a key by HID usage (iOS: down and up 3 ms apart); Android: also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
          maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`",
     ),
@@ -1983,8 +1983,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "apps",
         "device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?",
-        "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
-         [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels",
+        "Installed bundle ids (third-party; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
+         [{bundle_id, label, type, launchable, version, build}], installed}; type defaults to launchable, and Android's stock path has no labels",
     ),
     (
         "app_info",
@@ -2005,8 +2005,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "appearance",
         "device, mode?(light|dark|auto; auto: Android) | follow_host?; iOS: backend?(auto|native|stock), set?",
-        "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
+        "Light or dark UI, or the host's with follow_host (macOS), followed while leased. The lease's end restores the old mode. With neither, only reads the mode: {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -2026,8 +2025,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "location",
         "device, latitude | clear, longitude?; iOS: backend?(auto|native|stock), set?",
-        "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
-         (simee's emulator; the stock console can't), and an app can still read the last known one",
+        "Simulated location, by latitude and longitude. clear: true removes it: iOS as `simctl location clear`; Android's receiver has no fix until the next one \
+         (simee's emulator; the stock console can't), but apps can still read the last known",
     ),
     (
         "location_route",

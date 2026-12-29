@@ -750,8 +750,9 @@ fn a_client_that_hangs_up_cancels_its_calls_and_tasks() {
         gate.release();
         hung_up.join().expect("no panic");
     });
-    let saw = rig.fake.saw_cancel.lock().expect("saw_cancel").clone();
-    assert_eq!(saw, [("boot".to_owned(), true), ("boot".to_owned(), true)], "both saw the cancel before the hang-up ended");
+    let saw = rig.fake.saw_cancel.lock().expect("saw_cancel");
+    let boots: Vec<bool> = saw.iter().filter(|(m, _)| m == "boot").map(|(_, canceled)| *canceled).collect();
+    assert_eq!(boots, [true, true], "both saw the cancel before the hang-up ended");
 }
 
 #[test]

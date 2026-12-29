@@ -58,12 +58,13 @@ pub(crate) fn not_settled(settler: &Settler, rule: Rule, timeout: Duration) -> S
     format!("device did not settle within {}s {}", timeout.as_secs(), last_load(settler, rule))
 }
 
-/// How the error of a call canceled on its way starts.
+/// How the error of an iOS call canceled on its way starts.
+#[cfg(target_os = "macos")]
 pub(crate) const CANCELED: &str = "canceled";
-/// [`CANCELED`], for a boot whose cancel came before its device was up: whoever shut the device
+/// How the error of a boot starts whose cancel came before its device was up: whoever shut the device
 /// down then may have come too early to stop it.
 pub(crate) const CANCELED_BOOTING: &str = "canceled while it booted";
-/// [`CANCELED`], for a wait that heard of it: the device was up, so the shutdown of whoever let go
+/// How the error of a settle wait starts that heard of its call's cancel: the device was up, so the shutdown of whoever let go
 /// of the call stopped it, and another call may have booted it since (#6042).
 pub(crate) const CANCELED_SETTLING: &str = "canceled while it settled";
 
@@ -80,10 +81,12 @@ fn last_load(settler: &Settler, rule: Rule) -> String {
 }
 
 /// How many processes an unsettled result lists.
+#[cfg(any(target_os = "macos", test))]
 const BUSIEST: usize = 5;
 
 /// What a wait that ran out of time adds to its result: why, and the processes that were busy
 /// over the last window, busiest first (by the CPU the rule judges).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn put_unsettled(result: &mut Value, settler: &Settler, rule: Rule, timeout: Duration) {
     result["settled"] = json!(false);
     result["settle_error"] = json!(not_settled(settler, rule, timeout));
@@ -129,7 +132,7 @@ impl Settled {
 
     /// What a boot canceled while its device settled answers: the wait's last load and the timings
     /// so far, the device up `boot_s` into the call and the call now `at_s` old.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(any(target_os = "macos", test))]
     pub fn canceled_after(&self, rule: Rule, boot_s: f64, at_s: f64) -> String {
         format!("{}; it had booted in {} s and settled for {} s", self.error(rule, Duration::ZERO), round(boot_s), round(at_s - boot_s))
     }
@@ -216,13 +219,13 @@ pub(crate) fn wait(
 /// so its window fills while the device boots and its profile is applied, and may answer once
 /// [`Beside::finish`] opens its gate. Dropped before that (the boot failed), the wait is abandoned
 /// and its thread ends at its next sample. Only iOS boots this way.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) struct Beside {
     gate: std::sync::Arc<std::sync::Mutex<Gate>>,
     ended: std::sync::mpsc::Receiver<Settled>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 impl Beside {
     /// Starts `wait` (a [`wait`] behind the gate it is given) on its thread.
     pub fn start(wait: impl FnOnce(&mut dyn FnMut() -> Gate) -> Settled + Send + 'static) -> Beside {
@@ -255,6 +258,7 @@ impl Beside {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Drop for Beside {
     fn drop(&mut self) {
         *lock(&self.gate) = Gate::Abandoned;
@@ -262,9 +266,10 @@ impl Drop for Beside {
 }
 
 /// How often a call waiting for its settle wait looks whether it was canceled.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 const CANCEL_LOOK: Duration = Duration::from_millis(20);
 
+#[cfg(any(target_os = "macos", test))]
 fn lock(gate: &std::sync::Mutex<Gate>) -> std::sync::MutexGuard<'_, Gate> {
     gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
