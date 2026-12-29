@@ -1496,6 +1496,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
+| `device-checks.yml` | `android` (KVM) and `ios`: checks that need a phone, `scripts/plan-screens-check.sh` so far (#5476) | not counted yet | weekly, and pull requests that touch the checks or what compares the screens (`paths`) |
 | `website.yml` | `build` (then `deploy`) | 1 of 111, 2.5 min median, 12-17 min p90 | push to main that touches the site (`paths`) |
 | `post-merge-desktop-windows.yml` | `desktop-windows` | 2 of 73 (2.7 %), 15 min, Windows | push to main, nightly |
 | `post-merge-desktop-linux.yml` | `desktop-linux` (x86_64 and arm64) | 2 of 165 (about 1.5 %), about 6 min | push to main, nightly |
