@@ -4275,8 +4275,11 @@ pub struct Session {
 pub(crate) struct FakeBoots {
     pub running: std::sync::Mutex<Vec<Value>>,
     /// What booting a device does, before it runs or fails to.
-    pub boot: Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    pub boot: FakeBoot,
 }
+
+#[cfg(test)]
+type FakeBoot = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 #[cfg(test)]
 impl FakeBoots {
@@ -6343,7 +6346,6 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
             let (at_once, held) = slot.replace((concurrency, None));
             most.set(at_once.max(most.get()));
             let result = boot_window(&fleet, p, &devices, at_once, &mut tally.borrow_mut());
-            tally.borrow_mut().place = None;
             // Under a cap the next chunk waits for a place again, ahead of the boots queued behind.
             if held.is_some()
                 && let Some(t) = ticket.borrow_mut().as_mut()
@@ -6512,7 +6514,7 @@ struct Tally {
     done: u64,
     failed: u64,
     total: u64,
-    /// The place of the devices it is booting among those on their way (#5922).
+    /// The place among the devices on their way (#5922) of those it is about to boot: their [`Window`] takes it.
     place: Option<Place>,
 }
 
@@ -6539,6 +6541,8 @@ struct Window<B: Booter> {
     platform: Platform,
     ids: Vec<String>,
     state: std::sync::Mutex<WindowState>,
+    /// The devices' places among those on their way (#5922), each given back as its device finishes.
+    place: std::sync::Mutex<Option<Place>>,
 }
 
 struct WindowState {
@@ -6570,10 +6574,10 @@ impl<B: Booter> Window<B> {
         self.state().counts()
     }
 
-    /// The devices finished (booted or failed).
-    fn over(&self) -> Vec<String> {
-        let st = self.state();
-        self.ids.iter().zip(&st.done).filter(|(_, d)| d.is_some()).map(|(id, _)| id.clone()).collect()
+    /// Gives back the places of the devices `over` names: they run, or won't.
+    fn give_back(&self, over: impl Fn(&str) -> bool) {
+        let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
+        *place = place.take().and_then(|p| p.without(over));
     }
 
     /// Tells the caller the steps the backend reported since the last call.
@@ -6618,6 +6622,9 @@ impl<B: Booter> BootHook for Window<B> {
             }
             st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
         };
+        if let Some(id) = self.ids.get(i) {
+            self.give_back(|d| d == id);
+        }
         // Booted after its caller canceled (the shutdown then may have come too early to stop
         // it): this call started it, so it is shut down.
         if late && let Some(id) = self.ids.get(i) {
@@ -6666,6 +6673,7 @@ fn boot_window(
             stop: None,
             steps: Vec::new(),
         }),
+        place: std::sync::Mutex::new(tally.place.take()),
     });
     let mut q = p.clone();
     q["devices"] = ids.into_iter().map(Value::String).collect();
@@ -6679,10 +6687,6 @@ fn boot_window(
             return false;
         }
         (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
-        if tally.place.is_some() {
-            let over = window.over();
-            tally.give_back(|d| over.iter().any(|o| o == d));
-        }
         true
     };
     let theirs = window.clone();
@@ -6698,8 +6702,11 @@ fn boot_window(
             }
             window.tell_steps(tally);
         },
-    )?;
-    if let Some(r) = got {
+    );
+    if !matches!(got, Ok(None)) {
+        window.give_back(|_| true);
+    }
+    if let Some(r) = got? {
         let r = r?;
         if heard(tally, &window) {
             tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
@@ -6729,6 +6736,7 @@ fn boot_window(
         (devices, booting, st.counts())
     };
     fleet.shut_down(platform, &booting);
+    window.give_back(|_| true);
     (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
     tally.step("canceled", format!("canceled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
     let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
