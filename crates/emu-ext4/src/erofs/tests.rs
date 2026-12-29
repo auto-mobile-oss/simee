@@ -96,6 +96,29 @@ fn a_file_added_inline_takes_its_siblings_label_and_the_superblock_stays_valid()
     let _ = (std::fs::remove_file(path), std::fs::remove_file(out));
 }
 
+/// A file replaced keeps its label and its place among the names; the ones beside it stay as they were.
+#[test]
+fn a_file_is_replaced_by_one_of_any_length() {
+    const RC: &str = "/system/etc/init/logd.rc";
+    let (path, file, _) = fs("replace", 3, 1 << 20);
+    let mut ed = Editor::open(&file, 0, 1 << 20, 0..1 << 20).expect("open");
+    let (names, label) = (ed.list("/system/etc/init").expect("list"), xattrs_of(&ed, RC));
+    for data in [&b"on boot\n"[..], &[7u8; 9000], b""] {
+        ed.replace_file(RC, data).expect("replace");
+        assert_eq!(ed.read(RC).expect("read"), data);
+        assert_eq!(xattrs_of(&ed, RC), label);
+    }
+    ed.replace_file(RC, b"the last one\n").expect("replace");
+    assert_eq!(ed.replace_file("/system/etc/init", b"x").expect_err("a directory").kind(), ErrorKind::InvalidData);
+    assert_eq!(ed.replace_file("/system/etc/init/none.rc", b"x").expect_err("missing").kind(), ErrorKind::NotFound);
+    let (copy, patched) = applied(&path, &ed.writes());
+    assert!(sb_checksum_ok(&patched));
+    let ed = Editor::open(&patched, 0, 1 << 20, 0..0).expect("reopen");
+    assert_eq!(ed.list("/system/etc/init").expect("list"), names);
+    assert_eq!(ed.read(RC).expect("read"), b"the last one\n");
+    let _ = (std::fs::remove_file(path), std::fs::remove_file(copy));
+}
+
 #[test]
 fn a_big_file_and_a_directory_of_several_blocks() {
     let size = 4 << 20;

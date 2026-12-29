@@ -12,6 +12,8 @@
     {"method": "form_factors", "phase": "read", "params": {"platform": "{plat}"}},
     {"method": "devices", "phase": "read", "smoke": true, "params": {"platform": "{plat}"}},
     {"method": "runtimes", "phase": "read", "params": {"platform": "{plat}"}},
+    {"method": "devices_partial", "phase": "read", "params": {"platform": "{plat}"}},
+    {"method": "runtimes_partial", "phase": "read", "params": {"platform": "{plat}"}},
     {"method": "device_types", "phase": "read", "params": {"platform": "{plat}"}},
     {"method": "tooling_inventory", "phase": "read", "params": {"platform": "{plat}", "sizes": false}, "timeout": 180},
     {"method": "tooling_check", "phase": "read", "params": {"platform": "{plat}", "offline": true}, "timeout": 180},

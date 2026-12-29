@@ -161,7 +161,9 @@ extern "C" fn map_library_name(e: Env, _class: Object, name: Object) -> Object {
 /// The framework's own library of that name, which it has no path for, as this host has it.
 fn hosts(e: Env, path: &CStr) -> Option<Object> {
     let name = path.to_bytes().strip_suffix(b".so").filter(|n| !n.contains(&b'/'))?;
-    Some(e.string(&CString::new([name, b".dylib"].concat()).ok()?))
+    // A Mac's libraries end in `.dylib`; on Linux they keep their `.so`.
+    let suffix: &[u8] = if cfg!(target_os = "macos") { b".dylib" } else { b".so" };
+    Some(e.string(&CString::new([name, suffix].concat()).ok()?))
 }
 
 /// Answers null, or a string that says what went wrong.
@@ -385,6 +387,7 @@ pub fn dlopen(name: &str, only_loaded: bool, from: u64) -> Result<LibId, String>
 }
 
 /// Opens the library of a NativeActivity, for its app's class loader.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's NativeActivity opens its library"))]
 pub fn open_for(e: Env, path: &str, class_loader: Object) -> Result<LibId, String> {
     let mut held = lock();
     let loader = held.get_or_insert_default().class_loader(e, class_loader);
@@ -448,6 +451,7 @@ pub fn owner(address: u64) -> Option<&'static Loaded> {
 }
 
 /// As `owner`, for a handler of signals: none when a thread is at work here, which may be the very one it interrupted.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's handler of signals asks"))]
 pub fn owner_if_free(address: u64) -> Option<&'static Loaded> {
     let l = LOADS.try_lock().ok()?;
     let l = l.as_ref()?;

@@ -15,6 +15,9 @@
 //! its own. The directory gets all of its entries again, sorted as EROFS's lookup requires, in new
 //! blocks, and its inode (left where it is) points at them (`FLAT_PLAIN`).
 //!
+//! A file is replaced the same way ([`Editor::replace_file`]), as a compressed one can't be changed where it is: the new inode
+//! takes the old one's header and label, and the directory's entry points at it.
+//!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
 //! directories. LZ4-compressed files are read (`zdata`, #2719); chunked files can be listed but not read. Features that change
@@ -264,9 +267,37 @@ impl<'a> Editor<'a> {
         if entries.iter().any(|(n, _, _)| n == name.as_bytes()) {
             return Err(Error::new(ErrorKind::AlreadyExists, format!("{dir}/{name} exists")));
         }
+        let nid = self.new_file(dir, &parent, &entries, data)?;
+        entries.push((name.as_bytes().to_vec(), nid, FT_REG));
+        self.rewrite_dir(&parent, entries)
+    }
+
+    /// Has the regular file `path` (absolute) hold `data`, of any length: a new inode with the old one's owner, mode and SELinux
+    /// label, which every other name of a hard-linked file doesn't see.
+    pub fn replace_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        let old = self.lookup(path)?;
+        if old.mode & S_IFMT != S_IFREG {
+            return Err(bad(format!("{path} is not a regular file")));
+        }
+        if data.len() as u64 > MAX_FILE {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("{path}: {} bytes is too big", data.len())));
+        }
+        let (dir, name) = path.trim_end_matches('/').rsplit_once('/').ok_or_else(|| bad(format!("{path} is not absolute")))?;
+        let parent = self.lookup(if dir.is_empty() { "/" } else { dir })?;
+        let mut entries = self.entries(&parent)?;
+        let i = entries
+            .iter()
+            .position(|(n, _, _)| n == name.as_bytes())
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{path}: no {name}")))?;
+        entries[i].1 = self.new_inode(path, &old, true, data)?;
+        self.rewrite_dir(&parent, entries)
+    }
+
+    /// A new regular file holding `data` for the directory `parent`, named `dir` in errors: its inode number.
+    fn new_file(&mut self, dir: &str, parent: &Inode, entries: &[Entry], data: &[u8]) -> io::Result<u64> {
         // The owner, mode and label of a regular file beside it, or the directory's own.
         let mut like = None;
-        for (_, nid, ft) in &entries {
+        for (_, nid, ft) in entries {
             if *ft == FT_REG {
                 let i = self.inode(*nid)?;
                 if i.mode & S_IFMT == S_IFREG {
@@ -276,12 +307,17 @@ impl<'a> Editor<'a> {
             }
         }
         let regular = like.is_some();
-        let like = like.unwrap_or(parent.clone());
+        self.new_inode(dir, &like.unwrap_or(parent.clone()), regular, data)
+    }
+
+    /// A new inode of a regular file holding `data`, with `like`'s owner and label, and its mode when that is a `regular` file's:
+    /// its number. `of` names it in errors.
+    fn new_inode(&mut self, of: &str, like: &Inode, regular: bool, data: &[u8]) -> io::Result<u64> {
         if like.format & !FORMAT_KNOWN != 0 {
-            return Err(unsupported(format!("inode format {:#x} in {dir}", like.format)));
+            return Err(unsupported(format!("inode format {:#x} in {of}", like.format)));
         }
         let mut head = self.read_at(like.at, like.head)?;
-        let label = self.selinux_only(&like)?;
+        let label = self.selinux_only(like)?;
         head[2..4].copy_from_slice(&(if label.is_empty() { 0 } else { 1 + (label.len() - 12) / 4 } as u16).to_le_bytes());
         head.extend(label);
         if !regular {
@@ -290,7 +326,7 @@ impl<'a> Editor<'a> {
         let extended = like.format & 1 != 0;
         // The header and the label of a sibling with many of them can outgrow the block.
         let placing = math::new_inode(head.len() as u64, data.len() as u64, self.block)
-            .ok_or_else(|| bad(format!("the inode header and xattrs of {dir} don't fit a block")))?;
+            .ok_or_else(|| bad(format!("the inode header and xattrs of {of} don't fit a block")))?;
         let (inline, data_blocks) = (placing.inline, placing.data_blocks);
         // The inode number first, so a refusal stages nothing.
         let nid =
@@ -322,8 +358,7 @@ impl<'a> Editor<'a> {
             }
         }
         self.staged.insert(at, first);
-        entries.push((name.as_bytes().to_vec(), nid, FT_REG));
-        self.rewrite_dir(&parent, entries)
+        Ok(nid)
     }
 
     /// `like`'s extended attributes cut down to `security.selinux` (shared or inline): the xattr

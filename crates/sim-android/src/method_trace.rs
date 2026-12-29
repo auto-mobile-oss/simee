@@ -17,6 +17,7 @@ use sim_core::perf::store::wall_ms;
 use sim_trace::art_trace::{self, Profile};
 
 use crate::apps::{Adb, capture, failure, package_name, shell_quote};
+use crate::files::{END_MARK, whole_output};
 
 /// The most trace bytes read back: 256 MiB, about nine seconds of a busy app.
 pub const MAX_TRACE: usize = 256 << 20;
@@ -75,7 +76,7 @@ impl Adb {
         let what = format!("adb -s {} exec-out cat", self.serial);
         let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
         let ran = capture(
-            Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &format!("cat {}", shell_quote(file))]),
+            Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &format!("cat {}{END_MARK}", shell_quote(file))]),
             None,
             limit,
             [MAX_TRACE, 1 << 16],
@@ -84,10 +85,13 @@ impl Adb {
         if ran.timed_out {
             return Err(format!("`{what}` ran {limit:?} without finishing; stopped it"));
         }
-        if ran.stdout.is_empty() {
+        if ran.stdout.is_empty() && !ran.stderr.is_empty() {
             return Err(failure("reading the trace", &String::from_utf8_lossy(&ran.stderr)));
         }
-        Ok((ran.stdout, ran.truncated))
+        if ran.truncated {
+            return Ok((ran.stdout, true));
+        }
+        Ok((whole_output(ran.stdout, &what)?, false))
     }
 }
 

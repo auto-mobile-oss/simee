@@ -103,6 +103,11 @@ fn key() -> Option<Key> {
     })
 }
 
+/// Whether the key for each thread's copies could be made, which the first call tries.
+pub fn ready() -> bool {
+    key().is_some()
+}
+
 /// This thread's block, made when it is first asked for, and again for a library's code that runs after it was given
 /// back at the thread's end.
 fn own() -> *mut Own {
