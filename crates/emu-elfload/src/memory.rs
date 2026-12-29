@@ -115,7 +115,8 @@ impl<'a> Image<'a> {
     pub fn new(layout: Layout<'a>, file: &[u8], headers: &Headers) -> Result<Image<'a>, String> {
         let sites = sites(layout, file, headers)?;
         let far = || format!("its code is too far from what replaces {} instructions", sites.len());
-        let room = layout.room(sites.len() as u64, EACH as u64).ok_or_else(far)?;
+        let first = sites.iter().map(|(site, _)| site.at()).min().unwrap_or(0);
+        let room = layout.room(first, sites.len() as u64, EACH as u64).ok_or_else(far)?;
         let area = Area::new((layout.span() + room.size()) as usize).ok_or("no memory")?;
         let mut image = Image { area, layout, room, sites };
         let mut i = 0;

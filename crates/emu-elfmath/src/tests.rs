@@ -124,12 +124,16 @@ fn the_code_to_look_through_and_the_room_behind_it() {
     assert_eq!((w.part().offset(), w.part().size(), w.count()), (0x15b4, 0x108, 0x42));
     assert_eq!((w.site(0x41).map(Site::at), w.site(0x42)), (Some(0x16b8), None));
     assert_eq!((l.words(0x15b6, 4), l.words(0x5b40, 4), l.words(0x1b3c, 8)), (None, None, None));
-    let room = |count, each| l.room(count, each).map(|r| (r.at(), r.size()));
+    let room = |count, each| l.room(0, count, each).map(|r| (r.at(), r.size()));
     assert_eq!((room(0, 68), room(1, 68), room(241, 68)), (Some((0xc000, 0)), Some((0xc000, 0x4000)), Some((0xc000, 0x8000))));
     assert_eq!((room(REACH / 64, 68), room(u64::MAX, 68), room(1, u64::MAX)), (None, None, None));
     let large = [seg(0, 4, 0, LARGEST, SegmentKind::Code)];
     let l = Layout::new(&large, 4).expect("1 GB");
-    assert_eq!((l.room(0, 68).is_some(), l.room(1, 68)), (true, None));
+    assert_eq!((l.room(0, 0, 68).is_some(), l.room(0, 1, 68)), (true, None));
+    // What counts is how far the first instruction that branches is: 0x4000 of the reach are the room's own.
+    let near = LARGEST - (REACH - 0x4000);
+    assert_eq!(l.room(near, 1, 68).map(|r| (r.at(), r.size())), Some((LARGEST, 0x4000)));
+    assert_eq!((l.room(near - 4, 1, 68), l.room(near, 241, 68), l.room(LARGEST + 4, 1, 68)), (None, None, None));
     assert!(Layout::new(&[seg(0, 4, 0, LARGEST + 1, SegmentKind::Code)], 4).is_none());
 }
 

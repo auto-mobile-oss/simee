@@ -240,16 +240,20 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// Room for `count` pieces of code of `each` bytes, near enough for a branch.
-    pub fn room(self, count: u64, each: u64) -> Option<Room> {
+    /// Room for `count` pieces of code of `each` bytes, near enough for a branch from any instruction at `first` or after it.
+    pub fn room(self, first: u64, count: u64, each: u64) -> Option<Room> {
         if count == 0 {
             return Some(Room { at: self.span, len: 0 });
         }
-        if count > REACH || each > PAGE || self.span > REACH {
+        if count > REACH || each > PAGE || first > self.span {
+            return None;
+        }
+        let behind = self.span - first;
+        if behind > REACH {
             return None;
         }
         let len = page_up(count * each);
-        if len > REACH - self.span { None } else { Some(Room { at: self.span, len }) }
+        if len > REACH - behind { None } else { Some(Room { at: self.span, len }) }
     }
 
     /// The thread-local variables of a PT_TLS header with these fields.

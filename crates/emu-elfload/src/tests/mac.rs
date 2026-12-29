@@ -236,6 +236,25 @@ fn relocations_only_into_data() {
     assert_eq!(load(&m).unwrap_err(), refused, "a bitmap past the end");
 }
 
+/// A branch reaches 128 MB: the library may be larger, but not what lies between its first changed instruction and its end.
+#[test]
+fn a_library_may_be_larger_than_a_branch_reaches() {
+    let made = || {
+        let mut m = Made::new();
+        // mrs x3, TPIDR_EL0, and JNI_OnLoad as it was.
+        m.code(&[0xd53b_d043, 0x5280_0020, 0x72a0_0020, 0xd65f_03c0]);
+        m
+    };
+    let mut m = made();
+    m.behind(300 << 20);
+    let l = load(&m).unwrap();
+    assert_eq!((l.reads, on_load(&l)), (1, 0x1_0001));
+    let mut m = made();
+    // The writable segment's size in memory.
+    m.put(m.header(1) + 40, 130 << 20);
+    assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
 #[test]
 fn a_refusal_gives_memory_back() {
     let mut m = Made::new();
