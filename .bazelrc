@@ -85,6 +85,10 @@ build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x8
 build:rbe --jobs=16
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
+# A restart of grotz (a deploy) ends every call to it. Bazel's default of 5 tries is over in about 3 seconds; 40 lasted
+# through restarts of 52 and 67 s (tinkworks/grotz#82, one local run each). The price: with grotz really down, a build says so,
+# and scripts/ondevice-build.sh builds here instead, only after about 3 minutes. Not in build:cache, which can do without grotz.
+build:rbe --remote_retries=40
 
 # simee's Rust crates on grotz. Programs are linked without symbol names: a full build then stores 2.25 GB in grotz's
 # cache instead of 3.10 GB. A panic still names its file and line, a backtrace no functions (docs/bazel.md "Backtraces

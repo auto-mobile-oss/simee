@@ -64,6 +64,9 @@ the time an action runs. Bazel fails a build whose first call, for the server's 
 When grotz itself fails a build (Bazel's exit codes 32, 34 and 39: a restart, a lost file, a broken connection), the `bazel`
 check runs Bazel once more, which builds only what the first run didn't finish. A failed test or compile isn't repeated.
 
+Builds that run steps on grotz (`--config=rbe`) wait out a restart of about a minute: `--remote_retries=40` in `.bazelrc`. When grotz is down for longer, such a build fails after about 3 minutes, and `scripts/ondevice-build.sh` then
+builds on this machine. `SIMEE_GROTZ=off` skips the wait.
+
 ### Rust tests from a Mac
 
 ```bash
