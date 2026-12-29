@@ -1047,7 +1047,8 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
             writeln!(out, "{:<19} warning: {w}", "")?;
         }
         // An iOS runtime: what served it, and why the sources before that one didn't.
-        if let Some(source) = i["source"].as_str() {
+        let served = matches!(i["status"].as_str(), Some("staged" | "installed"));
+        if let Some(source) = i["source"].as_str().filter(|_| served) {
             let object = i["object"].as_str().map(|o| format!(", {o}")).unwrap_or_default();
             writeln!(out, "{:<19} source: {source}{object}", "")?;
         }
@@ -1958,7 +1959,9 @@ mod tests {
             {"id": "ios:24B8118", "status": "staged", "revision": "24B8118", "bytes": 8_000_000_000u64, "source": "catalog",
              "native_skipped": ["cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials"]},
             {"id": "tvos:24K122", "status": "staged", "revision": "24K122", "bytes": 4_000_000_000u64, "source": "cache",
-             "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"}]});
+             "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"},
+            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild"},
+            {"id": "ios:22G86", "status": "failed", "revision": "22G86", "source": "cache", "reason": "cache: no entry"}]});
         let mut out = Vec::new();
         print_change(&r, &mut out).expect("printed");
         let text = String::from_utf8(out).expect("text");
@@ -1966,9 +1969,12 @@ mod tests {
             "source: catalog\n",
             "not used: cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials\n",
             "source: cache, s3://farm-cache/rt/tvos-24K122/a.dmg\n",
+            "source: xcodebuild\n",
+            "cache: no entry\n",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
+        assert_eq!(text.matches("source: ").count(), 3, "nothing served the failed one: {text}");
     }
 
     #[test]

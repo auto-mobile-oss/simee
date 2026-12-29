@@ -207,10 +207,18 @@ impl Source<'_> {
 }
 
 /// Ends `child`, which hasn't been waited for (so its id is still its own), and the processes it started.
+/// On macOS one signal misses a process being forked at that moment, so the group is signaled until nobody
+/// alive is in it, as `sim-api-core`'s `procgroup::kill_id` does (#5639): this crate is below that one.
 fn stop(child: &mut Child) {
     #[cfg(unix)]
     if let Some(group) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let until = Instant::now() + Duration::from_secs(5);
+        while rustix::process::kill_process_group(group, rustix::process::Signal::KILL).is_ok()
+            && cfg!(target_os = "macos")
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -352,11 +360,15 @@ esac
             let body = format!("sleep 30 &\necho $! > '{0}.new'\nmv '{0}.new' '{0}'\nwait\n", pid.display());
             // Canceled once the process it starts is there.
             ask("group", &body, LONG, |s| assert_eq!(s.credentials(&|| pid.exists()), Err("canceled".into())));
-            let child: i32 = std::fs::read_to_string(&pid).expect("pid").trim().parse().expect("a number");
-            let child = rustix::process::Pid::from_raw(child).expect("a pid");
+            let child = std::fs::read_to_string(&pid).expect("pid");
+            // A zombie has ended: its new parent may never collect it.
+            let runs = || {
+                let out = Command::new("ps").args(["-o", "stat=", "-p", child.trim()]).output().expect("ps");
+                let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                !state.is_empty() && !state.starts_with('Z')
+            };
             let end = Instant::now() + Duration::from_secs(10);
-            // Its new parent reaps it in its own time.
-            while rustix::process::test_kill_process(child).is_ok() {
+            while runs() {
                 assert!(Instant::now() < end, "it still runs");
                 std::thread::sleep(Duration::from_millis(20));
             }
