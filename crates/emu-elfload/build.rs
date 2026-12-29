@@ -63,21 +63,45 @@ fn main() {
 /// `args` gets how to find them.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn decoder(out: &Path, args: &mut Vec<String>) {
-    let metadata = Command::new(get("CARGO"))
-        .args(["metadata", "--format-version=1", "--offline", "--filter-platform"])
-        .arg(get("TARGET"))
-        .arg("--manifest-path")
-        .arg(Path::new(&get("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-        .output()
-        .expect("Cargo starts");
-    assert!(metadata.status.success(), "cargo metadata failed: {}", String::from_utf8_lossy(&metadata.stderr));
-    let all: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("Cargo's metadata is JSON");
-    let package = |name: &str| {
+    // Cargo has them in its registry, where it unpacked them for the crates that depend on them (`emu-x86dec`, and `iced-x86`).
+    // A build that has them elsewhere (vendored sources) is asked of Cargo, which can fail where it can't see every crate a
+    // workspace has.
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
+    let in_registry = |name: &str| -> Option<(PathBuf, String)> {
+        let mut found: Vec<(Vec<u64>, PathBuf, String)> = Vec::new();
+        for registry in std::fs::read_dir(home.as_ref()?.join("registry/src")).ok()?.flatten() {
+            for dir in std::fs::read_dir(registry.path()).ok()?.flatten() {
+                let file = dir.file_name().to_string_lossy().into_owned();
+                let Some(version) = file.strip_prefix(&format!("{name}-")).filter(|v| v.starts_with(|c: char| c.is_ascii_digit())) else {
+                    continue;
+                };
+                let key = version.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+                found.push((key, dir.path().join("src/lib.rs"), version.to_owned()));
+            }
+        }
+        found.sort();
+        found.pop().map(|(_, source, version)| (source, version))
+    };
+    let from_cargo = |name: &str| -> (PathBuf, String) {
+        let metadata = Command::new(get("CARGO"))
+            .args(["metadata", "--format-version=1", "--offline", "--filter-platform"])
+            .arg(get("TARGET"))
+            .arg("--manifest-path")
+            .arg(Path::new(&get("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .output()
+            .expect("Cargo starts");
+        assert!(
+            metadata.status.success(),
+            "{name} is in no registry and cargo metadata failed: {}",
+            String::from_utf8_lossy(&metadata.stderr)
+        );
+        let all: serde_json::Value = serde_json::from_slice(&metadata.stdout).expect("Cargo's metadata is JSON");
         let found = all["packages"].as_array().into_iter().flatten().find(|p| p["name"] == name);
         let found = found.unwrap_or_else(|| panic!("{name} is a dependency"));
         let manifest = Path::new(found["manifest_path"].as_str().expect("a path"));
         (manifest.parent().expect("a folder").join("src/lib.rs"), found["version"].as_str().expect("a version").to_owned())
     };
+    let package = |name: &str| in_registry(name).unwrap_or_else(|| from_cargo(name));
     // The crates are compiled once for an `OUT_DIR`, by name and version.
     let build = |name: &str, edition: &str, features: &[&str], needs: &[(&str, &Path)]| -> PathBuf {
         let (source, version) = package(name);

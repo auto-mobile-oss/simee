@@ -14,8 +14,9 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
 - **One library, two builds.** `build.rs` compiles this crate a second time as the library that ART's process loads
   (`libsimee_loader.so`, as a dylib on a Mac), and `simee` embeds its bytes. It does so with the compiler Cargo names, on
   sources that `emu-elfmath`, `emu-libset` and `emu-x86dec` give out as text. `emu-x86dec` decodes with `iced-x86`, a crate of
-  the registry (and that one with `lazy_static`) which gives out no text: the build script asks `cargo metadata --offline` where
-  their sources are and compiles them too. The other choices were an `include_str!` of paths relative to the workspace (which a
+  the registry (and that one with `lazy_static`) which gives out no text: the build script looks in Cargo's registry for their
+  sources (`registry/src`, the highest version) and compiles them too, and asks `cargo metadata --offline` only where they aren't
+  there (that fails in a workspace with a crate that isn't downloaded, as the desktop's build was, which is why it isn't first). The other choices were an `include_str!` of paths relative to the workspace (which a
   published package has no copy of), the decoder compiled by Cargo as a build dependency and found among `target/`'s files
   (a hash in each name), and a second Cargo for the whole library (it writes a lock file where a published package can't, and
   needs the network a build may not have). It costs about 15 s on the first build of an `OUT_DIR`.
