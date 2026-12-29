@@ -488,7 +488,8 @@ fn create(t: &mut dyn Methods, pool: &str, req: &Requirement) -> Result<String, 
         serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
     }
     let (runtimes, types) = (rows(t, "runtimes", req)?, rows(t, "device_types", req)?);
-    let plan = requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi()).map_err(|r| r.message)?;
+    let plan = requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi(), crate::session_broker::ios_push())
+        .map_err(|r| r.message)?;
     let name = format!("pool-{pool}-{:x}-{:x}-{}", unix_now(), std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let mut p = json!({"name": name, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
     let (hardware, runtime) = match req.platform {

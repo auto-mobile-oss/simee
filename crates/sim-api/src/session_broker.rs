@@ -395,6 +395,18 @@ pub(crate) fn booted(
     n
 }
 
+/// This host's chip and macOS; the Xcode is the caller's to read. The chip is the machine's, also for
+/// an x86_64 build under Rosetta.
+pub(crate) fn push_host() -> requirement::Host {
+    let m = sim_host::machine();
+    requirement::Host { apple_silicon: m.chip == Some(sim_core::support::Chip::AppleSilicon), macos: m.macos, xcode: None }
+}
+
+/// Whether iOS simulators on this host get real pushes (`capabilities: ["real_push"]`).
+pub(crate) fn ios_push() -> bool {
+    push_host().simulators_get_push()
+}
+
 /// Whether a listed device satisfies the requirement. A field the row doesn't carry never does.
 /// The release comes from the row's `os_version`, else from its runtime in `runtimes`.
 fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
@@ -432,6 +444,9 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
         }
         Some(Hardware::Archetype(a)) if text("form_factor") != Some(a.0.as_str()) => return false,
         Some(Hardware::Archetype(_)) => {}
+    }
+    if !req.capabilities.is_empty() && !text("runtime_id").is_some_and(|r| req.capable(r, ios_push())) {
+        return false;
     }
     let Some(os) = &req.os else { return true };
     if let Some(ok) = text("runtime_id").and_then(requirement::api_of).and_then(|api| os.matches_api(api)) {
