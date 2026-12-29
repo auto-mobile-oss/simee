@@ -1072,6 +1072,7 @@ mod tests {
         let e = |p| call_effect("tooling_xcode", &p);
         assert_eq!(e(json!({})), Some(Effect::Read));
         assert_eq!(e(json!({"action": "list"})), Some(Effect::Read));
+        assert_eq!(e(json!({"prepare": "plan", "select": true})), Some(Effect::Read));
         assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
         assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
         assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));

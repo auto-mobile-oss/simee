@@ -1879,12 +1879,67 @@ fn a11y_tree_reads_through_observe_and_by_dump_once_it_stops() {
             "round {round}: read through simee's UI server: {held}"
         );
         call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
-        let read = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
+        let mut stock = tree.clone();
+        stock["backend"] = serde_json::json!("stock");
+        let read = call("a11y_tree", stock.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
         assert!(read["source"] == "uiautomator" && read["nodes"].as_u64() > Some(0), "round {round}: the dump reads the screen: {read}");
         let windows = |t: &serde_json::Value| t["tree"]["children"].as_array().map_or(0, Vec::len);
         assert_eq!(held["tree"]["native"]["package"], read["tree"]["native"]["package"], "round {round}: the same app as a dump");
         assert!(windows(&held) >= windows(&read), "round {round}: AutoMobile's windows include the dump's: {held}");
+        // One read through the reader with none running leaves none behind: the dump after it works.
+        let once = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree with no reader running: {e}"));
+        assert!(once["source"] == "uiautomation" && once["backend_used"] == "native", "round {round}: {once}");
+        assert_eq!(once["tree"]["native"]["package"], held["tree"]["native"]["package"], "round {round}: the same app");
+        assert_eq!(windows(&once), windows(&held), "round {round}: the windows observe's reader gives");
+        let left = call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
+        assert_eq!(left["stopped"], false, "round {round}: nothing was left running: {left}");
+        let after = call("a11y_tree", stock).unwrap_or_else(|e| panic!("round {round}: a dump after the native read: {e}"));
+        assert!(after["source"] == "uiautomator" && after["backend_used"] == "stock", "round {round}: {after}");
     }
+}
+
+/// `backend: native` (#5160) doesn't take UiAutomation from a test that has it: with `uiautomator
+/// events` connected the read fails and says who holds it, `uiautomator` keeps running, and the
+/// read works once it has gone.
+///
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a_native_a11y_read_leaves`
+#[test]
+#[ignore = "needs a running AVD; holds UiAutomation while it runs"]
+fn a_native_a11y_read_leaves_a_connected_test_alone() {
+    use std::io::BufRead;
+    let Some(avd) = avd() else { return };
+    let android = sim_android::Android::from_env();
+    let adb = android.device(&avd).and_then(|d| d.adb_stock(&android)).expect("adb");
+    let shell = |cmd: &str| {
+        let out = Command::new(&adb.adb).args(["-s", &adb.serial, "shell", cmd]).output().expect("adb shell");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p);
+    call("observe_stop", serde_json::json!({"device": avd})).expect("no reader left running");
+    let mut holder = Command::new(&adb.adb)
+        .args(["-s", &adb.serial, "shell", "echo $$; exec uiautomator events"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("uiautomator events");
+    let mut pid = String::new();
+    std::io::BufReader::new(holder.stdout.take().expect("stdout")).read_line(&mut pid).expect("its pid");
+    let pid: u32 = pid.trim().parse().expect("a pid");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let native = serde_json::json!({"device": avd, "backend": "native", "max_nodes": 50});
+    let held = call("a11y_tree", native.clone());
+    // The default reads fall back to a dump, which must leave the holder alone too.
+    let auto = call("a11y_tree", serde_json::json!({"device": avd, "max_nodes": 50}));
+    let alive = shell(&format!("[ -d /proc/{pid} ] && echo yes"));
+    shell(&format!("kill {pid}"));
+    let _ = holder.wait();
+    let why = held.expect_err("uiautomator has the connection");
+    assert!(why.contains("uiautomator"), "it names the holder: {why}");
+    let why = auto.expect_err("neither read can connect");
+    assert!(why.contains("native failed") && why.contains("then stock failed"), "{why}");
+    assert_eq!(alive, "yes", "uiautomator still runs: {why}");
+    let read = call("a11y_tree", native).expect("once it has gone");
+    assert_eq!(read["source"], "uiautomation", "{read}");
 }
 
 /// emu keeps running while apps stop and start (#3188's emu that stopped mid-run): ten rounds of

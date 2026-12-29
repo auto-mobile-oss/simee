@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
+use sim_apple_tooling::apple_setup::{self, Request};
 use sim_apple_tooling::xcode_host;
 use sim_apple_tooling::xcode_releases::{self, Origin, Release};
 use sim_apple_tooling::xcode_remove::{self, Facts, Installed};
@@ -23,6 +24,26 @@ pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool), String> {
         return Err("`developer_dir` pins and `unpin` releases the pin: give one".into());
     }
     Ok((dir, unpin))
+}
+
+/// `prepare: "plan"` (#6016): the Xcode release to prepare (`version`; else the one simee uses) and
+/// whether to `select` it. `None`: the call doesn't ask for it.
+pub(crate) fn prepare(p: &Value) -> Result<Option<Request>, String> {
+    match str_param(p, "prepare") {
+        None => return Ok(None),
+        Some("plan") => {}
+        Some(other) => {
+            return Err(format!("`prepare` is `plan`, not '{other}': simee prints the privileged steps, an administrator runs them"));
+        }
+    }
+    if let Some(k) = ["action", "developer_dir"].into_iter().find(|k| str_param(p, k).is_some()) {
+        return Err(format!("`prepare` doesn't take `{k}`: name the Xcode with `version`"));
+    }
+    if opt_bool(p, "unpin")?.unwrap_or(false) {
+        return Err("`prepare` doesn't take `unpin`".into());
+    }
+    let xcode = str_param(p, "version").map(apple_setup::parse_xcode).transpose()?;
+    Ok(Some(Request { xcode, runtimes: Vec::new(), select: opt_bool(p, "select")?.unwrap_or(false) }))
 }
 
 /// What `action` asks for besides reading and pinning (#3662).

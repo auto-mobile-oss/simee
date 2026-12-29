@@ -56,7 +56,7 @@ the token, and a plan that changed (another Xcode, a new step) needs a new one. 
 part of the reviewed one, because steps were done since, runs what is left. The MCP server asks the
 user before every `tooling_setup`, so an agent can't accept a license on its own.
 
-**What stays yours.** A step that needs root runs as `sudo -n`: when sudo wants a password the run
+**What stays yours.** For a user who can use sudo, a step that needs root runs as `sudo -n`: when sudo wants a password the run
 stops and names the command to type in your terminal, then `simee tooling setup` again finishes the
 plan. `xcodes` signs in to Apple with your Apple ID: simee never reads, stores or types it or your
 password. When xcodes has no session the run stops and asks you to run `xcodes signin` in your own
@@ -66,6 +66,41 @@ downloads, sudo and the command it runs): SIGINT, then SIGTERM and SIGKILL 5 sec
 step (a failed one with its exit status and reason) and each accepted license (name, version,
 Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
 a 0700 directory).
+
+**A user without sudo.** A service user that is neither root nor in the `admin` group can't take the
+license, first-launch and `--select` steps, and simee doesn't try `sudo` for one (#6016). The run
+does what needs no root, then ends with `status: needs_admin` and the path of
+`<state dir>/tooling/setup/xcode-prepare.sh`. That file is the service user's, so an administrator
+copies it to where only root can change it, reads the copy and runs the copy:
+
+```bash
+sudo /usr/bin/install -o root -g wheel -m 0600 <path> /private/var/root/simee-xcode-prepare.sh
+sudo /bin/cat -v /private/var/root/simee-xcode-prepare.sh
+sudo /bin/sh /private/var/root/simee-xcode-prepare.sh --accept-license
+```
+
+Once that has run, the same call goes on to the runtimes without sudo; an image that comes prepared
+never needs it. `simee tooling xcode prepare --print` (`tooling_xcode {prepare: "plan"}`) prints the
+script at any time; `--xcode 26.4` for another installed release, `--select` for `xcode-select` too.
+The script:
+
+- takes, as root, only an Xcode in `/Applications` and on its volume. For one elsewhere simee
+  makes no script and says so (`script` is null).
+- runs nothing of an Xcode that someone other than root or the administrator running it could change:
+  every file of the app, and each folder above it, belongs to one of the two (the second only when in
+  the `admin` group) and is writable by no other user or group (`wheel` and `admin` may write). The app
+  has no access lists and no link that leads out of it. An Xcode from the App Store, or one that
+  administrator put there, passes. For any other an administrator installs a fresh copy from Apple in
+  `/Applications` and makes a new script.
+- names the agreement and its version (`licenseID`) and accepts it only with `--accept-license`;
+  without the flag, or when the Xcode's `licenseID` isn't the one it names (or couldn't be read), it accepts nothing.
+- does only what `xcodebuild -license check` and `-checkFirstLaunchStatus` say is missing, so it can run
+  again, in an image build or from configuration management. With nothing left it needs no root.
+
+`simee doctor` (`xcode.installed`) and `tooling_check` (`xcodes`) say for each installed Xcode
+`license_accepted`, `first_launch_done` and `needs_root`, `null` where it couldn't be asked. A sudo rule
+written for a user outside `admin` can't be read without root: with one, run `simee tooling setup
+--try-sudo` (`try_sudo: true`).
 
 xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
