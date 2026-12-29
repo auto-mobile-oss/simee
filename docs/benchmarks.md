@@ -1543,6 +1543,24 @@ arguments, 2.73 ms and 366. `--version`, `help` and any command with a flag stil
 their rows don't move. Reproduce: `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline
 <before>/simee`, then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
+## Prototypes: stamping an app
+
+The time `prototype_stamp` takes to turn a spec into a signed Android app (#4050). Apple M3 Max, 16 CPUs,
+128 GB, macOS 27.3.1, 2026-12-28, release build of simee f014ba054, quiet gate passed (1-minute load 7.79 to
+6.98). Medians of 3 rounds, each the median of 20 runs after 3 warm-ups (hyperfine `-N`), forwarded to a
+`simee serve`. A run is one CLI process: the spec's checks, the app written with its icon, signed and saved over
+the last one. The spec is one small screen without images. No device is used, so installing isn't included.
+
+| Template | Its APK | `prototype_stamp` | Rounds |
+| --- | ---: | ---: | --- |
+| `base` | 5,532,170 B | 20.2 ms | 20.2, 19.9, 20.2 |
+| `map` | 23,896,342 B | 47.3 ms | 47.3, 47.5, 47.2 |
+| none: `simee call help`, the process and the socket alone | | 7.0 ms | 7.1, 7.0, 7.0 |
+
+The stock tools have no such command. The signing key was made before the first run. Reproduce:
+`scripts/bench/prototype-stamp.sh --template <base.apk> --map-template <map.apk>`, then
+`python3 -I scripts/bench/summarize.py check <result.json>`.
+
 ## MCP server
 
 What the MCP server's protocol layer costs to build, against the official Rust SDK. Linux VM,
