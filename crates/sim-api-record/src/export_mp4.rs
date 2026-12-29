@@ -267,6 +267,9 @@ impl Source<'_> {
         if sound {
             args.extend(["-map", "1:a:0"].map(String::from));
         }
+        if let Some(size) = crate::transcode::fit_for(video) {
+            args.extend(["-vf".to_owned(), crate::transcode::fit_filter(size)]);
+        }
         self.encode(&ffmpeg, &args, end_ns - start_ns)?;
         Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio: sound, warnings })
     }

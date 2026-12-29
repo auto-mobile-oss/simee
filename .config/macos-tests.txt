@@ -39,6 +39,7 @@ simee-emu-x86run
 simee-emu-x86soft
 simee-encode
 simee-host
+simee-hostapp
 simee-hostclock
 simee-mcp
 simee-netshape

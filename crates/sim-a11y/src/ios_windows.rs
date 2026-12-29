@@ -106,8 +106,9 @@ impl Placement {
 }
 
 /// Puts `o`'s app windows where SpringBoard shows them and answers how the apps rank (module doc).
-/// `o` is as the helper gave it, not arranged before.
-pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
+/// `o` is as the helper gave it, not arranged before. `shown` is the size of the screen in use where
+/// the device has two (an iPhone Duo's inner one, #5917): the dark one's switcher doesn't count.
+pub(crate) fn arrange(o: &mut Observation, rotation: u8, shown: Option<(i32, i32)>) -> Ranks {
     for w in o.windows.iter_mut().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)) {
         upright(w, rotation);
     }
@@ -115,7 +116,9 @@ pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
     let mut cards = Vec::new();
     let mut menu = None;
     let mut screen = None;
-    for w in o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)) {
+    let near = |a: i32, b: i32| (a - b).abs() <= 1;
+    let in_use = |w: &&Window| shown.is_none_or(|(sw, sh)| w.bounds.is_some_and(|b| near(b.width, sw) && near(b.height, sh)));
+    for w in o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)).filter(in_use) {
         let known = cards.len();
         collect(&w.root, &mut cards, &mut menu);
         if cards.len() > known {

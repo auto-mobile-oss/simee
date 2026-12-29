@@ -921,6 +921,29 @@ and `location-always` from locationd's `Library/Caches/locationd/clients.plist` 
 reads `limited`). A change to one service that doesn't read back as the table says within 3 seconds
 is an error.
 
+`notifications` on iOS is an app's authorization to show notifications on an iPhone or iPad. Neither
+TCC nor `simctl privacy` has it, so there is no stock path: `backend: stock` reads it and refuses a
+change. SpringBoard keeps it in memory and writes it to
+`Library/BulletinBoard/VersionedSectionInfo.plist`, and appears to read
+that file only as it starts, so an edit of the file under a booted device would be lost (not tried). simee changes it
+through SpringBoard instead, with a small program in the device that makes the calls Settings makes (BulletinBoard's
+`BBSettingsGateway`): the change is in force at once, nothing restarts, no other app's settings are
+touched, and it outlives a reboot. An uninstall takes it away. The device has to be booted for a
+change; a read is of the file, on a shut-down device too.
+
+| `action` | What the app's next `requestAuthorization` does |
+| --- | --- |
+| `grant` | answers authorized with no prompt, before its first launch or its install too. Everything it asked for is on (alert, badge and sound for one that hasn't asked), as after a tap on Allow; an app that is authorized already keeps its settings |
+| `deny`, `revoke` | answers denied with no prompt |
+| `reset` | prompts |
+
+Its state is `granted`, `denied`, `not_determined`, `provisional` (the app asked for quiet delivery)
+or `ephemeral` (an App Clip's), with `settings: {alert, badge, sound, lock_screen,
+notification_center, style}`: each `true` or `false`, or `null` where the app never asked for it, and
+`style` `none`, `banner` or `alert`. `settings` is `null` for an app that never asked. They are kept
+beside a denial, where they have no effect. `read` of `all` lists it, with `state: null` and `error`
+when the file can't be read; a change to `all` leaves it alone, as `simctl privacy`'s does.
+
 `content_size` sets `settings put system font_scale`. iOS's default size, `large`, is Android's
 1.0; Android's own steps follow, and the three largest accessibility sizes share 2.0, the most
 Android's settings offer:
@@ -1377,8 +1400,8 @@ says what an agent needs to choose and call it. The rest is here.
   - iOS coordinates are upright everywhere (#943): `screen` reports the upright size, and `tap`, `swipe`, `touch`,
     `stylus` and `pointer` take points (and `edge`) of the upright screen, mapped onto the framebuffer through the same
     turn, so a point read off a screenshot is tapped where it shows. `panel: true` on `screen`, `tap`, `swipe` and `touch`
-    takes the framebuffer's own unturned pixels instead, for a client that shows the framebuffer as stored (a stream's
-    viewer: `stream_start` sends it unturned). The `fold` result's `width` and `height` are upright too.
+    takes the framebuffer's own unturned pixels instead, for a client that shows the framebuffer as stored. Streams and
+    recordings are upright, so a stream's viewer needs no `panel` (#3055). The `fold` result's `width` and `height` are upright too.
   - Agent-sized (#200): `scale` (a factor over 0, at most 1) or `max_size` (the longest side's cap in pixels; 0 is full size, as
     in `stream_start`; an image that already fits is left as it is) shrinks the image by area averaging, and `format: "jpeg"`
     with `quality` (1-100, default 80; chroma is subsampled below 90) encodes it as a baseline JPEG, its bytes in `jpeg`
@@ -3122,7 +3145,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   PCM there, which an MP4 can't hold: the host's ffmpeg encodes it as AAC, and without one the file is
   silent and `warnings` has `audio_dropped`. Once the transcode has replaced the segments with a WebM, or when the
   picture changed size mid-recording, ffmpeg encodes the video again (`copied: false`; libx264, else
-  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. A `range` starts at the
+  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. One video has one
+  size, the first picture's: a later picture of another shape is shown whole inside it, on black, there and in the WebM. A `range` starts at the
   keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
   file has sound. As with `webm`, the video is never redacted.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by

@@ -2476,6 +2476,7 @@ class FoldResult(TypedDict, total=False):
     band: Optional[str]
     device_state: str
     display: str
+    display_source: str
     duration: Optional[float]
     folded: bool
     height: float
@@ -2827,6 +2828,7 @@ class _HostAppResult(TypedDict):
     output: str
     output_truncated: bool
     pid: float
+    platform: Literal["android", "ios"]
     runtime: HostAppResultRuntime
     sandboxed: bool
     screen: HostAppResultScreen
@@ -2838,7 +2840,9 @@ class _HostAppResult(TypedDict):
 
 class HostAppResult(_HostAppResult, total=False):
     activity: str
+    bundle_id: str
     error: str
+    network: bool
     package: str
     refused: HostAppResultRefused
     stack: str
@@ -2859,15 +2863,23 @@ class HostAppResultRefused(_HostAppResultRefused, _HostAppResultRefusedOptional,
     pass
 
 
-class HostAppResultRuntime(TypedDict):
-    api: float
+class _HostAppResultRuntime(TypedDict):
     release: str
 
 
-class HostAppResultScreen(TypedDict):
-    dpi: float
+class HostAppResultRuntime(_HostAppResultRuntime, total=False):
+    api: float
+    build: str
+
+
+class _HostAppResultScreen(TypedDict):
     height: float
     width: float
+
+
+class HostAppResultScreen(_HostAppResultScreen, total=False):
+    dpi: float
+    scale: float
 
 
 class _HostAppResultStepsItem(TypedDict):
@@ -2883,6 +2895,7 @@ class HostAppResultStepsItem(_HostAppResultStepsItem, total=False):
     error: str
     home: bool
     screenshot: Dict[str, Any]
+    settled: bool
     stood_in: List[HostAppResultStepsItemStoodInItem]
     x: float
     y: float
@@ -5602,15 +5615,26 @@ class PrivacyResult(_PrivacyResult, total=False):
 
 
 class _PrivacyResultStatesValue(TypedDict):
-    state: Literal["granted", "denied", "limited", "not_determined"]
+    state: Optional[Union[Literal["granted"], Literal["denied"], Literal["limited"], Literal["provisional"], Literal["ephemeral"], Literal["not_determined"]]]
 
 
 class PrivacyResultStatesValue(_PrivacyResultStatesValue, total=False):
     auth_value: Optional[float]
     authorization: Optional[float]
+    error: str
     flags: List[str]
     granted: Optional[bool]
     service: str
+    settings: Optional[PrivacyResultStatesValueSettings]
+
+
+class PrivacyResultStatesValueSettings(TypedDict):
+    alert: Optional[bool]
+    badge: Optional[bool]
+    lock_screen: Optional[bool]
+    notification_center: Optional[bool]
+    sound: Optional[bool]
+    style: Literal["none", "banner", "alert"]
 
 
 class _ProcessesResultItem(TypedDict):

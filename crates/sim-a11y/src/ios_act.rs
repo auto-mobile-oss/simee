@@ -501,6 +501,9 @@ pub struct Cover {
     pub at: (i32, i32),
 }
 
+/// How the reason for [`Blocked::Covered`] starts.
+pub const COVERED: &str = "the node is covered where a press would land";
+
 impl Blocked {
     /// Why, in a sentence that names what covers the node.
     pub fn reason(&self) -> String {
@@ -519,7 +522,7 @@ impl Blocked {
                 };
                 let key = c.key.as_deref().map(|k| format!(", key `{k}`")).unwrap_or_default();
                 format!(
-                    "the node is covered where a press would land: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
+                    "{COVERED}: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
                      sent (dismiss it, or scroll the node clear, then observe again)",
                     ios_wire::kind(c.kind),
                     c.window,
@@ -549,6 +552,7 @@ impl Blocked {
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), and a view that passes touches on, draw nothing of their own and cover nothing.
+/// Neither does a window on another of the device's screens (`apart`).
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     press_point_at(o, window, target, None, screen, rotation)
 }
@@ -615,6 +619,7 @@ pub(super) fn press_point_in(
         order[..place]
             .iter()
             .chain(&springboard)
+            .filter(|&&(i, _)| !apart(&o.windows[i], own))
             .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), edge, (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
@@ -890,6 +895,14 @@ fn above(
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None
+}
+
+/// Whether two windows are on different screens of the device, by the display UIKit says each is on
+/// (`window_display`; where either doesn't say, they aren't). An iPhone Duo's SpringBoard keeps a home
+/// screen window, icons and all, on the screen not in use, and the read lists it with the rest (#5917).
+fn apart(a: &super::ios_ax::Window, b: &super::ios_ax::Window) -> bool {
+    let display = |w: &super::ios_ax::Window| w.root.native.get("window_display").and_then(Value::as_i64);
+    display(a).zip(display(b)).is_some_and(|(a, b)| a != b)
 }
 
 /// Whether anything in `n`'s subtree draws (has a box smaller than `whole`).

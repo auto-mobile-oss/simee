@@ -7,8 +7,8 @@
 # The image runs as a user that isn't root and has no QEMU and no Google package. Without the license it
 # stops and names it. With it, an API 36 device boots on KVM to `sys.boot_completed` in a container with no
 # capabilities, `adb devices` there lists it, and `docker stop` ends both in order; the same volume boots it
-# again with no download. Where neither KVM nor simee's own CPU can run a guest, a start and a boot fail at once and say
-# why. `simee mcp --http` refuses to listen beyond loopback without TLS or without a
+# again with no download. The device's screen is recorded and streamed as H.264 (oci-video.sh). Where neither KVM nor
+# simee's own CPU can run a guest, a start and a boot fail at once and say why. `simee mcp --http` refuses to listen beyond loopback without TLS or without a
 # token, and with TLS answers only the token. Every wait is bounded.
 #
 # SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 in the environment accepts the license, as elsewhere in CI.
@@ -117,6 +117,10 @@ wait_up 900
 docker logs "$box" 2>&1 | tail -20
 inside 60 simee create ci --platform android --system-image 36
 boot first-boot.txt
+echo "::endgroup::"
+
+echo "::group::Video: a recording and a stream (#3657)"
+"$(dirname "$0")/oci-video.sh" "$box" ci "$out" || fail "the device's screen can't be recorded or streamed"
 stop
 echo "::endgroup::"
 

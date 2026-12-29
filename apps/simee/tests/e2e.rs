@@ -512,6 +512,29 @@ fn privacy_set_by_either_backend_reads_back_by_both() {
     }
 }
 
+/// `privacy {service: notifications}` (#2470): each change reads back from SpringBoard's own file, by itself and in a
+/// read of everything, for an app that isn't there yet; `simctl` can't change it.
+#[test]
+fn notification_authorization_is_changed_through_springboard_and_read_back() {
+    let Some(udid) = udid() else { return };
+    let app = "com.example.simee.e2e.notifications";
+    let mut session = sim_api::Session::default();
+    let mut call = |service: &str, action: &str, backend: &str| {
+        let p = serde_json::json!({"device": udid, "bundle_id": app, "service": service, "action": action, "backend": backend});
+        sim_api::call_method(&mut session, "privacy", &p)
+    };
+    for (action, state) in [("grant", "granted"), ("deny", "denied"), ("grant", "granted"), ("reset", "not_determined")] {
+        let set = call("notifications", action, "native").unwrap_or_else(|e| panic!("{action}: {e}"));
+        assert_eq!((&set["states"]["notifications"]["state"], &set["installed"]), (&state.into(), &false.into()), "{action}: {set}");
+        for (service, backend) in [("notifications", "stock"), ("all", "native")] {
+            let read = call(service, "read", backend).unwrap_or_else(|e| panic!("read {service}: {e}"));
+            assert_eq!(read["states"]["notifications"]["state"], state, "{action}, read {service} by {backend}: {read}");
+        }
+    }
+    let why = call("notifications", "grant", "stock").expect_err("simctl has no such service");
+    assert!(why.contains("no service `notifications`"), "{why}");
+}
+
 /// A recording exported as MP4 (#2536): the file starts as an MP4 does and holds H.264.
 #[test]
 fn a_recording_exports_as_an_mp4() {
