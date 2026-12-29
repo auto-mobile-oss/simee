@@ -3979,6 +3979,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-hostapp"
+version = "0.6.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-emu-hostart",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-hostclock"
 version = "0.6.0"
 dependencies = [

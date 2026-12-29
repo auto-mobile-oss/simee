@@ -57,6 +57,8 @@ pub fn support() -> Result<()> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Ok(())
     } else {
-        Err(Error::Unavailable("host_app runs iOS apps on Apple silicon Macs only: it uses the iOS simulator runtime's own libraries".into()))
+        Err(Error::Unavailable(
+            "host_app runs iOS apps on Apple silicon Macs only: it uses the iOS simulator runtime's own libraries".into(),
+        ))
     }
 }

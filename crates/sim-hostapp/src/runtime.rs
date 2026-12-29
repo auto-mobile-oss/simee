@@ -62,7 +62,9 @@ pub fn files(runtime: &Runtime, made_caches: &Path, macos_build: &str) -> Result
         .filter_map(|e| Some(e.ok()?.path()))
         .find(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
     let cache = found.ok_or_else(|| {
-        Error::Setup(format!("{label} has no shared library cache on this Mac yet: start a simulator with it once, and CoreSimulator makes one"))
+        Error::Setup(format!(
+            "{label} has no shared library cache on this Mac yet: start a simulator with it once, and CoreSimulator makes one"
+        ))
     })?;
     Ok(Files { shared_cache: std::fs::canonicalize(&cache).map_err(Error::io(&cache))?, root })
 }

@@ -42,9 +42,21 @@ on the list is refused before a process starts, unless `force`.
 
 ## The sandbox
 
-Always on. The profile is the one Android's `host_app` uses: the app reads and writes only its run's folder, reads the runtime, its own
-`.app` and the system's files, and can't use the network, start a program or signal one. The launcher confines itself
-with it and then becomes the app; if either fails, nothing runs. Before each run it checks that something forbidden is stopped.
+Always on, and nothing lifts it: `sandbox: false` is refused, and `force` is about the iOS version alone. A run is three confined
+programs, each with a profile of its own (`sim_core::host_app_ios::profiles`):
+
+| Program | What it may do |
+| --- | --- |
+| The app | as with Android's `host_app`: read and write its run's folder, read the runtime, its own `.app` and the system's files. No network unless asked for, no starting a program, no signals |
+| The shader compiler, the runtime's `MTLCompilerService` | the same, with a folder of its own for temporary files and no network |
+| The launcher, which serves the GPU to the app through macOS's `MTLSimImplementation`, as CoreSimulator does | the GPU, its own shader cache, one file saying how the run ended, and signals to its own children |
+
+The launcher runs each program through itself: that process confines itself, tries a file outside, 127.0.0.1, starting a program and
+signaling its parent, and becomes the program only if all four were stopped. The app starts suspended, and runs only once the
+launcher has confined itself too. If any of it fails, nothing of the app runs.
+
+The profiles hold back a mistake or a curious library, not a determined attacker: the app has the GPU driver and the
+launcher's Metal service to attack. So only your own apps.
 
 Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**, on macOS 27.3.1 with System Integrity Protection off:
 
@@ -52,9 +64,9 @@ Tried on 2026-12-28 with a changed copy of the research launcher **[verified]**,
 - Reading and writing a file outside, connecting to 127.0.0.1, starting a program and signaling the launcher were each refused.
   Without the profile each one worked.
 
-**What is outside it:** the launcher serves the GPU to the app through macOS's own `MTLSimImplementation`, as CoreSimulator does,
-and that runs as you. So a hostile app would have the GPU service to attack: another reason for only your own apps. The
-shader compiler is to get the profile too; in the trial it ran without it.
+Then with the launcher that `host_app` uses and all three confined **[verified]**, same Mac and day: Playground screens on both versions were
+pixel for pixel those of a run with the GPU service open. The four checks are tests in `crates/sim-hostapp/src/run_tests.rs`, each also
+with a launcher compiled to confine nothing, where each one works.
 
 ## System Integrity Protection
 

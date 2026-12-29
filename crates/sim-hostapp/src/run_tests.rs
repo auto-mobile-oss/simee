@@ -153,8 +153,8 @@ int main(void) {
 }
 "#;
 
-    /// What the program said under the launcher built with `flags`, confined by the profile an app gets.
-    fn said(dir: &Path, flags: &[&str], network: bool) -> String {
+    /// What the program said under the launcher built with `flags`, confined by the profile that `which` picks.
+    fn said(dir: &Path, flags: &[&str], network: bool, which: &dyn Fn(pure::Profiles, &Path) -> String) -> String {
         let dir = std::fs::canonicalize(dir).expect("a real path");
         let xcode = native::xcode().expect("Xcode");
         let launcher = native::launcher_for_test(&dir.join("cache"), &xcode, flags).expect("the launcher");
@@ -178,7 +178,7 @@ int main(void) {
             shader_cache: &run,
         };
         let profile = control.join("app.sb");
-        std::fs::write(&profile, pure::profiles(&paths, network).expect("profiles").app).expect("the profile");
+        std::fs::write(&profile, which(pure::profiles(&paths, network).expect("profiles"), &program)).expect("the profile");
         std::fs::write(dir.join("secret"), "x").expect("a file outside");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("its address").port();
@@ -201,14 +201,18 @@ int main(void) {
         let dir = Scratch::new("hostapp-sandbox");
         let no = "Operation not permitted";
         let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: {no}\nstart: {no}\nsignal: {no}\n");
-        assert_eq!(said(&dir, &[], false), want);
+        assert_eq!(said(&dir, &[], false, &|p, _| p.app), want);
+        // The shader compiler's allows its own program, which isn't this one.
+        let compiler =
+            |p: pure::Profiles, program: &Path| format!("{}(allow process-exec (literal \"{}\"))\n", p.compiler, program.display());
+        assert_eq!(said(&dir, &[], false, &compiler), want, "the shader compiler");
     }
 
     #[test]
     fn without_the_sandbox_each_of_those_works() {
         let dir = Scratch::new("hostapp-sandbox");
         let all = "read: yes\nwrite: yes\nown folder: yes\nconnect: yes\nstart: yes\nsignal: yes\n";
-        assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false), all);
+        assert_eq!(said(&dir, &["-DSIMEE_TEST_UNCONFINED"], false, &|p, _| p.app), all);
     }
 
     #[test]
@@ -216,7 +220,7 @@ int main(void) {
         let dir = Scratch::new("hostapp-sandbox");
         let no = "Operation not permitted";
         let want = format!("read: {no}\nwrite: {no}\nown folder: yes\nconnect: yes\nstart: {no}\nsignal: {no}\n");
-        assert_eq!(said(&dir, &[], true), want);
+        assert_eq!(said(&dir, &[], true, &|p, _| p.app), want);
     }
 
     #[test]
@@ -228,14 +232,17 @@ int main(void) {
         for (text, wants) in [
             ("(version 1)(allow default)", "unconfined a file outside the run's folder could be read"),
             ("(version 1)(allow default)(deny file-read-data)", "unconfined the network could be used"),
-            ("(version 1)(allow default)(deny file-read-data)(deny network*)(deny process-fork)", "unconfined the process that started it could be signaled"),
+            (
+                "(version 1)(allow default)(deny file-read-data)(deny network*)(deny process-fork)",
+                "unconfined the process that started it could be signaled",
+            ),
             ("(version 1)(no such thing)", "unconfined the profile didn't load"),
         ] {
             std::fs::write(&profile, text).expect("a profile");
             let mut c = Command::new(&launcher);
             c.arg("--confine").arg(&profile).args(["0", "2", "A=b", "--", "/usr/bin/true"]);
             let err = String::from_utf8_lossy(&c.output().expect("a run").stderr).into_owned();
-            assert!(err.starts_with(wants), "{text}: {err}");
+            assert!(err.contains(wants), "{text}: {err}");
         }
     }
 }

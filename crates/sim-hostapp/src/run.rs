@@ -35,16 +35,17 @@ const HEADERS: u64 = 1 << 20;
 pub fn check_app(path: &Path, version: &str) -> Result<App> {
     let wrong = |why: String| Error::Setup(format!("{}: {why}", path.display()));
     if !path.is_dir() {
-        let what = if path.exists() { "isn't a .app directory; host_app takes the app Xcode built for the simulator" } else { "isn't there" };
+        let what =
+            if path.exists() { "isn't a .app directory; host_app takes the app Xcode built for the simulator" } else { "isn't there" };
         return Err(wrong(what.into()));
     }
     let dir = std::fs::canonicalize(path).map_err(Error::io(path))?;
     let info = info_plist(&dir.join("Info.plist")).map_err(|e| wrong(e.to_string()))?;
-    let bundle = pure::bundle(&info, version).map_err(&wrong)?;
+    let bundle = pure::bundle(&info, version).map_err(wrong)?;
     let program = dir.join(&bundle.executable);
     let mut head = Vec::new();
     std::fs::File::open(&program).and_then(|f| f.take(HEADERS).read_to_end(&mut head)).map_err(Error::io(&program))?;
-    pure::built_for_simulator(&head).map_err(&wrong)?;
+    pure::built_for_simulator(&head).map_err(wrong)?;
     Ok(App { program: std::fs::canonicalize(&program).map_err(Error::io(&program))?, dir, bundle })
 }
 
@@ -147,7 +148,8 @@ fn command(req: &Request<'_>) -> Result<Command> {
         shader_cache: req.shader_cache,
     };
     let profiles = pure::profiles(&paths, req.network).map_err(Error::Unconfined)?;
-    let steps: String = req.steps.iter().enumerate().map(|(i, s)| s.to_json(&picture(&run, i).to_string_lossy()).to_string() + "\n").collect();
+    let steps: String =
+        req.steps.iter().enumerate().map(|(i, s)| s.to_json(&picture(&run, i).to_string_lossy()).to_string() + "\n").collect();
     for (path, text) in [
         (control.join("app.sb"), profiles.app),
         (control.join("compiler.sb"), profiles.compiler),
@@ -168,7 +170,11 @@ fn command(req: &Request<'_>) -> Result<Command> {
 pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let model = req.device_types.join(format!("{}.simdevicetype", pure::MODEL));
     if !model.is_dir() {
-        return Err(Error::Setup(format!("host_app shows apps on an {}, and Xcode's device type for it isn't in {}", pure::MODEL, req.device_types.display())));
+        return Err(Error::Setup(format!(
+            "host_app shows apps on an {}, and Xcode's device type for it isn't in {}",
+            pure::MODEL,
+            req.device_types.display()
+        )));
     }
     let seen = launch::supervise(&mut command(req)?, Leftovers::Kill, req.timeout, req.output_limit, &|_| {}, req.canceled)?;
     let ended = launch::read_text(&req.work.join("control/ended"), 4 << 10)?;
@@ -176,7 +182,9 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let end = pure::end(&ended);
     let on = || format!("{} on macOS {}", req.runtime.label(), macos());
     match &end {
-        Some(End::Unavailable(name)) => return Err(Error::Unavailable(format!("macOS has no `{name}`, which host_app needs for iOS ({})", on()))),
+        Some(End::Unavailable(name)) => {
+            return Err(Error::Unavailable(format!("macOS has no `{name}`, which host_app needs for iOS ({})", on())));
+        }
         Some(End::Unconfined(why)) => return Err(Error::Unconfined(why.clone())),
         Some(End::Failed(why)) => return Err(Error::Setup(format!("the app didn't start: {why}"))),
         _ => {}

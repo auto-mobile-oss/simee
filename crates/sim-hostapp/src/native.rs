@@ -148,14 +148,7 @@ pub(crate) fn launcher_for_test(dir: &Path, xcode: &Toolchain<'_>, flags: &[&str
     Ok(out)
 }
 
-fn clang(
-    xcode: &Toolchain<'_>,
-    dir: &Path,
-    sdk: &str,
-    args: &[&str],
-    out: &Path,
-    canceled: &(dyn Fn() -> bool + Sync),
-) -> Result<()> {
+fn clang(xcode: &Toolchain<'_>, dir: &Path, sdk: &str, args: &[&str], out: &Path, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let mut command = (xcode.xcrun)();
     command.args(["--sdk", sdk, "clang"]).args(args).arg("-o").arg(out).current_dir(dir);
     let seen = launch::supervise(&mut command, Leftovers::Kill, COMPILE, 16 << 10, &|_| {}, canceled)?;

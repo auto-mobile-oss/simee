@@ -10,6 +10,8 @@
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
 #import <pthread.h>
+#import <sys/sysctl.h>
+#import <sys/time.h>
 
 typedef struct __IOHIDEvent *HID;
 
@@ -472,11 +474,20 @@ static void threw(NSException *e) {
   });
   if (previous) previous(e);
 }
+// Milliseconds since this process was started, before any of its code ran.
+static long sinceStart(void) {
+  int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+  struct kinfo_proc me;
+  size_t n = sizeof me;
+  struct timeval now;
+  if (sysctl(name, 4, &me, &n, NULL, 0) || gettimeofday(&now, NULL)) return 0;
+  struct timeval then = me.kp_proc.p_starttime;
+  return (now.tv_sec - then.tv_sec) * 1000 + (now.tv_usec - then.tv_usec) / 1000;
+}
 void startSteps(void) {
   static BOOL once;
   if (once) return;
   once = YES;
-  double began = CACurrentMediaTime();
   previous = NSGetUncaughtExceptionHandler();
   NSSetUncaughtExceptionHandler(threw);
   NSMutableArray *steps = [NSMutableArray new];
@@ -492,7 +503,7 @@ void startSteps(void) {
         @"event" : @"started",
         @"pid" : @(getpid()),
         @"bundle_id" : NSBundle.mainBundle.bundleIdentifier ?: @"",
-        @"ms" : @(lround((CACurrentMediaTime() - began) * 1000)),
+        @"ms" : @(sinceStart()),
         @"settled" : @(still),
         @"stood_in" : newlyAsked()
       });

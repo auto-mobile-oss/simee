@@ -183,7 +183,7 @@ const BASE: &str = r#"(version 1)
 "#;
 
 /// What `network: true` adds: connections, names looked up over them, and an app's own local server. No services of the Mac.
-const NETWORK: &str = "(allow network* (remote ip) (local ip))\n(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (subpath \"/private/etc/ssl\"))\n(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
+const NETWORK: &str = "(system-network)\n(allow necp-client-open)\n(allow system-necp-client-action)\n(allow network* (remote ip) (local ip))\n(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") (subpath \"/private/etc/ssl\"))\n(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
 
 fn quoted(path: &Path) -> Result<String, String> {
     let text = path.to_str().filter(|t| !t.chars().any(char::is_control));

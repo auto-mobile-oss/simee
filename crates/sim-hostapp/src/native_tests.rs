@@ -8,7 +8,10 @@ use super::*;
 /// An `xcrun` that writes its arguments to the file `-o` names, after `body`.
 fn fake(dir: &Path, body: &str) -> PathBuf {
     let bin = dir.join("xcrun");
-    write_script(&bin, &format!("{body}\nall=\"$*\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho \"$all\" > \"$out\"\n"));
+    write_script(
+        &bin,
+        &format!("{body}\nall=\"$*\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho \"$all\" > \"$out\"\n"),
+    );
     bin
 }
 

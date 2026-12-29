@@ -1,7 +1,7 @@
 // The Mac half of host_app for iOS: serves the GPU to one app built for the simulator, and starts it with no way to reach the
 // Mac's own daemons. Nothing is registered with launchd: the app gets the services' ports as registered Mach ports.
 //
-//   launch CONTROL COMPILER COMPILER_LIBRARY K=V... -- PROGRAM [ARG...]
+//   launch CONTROL COMPILER COMPILER_LIBRARY NETWORK K=V... -- PROGRAM [ARG...]
 //
 // CONTROL is a directory the app can't read, with the three profiles (app.sb, compiler.sb, gpu.sb). This writes there, in
 // `ended`, how it went: `exit N`, `signal N`, `unavailable NAME`, `unconfined WHY` or `failed WHY`.
@@ -263,6 +263,8 @@ int main(int argc, char **argv) {
   // The app is there and hasn't run: from here on this process is what a hostile app could reach, so it is confined too.
   snprintf(path, sizeof path, "%s/gpu.sb", control);
   if (!confined(path, why, sizeof why)) stop("unconfined", why);
+  const char *hole = leaks(path, 0);
+  if (hole) stop("unconfined", hole);
   if (kill(app, SIGCONT)) stop("failed", "the app couldn't be let go");
   said(report);
   int status;

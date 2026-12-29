@@ -175,7 +175,7 @@ static void keyboard(void) {
                                                     object:nil
                                                      queue:nil
                                                 usingBlock:^(NSNotification *x) {
-                                                  say(@"The on-screen keyboard", @"the keyboard's process; type with insertText:");
+                                                  say(@"The on-screen keyboard", @"the keyboard's process");
                                                 }];
 }
 

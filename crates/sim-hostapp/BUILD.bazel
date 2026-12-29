@@ -1,0 +1,14 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-hostapp",
+    crate_name = "sim_hostapp",
+    deps = [
+        "//crates/emu-hostart:simee-emu-hostart",
+        "//crates/sim-apple-tooling:simee-apple-tooling",
+        "//crates/sim-core:simee-core",
+    ],
+)
