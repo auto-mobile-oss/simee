@@ -521,7 +521,7 @@ The toolbar follows the form factor:
 | Device | Controls |
 | --- | --- |
 | iPhone / iPad | Home, Lock, Rotate, Appearance |
-| Apple Watch | Crown press, Side button, Crown up / down |
+| Apple Watch | Crown press, Side button, Crown up / down (10 ticks each, enough to move a list that snaps by one row) |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
 | Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
 | Android phone | Back, Home, Recents, Power, Rotate, Android Auto |

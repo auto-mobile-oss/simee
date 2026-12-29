@@ -7788,7 +7788,7 @@ type RotaryParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Rotary calls `rotary`: Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS.
+// Rotary calls `rotary`: Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. On an Apple Watch a tick is 10 Digital Crown units: a page moves about 8 px, and a list that snaps to its rows needs 8 ticks in one call to move a row (fewer spring back). Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS.
 func (c *Client) Rotary(ctx context.Context, params RotaryParams) (result *RotaryResult, err error) {
 	err = c.do(ctx, "rotary", params, params.Extra, true, &result)
 	return result, err
