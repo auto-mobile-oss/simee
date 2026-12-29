@@ -58,6 +58,9 @@ pub enum Error {
     /// The runtime or an input isn't what a run needs; the text says what to do.
     #[error("{0}")]
     Setup(String),
+    /// Something outside ended a process of ours, which says nothing about what it was doing.
+    #[error("{0}")]
+    Killed(String),
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: std::io::Error },
 }

@@ -138,8 +138,11 @@ fn compile(host: &Host<'_>, profile: &Path, to: &Path, work: &Path) -> Result<()
     command.args([OsString::from("-n"), "15".into(), launch.program.into()]).args(&launch.args);
     command.env_clear().envs(launch.env).current_dir(work);
     let seen = launch::supervise(&mut command, Leftovers::Kill, TIMEOUT, 16 << 10, &|_| {}, host.canceled)?;
-    if seen.ending == Ending::Completed {
-        return Ok(());
+    match seen.ending {
+        Ending::Completed => return Ok(()),
+        // SIGKILL and SIGTERM: someone, or the system when memory is short. It never sends itself one.
+        Ending::Crashed { signal: 9 | 15 } => return Err(Error::Killed("the compiler was killed".into())),
+        _ => {}
     }
     Err(Error::Setup(format!("the compiler ended with {:?}: {}", seen.ending, String::from_utf8_lossy(&seen.output).trim())))
 }

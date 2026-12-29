@@ -159,7 +159,10 @@ impl Store {
         }
         std::fs::write(&tried, vec![b'.'; tries + 1]).map_err(Error::io(&tried))?;
         let made = self.compile(key, session, compile);
+        // Counts as one that was cut short, like one whose simee was killed with it.
+        let killed = matches!(made, Err(Error::Killed(_)));
         if let Err(e) = &made
+            && !killed
             && !canceled()
             && free() >= FREE
         {
@@ -167,7 +170,9 @@ impl Store {
             let _ = std::fs::write(&failed, e.to_string());
         }
         self.each(".making-", |path| drop(std::fs::remove_dir_all(path)));
-        let _ = std::fs::remove_file(&tried);
+        if !killed {
+            let _ = std::fs::remove_file(&tried);
+        }
         let image = made?;
         // Changed since they were made: no run uses them.
         self.each(&format!("{key}-"), |dir| {

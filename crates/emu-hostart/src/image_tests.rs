@@ -170,6 +170,24 @@ fn a_process_that_was_killed_leaves_nothing_that_is_used() {
 }
 
 #[test]
+fn a_compiler_that_was_killed_is_tried_again_a_few_times() {
+    let dir = Scratch::new("emu-hostart-image-compiler");
+    let store = Store::at(dir.join("boot")).expect("ok");
+    let killed = |_: &Path| Err(Error::Killed("the compiler was killed".into()));
+    for _ in 1..TRIES {
+        assert!(store.make("k", "s", &never, &killed).is_err());
+        assert_eq!(names(&store), [".tried-k"]);
+    }
+    made(&store, "k", "s");
+    assert!(names(&store).iter().all(|n| n.starts_with("k-")), "{:?}", names(&store));
+    for _ in 0..TRIES {
+        assert!(store.make("k", "next", &never, &killed).is_err());
+    }
+    let Made::Skipped(why) = store.make("k", "next", &never, &killed).expect("ok") else { panic!("made") };
+    assert!(why.contains("cut short 3 times"), "{why}");
+}
+
+#[test]
 fn two_at_once_make_one() {
     let dir = Scratch::new("emu-hostart-image-twice");
     let store = Store::at(dir.join("boot")).expect("ok");
