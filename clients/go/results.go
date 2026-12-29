@@ -835,16 +835,17 @@ type Body struct {
 
 // BootManyResult is part of a result.
 type BootManyResult struct {
-	Admission   *Admission                  `json:"admission,omitzero"`
-	AllS        float64                     `json:"all_s"`
-	Canceled    *bool                       `json:"canceled,omitzero"`
-	Cloned      []BootManyResultClonedItem  `json:"cloned,omitzero"`
-	Concurrency float64                     `json:"concurrency"`
-	Devices     []BootManyResultDevicesItem `json:"devices"`
-	Failed      float64                     `json:"failed"`
-	Pacing      *Pacing                     `json:"pacing,omitzero"`
-	Parked      *float64                    `json:"parked,omitzero"`
-	Unsettled   float64                     `json:"unsettled"`
+	Admission      *Admission                  `json:"admission,omitzero"`
+	AllS           float64                     `json:"all_s"`
+	Canceled       *bool                       `json:"canceled,omitzero"`
+	Cloned         []BootManyResultClonedItem  `json:"cloned,omitzero"`
+	Concurrency    float64                     `json:"concurrency"`
+	ConcurrencyWhy *string                     `json:"concurrency_why,omitzero"`
+	Devices        []BootManyResultDevicesItem `json:"devices"`
+	Failed         float64                     `json:"failed"`
+	Pacing         *Pacing                     `json:"pacing,omitzero"`
+	Parked         *float64                    `json:"parked,omitzero"`
+	Unsettled      float64                     `json:"unsettled"`
 }
 
 // BootManyResultClonedItem is part of a result.
@@ -6314,11 +6315,12 @@ type RepairInputResultBefore struct {
 
 // RequirementResolveResult is part of a result.
 type RequirementResolveResult struct {
-	Create      *RequirementResolveResultCreate       `json:"create,omitzero"`
-	Device      *string                               `json:"device,omitzero"`
-	Matches     []RequirementResolveResultMatchesItem `json:"matches"`
-	Refusal     *RequirementResolveResultRefusal      `json:"refusal,omitzero"`
-	Requirement map[string]any                        `json:"requirement,omitzero"`
+	Create      *RequirementResolveResultCreate        `json:"create,omitzero"`
+	Device      *string                                `json:"device,omitzero"`
+	Matches     []RequirementResolveResultMatchesItem  `json:"matches"`
+	Refusal     *RequirementResolveResultRefusal       `json:"refusal,omitzero"`
+	Requirement map[string]any                         `json:"requirement,omitzero"`
+	Runtimes    []RequirementResolveResultRuntimesItem `json:"runtimes,omitzero"`
 }
 
 // RequirementResolveResultCreate is part of a result.
@@ -6347,6 +6349,13 @@ type RequirementResolveResultRefusal struct {
 	Message      string   `json:"message"`
 	RetryAfterMs *float64 `json:"retry_after_ms,omitzero"`
 	Retryable    bool     `json:"retryable"`
+}
+
+// RequirementResolveResultRuntimesItem is part of a result.
+type RequirementResolveResultRuntimesItem struct {
+	APILevel *float64 `json:"api_level,omitzero"`
+	Release  *string  `json:"release,omitzero"`
+	Runtime  string   `json:"runtime"`
 }
 
 // ResetResult is part of a result.

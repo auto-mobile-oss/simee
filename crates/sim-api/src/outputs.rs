@@ -434,7 +434,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "boot_many",
-        "{concurrency: number, all_s: number, failed: number, unsettled: number, canceled?: boolean,
+        "{concurrency: number, concurrency_why?: string, all_s: number, failed: number, unsettled: number, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: number,
             serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
             parked?: number, cloned?: [{device: string, name: string, clone_s: number}], admission?: @admission, pacing?: @pacing}",
@@ -1647,6 +1647,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "requirement_resolve",
         r#"{requirement?: object, matches: [{device: string, booted: boolean, held: boolean, hardware?: string, form_factor?: string, runtime?: string, api_level?: number}],
             device?: string, create?: {hardware?: string, form_factor?: string, runtime?: string, api_level?: number, clone_of?: string},
+            runtimes?: [{runtime: string, release?: string, api_level?: number}],
             refusal?: {code: string, message: string, retryable: boolean, retry_after_ms?: number}}"#,
     ),
     (

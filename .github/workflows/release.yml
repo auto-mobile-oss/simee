@@ -407,9 +407,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # The desktop, on every target `simee ui` downloads it for (#2083), apart from `build` so a
-  # desktop failure never holds up the crates.io publish: github-release attaches whatever this
-  # job uploaded and warns about the rest. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
+  # The desktop, on every target `simee ui` downloads it for (#2083), beside `build`.
+  # `publish` waits for it. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
   # `simee.app`; Linux: `simee-desktop`) or `.zip` (Windows: `simee-desktop.exe`), each file at the
   # archive's root; a `.dmg` per macOS target; on Windows a per-user `.msi` and the CLI zip again
   # with `simee-desktop.exe` in it: `desktop-windows` packs those, so that only it waits for `build`'s
@@ -637,7 +636,7 @@ jobs:
           "$dir/emulator/emu" -version
 
   # The same for each simee.app: `--list-environments` prints and exits before a window opens, once dyld has found every symbol.
-  # A failure is red in the dry run; like the rest of the desktop, it doesn't hold up a release.
+  # `publish` waits for it.
   desktop-launch:
     needs: [version, desktop]
     if: ${{ !cancelled() && needs.version.outputs.run == 'true' && needs.version.outputs.mac == 'true' }}
@@ -835,8 +834,7 @@ jobs:
           exit 0
 
   # The container image for Android devices on Linux KVM hosts (#4245), from the Linux x86_64 archive
-  # `linux-archive` made, with an API 36 device booted in it on the runner's KVM. A failure here holds up no other job but
-  # `image-push`.
+  # `linux-archive` made, with an API 36 device booted in it on the runner's KVM. `publish` waits for it.
   image:
     needs: [version, linux-archive]
     if: needs.version.outputs.run == 'true'
@@ -844,8 +842,8 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
-  # The Python and Go clients (scripts/release/clients.sh), built and tried in dry runs too. A failure doesn't stop the
-  # release: `client-python` and `client-go` just don't run.
+  # The Python and Go clients (scripts/release/clients.sh), built and tried in dry runs too. `publish` waits
+  # for them, but in a pre-release, which goes out without them: Python can't write its version (docs/release-packages.md).
   clients:
     needs: version
     if: needs.version.outputs.run == 'true'
@@ -877,9 +875,15 @@ jobs:
 
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
+  # Nothing goes out before every job that builds or tries a part of the release has passed: a published version can't be taken
+  # back. When one fails, "Re-run failed jobs" repeats it and goes on from here (docs/release-packages.md "When a job fails").
   publish:
-    needs: [version, build, launch, install, package]
-    if: needs.version.outputs.mode == 'release'
+    needs: [version, build, launch, install, package, desktop, desktop-windows, desktop-launch, image, clients]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.build.result == 'success' && needs.launch.result == 'success'
+      && needs.install.result == 'success' && needs.package.result == 'success' && needs.desktop.result == 'success'
+      && needs.desktop-windows.result == 'success' && needs.desktop-launch.result == 'success' && needs.image.result == 'success'
+      && (needs.clients.result == 'success' || contains(needs.version.outputs.version, '-')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: crates-io
@@ -898,11 +902,10 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: scripts/publish.sh
 
-  # Runs once the crates are published, whatever became of the desktop jobs (unless the run was
-  # cancelled): the desktop assets
-  # that job uploaded replace or join build's, and each one missing is a warning, not a failure.
+  # Runs once the crates are published. The desktop's files replace or join build's. One that is missing although its job passed
+  # is a warning: the crates are out by now.
   github-release:
-    needs: [version, publish, desktop, desktop-windows]
+    needs: [version, publish]
     if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -918,7 +921,6 @@ jobs:
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
         with:
           pattern: desktop-*
           merge-multiple: true
@@ -926,14 +928,13 @@ jobs:
       - name: Add the desktop assets
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          DESKTOP: ${{ needs.desktop.result }}, its Windows packages ${{ needs.desktop-windows.result }}
         run: |
           # The Windows CLI zip with simee-desktop.exe replaces build's CLI-only one.
           if [ -d desktop-dist ]; then cp -f desktop-dist/* dist/; fi
           missing=0
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             for f in "simee-desktop-v$VERSION-$t.tar.gz" "simee-v$VERSION-$t.dmg"; do
-              [ -f "dist/$f" ] || { echo "::warning::$f is missing: the desktop job's $t leg didn't finish"; missing=1; }
+              [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
             done
           done
           for f in "simee-desktop-v$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
@@ -942,7 +943,7 @@ jobs:
             [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
           done
           if [ "$missing" = 1 ]; then
-            echo "::warning::desktop job: $DESKTOP; the Windows CLI zip may lack simee-desktop.exe. Rerun the failed desktop jobs, then this one, to attach the rest"
+            echo "::warning::the desktop jobs passed, but not every file of theirs is here; the Windows CLI zip may lack simee-desktop.exe. Once they upload it, rerun them and this job to attach the rest"
           fi
       # The install line's scripts (#3672), so releases/latest/download/install.sh is this release's.
       - name: Add install.sh and install.ps1

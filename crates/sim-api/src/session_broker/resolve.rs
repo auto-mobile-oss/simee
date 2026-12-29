@@ -13,7 +13,7 @@ use sim_core::platform::Platform;
 
 use super::{
     Another, Halt, Listed, Look, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place,
-    refuse, requirement_of,
+    prepare, refuse, requirement_of,
 };
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
@@ -41,6 +41,14 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     let look = look(t, &Store::new(state), &req, within)?;
     let Look { want, open_devices, .. } = &look;
     out["requirement"] = json!(want);
+    // A snapshot or golden brings its own runtime, and a client that may not make a device gets none
+    // of these. A host that can't list them still answers about its devices.
+    if want.state.is_none()
+        && within.may_make().is_ok()
+        && let Ok(runtimes) = prepare::runtimes_for(t, want)
+    {
+        out["runtimes"] = runtimes;
+    }
     let mut matches: Vec<&Listed> = look.matches.iter().collect();
     order(&mut matches, state, want.platform);
     let mut free = Vec::new();

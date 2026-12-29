@@ -140,7 +140,7 @@ fn theme_color(spec: &Value, roles: &[&str]) -> Option<u32> {
 }
 
 /// The manifest permissions `spec` needs: what its `requires.permissions` are on Android, the one the
-/// biometric module's prompt needs, and `INTERNET`, which every AutoMobile prototype app declares. The
+/// biometric module's prompt needs, the one for a notification's `progress.promote`, and `INTERNET`, which every AutoMobile prototype app declares. The
 /// validator already holds each call to a permission the spec declares.
 fn permissions(spec: &Value) -> Result<Vec<String>, String> {
     let table: Value = serde_json::from_str(PERMISSIONS).map_err(|e| format!("the permission table: {e}"))?;
@@ -154,6 +154,9 @@ fn permissions(spec: &Value) -> Result<Vec<String>, String> {
     if strings(&requires["platform"]).iter().any(|m| m == "biometric") {
         out.insert("android.permission.USE_BIOMETRIC".into());
     }
+    if promotes(spec) {
+        out.insert("android.permission.POST_PROMOTED_NOTIFICATIONS".into());
+    }
     // A push needs no service of the app's own; every other kind of background work does.
     let services: Vec<String> = strings(&requires["background"]).into_iter().filter(|b| b != "remoteNotification").collect();
     if !services.is_empty() {
@@ -163,6 +166,16 @@ fn permissions(spec: &Value) -> Result<Vec<String>, String> {
         ));
     }
     Ok(out.into_iter().collect())
+}
+
+/// Whether the spec asks for a live update anywhere: in a call, or in the state or data a call's progress is
+/// bound to.
+fn promotes(spec: &Value) -> bool {
+    match spec {
+        Value::Object(fields) => fields.iter().any(|(k, v)| (k == "promote" && *v == Value::Bool(true)) || promotes(v)),
+        Value::Array(items) => items.iter().any(promotes),
+        _ => false,
+    }
 }
 
 /// Checks the files given for a spec, by id and type, and returns the ids of the files it names that
@@ -292,6 +305,11 @@ mod tests {
         assert_eq!(needs(&[], &["biometric"]), "INTERNET USE_BIOMETRIC");
         assert_eq!(needs(&["photosAdd"], &[]), "INTERNET");
         assert_eq!(needs(&["microphone", "speech"], &[]), "INTERNET RECORD_AUDIO");
+        let live = |promote: bool| {
+            let progress = json!({"value": 0.5, "promote": promote});
+            app(&spec("a", json!({"data": {"upload": progress}}))).permissions.iter().any(|p| p.ends_with(".POST_PROMOTED_NOTIFICATIONS"))
+        };
+        assert!(live(true) && !live(false));
     }
 
     #[test]

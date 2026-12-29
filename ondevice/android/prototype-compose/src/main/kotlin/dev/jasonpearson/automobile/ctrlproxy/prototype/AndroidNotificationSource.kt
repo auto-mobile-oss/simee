@@ -34,12 +34,21 @@ class AndroidNotificationSource
 internal constructor(
   private val context: Context,
   private val hub: PrototypeNotificationHub,
+  private val findWindow: () -> PrototypeNotificationWindow?,
 ) : PrototypeNotificationSource {
-  constructor(context: Context) : this(context, PrototypeNotificationHub.shared)
+  constructor(
+    context: Context,
+  ) : this(
+    context,
+    PrototypeNotificationHub.shared,
+    { (context as? Activity)?.let { PrototypeNotificationWindow(it.taskId) } },
+  )
 
   private val activity = context as? Activity
   // Lazy: a host registers its modules before it has a usable context.
   private val manager by lazy { NotificationManagerCompat.from(context) }
+  private val window by lazy { findWindow() }
+  private val schedule = PrototypeNotificationSchedule(context)
   private val service by lazy { context.getSystemService(NotificationManager::class.java) }
   // A permission dialog, or a visit to the notification settings, ends with the Activity resuming.
   private val resumed = LifecycleEventObserver { _, event ->
@@ -70,6 +79,7 @@ internal constructor(
           .build()
       },
     )
+    schedule.arm(prototypeId)
   }
 
   override fun snapshot(prototypeId: String): PrototypeNotificationSnapshot {
@@ -85,6 +95,9 @@ internal constructor(
       permission(),
       blocked,
       posted(prefix).mapNotNull { entry(it, it.tag.removePrefix(prefix)) },
+      schedule.list(prototypeId).map {
+        PrototypeNotificationPending(it.request.id, it.request.group, it.fireAt)
+      },
     )
   }
 
@@ -108,6 +121,9 @@ internal constructor(
         },
       actions = extras.getStringArrayList(ACTIONS).orEmpty(),
       postedAt = posted.postTime,
+      promoted =
+        Build.VERSION.SDK_INT >= 36 &&
+          posted.notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0,
     )
   }
 
@@ -129,12 +145,20 @@ internal constructor(
   // The module checks the permission before it posts; without it the system drops the post.
   @SuppressLint("MissingPermission")
   override fun post(request: PrototypeNotificationRequest, images: Map<String, ByteArray>) {
+    schedule.remove(request.prototypeId, request.id)
     val tag = PrototypeNotificationTags.of(request.prototypeId, request.id)
     manager.notify(tag, NOTIFICATION_ID, build(request, images))
     syncGroups(request.prototypeId, request)
   }
 
+  override fun schedule(
+    request: PrototypeNotificationRequest,
+    images: Map<String, ByteArray>,
+    delayMs: Long,
+  ) = schedule.add(request, images, window, delayMs)
+
   override fun cancel(prototypeId: String, ids: Set<String>) {
+    ids.forEach { schedule.remove(prototypeId, it) }
     ids.forEach { manager.cancel(PrototypeNotificationTags.of(prototypeId, it), NOTIFICATION_ID) }
     syncGroups(prototypeId, null, gone = ids)
   }
@@ -184,7 +208,7 @@ internal constructor(
       )
       .setSmallIcon(android.R.drawable.ic_popup_reminder)
       .setPriority(priority(request.channel.importance))
-      .apply { if (activity == null) setSubText("Prototype ${request.prototypeId}") }
+      .apply { if (window == null) setSubText("Prototype ${request.prototypeId}") }
 
   private fun build(
     request: PrototypeNotificationRequest,
@@ -215,6 +239,7 @@ internal constructor(
         ((it.fraction ?: 0.0) * PROGRESS_STEPS).toInt(),
         it.fraction == null,
       )
+      if (it.promote) builder.setRequestPromotedOngoing(true)
     }
     style(request, bitmaps)?.let(builder::setStyle)
     request.actions.forEach { builder.addAction(action(request, it)) }
@@ -237,7 +262,7 @@ internal constructor(
     bitmaps: Map<String, Bitmap>,
   ): NotificationCompat.Style? =
     when (val style = request.style) {
-      null -> null
+      null -> request.progress?.takeIf { it.promote && Build.VERSION.SDK_INT >= 36 }?.let(::live)
       PrototypeNotificationStyle.BigText -> NotificationCompat.BigTextStyle().bigText(request.body)
       // A picture that isn't uploaded leaves the plain notification.
       is PrototypeNotificationStyle.BigPicture ->
@@ -249,6 +274,13 @@ internal constructor(
         }
       is PrototypeNotificationStyle.Messaging -> messaging(request, style)
     }
+
+  /** The template of a live update: the bar Android 16 draws for a progress. */
+  private fun live(progress: PrototypeNotificationProgress): NotificationCompat.Style =
+    NotificationCompat.ProgressStyle()
+      .addProgressSegment(NotificationCompat.ProgressStyle.Segment(PROGRESS_STEPS))
+      .setProgress(((progress.fraction ?: 0.0) * PROGRESS_STEPS).toInt())
+      .setProgressIndeterminate(progress.fraction == null)
 
   private fun messaging(
     request: PrototypeNotificationRequest,
@@ -318,7 +350,7 @@ internal constructor(
     opensApp: Boolean,
     mutable: Boolean = false,
   ): PendingIntent {
-    val opens = opensApp && activity != null
+    val opens = opensApp && window != null
     val request = response.request
     val target =
       if (opens) PrototypeNotificationActivity::class.java
@@ -333,7 +365,7 @@ internal constructor(
           response.actionId,
           data = request.data,
         ),
-        activity?.taskId,
+        window?.taskId,
       )
     // Only the reply's text is filled in by the system; everything else stays as written here.
     val change =
