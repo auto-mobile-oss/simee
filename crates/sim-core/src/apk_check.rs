@@ -84,7 +84,7 @@ pub struct Finding {
     pub libraries: Vec<String>,
 }
 
-/// The five checks, as [`Skipped`] names them.
+/// The five checks, and the version name the answer carries, as [`Skipped`] names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Check {
@@ -93,6 +93,7 @@ pub enum Check {
     Splits,
     ApiLevel,
     Signature,
+    VersionName,
 }
 
 /// A check that couldn't be made, or not for all of a file.
@@ -110,6 +111,8 @@ pub struct Manifest {
     pub package: String,
     /// `versionCodeMajor` and `versionCode` as one number, as the package manager compares them.
     pub version_code: u64,
+    /// `android:versionName`; `None` when it declares none, `Err` why what it declares isn't known.
+    pub version_name: Option<Result<String, &'static str>>,
     /// The split's name; `None` for a base.
     pub split: Option<String>,
     /// `Err`: a preview's codename. An app that declares none runs from 1.
@@ -140,6 +143,11 @@ impl Manifest {
         let mut m = Manifest {
             package: root.attr(false, "package").and_then(|a| a.text()).ok_or("its manifest names no package")?,
             version_code: number("versionCodeMajor") << 32 | number("versionCode"),
+            version_name: root.attr(true, "versionName").map(|a| match a.text() {
+                _ if a.is_reference() => Err("its versionName is a resource, whose value the manifest doesn't hold"),
+                Some(name) => Ok(name),
+                None => Err("its versionName isn't text that can be read"),
+            }),
             split: root.attr(false, "split").and_then(|a| a.text()).filter(|s| !s.is_empty()),
             min_sdk: None,
             split_required: yes(&root, "isSplitRequired"),
@@ -412,8 +420,18 @@ pub fn check(apks: &[Apk], device: Option<&DeviceFacts>) -> Report {
     splits(&mut r, apks, base, device);
     api_level(&mut r, base, device);
     signatures(&mut r, apks, base, device);
+    if let Some((apk, Manifest { version_name: Some(Err(why)), .. })) = subject(apks) {
+        r.skip(Check::VersionName, Some(&apk.file), *why);
+    }
     r.findings.sort_by_key(|f| f.severity);
     r
+}
+
+/// The file whose package and version are the app's, with its manifest: the base, or with none given
+/// the first that has a manifest.
+pub fn subject(apks: &[Apk]) -> Option<(&Apk, &Manifest)> {
+    let declared = || apks.iter().filter_map(|a| Some((a, a.declared()?)));
+    declared().find(|(_, m)| m.split.is_none()).or_else(|| declared().next())
 }
 
 /// The ABIs whose libraries a device would run.

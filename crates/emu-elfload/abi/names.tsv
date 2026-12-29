@@ -165,26 +165,26 @@ __read_chk	same	yes	-	read
 __poll_chk	same	yes	pollfd #poll	measured	
 __readlink_chk	same	yes	-	read	
 __strcat_chk	same	yes	-	read	
-__strchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __strcpy_chk	same	yes	-	read	
-__strlcpy_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
-__strlen_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strlcpy_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__strlen_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __strncpy_chk	same	yes	-	read	
-__strrchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strrchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __vsnprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-__strncpy_chk2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__strncpy_chk2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __open_2	shim	yes	#open #file	measured	as open, with bionic's fortified check (no mode for O_CREAT)
 __assert2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__fread_chk	shim	yes	-	read	same name in glibc, other arguments
-__fwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__memchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__fread_chk	shim	yes	-	read	same name in glibc, other arguments; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__fwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__memchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __openat_2	shim	yes	#open #file	measured	as openat, with bionic's fortified check (no mode for O_CREAT)
 __pread_chk	same	yes	-	read	
 __pread64_chk	same	yes	-	read	
-__pwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__pwrite64_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__pwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__pwrite64_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __vsprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-__write_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__write_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 dup	same	yes	-	read	
 dup2	same	yes	-	read	
 fcntl	same	yes	flock #fcntl #open	measured	
@@ -222,7 +222,7 @@ getauxval	same	yes	#auxv	measured
 ioctl	same	yes	#ioctl	measured	
 realloc	same	yes	-	read	
 syscall	same	yes	-	read	
-sysconf	shim	yes	#sc	measured	other numbers: #sc
+sysconf	shim	yes	#sc	measured	other numbers: #sc; sysconf.rs answers with bionic's numbers and the constants of sysconf.cpp and posix_limits.h (Android 16)
 clock_gettime	same	yes	timespec #clock	measured	
 clock_getres	same	yes	timespec #clock	measured	
 gettid	same	yes	-	read	
@@ -274,13 +274,13 @@ pthread_rwlock_wrlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthre
 pthread_setname_np	same	yes	pthread_t	measured	
 pthread_setspecific	same	yes	pthread_key_t	measured	
 pthread_equal	same	yes	pthread_t	measured	
-sem_destroy	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_getvalue	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_init	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_post	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_timedwait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_trywait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_wait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_destroy	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_getvalue	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_init	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_post	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_timedwait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_trywait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_wait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
 __system_property_find	ours	no	-	read	Android-only functions; process.rs, mod.rs
 __system_property_read_callback	ours	no	-	read	Android-only functions; process.rs, mod.rs
 __system_property_read	ours	no	-	read	Android-only functions; process.rs, mod.rs
@@ -327,32 +327,32 @@ ATrace_isEnabled	ours	no	-	read	Android-only functions; process.rs
 ATrace_setCounter	ours	no	-	read	Android-only functions; process.rs
 kill	same	yes	#signal	measured	
 pthread_kill	same	yes	#signal pthread_t	measured	
-pthread_sigmask	struct	yes	sigset_t	measured	differs: sigset_t
+pthread_sigmask	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 raise	same	yes	#signal	measured	
-sigaction	shim	yes	sigaction sigset_t #sigflag #signal	measured	installs a handler through ART's chain (signals.rs); sigaction and sigset_t differ
-sigaddset	struct	yes	sigset_t	measured	differs: sigset_t
+sigaction	shim	yes	sigaction sigset_t #sigflag #signal	measured	sigaction and sigset_t differ; signal.rs converts around the process's sigaction (libsigchain's, when ART has it first) and passes the kernel's frame to the handler: sigaction.cpp (Android 16)
+sigaddset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 sigaltstack	same	yes	stack_t #sigflag	measured	
-sigdelset	struct	yes	sigset_t	measured	differs: sigset_t
-sigemptyset	struct	yes	sigset_t	measured	differs: sigset_t
-sigfillset	struct	yes	sigset_t	measured	differs: sigset_t
-sigismember	struct	yes	sigset_t	measured	differs: sigset_t
-signal	shim	yes	#signal	measured	installs a handler: ART's own come first (signals.rs), so the call is made here
-sigprocmask	struct	yes	sigset_t	measured	differs: sigset_t
-sigwait	struct	yes	sigset_t #signal	measured	differs: sigset_t
+sigdelset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigemptyset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigfillset	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigismember	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+signal	shim	yes	#signal	measured	bionic signal.cpp: sigaction with SA_RESTART and an empty mask (signal.rs), the old handler or SIG_ERR
+sigprocmask	struct	yes	sigset_t	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
+sigwait	struct	yes	sigset_t #signal	measured	differs: sigset_t; signal.rs: bionic signal.cpp, sigprocmask.cpp (Android 16) on an 8-byte set, glibc's 128-byte one made around the call
 tgkill	same	yes	#signal	measured	
 uname	same	yes	utsname	measured	
 inotify_add_watch	same	yes	inotify_event #event	measured	
 inotify_init	same	yes	inotify_event #event	measured	
 inotify_init1	same	yes	inotify_event #event	measured	
 inotify_rm_watch	same	yes	inotify_event #event	measured	
-getnameinfo	shim	yes	sockaddr socklen_t #ni #eai	measured	other numbers: #ni #eai
+getnameinfo	shim	yes	sockaddr socklen_t #ni #eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the numbers of NI_*
 nice	same	yes	-	read	
 readdir_r	same	yes	dirent	measured	
 strlcat	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
 strtoumax	same	yes	-	read	
 strtoimax	same	yes	-	read	
 __strncat_chk	same	yes	-	read	
-__strlcat_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+__strlcat_chk	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 sysinfo	same	yes	sysinfo	measured	
 pthread_rwlockattr_init	same	yes	pthread_rwlockattr_t:opaque	measured	
 pthread_rwlockattr_destroy	same	yes	pthread_rwlockattr_t:opaque	measured	
@@ -386,12 +386,12 @@ ctime_r	same	yes	-	read
 strptime	same	yes	tm	measured	
 getprogname	shim	no	-	read	the process's name as Android has it (o::name), not glibc's
 clock	same	yes	#cps	measured	
-setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-_setjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-sigsetjmp	struct	no	sigjmp_buf	measured	glibc spells it __sigsetjmp, a macro; sigjmp_buf differs; the call must not return through a wrapper
-longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-_longjmp	struct	yes	jmp_buf	measured	differs: jmp_buf
-siglongjmp	struct	yes	sigjmp_buf	measured	differs: sigjmp_buf
+setjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+_setjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+sigsetjmp	struct	no	sigjmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+longjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+_longjmp	struct	yes	jmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
+siglongjmp	struct	yes	sigjmp_buf	measured	jump.rs is bionic's x86_64 setjmp.S and setjmp_cookie.cpp (Android 16): its 12-word buffer with the registers mangled by a cookie, written in assembly because it returns twice
 strlcpy	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
 timezone	same	yes	-	read	
 daylight	same	yes	-	read	
@@ -437,11 +437,11 @@ ASharedMemory_getSize	ours	no	-	read	Android-only functions; process.rs
 memfd_create	same	yes	#random	measured	
 tcgetattr	struct	yes	termios #ioctl	measured	differs: termios
 tcsetattr	struct	yes	termios #ioctl	measured	differs: termios
-__FD_SET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__FD_CLR_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__FD_ISSET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__umask_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__sendto_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
+__FD_SET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__FD_CLR_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__FD_ISSET_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__umask_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
+__sendto_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function; checked.rs, from fortify.cpp (Android 16), the messages as bionic words them
 __assert	shim	yes	-	read	same name in glibc, other arguments
 select	same	yes	fd_set timeval	measured	
 pthread_gettid_np	missing	no	-	read	glibc has no function from a pthread_t to its tid; needs a table of threads made here
@@ -582,9 +582,9 @@ accept	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage s
 accept4	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 bind	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 connect	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
-freeaddrinfo	struct	yes	addrinfo	measured	differs: addrinfo
-gai_strerror	shim	yes	#eai	measured	other numbers: #eai
-getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	differs: addrinfo
+freeaddrinfo	struct	yes	addrinfo	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; frees the list getaddrinfo made
+gai_strerror	shim	yes	#eai	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; the texts of bionic's ai_errlist
+getaddrinfo	struct	yes	addrinfo #eai #ai #socket	measured	net.rs is bionic's getaddrinfo.c, getnameinfo.c and netdb.h (Android 16) over the process's own getaddrinfo: the hints and the list are converted, and every EAI_ number; differs: addrinfo (ai_canonname before ai_addr)
 gethostname	same	yes	-	read	
 getpeername	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
 getsockname	same	yes	sockaddr sockaddr_in sockaddr_in6 sockaddr_un sockaddr_storage socklen_t #socket	measured	
@@ -744,21 +744,21 @@ fprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format i
 printf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 snprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 sprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-sscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-swprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+sscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+swprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vfwprintf into an open_wmemstream; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 vasprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vfprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsnprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vsscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vswprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vsscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vswprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vfwprintf into an open_wmemstream; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 strtod_l	same	yes	-	read	
 strtof_l	same	yes	-	read	
 strtod	same	yes	-	read	
 strtof	same	yes	-	read	
 strtol	same	yes	-	read	
 strtold	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
-strtold_l	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+strtold_l	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs); printf.rs ignores the locale: Android has the one, with a '.'
 strtoll	same	yes	-	read	
 strtoll_l	same	yes	-	read	
 strtoul	same	yes	-	read	
@@ -767,7 +767,7 @@ strtoull_l	same	yes	-	read
 wcstod	same	yes	-	read	
 wcstof	same	yes	-	read	
 wcstol	same	yes	-	read	
-wcstold	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+wcstold	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs); printf.rs reads the characters below 0x80 as strtold does
 wcstoll	same	yes	-	read	
 wcstoul	same	yes	-	read	
 wcstoull	same	yes	-	read	
@@ -859,9 +859,9 @@ __pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (thre
 __pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
 __tls_get_addr	ours	no	-	read	x86-64 only: where a thread-local variable of a library is, from its module and offset (os/linux/thread.rs)
 pthread_getcpuclockid	same	yes	-	read	
-fscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vfscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+fscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vfscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
+vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (printf.rs)
 freopen	shim	yes	-	read	answers /system/fonts itself (phone_fonts.rs), and refuses the three streams simee reads
 vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 lutimes	same	yes	timeval	measured	
@@ -902,3 +902,16 @@ APerformanceHint_reportActualWorkDuration	ours	no	-	read	Android-only functions;
 APerformanceHint_closeSession	ours	no	-	read	Android-only functions; process.rs
 android_res_nquery	ours	no	-	read	Android-only functions; sockets.rs
 android_res_nresult	ours	no	-	read	Android-only functions; sockets.rs
+wcsncmp	shim	yes	-	read	wchar_t has a sign in glibc and none on Android
+wcscasecmp	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsncasecmp	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsncpy	same	yes	-	read	
+wcslcpy	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+wcslcat	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+wcsstr	same	yes	-	read	
+iswalnum	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswalnum_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbstowcs	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+setitimer	same	yes	-	read	
+tmpfile	shim	yes	-	read	in TMPDIR, the app's cache folder; glibc uses /tmp
+pthread_exit	shim	yes	-	read	bionic's cleanup blocks run first, while the caller's stack is there (threads.rs)

@@ -1650,8 +1650,12 @@ impl<'a> Sse<'a> {
     }
 }
 
+/// How often a waiting response looks whether its client is still there, so a call it canceled by
+/// going stops within a settle sample or two (#6042); an open one is written to only every `ping`.
+const PEER_LOOK: Duration = Duration::from_millis(500);
+
 /// What the client's side of a connection looks like while its response is pending.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Peer {
     Open,
     /// It sent FIN: done sending, maybe still reading (a half-close), maybe gone. Only a write
@@ -2108,8 +2112,10 @@ impl Exchange<'_> {
             server.handle_line(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": key}}).to_string())
         };
         let mut sse: Option<Sse<'_>> = None;
+        let every = self.shared.config.limits.ping;
+        let mut pinged = Instant::now();
         loop {
-            match rx.recv_timeout(self.shared.config.limits.ping) {
+            match rx.recv_timeout(every.min(PEER_LOOK)) {
                 Ok(Out::Response(line)) => {
                     drop(running);
                     if let Some(credential) = self.head.header("authorization") {
@@ -2142,8 +2148,9 @@ impl Exchange<'_> {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    let peer = stream.peer_state();
                     if sse.is_none() {
-                        match stream.peer_state() {
+                        match peer {
                             Peer::Open => continue,
                             Peer::Broken => {
                                 cancel();
@@ -2159,9 +2166,14 @@ impl Exchange<'_> {
                             },
                         }
                     }
-                    if sse.as_ref().is_some_and(|s| s.ping().is_err()) {
-                        cancel();
-                        return false;
+                    // A client that is done sending may have gone: a write tells, at every look.
+                    let due = peer != Peer::Open || pinged.elapsed() >= every;
+                    if due && let Some(sse) = &sse {
+                        pinged = Instant::now();
+                        if sse.ping().is_err() {
+                            cancel();
+                            return false;
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

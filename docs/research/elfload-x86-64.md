@@ -39,10 +39,11 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   slots are glibc's thread descriptor, its dynamic vectors and its pointer guard here, so `arch/x86_64/thread_pointer.rs`
   decodes each section of code (`emu-x86dec`) and refuses a library with any other `%fs` operand, naming the instruction.
   It is not a guard against hostile code (an instruction that starts inside another is not seen); the sandbox confines that.
-  **Cost, rough, from the x86-64 VM this was written on:** 32 MB of code (a library with the C++ runtime inside it, its code
-  repeated; a large app's libraries have about that much) takes 0.58 s in a release build and 1.0 s in a debug one
-  (`cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`). That is over 100 ms for the largest apps, once
-  per library at load: #5888 has it. Not optimized here.
+  **Cost (#5888):** the scan is a sweep of every section's code with a full decode. It runs on several threads, each over a
+  chunk of 512 KiB from the chunk's first byte (a guess), and the true sweep from the chunk before is joined to that guess at
+  the first position both visit, so the answers are those of one sweep from the start (a test keeps the old scan and compares
+  them on the test libraries, generated code and random bytes). It builds an instruction only when one of its bytes is 0x64.
+  The timing test is `cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`.
   Bionic's slot numbers (`SELF` 0, `THREAD_ID` 8, `APP` 0x10, `OPENGL`, `OPENGL_API`, `STACK_GUARD` 0x28, `SANITIZER`,
   `ART_THREAD_SELF`, `DTV`, `BIONIC_TLS`, `NATIVE_BRIDGE_GUEST_STATE`) are from `bionic/tls.h` as read earlier, not
   re-checked against a source here; the refusal is by offset, the name only helps whoever reads it.
@@ -51,10 +52,30 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   calls `__tls_get_addr`, which `os/linux/thread.rs` answers from a block per thread under one pthread key. The module number
   is the library's block plus one. `TPOFF64` (initial-exec) needs a fixed place below every thread's pointer and is refused by
   number; `TLSDESC` is refused too, as bionic has it for arm64 and riscv64 only
-  ([bionic's elf-tls.md](https://android.googlesource.com/platform/bionic/+/refs/heads/main/docs/elf-tls.md)). `IRELATIVE` and
-  `STT_GNU_IFUNC` symbols are refused: calling a resolver needs the code to run while the library is still being written.
+  ([bionic's elf-tls.md](https://android.googlesource.com/platform/bionic/+/refs/heads/main/docs/elf-tls.md)).
   The thread's block is freed on the second call of its key's destructor, so thread-local objects that libraries made later,
   whose destructors run in the first round, still find their variables.
+- **Functions chosen at load time (#5875).** `R_X86_64_IRELATIVE` and `STT_GNU_IFUNC` symbols (from `JUMP_SLOT`, `GLOB_DAT` and
+  `64`, in the library or another's) are written with what their resolver answers. Bionic's source says (`linker_relocate.cpp`,
+  `linker.cpp`, `linker_soinfo.h`, `bionic_call_ifunc_resolver.cpp`, as read on 2026-12-29): an `IRELATIVE` calls
+  `call_ifunc_resolver(load_bias + addend)` where it is relocated and writes the answer; `resolve_symbol_address` of an `STT_GNU_IFUNC`
+  symbol calls the resolver of `st_value + load_bias` each time it is asked (relocations and `dlsym`), so `dlsym` answers the
+  chosen function; on x86-64 the resolver takes no arguments (arm64 gets `hwcap` and an `__ifunc_arg_t`, and is not done here);
+  `protect_relro` comes after `relocate`. Bionic maps code executable from the start, so it can call a resolver in table order.
+  This loader writes its pages first, so: every ordinary relocation of the library is written (RELR, packed, `rela`, `plt`), then
+  `Image::execute` gives each page its segment's use (code read and execute, data read and write: never both, as `Layout`
+  proves), then the resolvers are called in the tables' order and their answers written to the data, then `Image::finish`
+  seals RELRO. A resolver reads a variable that a `RELATIVE` after it in the table writes, and gets it. The `%fs` scan has
+  passed in `Image::new`, before any of it. A resolver's address that `Image::function` doesn't find in the library's own
+  code (an `IRELATIVE`'s addend, or an exported symbol's value, checked through `Exports::resolver`) is refused naming the
+  relocation or symbol, and an exported one that another library asks for before its own library is linked is refused too;
+  `dlsym` then answers none ("undefined symbol"). The answer of a resolver is not checked, as bionic's isn't. No NDK was
+  available, so no library an NDK built with an ifunc was tried: the tests are libraries made byte by byte (`tests/ifunc.rs`).
+  Limit: a resolver runs inside `link`, before `loads` publishes the library's thread-local blocks, so one that reaches an ELF
+  thread-local variable (`__tls_get_addr`) finds no block (bionic sets its TLS modules up before relocating); a resolver
+  that avoids them, as CPU-feature ones do, is fine.
+  The arm64 Mac is unchanged: `Target::Chosen` is made for x86-64 files only, an arm64 `STT_GNU_IFUNC` symbol is refused as
+  before and its `dlsym` ends the process; the arm64 tests were not run here (the Mac lint passes).
 - **`...` and `long double`.** The System V `va_list` is one structure on both sides, so `printf`'s arguments are handed to glibc
   as they are. Android's `long double` is IEEE binary128, which this convention passes in one vector register; glibc's is the
   x87's 80 bits. A `%Lf` is written by `quad`; what is before it in the format goes to glibc with the same list.
@@ -81,7 +102,8 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
 
 The loader itself: `mmap` of anonymous private memory read and write, `mprotect` of it to read, read and write, or read and
 execute (never write and execute together, `emu-elfmath`'s `Layout` proves it), `munmap`; `write` and `fcntl(F_DUPFD_CLOEXEC)`
-for what it says; `_exit`. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
+for what it says; `_exit`. The scan of a library's code (#5888) also starts threads (`clone3` or `clone`, `futex`, `madvise` for their stacks, `sched_getaffinity`
+to count them); where it can't, it runs on the calling thread and says the same. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
 library's own calls are glibc's, so whatever a library calls needs the system calls glibc makes for it. The kernel here has no
 Landlock, so none of this ran inside it.
 
@@ -94,7 +116,7 @@ Reading the headers and relocations of an x86-64 file, and refusing one of the o
 
 ## Not done
 
-The ART side on Linux; `IRELATIVE` and IFUNC; semaphores and other names `names.tsv` calls `struct` or `shim` that nothing
+The ART side on Linux; semaphores and other names `names.tsv` calls `struct` or `shim` that nothing
 writes yet (a call ends the run with the name); stdio's `__sF` for the wide and scanf families; `strtold_l` and the
 wide `printf` family; fonts' paths (`/system/fonts`, which a Java environment answers on a Mac); libraries built with 16 KB
 alignment have not been tried; Landlock has not been run.

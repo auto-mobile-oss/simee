@@ -116,17 +116,18 @@ func (v ApkCheckResultFindingsItemSeverity) IsKnown() bool {
 type ApkCheckResultNotCheckedItemCheck string
 
 const (
-	ApkCheckResultNotCheckedItemCheckABIs      ApkCheckResultNotCheckedItemCheck = "abis"
-	ApkCheckResultNotCheckedItemCheckPageSize  ApkCheckResultNotCheckedItemCheck = "page_size"
-	ApkCheckResultNotCheckedItemCheckSplits    ApkCheckResultNotCheckedItemCheck = "splits"
-	ApkCheckResultNotCheckedItemCheckAPILevel  ApkCheckResultNotCheckedItemCheck = "api_level"
-	ApkCheckResultNotCheckedItemCheckSignature ApkCheckResultNotCheckedItemCheck = "signature"
+	ApkCheckResultNotCheckedItemCheckABIs        ApkCheckResultNotCheckedItemCheck = "abis"
+	ApkCheckResultNotCheckedItemCheckPageSize    ApkCheckResultNotCheckedItemCheck = "page_size"
+	ApkCheckResultNotCheckedItemCheckSplits      ApkCheckResultNotCheckedItemCheck = "splits"
+	ApkCheckResultNotCheckedItemCheckAPILevel    ApkCheckResultNotCheckedItemCheck = "api_level"
+	ApkCheckResultNotCheckedItemCheckSignature   ApkCheckResultNotCheckedItemCheck = "signature"
+	ApkCheckResultNotCheckedItemCheckVersionName ApkCheckResultNotCheckedItemCheck = "version_name"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v ApkCheckResultNotCheckedItemCheck) IsKnown() bool {
 	switch v {
-	case ApkCheckResultNotCheckedItemCheckABIs, ApkCheckResultNotCheckedItemCheckPageSize, ApkCheckResultNotCheckedItemCheckSplits, ApkCheckResultNotCheckedItemCheckAPILevel, ApkCheckResultNotCheckedItemCheckSignature:
+	case ApkCheckResultNotCheckedItemCheckABIs, ApkCheckResultNotCheckedItemCheckPageSize, ApkCheckResultNotCheckedItemCheckSplits, ApkCheckResultNotCheckedItemCheckAPILevel, ApkCheckResultNotCheckedItemCheckSignature, ApkCheckResultNotCheckedItemCheckVersionName:
 		return true
 	}
 	return false
@@ -1143,6 +1144,24 @@ const (
 func (v DoctorResultOS) IsKnown() bool {
 	switch v {
 	case DoctorResultOSMacOS, DoctorResultOSLinux, DoctorResultOSWindows:
+		return true
+	}
+	return false
+}
+
+// DoctorResultSummaryPlatform is part of a result.
+type DoctorResultSummaryPlatform string
+
+const (
+	DoctorResultSummaryPlatformAndroid DoctorResultSummaryPlatform = "android"
+	DoctorResultSummaryPlatformIOS     DoctorResultSummaryPlatform = "ios"
+	DoctorResultSummaryPlatformAll     DoctorResultSummaryPlatform = "all"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v DoctorResultSummaryPlatform) IsKnown() bool {
+	switch v {
+	case DoctorResultSummaryPlatformAndroid, DoctorResultSummaryPlatformIOS, DoctorResultSummaryPlatformAll:
 		return true
 	}
 	return false
@@ -4351,6 +4370,7 @@ const (
 	ToolingSetupResultResultsItemStatusNeedsSignIn   ToolingSetupResultResultsItemStatus = "needs_sign_in"
 	ToolingSetupResultResultsItemStatusNeedsRestart  ToolingSetupResultResultsItemStatus = "needs_restart"
 	ToolingSetupResultResultsItemStatusNeedsLicense  ToolingSetupResultResultsItemStatus = "needs_license"
+	ToolingSetupResultResultsItemStatusNeedsAdmin    ToolingSetupResultResultsItemStatus = "needs_admin"
 	ToolingSetupResultResultsItemStatusDeclined      ToolingSetupResultResultsItemStatus = "declined"
 	ToolingSetupResultResultsItemStatusFailed        ToolingSetupResultResultsItemStatus = "failed"
 	ToolingSetupResultResultsItemStatusCancelled     ToolingSetupResultResultsItemStatus = "cancelled"
@@ -4360,7 +4380,7 @@ const (
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingSetupResultResultsItemStatus) IsKnown() bool {
 	switch v {
-	case ToolingSetupResultResultsItemStatusDone, ToolingSetupResultResultsItemStatusAlreadyDone, ToolingSetupResultResultsItemStatusNeedsTerminal, ToolingSetupResultResultsItemStatusNeedsSignIn, ToolingSetupResultResultsItemStatusNeedsRestart, ToolingSetupResultResultsItemStatusNeedsLicense, ToolingSetupResultResultsItemStatusDeclined, ToolingSetupResultResultsItemStatusFailed, ToolingSetupResultResultsItemStatusCancelled, ToolingSetupResultResultsItemStatusNotRun:
+	case ToolingSetupResultResultsItemStatusDone, ToolingSetupResultResultsItemStatusAlreadyDone, ToolingSetupResultResultsItemStatusNeedsTerminal, ToolingSetupResultResultsItemStatusNeedsSignIn, ToolingSetupResultResultsItemStatusNeedsRestart, ToolingSetupResultResultsItemStatusNeedsLicense, ToolingSetupResultResultsItemStatusNeedsAdmin, ToolingSetupResultResultsItemStatusDeclined, ToolingSetupResultResultsItemStatusFailed, ToolingSetupResultResultsItemStatusCancelled, ToolingSetupResultResultsItemStatusNotRun:
 		return true
 	}
 	return false
@@ -4374,6 +4394,7 @@ const (
 	ToolingSetupResultStatusComplete     ToolingSetupResultStatus = "complete"
 	ToolingSetupResultStatusNeedsRestart ToolingSetupResultStatus = "needs_restart"
 	ToolingSetupResultStatusNeedsLicense ToolingSetupResultStatus = "needs_license"
+	ToolingSetupResultStatusNeedsAdmin   ToolingSetupResultStatus = "needs_admin"
 	ToolingSetupResultStatusDeclined     ToolingSetupResultStatus = "declined"
 	ToolingSetupResultStatusFailed       ToolingSetupResultStatus = "failed"
 	ToolingSetupResultStatusCancelled    ToolingSetupResultStatus = "cancelled"
@@ -4382,7 +4403,39 @@ const (
 // IsKnown reports whether v is one of the constants above.
 func (v ToolingSetupResultStatus) IsKnown() bool {
 	switch v {
-	case ToolingSetupResultStatusReplanned, ToolingSetupResultStatusComplete, ToolingSetupResultStatusNeedsRestart, ToolingSetupResultStatusNeedsLicense, ToolingSetupResultStatusDeclined, ToolingSetupResultStatusFailed, ToolingSetupResultStatusCancelled:
+	case ToolingSetupResultStatusReplanned, ToolingSetupResultStatusComplete, ToolingSetupResultStatusNeedsRestart, ToolingSetupResultStatusNeedsLicense, ToolingSetupResultStatusNeedsAdmin, ToolingSetupResultStatusDeclined, ToolingSetupResultStatusFailed, ToolingSetupResultStatusCancelled:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult4AcceptFlag is part of a result.
+type ToolingXcodeResult4AcceptFlag string
+
+const (
+	ToolingXcodeResult4AcceptFlagAcceptLicense ToolingXcodeResult4AcceptFlag = "--accept-license"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult4AcceptFlag) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult4AcceptFlagAcceptLicense:
+		return true
+	}
+	return false
+}
+
+// ToolingXcodeResult4Prepare is part of a result.
+type ToolingXcodeResult4Prepare string
+
+const (
+	ToolingXcodeResult4PreparePlan ToolingXcodeResult4Prepare = "plan"
+)
+
+// IsKnown reports whether v is one of the constants above.
+func (v ToolingXcodeResult4Prepare) IsKnown() bool {
+	switch v {
+	case ToolingXcodeResult4PreparePlan:
 		return true
 	}
 	return false

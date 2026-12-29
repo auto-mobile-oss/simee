@@ -38,6 +38,13 @@ internal class Media3VideoPlayer(
   private var view: TextureView? = null
   private var ended = false
 
+  /**
+   * At the end, and moved back to its last picture for a new view: a player that ended draws
+   * nothing. It still counts as ended, until a seek or a play.
+   */
+  private var resting = false
+  private var playsOn = false
+
   var released = false
     private set
 
@@ -47,10 +54,15 @@ internal class Media3VideoPlayer(
         override fun onEvents(player: Player, events: Player.Events) {
           if (released) return
           listener.onChanged()
-          val over = player.playbackState == Player.STATE_ENDED
+          val over = phase == PrototypeVideoPlayer.Phase.ENDED
           val justEnded = over && !ended
           ended = over
           if (justEnded) listener.onEnded()
+        }
+
+        // A new view's surface comes later than the view, and a picture drawn before it is lost.
+        override fun onSurfaceSizeChanged(width: Int, height: Int) {
+          if (width > 0 && !released && phase == PrototypeVideoPlayer.Phase.ENDED) drawLast()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -66,7 +78,7 @@ internal class Media3VideoPlayer(
   override val phase
     get() =
       when {
-        player.playbackState == Player.STATE_ENDED -> PrototypeVideoPlayer.Phase.ENDED
+        resting || player.playbackState == Player.STATE_ENDED -> PrototypeVideoPlayer.Phase.ENDED
         // Before the first load finishes the length is unknown; a later stall is `buffering`.
         player.playbackState == Player.STATE_READY || player.duration != C.TIME_UNSET ->
           PrototypeVideoPlayer.Phase.READY
@@ -77,7 +89,7 @@ internal class Media3VideoPlayer(
     get() = player.playWhenReady
 
   override val buffering
-    get() = player.playbackState == Player.STATE_BUFFERING
+    get() = !resting && player.playbackState == Player.STATE_BUFFERING
 
   override val positionMs
     get() = player.currentPosition.coerceAtLeast(0L)
@@ -97,13 +109,21 @@ internal class Media3VideoPlayer(
     player.prepare()
   }
 
-  override fun play() = player.play()
+  override fun play() {
+    resting = false
+    player.play()
+  }
 
-  override fun pause() = player.pause()
+  override fun pause() {
+    playsOn = false
+    player.pause()
+  }
 
   override fun seek(positionMs: Long) {
     ended = false
     player.seekTo(positionMs)
+    if (resting && playsOn) player.play()
+    resting = false
   }
 
   override fun setRate(rate: Double) {
@@ -126,6 +146,15 @@ internal class Media3VideoPlayer(
     this.view?.let(player::clearVideoTextureView)
     this.view = view
     view?.let(player::setVideoTextureView)
+  }
+
+  private fun drawLast() {
+    if (!resting) playsOn = player.playWhenReady
+    resting = true
+    player.pause()
+    // ExoPlayer skips a seek to where it already is, and then draws nothing for the next view.
+    val last = durationMs - 1
+    player.seekTo((if (player.currentPosition == last) last - 1 else last).coerceAtLeast(0L))
   }
 
   override fun release() {

@@ -193,6 +193,7 @@ fn obs(w: Window) -> Observation {
         errors: vec![],
         enabled_app_accessibility: false,
         automation: None,
+        voiceover: None,
         helper_ms: 1.0,
         turn: None,
         card_hits: vec![],

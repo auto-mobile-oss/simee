@@ -95,7 +95,7 @@ declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a h
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
-stdin closes, after answering the requests it has in flight (waiting at most 10 s), then finishes the recordings it holds (up to 600 s, logged on stderr).
+stdin closes, after answering the requests it has in flight (waiting at most 10 s, or until nothing reads its stdout, then canceling what still runs and giving it 10 s to undo itself), then finishes the recordings it holds (up to 600 s, logged on stderr).
 
 ### Conformance
 
@@ -492,8 +492,8 @@ reverse):
 | `storage` | Android, iOS (what devices, system images, simulator runtimes, goldens, recordings and caches take on disk, largest first, with last use, what uses each, whether it is kept, linked or a broken AVD stub, totals by kind and one-click `reclaim` suggestions; reads only; a task; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495), [docs/storage.md](storage.md)) |
 | `reclaim` | Android, iOS (frees disk by a rule (`unused_days`, `orphaned`, `broken`, `created_by`) or named `items`, or with `trim` keeps shut-down simulators and removes their logs, caches and, on slim devices, rendered wallpapers, or with `dedupe` keeps them and replaces their files identical to another's of the same runtime with APFS clones of one copy: the default dry run is the plan with a `plan_token` and reads only; `dry_run: false` with the token deletes what the reviewed plan selected, never a running, kept or linked device or anything in use, and confirms first, naming how many items, their size and the first few; a task; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495)) |
 | `storage_mark` | Android, iOS (marks items kept, out of every `reclaim`, or tags who created them (`created_by: test`); an id `storage` doesn't list is refused; [#1495](https://github.com/auto-mobile-oss/simee/issues/1495)) |
-| `tooling_setup_plan`, `tooling_setup` | iOS (guided Apple setup on macOS with the user's own tools, nothing bundled: the plan reads what is there (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, paired runtimes, `xcode-select`) and lists the exact commands and every license they accept; `tooling_setup` runs that plan only with its `plan_token`, the one consent for all of it, and always asks the user first. A sudo password or an Apple ID sign-in stops the run and names the command for the user's terminal; a task; [#1357](https://github.com/auto-mobile-oss/simee/issues/1357)) |
-| `tooling_xcode` | iOS (which Xcode simee uses and simee's own pin for it, saved in the state directory and exported as `DEVELOPER_DIR` to simee's children: no `sudo`, no `xcode-select` change; a call with no parameters only reads; a pin or unpin is a setting, so a read-only client can't make it; [#866](https://github.com/auto-mobile-oss/simee/issues/866), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
+| `tooling_setup_plan`, `tooling_setup` | iOS (guided Apple setup on macOS with the user's own tools, nothing bundled: the plan reads what is there (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, paired runtimes, `xcode-select`) and lists the exact commands and every license they accept; `tooling_setup` runs that plan only with its `plan_token`, the one consent for all of it, and always asks the user first. A sudo password or an Apple ID sign-in stops the run and names the command for the user's terminal, and for a user who can't use sudo it ends in `needs_admin` with a script for an administrator ([#6016](https://github.com/auto-mobile-oss/simee/issues/6016)); a task; [#1357](https://github.com/auto-mobile-oss/simee/issues/1357)) |
+| `tooling_xcode` | iOS (which Xcode simee uses and simee's own pin for it, saved in the state directory and exported as `DEVELOPER_DIR` to simee's children: no `sudo`, no `xcode-select` change; a call with no parameters only reads, and so does `prepare: "plan"`, the script of the Xcode's privileged steps; a pin or unpin is a setting, so a read-only client can't make it; [#866](https://github.com/auto-mobile-oss/simee/issues/866), design in [#834](https://github.com/auto-mobile-oss/simee/issues/834)) |
 | `hang_watch` | Android, iOS (iOS: the main thread through libproc, with `sample`'s stack. Android: the system's own ANR from logcat, with the main thread's stack from `/data/anr` or DropBox, also in `crash_reports`) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
 | `manufacturer_profile` | Android (a phone maker's keyboard, battery manager and display on a stock device, together, and all put back by `reset`; see [api.md](api.md)) |
@@ -780,7 +780,13 @@ a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
     admitted) is left as it was. Its result has the devices that finished, a reason for every
     other one and `canceled: true`, and the canceled task keeps it as its `result`: listeners
     hear the task again (`notifications/tasks`, still `cancelled`) once that result is in.
+    A blocked call that is canceled, and any call whose client goes, has nobody to read its result:
+    then those that finished are shut down too, and the clones of `clone_from` deleted.
   - `boot` shuts down the device it was booting, if it started it (by the same rule).
+  - A device another owner has leased since (`device_lease`, `session_open`) is left running in
+    every case, and the error says so.
+  - `golden_ensure` stops at the next settle sample, shuts down and deletes the device it was
+    building and frees the build lock; `session_open` gives back the device it was preparing.
   - `create`, `clone` and `import` delete the device they made, if the cancel came while they ran.
   - A call waiting for the host to admit its devices (`admission: "wait"`) stops waiting and starts
     nothing.
@@ -1132,9 +1138,9 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
   carries a valid token, or at once with `--no-auth`); 503 past either, each on its own thread
   (no async runtime), and 32 sessions. A session with no request for an hour is closed, its `GET`
   stream with it (the stream's pings don't count as use).
-- A waiting response checks every 15 s that its client is still there (an event stream sends a
-  comment), and a client that has gone (a write to it fails, or the connection is reset) cancels its
-  request. A client that only shut down its sending side is still served: if it accepts
+- A waiting response looks every 0.5 s whether its client is still there (an event stream sends a
+  comment every 15 s, and at every look once the client has stopped sending), and a client that has
+  gone (a write to it fails, or the connection is reset) cancels its request. A client that only shut down its sending side is still served: if it accepts
   `text/event-stream` its response becomes a stream whose pings tell whether it is still reading;
   otherwise its call runs to the end.
 

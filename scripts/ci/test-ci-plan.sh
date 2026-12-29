@@ -119,6 +119,8 @@ expect "so are its jobs with MEK_JOBS empty: it may have been set when mek-route
 expect "another scoped job mek owns stays planned" "$(MEK_JOBS=kvm-arm64-smoke plan pull_request "" "$mac")" kvm-arm64-smoke true
 expect "linux may be skipped: mek-route waits for it" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux false
 expect "linux-host may be skipped: --verify judges it" "$(MEK_JOBS=linux plan pull_request "" "$mac")" linux-host false
+expect "ondevice-android may be skipped: mek-route waits for it" "$(MEK_JOBS=ondevice-android plan pull_request "" "$mac")" ondevice-android false
+expect "host-app stays planned whoever answers ondevice-android" "$(MEK_JOBS=ondevice-android plan pull_request "" "$mac")" host-app true
 expect "a push plans linux" "$(MEK_JOBS=linux plan push "" "$mac")" linux true
 expect "mek-route is not planned with MEK_JOBS empty" "$(plan pull_request "" "$mac")" mek-route false
 expect "a push plans the jobs mek-route waits for" "$(MEK_JOBS=linux-lint plan push "" "$mac")" linux-lint true
@@ -155,7 +157,7 @@ while read -r j; do
 done < <(sed -n 's/^routed_checks=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n')
 check "ci-ok verifies the jobs mek-route held back" "$(has ci-ok 'bash scripts/ci/mek-route.sh --verify' && has ci-ok '            scripts/ci/mek-route.sh' && echo ok || echo missing)"
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
-for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
+for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android host-app kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
   # shellcheck disable=SC2059
   check "$j's if: has the dispatch filter" "$(has "$j" "$(printf "$filter" "$j")" && echo ok || echo missing)"
 done

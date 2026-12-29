@@ -230,12 +230,12 @@ CI checks it before the merge from Linux (`windows-cross-lint`, the command belo
 touches a Windows-only file, adds Rust code about files or paths, or carries the `ci:windows` label (#4219).
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
-`cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
-`cargo xwin clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
-`cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
-which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
+`cargo clippy --workspace --no-default-features --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]' --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+It needs no MSVC headers, libraries or compiler: `--cfg simee_no_cross_c` leaves out the dependencies that build C.
+`cargo check --target x86_64-pc-windows-msvc` alone stops at their build scripts. One line of simee's own goes
+unlinted there, the DTLS backend in sim-rtc's `crypto_provider`: a change to `publisher.rs` starts CI's `windows` jobs, which lint it. Tests only run on Windows (CI): a runtime failure a
 cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
-on Linux and macOS (not with `--quick`) when the target and `cargo-xwin` are installed, and print a
+on Linux and macOS (not with `--quick`) when the target is installed, and print a
 `skipped:` line saying what to install when not: dead code behind a `#[cfg(unix)]` test shows only
 on this target (#770).
 
@@ -1040,7 +1040,7 @@ wall time of `SIMEE_LOW_DISK=1 scripts/check.sh` on a 10 GB VM, with and without
 
 **Snapshot recipe** (`scripts/cloud-env-setup.sh`). Run on a fresh Ubuntu 24.04 VM, it installs the
 pinned toolchain under `/workspaces/.simee-toolchain` (the only path that survives a VM sleep), the
-wasm, Windows and macOS std targets, nextest, `cargo-xwin`, the linters, jq 1.7 or later, zip, unzip,
+wasm, Windows and macOS std targets, nextest, the linters, jq 1.7 or later, zip, unzip,
 ffmpeg, nasm and Chrome for Testing (`scripts/chrome-fetch.sh`), then builds the workspace and
 `cargo nextest run --no-run` of the root workspace under the low-disk mode (`desktop/` and
 `website/` get `cargo fetch` only, so their first build and clippy still compile) and prints a self-check listing each required
@@ -1310,10 +1310,11 @@ each when its scope says so, plus the path-filtered workflows that still run on 
 (the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #4318 moves them in), and
 `windows-cross-lint`, which runs when `lint` does. The Windows build is linted before the merge
 and tested after it (#4219): `windows-cross-lint` runs the workspace clippy for
-`x86_64-pc-windows-msvc` on Linux (`cargo xwin clippy`, the command in "Windows"), so a change that
+`x86_64-pc-windows-msvc` on Linux (the command in "Windows"), so a change that
 breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `windows` and
 `windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
-Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it), for Rust
+Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it), for sim-rtc's
+`publisher.rs` (it has the one line `windows-cross-lint` can't build), for Rust
 code that adds a line about files or paths (`std::fs`, `PathBuf`, `.display()` and the like, since 2026-12-28), or for
 the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
 on the next push or "Re-run all jobs"), beside the Linux jobs ([build.md](build.md#windows-beside-the-linux-jobs-2026-12-23)). Every push to main (coalesced like the rest of `ci.yml`), the nightly
@@ -1926,17 +1927,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
-- `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
-  (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
-  When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
-  (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
-  job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
-  verdict took 5 to 17 minutes on the pull requests of 2026-12-20, the Bazel job being part of that) runs the
-  job on GitHub, in the same job, so a mek that is down costs time and never a red `ci-ok`. A finished `mek`
-  verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
-  APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
-  verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
-- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and `wasm`: `ci.yml`'s `mek-route` job
+- `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint`, `wasm` and `ondevice-android`: `ci.yml`'s `mek-route` job
   (`scripts/ci/mek-route.sh`) waits for mek's checks for all of those `MEK_JOBS` names, on one runner. A job starts on
   GitHub's runners only when mek gave it no answer:
 
@@ -1971,7 +1962,12 @@ The jobs, for the `MEK_JOBS` switch:
 - `checks`: `together` runs the `checks-*` reports on one machine: spelling, the shell and workflow linters, the formatters, the three other
   lockfiles, and the Python and Go clients. `script-tests`: `shellTest` runs the same two lists as `script-tests.sh`. Before the switch both
   gave GitHub's verdict on all 92 pull request commits compared (2026-12-29).
-- `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
+- `ondevice-android`: `bazel`, the targets of `scripts/ondevice-build.sh --test`, reading grotz's cache and writing nothing to it. Before the switch
+  it gave GitHub's verdict on all 73 pull request commits where both finished (28 and 29 December 2026). `host_app`'s tests stay on GitHub in a job of their own, `host-app`, which `ci-ok` needs.
+- `wasm`: `check` for `wasm32-unknown-unknown`.
+- Not `windows-cross-lint`, since 2026-12-29: mek lints `x86_64-pc-windows-msvc` only through cargo-xwin, which downloads
+  Microsoft's headers and libraries, and the job no longer needs them. It runs on GitHub; keep it out of `MEK_JOBS` until
+  mek can lint that target with plain cargo and `mek/pull-request.js` reports it again.
 
 Cut, and in `mek/pull-request.js`'s history: `features`, `kvm-arm64-smoke`, and
 `windows`, `windows-openh264` and the KVM tests, which mek started on GitHub's runners with `actions()`

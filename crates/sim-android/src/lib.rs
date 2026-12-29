@@ -87,6 +87,7 @@ pub use emu_avd::bundle;
 pub use emu_avd::state_dir;
 use emu_avd::{NewAvd, Running};
 use emu_proto::vhal;
+use sim_core::boot_watch::Undo;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
@@ -153,6 +154,12 @@ pub const PASTE_SETTLE: Duration = Duration::from_millis(500);
 /// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+/// The same for one whose boot was canceled: its call answers within a few seconds (#6042).
+const CANCEL_GRACE: Duration = Duration::from_secs(4);
+
+/// In the error of a canceled boot that couldn't stop its emulator.
+pub const MAY_STILL_RUN: &str = "may still be running";
+
 /// How [`stop_child`] asks a child to stop before the backstop kills it.
 #[derive(Debug, PartialEq, Eq)]
 enum StopRequest {
@@ -180,8 +187,17 @@ fn stop_request(os: sim_core::exe::Os, console: Option<u16>, pid: u32) -> StopRe
 /// console's `kill` on Windows when `console` names its port), waits up to `grace` for it to
 /// exit, then kills it (SIGKILL, `TerminateProcess` on Windows); reaped either way.
 fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<(), String> {
-    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+    if ask_to_stop(child, grace, console)? {
         return Ok(());
+    }
+    child.kill().map_err(|e| e.to_string())?;
+    child.wait().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// [`stop_child`] but for the kill: whether the child quit within `grace`.
+fn ask_to_stop(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<bool, String> {
+    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+        return Ok(true);
     }
     // The grace starts before the ask: a console that accepts and then hangs spends it, rather
     // than adding its own timeouts in front of it.
@@ -201,12 +217,11 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         sleep(Duration::from_millis(50));
     }
-    child.kill().map_err(|e| e.to_string())?;
-    child.wait().map(|_| ()).map_err(|e| e.to_string())
+    Ok(false)
 }
 
 /// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
@@ -1074,7 +1089,7 @@ impl Android {
                         let started = Instant::now();
                         let result = loop {
                             let r = d
-                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i))
+                                .boot_launching(self, timeout, || launch(d, port), &|| hook.launching(i), &|| hook.undo(i))
                                 .map(|note| (started.elapsed(), note));
                             match r {
                                 Err(e) if e.contains(emu_avd::PORT_TAKEN) && tries < PORT_RETRIES => {
@@ -1171,6 +1186,11 @@ pub trait BootHook: Sync {
     /// was running (or starting under another caller) when its turn came: the window only waits
     /// on that one, so only an AVD this says yes to is the caller's own.
     fn launching(&self, i: usize) -> Result<(), String>;
+    /// Asked while AVD `i` boots: once the call is canceled, what becomes of the emulator the window
+    /// launched for it. The wait ends then.
+    fn undo(&self, _i: usize) -> Option<Undo> {
+        None
+    }
     /// AVD `i` finished, booted or not.
     fn finished(&self, i: usize, outcome: &BootOutcome);
 }
@@ -1273,7 +1293,7 @@ fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
-/// this executable unless that is a debug build's, else the one this app's package installed
+/// this executable, or beside the file it links to, unless that is a debug build's, else the one this app's package installed
 /// (`packaged_emu`), else this checkout's `target/release/emu`;
 /// a debug `emu` only when there is no release one (a debug guest boots several times slower, so
 /// a debug simee or desktop must not pick it up just because it sits beside them), else the PATH.
@@ -1326,9 +1346,8 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
     emu.starts_with(&target) && emu.parent().is_some_and(|d| d.ends_with("release"))
 }
 
-/// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else, in order, an `emu`
-/// beside `exe` that is not a debug build's, `packaged_emu`, `target/release/emu`, an `emu` beside `exe`, then
-/// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
+/// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else the first of
+/// [`emu_candidates`], then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
 }
@@ -1342,23 +1361,21 @@ fn packaged_emu(exe: &Path, name: &str) -> Option<PathBuf> {
     Some(app.with_file_name("libexec").join(name))
 }
 
-/// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
-/// debug build's, `packaged_emu`, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
-/// "looked in" list of [`check_emu`] comes from here.
+/// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` as it was invoked, then
+/// beside the file it links to ([`sim_core::exe::invoked_and_linked`], #6027), each unless that is a
+/// debug build's and each followed by `packaged_emu`'s; `target/release`; beside a debug `exe`;
+/// `target/debug` (then the PATH). The "looked in" list of [`check_emu`] comes from here.
 pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
     let name = sim_core::exe::file_name("emu", os);
-    let mut out = Vec::new();
-    let beside = exe.map(|e| e.with_file_name(&name));
-    let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
-    let beside_entry = beside.map(|b| ("beside this executable".to_owned(), b));
-    if !beside_is_debug {
-        out.extend(beside_entry.clone());
+    let (mut out, mut debug) = (Vec::new(), Vec::new());
+    let exes = exe.map(sim_core::exe::invoked_and_linked).unwrap_or_default();
+    for (exe, what) in exes.iter().zip(["beside this executable", "beside the file this executable links to"]) {
+        let is_debug = exe.parent().is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
+        if is_debug { &mut debug } else { &mut out }.push((what.to_owned(), exe.with_file_name(&name)));
+        out.extend(packaged_emu(exe, &name).map(|p| ("this app's package".to_owned(), p)));
     }
-    out.extend(exe.and_then(|e| packaged_emu(e, &name)).map(|p| ("this app's package".to_owned(), p)));
     out.push(("a checkout's release build".to_owned(), target.join("release").join(&name)));
-    if beside_is_debug {
-        out.extend(beside_entry);
-    }
+    out.extend(debug);
     out.push(("a checkout's debug build".to_owned(), target.join("debug").join(&name)));
     out
 }
@@ -1376,21 +1393,7 @@ pub fn choose_emu_for(
     if let Some(p) = explicit {
         return p;
     }
-    let name = sim_core::exe::file_name("emu", os);
-    let beside = exe.map(|e| e.with_file_name(&name)).filter(|p| is_file(p));
-    let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
-    let release = target.join("release").join(&name);
-    let debug = target.join("debug").join(&name);
-    if let Some(b) = beside.clone().filter(|_| !beside_is_debug) {
-        return b;
-    }
-    if let Some(p) = exe.and_then(|e| packaged_emu(e, &name)).filter(|p| is_file(p)) {
-        return p;
-    }
-    if is_file(&release) {
-        return release;
-    }
-    beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
+    emu_candidates(os, exe, target).into_iter().map(|(_, p)| p).find(|p| is_file(p)).unwrap_or_else(|| PathBuf::from("emu"))
 }
 
 /// The file `bin` is when it is a bare name: what `Command::new` runs on `os`, which on Windows
@@ -2078,6 +2081,20 @@ impl Device {
         flags: &[&str],
         launching: &dyn Fn() -> Result<(), String>,
     ) -> Result<Option<String>, String> {
+        self.boot_canceling(android, timeout, audio, flags, launching, &|| None)
+    }
+
+    /// [`boot_asking_with`](Self::boot_asking_with), with `undo` asked while it waits: once it says so, the
+    /// emulator this boot launched is stopped or left to run, and the wait ends with an error.
+    pub fn boot_canceling(
+        &self,
+        android: &Android,
+        timeout: Duration,
+        audio: bool,
+        flags: &[&str],
+        launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
+    ) -> Result<Option<String>, String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
         // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
@@ -2088,7 +2105,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        d.boot_launching(android, timeout, command, &launching)
+        d.boot_launching(android, timeout, command, &launching, undo)
     }
 
     /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
@@ -2100,7 +2117,7 @@ impl Device {
             cmd.args(flags);
             cmd
         };
-        self.boot_launching(android, timeout, command, &launching).map(drop)
+        self.boot_launching(android, timeout, command, &launching, &|| None).map(drop)
     }
 
     /// Whether emu would start this AVD as [`Device::boot_with_flags`] would with `port` and
@@ -2179,7 +2196,7 @@ impl Device {
     /// [`boot_launching`](Self::boot_launching) asking nothing.
     #[cfg(all(test, unix))]
     fn boot_with(&self, android: &Android, timeout: Duration, cmd: Command) -> Result<Option<String>, String> {
-        self.boot_launching(android, timeout, || cmd, &|| Ok(()))
+        self.boot_launching(android, timeout, || cmd, &|| Ok(()), &|| None)
     }
 
     /// [`boot_asking`](Self::boot_asking) with the launch command given, built only for a launch
@@ -2194,6 +2211,7 @@ impl Device {
         timeout: Duration,
         cmd: impl FnOnce() -> Command,
         launching: &dyn Fn() -> Result<(), String>,
+        undo: &dyn Fn() -> Option<Undo>,
     ) -> Result<Option<String>, String> {
         let avd = self.avd()?;
         let deadline = crate::clock::now(crate::clock::Scope::Wait) + timeout;
@@ -2243,6 +2261,12 @@ impl Device {
         // Whether the emulator found running, not launched here, was heard from.
         let mut answered = false;
         loop {
+            if let Some(undo) = undo() {
+                let Some(c) = child.take() else {
+                    return Err(format!("the boot was canceled; {} was started by another call and left as it was", self.info.name));
+                };
+                return Err(self.cancel_boot(c, undo, find, &watch));
+            }
             // It can have been on its way out: a killed process keeps its PID until the kernel has
             // taken it down, and one told to stop still writes out its disks (#5618).
             if tail.is_none() && self.running.as_ref().is_some_and(|r| !r.alive()) && find().is_none() {
@@ -2299,7 +2323,8 @@ impl Device {
                                     let poll = TEST_ANR_POLL.get().unwrap_or(settle::BOOT_ANR_POLL);
                                     #[cfg(not(test))]
                                     let poll = settle::BOOT_ANR_POLL;
-                                    settle::wait_out_anr(|| anr_dialog(&r, adb), wait, poll)
+                                    // A canceled boot waits for no dialog.
+                                    settle::wait_out_anr(|| if undo().is_some() { Some(None) } else { anr_dialog(&r, adb) }, wait, poll)
                                 }
                                 None => Ok(None),
                             };
@@ -2355,6 +2380,43 @@ impl Device {
                 });
             }
             sleep(BOOT_POLL);
+        }
+    }
+
+    /// Ends the canceled boot of `child`, which hasn't come up: stopped by the PID it was started with within
+    /// [`CANCEL_GRACE`], and once its disks are written out if its machine is coming down by then, unless it
+    /// is to be left. The boot's error.
+    fn cancel_boot(&self, mut child: std::process::Child, undo: Undo, find: impl Fn() -> Option<Running>, watch: &loss::Watch) -> String {
+        let (name, pid) = (&self.info.name, child.id());
+        let theirs = |r: &Running| u32::try_from(r.pid).is_ok_and(|p| p == pid);
+        if undo == Undo::Leave {
+            reap_when_done(child, watch.clone());
+            return format!("the boot was canceled; {name}'s emulator (PID {pid}) runs on");
+        }
+        let console = cfg!(windows).then(&find).flatten().filter(theirs).map(|r| r.console_port);
+        let writing = || find().filter(theirs).is_some_and(|r| r.writing_out());
+        let left = match ask_to_stop(&mut child, CANCEL_GRACE, console) {
+            Ok(true) => None,
+            Ok(false) => {
+                let since = Instant::now();
+                while matches!(child.try_wait(), Ok(None)) && writing() && since.elapsed() < WRITE_OUT_WAIT {
+                    sleep(SHUTDOWN_POLL);
+                }
+                // It had its time to quit.
+                if matches!(child.try_wait(), Ok(None)) && writing() {
+                    Some("it is writing its disks out".to_owned())
+                } else {
+                    stop_child(&mut child, Duration::ZERO, console).err()
+                }
+            }
+            Err(e) => Some(e),
+        };
+        match left {
+            None => format!("the boot was canceled; {name}'s emulator (PID {pid}) was stopped"),
+            Some(why) => {
+                reap_when_done(child, watch.clone());
+                format!("the boot was canceled; {name}'s emulator (PID {pid}) {MAY_STILL_RUN}: {why}")
+            }
         }
     }
 
@@ -3994,6 +4056,42 @@ mod tests {
                 assert_eq!(pick, have);
             }
         }
+    }
+
+    /// #6027: a release unpacked in a versioned directory and linked from a `bin/`.
+    #[cfg(unix)]
+    #[test]
+    fn the_emu_beside_what_simee_links_to_is_found_after_the_one_beside_the_link() {
+        use sim_core::exe::Os;
+        let root = std::env::temp_dir().join(format!("sa-linked-emu-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bin")).expect("bin");
+        let root = root.canonicalize().expect("real");
+        let link = |to: &str| {
+            let (dir, link) = (root.join(to), root.join("bin/simee"));
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(dir.join("simee"), "").expect("simee");
+            std::fs::write(dir.join("emu"), "").expect("emu");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(dir.join("simee"), &link).expect("link");
+            link
+        };
+        let target = root.join("target");
+        let exe = link("simee-v0.7.0");
+        let pick = |exe: &Path| choose_emu(None, Some(exe), &target, Path::is_file);
+        assert_eq!(pick(&exe), root.join("simee-v0.7.0/emu"));
+        let looked = emu_candidates(Os::HOST, Some(&exe), &target);
+        assert_eq!(looked[0], ("beside this executable".to_owned(), root.join("bin/emu")));
+        assert_eq!(looked[1], ("beside the file this executable links to".to_owned(), root.join("simee-v0.7.0/emu")));
+        std::fs::write(root.join("bin/emu"), "").expect("emu");
+        assert_eq!(pick(&exe), root.join("bin/emu"), "the path as invoked is first");
+        std::fs::remove_file(root.join("bin/emu")).expect("remove");
+        // A link to a debug build: the checkout's release `emu` still comes first.
+        let exe = link("target/debug");
+        assert_eq!(pick(&exe), root.join("target/debug/emu"));
+        std::fs::create_dir_all(target.join("release")).expect("dir");
+        std::fs::write(target.join("release/emu"), "").expect("emu");
+        assert_eq!(pick(&exe), target.join("release/emu"));
+        std::fs::remove_dir_all(root).expect("remove");
     }
 
     /// #5953: Homebrew's `bin/emu` is a script that starts the signed program.
@@ -5745,6 +5843,45 @@ esac
         // Gone and reaped: a zombie would still answer signal 0.
         let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().expect("kill -0");
         assert!(!alive.success(), "pid {pid} is still there");
+    }
+
+    #[test]
+    fn a_canceled_boot_stops_an_emulator_that_never_comes_up_or_leaves_it() {
+        // `trap`: one that ignores the ask is killed.
+        for (undo, script) in
+            [(Undo::Stop, "exec sleep 60"), (Undo::Stop, "trap '' INT; while :; do sleep 0.05; done"), (Undo::Leave, "exec sleep 60")]
+        {
+            let f = fixture("canceled");
+            f.android.create("held", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+            let d = f.android.device("held").expect("stopped");
+            let pid_file = f.root.join("held.pid");
+            let pid = || std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<i32>().ok());
+            let t = Instant::now();
+            let err = d
+                .boot_launching(
+                    &f.android,
+                    Duration::from_secs(60),
+                    || {
+                        sh(&format!(
+                            "{}; echo $$ > {}; {script}",
+                            if script.starts_with("trap") { "trap '' INT" } else { ":" },
+                            pid_file.display()
+                        ))
+                    },
+                    &|| Ok(()),
+                    &|| pid().map(|_| undo),
+                )
+                .expect_err("canceled");
+            assert!(t.elapsed() < CANCEL_GRACE + Duration::from_secs(5), "{:?}", t.elapsed());
+            let pid = pid().expect("pid").to_string();
+            let alive = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().expect("kill -0").success();
+            let said = if undo == Undo::Stop { "was stopped" } else { "runs on" };
+            assert!(err.contains(&pid) && err.ends_with(said), "{err}");
+            assert_eq!(alive, undo == Undo::Leave, "{err}");
+            if alive {
+                let _ = Command::new("kill").arg(&pid).status();
+            }
+        }
     }
 
     #[test]

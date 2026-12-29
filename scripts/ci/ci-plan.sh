@@ -58,7 +58,7 @@ routed() { [[ $event == pull_request && -n $(bash "$route_script" --checks "$1")
 add linux-host false "only when MEK_JOBS names linux; ci-ok's mek-route.sh --verify judges it"
 add checks-host false "only when MEK_JOBS names checks or script-tests; ci-ok's mek-route.sh --verify judges it"
 add mac-route true "no if: it always runs"
-for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
+for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android host-app kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.
   if routed "$j"; then
     add "$j" false "skipped when mek answered it; ci-ok's mek-route.sh --verify judges it"

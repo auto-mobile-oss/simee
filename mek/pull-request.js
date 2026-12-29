@@ -3,7 +3,7 @@
 // and ci.yml's `mek-route` job takes those for the jobs the MEK_JOBS variable names: scripts/ci/mek-route.sh maps
 // each ci.yml job to its reports, so change both together. Without an answer the job runs on GitHub's runners.
 //
-// It runs ci.yml's Linux Rust jobs on mek's machines and, as a trial beside ci.yml's job, `ondevice-android`. It runs `checks` and `script-tests` too, less what `checks-host` runs. What was cut (the Windows and KVM runs mek started on GitHub's
+// It runs ci.yml's Linux Rust jobs on mek's machines, and `ondevice-android`. It runs `checks` and `script-tests` too, less what `checks-host` runs. What was cut (the Windows and KVM runs mek started on GitHub's
 // runners) is in this file's history and in docs/development.md "mek". Don't name a job that was cut in MEK_JOBS: ci.yml would skip it and mek's
 // verdict would pass without it.
 //
@@ -134,8 +134,7 @@ const jobs = [
     env: { CC_aarch64_apple_darwin: "clang", LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
     profile: "ci",
   }),
-  // windows-cross-lint: the workspace's clippy for Windows through cargo-xwin.
-  lint({ report: "windows-cross-lint", when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
+  // Not windows-cross-lint: mek lints that target only through cargo-xwin, and the job no longer needs Microsoft's files.
 ];
 
 // .config/macos-tests.txt's crates but simee-whep-tests, whose browser tests are a step of their own in
@@ -201,11 +200,10 @@ await Promise.all([
     stale: "desktop/Cargo.lock",
   }),
   ...jobs,
-  // ondevice-android, a trial since 2026-12-27: nothing waits for its check until MEK_JOBS names the job, and ci.yml
-  // runs it too. The targets are the ones scripts/ondevice-build.sh --test builds (scripts/ci/test-mek-check.sh compares
+  // ondevice-android, without host_app's tests, which ci.yml's `host-app` runs. The targets are the ones scripts/ondevice-build.sh --test builds (scripts/ci/test-mek-check.sh compares
   // them). mek fetches with the network and builds offline on a warm slot, reading grotz through mek job's proxy.
   bazel({
-    report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
+    report: "ondevice-android", // the name scripts/ci/mek-route.sh maps the job to
     when: ondevice,
     command: "test",
     // grotz-keys: the platform GitHub's job builds for on grotz, so its results are found in the cache (.bazelrc).

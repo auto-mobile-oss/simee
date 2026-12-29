@@ -27,7 +27,7 @@ if [[ ${1:-} == --decide ]]; then exec bash "$REAL_SCOPE" "$@"; fi
 cat "$STUB/scopes"
 STUB
 chmod +x "$work/bin/gh"
-all=$'linux=true\nlint=true\ndesktop=true\ntests=all'
+all=$'linux=true\nlint=true\ndesktop=true\nondevice=true\ntests=all'
 c() { # name, conclusion ("" for in progress), title[, started, app]
   local status=completed conclusion="\"$2\""
   [[ -n $2 ]] || status=in_progress conclusion=null
@@ -64,7 +64,7 @@ route ''
 want "MEK_JOBS empty waits for nothing" 0 ,
 EVENT=push route linux-lint
 want "a push waits for nothing" 0 ,
-route ondevice-android
+route kvm-arm64-smoke
 want "a job that isn't routed here is left alone" 0 ,
 
 reset
@@ -139,7 +139,7 @@ want "GitHub's API refuses: the jobs run here, and it says so" 0 , "refused the 
 # ci-ok's check of the skips.
 verify() { # wasm's result, mek-route's result, its done list (the other jobs passed here)
   local j others=
-  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint checks script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
+  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint checks script-tests ondevice-android; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
   out=$(MEK_JOBS=${JOBS-wasm} GITHUB_EVENT_NAME=pull_request NEEDS_JSON="{$others\"wasm\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
@@ -169,7 +169,7 @@ out=$(NEEDS_JSON='{"mek-route":{"result":"success","outputs":{"done":",wasm,"}}}
 want "verify: a job missing from the needs is red" 1 "" "::error::linux-lint is missing"
 linux_verify() { # linux-host's result, linux's (default: mek answered it)
   local j others=
-  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm checks script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
+  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm ondevice-android checks script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
   out=$(NEEDS_JSON="{$others\"linux\":{\"result\":\"${2:-skipped}\"},\"linux-host\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"success\",\"outputs\":{\"done\":\",linux,\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
@@ -182,6 +182,20 @@ for result in skipped failure cancelled; do
 done
 linux_verify skipped success
 want "verify: linux ran here, so linux-host needn't" 0 ""
+
+reset
+c "mek / ondevice-android" success Passed | answer
+route ondevice-android
+want "ondevice-android: mek passed it" 0 ,ondevice-android,
+c "mek / ondevice-android" neutral Skipped | answer
+route ondevice-android
+want "ondevice-android: a skip by mek runs it on GitHub" 0 , "no answer"
+c "mek / ondevice-android" failure "Failed with exit code 3" | answer
+route ondevice-android
+want "ondevice-android: a failed test is red" 1 ,ondevice-android, "::error::"
+c "mek / ondevice-android" failure "No machine" | answer
+route ondevice-android
+want "ondevice-android: no machine runs it on GitHub" 0 ,
 
 reset
 c "mek / linux-tls-off" success Passed | answer
@@ -231,7 +245,7 @@ ROUTE=checks route checks,script-tests
 want "mek is down: both run here after the short wait" 0 , "No check from mek in 1 s"
 checks_verify() { # checks' result, checks-host's result, its done list
   local j others=
-  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
+  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm script-tests ondevice-android; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
   out=$(NEEDS_JSON="{$others\"checks\":{\"result\":\"$1\"},\"checks-host\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}},\"mek-route\":{\"result\":\"success\",\"outputs\":{\"done\":\",checks,\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
@@ -247,13 +261,14 @@ for result in skipped failure cancelled; do
   want "verify: checks on mek with checks-host $result is red" 1 "" "::error::checks is skipped"
 done
 
-# The map and mek's pipeline name the same reports, less the ones a job reads on its own (job-scope.sh's `report`).
+# The map and mek's pipeline name the same reports.
 # The reports of `checks` and `script-tests` are in mek's pipeline all together or not at all.
-own_reports=$(sed -n '/^report() {/,/^}/s/^ *[a-z-]*) echo \([a-z-]*\) ;;$/\1/p' "$here/job-scope.sh")
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
   bash "$here/mek-route.sh" --checks "$j" | tr ' ' '\n'
 done | sed 's/[:?].*//' | sort)
-got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vxF -e repo-rules -e "${own_reports:-repo-rules}" | grep -vxE 'checks-[a-z-]+|script-tests' | sort)
+got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vxF repo-rules | grep -vxE 'checks-[a-z-]+|script-tests' | sort)
+# mek's pipeline may leave out windows-cross-lint: mek lints for Windows only through cargo-xwin, with Microsoft's files.
+grep -qxF windows-cross-lint <<<"$got_reports" || want_reports=$(grep -vxF windows-cross-lint <<<"$want_reports")
 if [[ -n $want_reports && $want_reports == "$got_reports" ]]; then echo "ok   mek/pull-request.js reports what mek-route waits for"; else
   echo "FAIL mek/pull-request.js reports [$(tr '\n' ' ' <<<"$got_reports")], mek-route waits for [$(tr '\n' ' ' <<<"$want_reports")]"
   fails=$((fails + 1))

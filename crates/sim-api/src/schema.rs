@@ -278,6 +278,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // golden_ensure and boot_many's clones of a golden (#1100)
         "clone_from" => Str,
         "rebuild" if method == "golden_ensure" => Bool,
+        "on_unsettled" => Str,
         // Android's logs filters (#158)
         "tag" | "min_level" => Str,
         // logs' buffers and line pattern (#2477); its `since` is Unix ms (the Int below), `clear` a Bool.
@@ -712,7 +713,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "snapshot_lock" | "unpin" => Bool,
         // tooling_xcode (#866); `action`, `limit`, `refresh` and `dry_run` are typed below (#3662)
         "developer_dir" => Str,
-        "version" if method == "tooling_xcode" => Str,
+        "version" | "prepare" if method == "tooling_xcode" => Str,
         "prerelease" => Bool,
         // tooling_check (#860)
         "refresh" => Bool,
@@ -722,7 +723,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,
-        // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
+        // tooling_stage on iOS (#3663): a shared runtime cache, a directory, an https mirror or `s3://bucket/prefix`
         "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" => Doc,
@@ -749,13 +750,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // reclaim's dedupe (#2750)
         "dedupe" if method == "reclaim" => Bool,
         "created_by" => Str,
-        // tooling_setup_plan and tooling_setup (#1357)
+        // tooling_setup_plan and tooling_setup (#1357, #6016)
+        "try_sudo" if matches!(method, "tooling_setup" | "tooling_setup_plan") => Bool,
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
         "explain" if matches!(method, "runtimes" | "runtimes_partial") => Bool,
         "brief" if matches!(method, "devices" | "devices_partial") => Bool,
-        "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
+        "select" if method.starts_with("tooling_setup") || method == "tooling_xcode" || method == "focus_navigate" => Bool,
         // focus_navigate (#2522): the element to focus, and the most presses.
         "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
         "max_steps" => Int,

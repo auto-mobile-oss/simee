@@ -27,6 +27,8 @@ use sim_core::platform::AppleOs;
 use sim_core::shell::quote;
 use sim_core::support::Version;
 
+use crate::xcode_prepare::needs_root;
+
 /// Homebrew's official installer, from the default branch (`HEAD`) of github.com/Homebrew/install:
 /// what Homebrew's own instructions run. The plan downloads it to a file first (`curl -fsSL -o`, so
 /// a failed download stops the run) and then runs that file.
@@ -80,6 +82,11 @@ impl XcodeState {
     pub fn developer_dir(&self) -> String {
         format!("{}/Contents/Developer", self.app)
     }
+
+    /// Whether a privileged step is left; `None`: not known.
+    pub fn needs_root(&self) -> Option<bool> {
+        needs_root(self.license_accepted, self.first_launch_done)
+    }
 }
 
 /// What the host has.
@@ -100,6 +107,8 @@ pub struct Probe {
     /// Where the plan saves Homebrew's installer before running it: a file in simee's private state
     /// directory (the caller sets it; empty, and a plan that needs Homebrew is blocked).
     pub installer: String,
+    /// Whether this user can use sudo (`xcode_prepare::can_sudo`); `None`: not known, so a step tries.
+    pub can_sudo: Option<bool>,
 }
 
 impl Probe {
@@ -203,7 +212,8 @@ pub struct Step {
     /// Variables set for it.
     pub env: Vec<(String, String)>,
     /// It runs as root: simee tries `sudo -n` (no prompt), and when sudo wants a password the user
-    /// runs [`Step::command`] in their terminal.
+    /// runs [`Step::command`] in their terminal. For a user who can't use sudo it isn't tried: an
+    /// administrator runs `xcode_prepare`'s script.
     pub sudo: bool,
     /// When it fails, the user runs it in their own terminal (Homebrew's installer needs an
     /// administrator's password).
@@ -469,6 +479,12 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
                 accepts: None,
             });
         }
+    }
+    if probe.can_sudo == Some(false) && out.steps.iter().any(|s| s.sudo) {
+        out.notes.push(
+            "this user can't use sudo (not root, not in the admin group), so a run stops at the first step that needs it with `needs_admin` and a script an administrator runs once; `simee tooling xcode prepare --print` prints it now. If a sudo rule lets this user run these steps, run with `try_sudo` (`--try-sudo`)"
+                .into(),
+        );
     }
     out.target = Some(target);
     out

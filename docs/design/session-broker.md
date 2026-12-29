@@ -289,7 +289,9 @@ under its lease), `state`.
 - `request_id` makes `session_open` idempotent: while the session is open, the same id and the same
   parameters return it and never acquire a second device; once it ended they are `session_ended`
   (`session_status` has its receipt), and with different parameters the id is `request_id_conflict`. An
-  open that failed left no session, so its id may be tried again. A replay returns a fresh
+  open that failed left no session, so its id may be tried again. A retry that arrives while the first open is
+  under way waits for it and gets its outcome; if that one is canceled (its client's connection closed, #6042), the
+  retry opens the session itself. A replay returns a fresh
   token ("Delivery on replay", above).
 - Ending: `session_close`, its idle window or its owner's silence (next section), or the device lost
   (`device_lost`, with a `device_incident`, #2469). A loss is found by the session's next call that needs the
@@ -597,8 +599,10 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **`requirement_resolve`** (#5466) answers what an open would do, through the open's own `look`, `order` and
   `prepare::plan`, and does none of it. It doesn't release sessions whose time is up first, as an open does.
   `requirement::resolve`, which needs a defaults source, is still unused by both.
-- **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set` (#5505). A set named
-  any other way must exist, as for every method but `create`.
+- **A namespace's first open** makes the namespace's iOS device set, `<state dir>/ios-set.noindex` (#5505, #6026;
+  an older simee's `ios-set` stays in use). A set named any other way must exist: `devices` lists nothing in one that
+  doesn't (#6025), but the broker refuses it, so that a mistyped set or an unmounted volume neither gets a device nor
+  fails the sessions that are open.
 - **Baseline** (#5570): a device with no `reset` record has one captured after the boot (and `state`) and before
   anything is installed, whether the open made it, booted it or found it running, so the close has something to
   go back to. The receipt's `reset_baseline` says whose it is. simee can't tell whether a device that was here
@@ -613,6 +617,9 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 
 As built (#5467, #5516, #5517): ends and names.
 
+- **A close waits for an undo.** While a canceled call is undone on the device (#6042), nobody may reset it:
+  `session_close` is refused with "try again in a few seconds", the session stays open, and one whose time is up ends
+  at the next look after that.
 - **A close can be retried.** `session_close` of a session that ended, whoever ended it, touches nothing and
   answers that end again with `already_closed: true`. The end's fields (`released`, `reset`, `clean`,
   `reset_reason`, ...) are in the session's record, so `sessions {session: <id>}` has them too, until the

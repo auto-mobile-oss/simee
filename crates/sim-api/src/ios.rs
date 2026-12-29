@@ -43,7 +43,7 @@ use crate::refuse_early::{
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
-use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
+use crate::settle::{Settled, put_load, round, rule as settle_rule};
 
 mod act;
 mod app_state;
@@ -1133,7 +1133,9 @@ fn boot_inject(device: &Device) -> Result<(), String> {
             sleep(Duration::from_millis(200));
         }
     }
-    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)))
+    boot(device, &sim_coresim::BootOptions { env: &env, jobs: &[] }, false, Budget::new(Instant::now(), Duration::from_secs(600)), &|| {
+        false
+    })
 }
 
 /// Runs one program with the shaper injected first (the device must be booted). A shaper the
@@ -1277,6 +1279,16 @@ impl Session {
         let set = self.set.clone()?;
         let open = &self.open;
         self.ctxs.get_or_try(&set, || open(set.as_deref())).map(|ctx| &*ctx)
+    }
+
+    /// A connection for what the host has whatever the device set (its runtimes and device types): the
+    /// call's own, or the default set's while nothing has made the call's (#6025).
+    fn host_ctx(&mut self) -> Result<&Context, String> {
+        if !unmade_set(self)? {
+            return self.ctx();
+        }
+        let open = &self.open;
+        self.ctxs.get_or_try(&None, || open(None)).map(|ctx| &*ctx)
     }
 
     pub(crate) fn device(&mut self, p: &Value) -> Result<Device, String> {
@@ -3453,7 +3465,7 @@ pub(crate) fn link_devices(s: &mut Session) -> Result<Vec<crate::links::Sim>, St
 }
 
 /// Whether the call's device set is a directory `create` has yet to make (a namespace's, before its
-/// first simulator): nothing in it to link, and nothing wrong (#4755).
+/// first simulator): nothing in it to list or link, and nothing wrong (#4755, #6025).
 fn unmade_set(s: &Session) -> Result<bool, String> {
     Ok(s.set()?.is_some_and(|set| !std::path::Path::new(&set).exists()))
 }
@@ -5267,7 +5279,16 @@ fn boot_look(device: &Device) -> boot_watch::Sample {
 /// with the time left, the wait gets what remains after it, each stage reached is a `call_step`,
 /// and a boot that runs out of time says how far it got. A boot call abandoned at the deadline is
 /// followed by a bounded shutdown, so the device doesn't boot on with no caller.
-fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budget: Budget) -> Result<(), String> {
+///
+/// A call `canceled` once the service's boot call is over ends the wait at its next look, with
+/// [`crate::settle::CANCELED_BOOTING`].
+fn boot(
+    device: &Device,
+    opts: &sim_coresim::BootOptions<'_>,
+    stock: bool,
+    budget: Budget,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let udid = device.udid();
     // A device stuck between states gets a way out, not the service's "current state" error (#2381).
     match sim_core::device_stuck::boot_start(&device.info().name, &device_arg(device), device.state()) {
@@ -5299,16 +5320,29 @@ fn boot(device: &Device, opts: &sim_coresim::BootOptions<'_>, stock: bool, budge
             Err(e) => return Err(err(e)),
         }
     }
+    wait_booted(&udid, &budget, || boot_look(device), canceled)
+}
+
+/// Looks at a booting device until it is up, `budget` is spent or its call is `canceled`.
+fn wait_booted(
+    udid: &str,
+    budget: &Budget,
+    mut look: impl FnMut() -> boot_watch::Sample,
+    canceled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let mut seen = Seen::at(Stage::BootRequested);
     loop {
-        for stage in seen.observe(&boot_look(device)) {
-            boot_step(stage, &udid);
+        for stage in seen.observe(&look()) {
+            boot_step(stage, udid);
         }
         if seen.ready() {
             return Ok(());
         }
+        if canceled() {
+            return Err(crate::settle::CANCELED_BOOTING.to_owned());
+        }
         if budget.over_at(Instant::now()) {
-            return Err(boot_watch::timed_out(&udid, budget.total, &seen));
+            return Err(boot_watch::timed_out(udid, budget.total, &seen));
         }
         sleep(Duration::from_millis(100));
     }
@@ -5531,10 +5565,21 @@ pub(crate) fn mem_deadline(p: &Value) -> Duration {
 /// timings (`profile.error`; `settled: false` with `settle_error`), the device left booted.
 /// `launching` is asked just before the boot is issued for a device that is off at that instant
 /// (not booted or booting): `Err` boots it not, and only a device it said yes to is this call's.
-fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<(), String>) -> Result<Value, String> {
+/// `canceled` is asked while the device settles: a yes ends the wait at its next sample (#6042)
+/// with an error that starts with [`crate::settle::CANCELED`] and has the timings so far. The
+/// device is left as it is: the caller knows whether the call started it, and shuts it down. The
+/// service's own boot call isn't cut short: a call canceled by then ends as soon as it returns,
+/// with [`crate::settle::CANCELED_BOOTING`].
+fn boot_device(
+    device: &Device,
+    plan: &BootPlan,
+    launching: &dyn Fn() -> Result<(), String>,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     let start = std::time::Instant::now();
     let info = device.info();
     let udid = info.udid;
+    crate::undo::refuse(sim_core::platform::Platform::Ios, &udid)?;
     let mut env = plan.env.clone();
     if !plan.shapers.is_empty() {
         env.extend(sim_netshape::launch_env(&udid, shaper_for(&plan.shapers, &info.runtime_id)?));
@@ -5548,22 +5593,24 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
     // The settle wait samples from here on, so its window fills while the device boots and the
     // profile is applied, and answers once both are done (#2184); a failed boot abandons it.
     let settling = plan.settle.map(|rule| {
-        let gate = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(GATE_BOOTING));
         let settler = crate::settle::settler(rule, !was_booted, plan.settle_trace);
-        let (udid, timeout, g) = (udid.clone(), plan.settle_timeout, gate.clone());
-        let wait = std::thread::spawn(move || wait_settled_from(&udid, settler, timeout, start, || gate_of(&g)));
-        (rule, OpenOnDrop(gate), wait)
+        let (udid, timeout) = (udid.clone(), plan.settle_timeout);
+        (rule, crate::settle::Beside::start(move |gate| wait_settled_from(&udid, settler, timeout, start, gate)))
     });
     let boot_started = std::time::SystemTime::now();
     // Read again now: another caller may have booted it since, and then this call only waits.
     if !matches!(device.state(), DeviceState::Booted | DeviceState::Booting) {
+        crate::undo::refuse(sim_core::platform::Platform::Ios, &udid)?;
         launching()?;
     }
     // A device booted (by another caller) since `was_booted` was read gets no options: it only
     // waits.
     let opts = if was_booted { sim_coresim::BootOptions::default() } else { sim_coresim::BootOptions { env: &env, jobs: &jobs } };
-    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged))?;
+    boot(device, &opts, plan.stock, Budget::charged(start, plan.timeout, plan.charged), canceled)?;
     let boot_s = start.elapsed().as_secs_f64();
+    if settling.is_some() && canceled() {
+        return Err(format!("{}; it had booted in {} s", crate::settle::CANCELED_BOOTING, round(boot_s)));
+    }
     let mut result = json!({"device": udid, "boot_s": round(boot_s), "was_booted": was_booted});
     if let Some(profile) = plan.profile {
         let t = std::time::Instant::now();
@@ -5587,11 +5634,14 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         }
         result["profile"] = r;
     }
-    if let Some((rule, gate, wait)) = settling {
+    if let Some((rule, wait)) = settling {
         // On the wait's clock: from here on it may answer (`settle_trace` replays from here).
         let open_s = start.elapsed().as_secs_f64();
-        gate.open();
-        let Settled { at, settler } = wait.join().map_err(|_| "the settle wait panicked".to_owned())?;
+        let settled = wait.finish(canceled)?;
+        if settled.canceled {
+            return Err(settled.canceled_after(rule, boot_s, start.elapsed().as_secs_f64()));
+        }
+        let Settled { at, settler, .. } = settled;
         if let Some(at) = at {
             // From the start of the boot call, the profile included.
             result["settled"] = json!(true);
@@ -5600,8 +5650,7 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
                 result["profile"]["posters_stopped"] = json!(stop_poster_extensions(&udid));
             }
         } else {
-            result["settled"] = json!(false);
-            result["settle_error"] = json!(not_settled(&settler, rule, plan.settle_timeout));
+            crate::settle::put_unsettled(&mut result, &settler, rule, plan.settle_timeout);
             result["waited_s"] = json!(round(start.elapsed().as_secs_f64()));
         }
         put_load(&mut result, &settler);
@@ -5610,40 +5659,6 @@ fn boot_device(device: &Device, plan: &BootPlan, launching: &dyn Fn() -> Result<
         }
     }
     Ok(result)
-}
-
-const GATE_BOOTING: u8 = 0;
-const GATE_OPEN: u8 = 1;
-const GATE_ABANDONED: u8 = 2;
-
-fn gate_of(g: &std::sync::atomic::AtomicU8) -> crate::settle::Gate {
-    match g.load(std::sync::atomic::Ordering::Acquire) {
-        GATE_BOOTING => crate::settle::Gate::Booting,
-        GATE_OPEN => crate::settle::Gate::Open,
-        _ => crate::settle::Gate::Abandoned,
-    }
-}
-
-/// A boot's settle gate: [`OpenOnDrop::open`] once the boot and profile are done; dropped
-/// unopened (the boot failed and returned early), it abandons the wait, whose thread then ends
-/// at its next sample.
-struct OpenOnDrop(std::sync::Arc<std::sync::atomic::AtomicU8>);
-
-impl OpenOnDrop {
-    fn open(&self) {
-        let _ = self.0.compare_exchange(GATE_BOOTING, GATE_OPEN, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire);
-    }
-}
-
-impl Drop for OpenOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.compare_exchange(
-            GATE_BOOTING,
-            GATE_ABANDONED,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        );
-    }
 }
 
 /// What applying (or undoing) a profile did: the labels now in the wanted state, those that
@@ -6158,6 +6173,10 @@ impl crate::settle::Procs for LibProc {
             .collect()
     }
 
+    fn name(&mut self, pid: i32) -> Option<String> {
+        sim_coresim::procs::name(pid)
+    }
+
     fn cpu(&mut self, pid: i32) -> Option<crate::settle::Cpu> {
         sim_coresim::procs::usage(pid)
             .map(|u| crate::settle::Cpu { total_s: u.cpu_ns as f64 / 1e9, background_s: u.background_ns as f64 / 1e9 })
@@ -6247,7 +6266,7 @@ fn boot_many(
                             Some(c) => c.make(ctx, udid)?,
                             None => ctx.device(udid).map_err(err)?,
                         };
-                        boot_device(&device, plan, &|| hook.launching(i))
+                        boot_device(&device, plan, &|| hook.launching(i), &|| hook.canceled())
                     });
                     let mut value = result.unwrap_or_else(|e| json!({"device": udid, "error": e}));
                     value["started_s"] = json!(round(queued_s));
@@ -6328,7 +6347,9 @@ fn boot_many_planned(
     let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
         "unsettled": unsettled});
     if spares > 0 {
-        r["parked"] = json!(crate::park::park_spares(&mut results, spares, |udid| park::park_now(s, udid)));
+        r["parked"] = json!(crate::park::park_spares(&mut results, spares, |udid| {
+            if hook.canceled() { Err("not parked: boot_many was canceled".into()) } else { park::park_now(s, udid) }
+        }));
     }
     r["devices"] = Value::Array(results);
     Ok(r)
@@ -6496,6 +6517,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         refuse_absent_display(s, p)?;
     }
     match method {
+        // Nothing made it yet: no devices, and asking doesn't make it (#6025).
+        "devices" if unmade_set(s)? => Ok(json!([])),
         "devices" => {
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
             let list: Vec<_> =
@@ -6504,9 +6527,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "runtimes" => {
             let detail = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
-            serde_json::to_value(explained(s.ctx()?.runtimes().map_err(err)?, detail)).map_err(err)
+            serde_json::to_value(explained(s.host_ctx()?.runtimes().map_err(err)?, detail)).map_err(err)
         }
-        "device_types" => serde_json::to_value(s.ctx()?.device_types().map_err(err)?).map_err(err),
+        "device_types" => serde_json::to_value(s.host_ctx()?.device_types().map_err(err)?).map_err(err),
         "create" => {
             crate::android::reject_android_hw("create", p)?;
             let device_type = need_str(p, "device_type")?;
@@ -6626,8 +6649,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let settler = crate::settle::settler(rule, false, traced);
             let open_s = start.elapsed().as_secs_f64();
             let left = timeout.saturating_sub(start.elapsed());
-            let Settled { at, settler } = wait_settled_from(&d.info().udid, settler, left, start, || crate::settle::Gate::Open);
-            let settle_s = at.ok_or_else(|| not_settled(&settler, rule, timeout))?;
+            let settled = wait_settled_from(&d.info().udid, settler, left, start, || crate::settle::Gate::Open);
+            let settle_s = settled.at.ok_or_else(|| settled.error(rule, timeout))?;
+            let settler = settled.settler;
             let mut result = json!({"settle_s": round(settle_s)});
             if let Some(ui) = ui {
                 ready::merge(&mut result, ui);
@@ -7938,6 +7962,24 @@ mod tests {
     }
 
     #[test]
+    fn a_canceled_boot_stops_looking_at_its_device() {
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            sim_core::boot_watch::Sample {
+                state: "Booting".into(),
+                booted: false,
+                boot_finished: Some(false),
+                display: false,
+                surface: false,
+            }
+        };
+        let budget = super::Budget::new(std::time::Instant::now(), std::time::Duration::from_secs(600));
+        let e = super::wait_booted("U", &budget, look, &|| looks.get() == 2).expect_err("canceled");
+        assert_eq!((e.as_str(), looks.get()), (crate::settle::CANCELED_BOOTING, 2));
+    }
+
+    #[test]
     fn inspecting_a_simulator_refuses_androids_trust() {
         assert_eq!(refuse_trust(&json!({"on": true, "trust": null})), Ok(()));
         assert!(refuse_trust(&json!({"on": true, "trust": "manual"})).is_err_and(|e| e.contains("Android") && e.contains("omit")));
@@ -8104,6 +8146,7 @@ mod tests {
             errors: vec![],
             enabled_app_accessibility: false,
             automation: None,
+            voiceover: None,
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
@@ -8647,13 +8690,13 @@ mod tests {
     /// a device's input worker, a boot thread).
     #[test]
     fn every_ios_method_connects_on_the_set_the_call_names() {
-        // A writable place: `create` makes the set's directory, and a path under a read-only root
-        // (CI's macOS runner) fails that before any connection.
-        // Resolved up front: set names are resolved (`/tmp` is `/private/tmp` on macOS) once the
-        // directory exists, so the expected name must already be the resolved one.
+        // A set that is there: before that, `devices` asks no service and `runtimes` the default set (#6025).
+        // Resolved up front: set names are resolved (`/tmp` is `/private/tmp` on macOS), so the
+        // expected name must already be the resolved one.
         let scratch = sim_core::scratch::Scratch::new("simee-409");
         let root = std::fs::canonicalize(&scratch).expect("the scratch directory");
         let set_path = root.join("set");
+        std::fs::create_dir_all(&set_path).expect("the set");
         let set = set_path.to_str().expect("utf-8").to_owned();
         let set = set.as_str();
         let mut quiet = Vec::new();
@@ -8677,9 +8720,11 @@ mod tests {
     /// default set, exactly as before device sets.
     #[test]
     fn without_a_set_param_methods_connect_on_the_environment_set_else_the_default() {
-        const ENV: &str = "/nonexistent/simee-409/env-set";
-        for (method, seen, _) in opened_by_every_method(&every_param(None), Some(ENV)) {
-            assert!(seen.iter().all(|s| s.as_deref() == Some(ENV)), "`{method}` connected on {seen:?}, not the environment's set");
+        let scratch = sim_core::scratch::Scratch::new("simee-409-env");
+        let env = std::fs::canonicalize(&scratch).expect("the scratch directory").display().to_string();
+        let env = env.as_str();
+        for (method, seen, _) in opened_by_every_method(&every_param(None), Some(env)) {
+            assert!(seen.iter().all(|s| s.as_deref() == Some(env)), "`{method}` connected on {seen:?}, not the environment's set");
         }
         for (method, seen, _) in opened_by_every_method(&every_param(None), None) {
             assert!(seen.iter().all(Option::is_none), "`{method}` connected on {seen:?}, not the default set");
@@ -8688,7 +8733,7 @@ mod tests {
             }
         }
         // An empty `set` is the default set, whatever the environment says.
-        for (method, seen, _) in opened_by_every_method(&every_param(Some("")), Some(ENV)) {
+        for (method, seen, _) in opened_by_every_method(&every_param(Some("")), Some(env)) {
             assert!(seen.iter().all(Option::is_none), "`{method}` connected on {seen:?}, not the default set");
         }
     }
@@ -8786,9 +8831,8 @@ mod tests {
         drop(custom);
     }
 
-    /// #409: only `create` makes a device set's directory. Any other method (`devices`, read-only,
-    /// among them) refuses a set that doesn't exist, so a mistyped path fails instead of listing
-    /// nothing and leaving a directory behind.
+    /// #409: only `create` makes a device set's directory. A method that needs a device refuses a set
+    /// that doesn't exist, and none leaves a directory behind.
     #[test]
     fn only_create_makes_a_device_set() {
         let scratch = sim_core::scratch::Scratch::short("simee-409-missing");
@@ -8812,6 +8856,62 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
+    }
+
+    /// #6025: before a namespace's first `create`, what the host has is read through the default set, and
+    /// the set has no devices. A call for one device is still refused, and nothing makes the directory.
+    #[test]
+    fn a_device_set_not_made_yet_lists_no_devices_and_the_hosts_runtimes() {
+        let scratch = sim_core::scratch::Scratch::short("simee-6025");
+        let set = scratch.join("root/set");
+        let (_, seen) = fake_service();
+        let asked = seen.clone();
+        // As the service does: a set that isn't there is refused before it is asked.
+        let open: Opener = Arc::new(move |set: Option<&str>| {
+            asked.lock().expect("seen").push(set.map(str::to_owned));
+            match set {
+                Some(set) => service(Some(set)),
+                None => Err("the default set was asked".to_owned()),
+            }
+        });
+        let mut s = crate::methods::Session {
+            ios: Session::with_opener(open),
+            fake_env_set: Some(Some(set.display().to_string())),
+            fake_state_dir: Some(scratch.join("state")),
+            ..Default::default()
+        };
+        let ios = json!({"platform": "ios"});
+        for p in [ios.clone(), json!({"platform": "ios", "brief": true}), json!({"platform": "ios", "set": set})] {
+            assert_eq!(crate::methods::call(&mut s, "devices", &p), Ok(json!([])), "{p}");
+        }
+        assert_eq!(crate::methods::call(&mut s, "devices_partial", &ios), Ok(json!({"devices": [], "missing": []})));
+        assert!(seen.lock().expect("seen").is_empty(), "the service isn't asked for no devices");
+        for method in ["runtimes", "device_types"] {
+            let err = crate::methods::call(&mut s, method, &ios).expect_err(method);
+            assert!(err.contains("the default set was asked"), "{method}: {err}");
+            assert_eq!(std::mem::take(&mut *seen.lock().expect("seen")), [None], "{method}");
+        }
+        for device in ["phone", "409409A0-0000-4000-8000-000000000409"] {
+            let err = crate::methods::call(&mut s, "boot", &json!({"platform": "ios", "device": device})).expect_err(device);
+            assert!(err.contains("doesn't exist") && err.contains("`create` a device in it"), "{err}");
+        }
+        // A session or a pool is never told its devices are gone by a set that isn't there.
+        let env = crate::methods::environment_set(&s);
+        assert!(crate::methods::set_made(&env).expect_err("missing").contains("doesn't exist"));
+        assert!(!scratch.join("root").exists(), "nothing makes it");
+        // Nor by one that was mounted while its devices were listed.
+        let mounted = crate::methods::listed_in(&env, || std::fs::create_dir_all(&set).map(|()| json!([])).map_err(|e| e.to_string()));
+        assert!(mounted.expect_err("not there before").contains("doesn't exist") && !set.exists());
+        std::fs::create_dir_all(&set).expect("set");
+        assert_eq!(crate::methods::listed_in(&env, || Ok(json!([]))), Ok(json!([])));
+        let unmounted = crate::methods::listed_in(&env, || std::fs::remove_dir(&set).map(|()| json!([])).map_err(|e| e.to_string()));
+        assert!(unmounted.expect_err("not there after").contains("doesn't exist"));
+        std::fs::create_dir_all(&set).expect("set");
+        assert_eq!(crate::methods::set_made(&env), Ok(()));
+        assert_eq!(crate::methods::set_made(&Ok(None)), Ok(()));
+        // An unusable set is still an error.
+        s.fake_env_set = Some(Some("sets/a".into()));
+        assert!(crate::methods::call(&mut s, "runtimes", &ios).expect_err("relative").contains("absolute"));
     }
 
     /// #4755: `devices` in a namespace with no simulator yet said "devices' links skipped" on stderr.
@@ -10335,6 +10435,7 @@ mod tests {
         let tree = |total_s, background_s| crate::settle::Tree {
             cpu: [(1, crate::settle::Cpu { total_s, background_s })].into(),
             springboard: true,
+            ..Default::default()
         };
         settler.push(0.0, tree(0.0, 0.0));
         settler.push(10.0, tree(3.0, 2.0));
@@ -10347,11 +10448,11 @@ mod tests {
         );
         let rule = crate::settle::Rule { foreground: true, ..Default::default() };
         assert_eq!(
-            not_settled(&settler, rule, Duration::from_secs(60)),
+            crate::settle::not_settled(&settler, rule, Duration::from_secs(60)),
             "device did not settle within 60s (10 % of a core in the foreground over the last 10s)"
         );
         assert_eq!(
-            not_settled(&settler, crate::settle::Rule { foreground: false, ..Default::default() }, Duration::from_secs(60)),
+            crate::settle::not_settled(&settler, crate::settle::Rule { foreground: false, ..Default::default() }, Duration::from_secs(60)),
             "device did not settle within 60s (30 % of a core over the last 10s)"
         );
     }

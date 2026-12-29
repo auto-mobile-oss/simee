@@ -485,6 +485,8 @@ internal object PrototypeStrictPolicy {
         null
       }
       polishFeatures(fields, routeAlias, result, ::need)
+      if (PrototypeMediaQueue.fullscreen(fields)) need("platform_media_fullscreen")
+      if (PrototypeMediaQueue.pictureInPicture(fields)) need("platform_media_pip")
       val type = fields.text("type") ?: ""
       typeNamespaceFeatures(type, fields, ::need)
       iconEffectNeeds(type, fields).forEach(::need)

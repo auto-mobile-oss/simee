@@ -31,7 +31,7 @@ to use fewer resources.
 | Input & sensors | `type_text` types US ASCII as key events, one every 5 ms, and pastes text with any other character whole (its control keys still pressed): it sets the guest clipboard to the exact text (`clipboard set-hex`), waits until `clipboard status` says the guest has taken it (the pipe counts the bytes the transport wrote into the guest; `no-guest` while no agent is connected), then presses Paste with `adb shell input keyevent 279`, which returns once the app has handled it. Images before API 34 map no Ctrl or Paste key (`qwerty2.idc` picks `qwerty.kl`), so `clear` there is Alt+Down, Shift+Alt+Up, Backspace (#1410, "Typing non-ASCII text: device check"). The clipboard keeps the pasted text; only with `restore_clipboard` does it save the old contents first and put them back after `clipboard_settle_ms` (default 500). Nothing tells the host when the app has read the clip, so a slow app can still paste the old text after a restore: raise the wait. A paste waits 50 ms after `delivered` and, when more text follows, 50 ms after Paste: the guest sets its clip, and Gboard learns of the paste, a moment after each step returns ("Typing non-ASCII text: device check", #1120). An app can read at most about 1 MB of clip: `clipboard_set` warns over 1,000,000 bytes ("Typing non-ASCII text: device check"). Not yet checked on a device: the clipboard pipe on API 32, and clear and select on API 29 and 32 (#1420). virtio-input touchscreen, keyboard and rotary, plus stock's dual-mode mouse on XR images. The keyboard is stock's `qwerty2` (0627:0001, stock's key set), so goldfish's `qwerty2.kl` applies: HOME, D-pad center (`KEY_CENTER`), Recents (580), media and stem keys arrive. The console takes every stock `KEY_*` name and numeric codes. `qemud:sensors` lists the AVD's sensors by stock's rules (`hw.sensor*` flags; heart rate and wrist tilt on Wear OS API 28+; the hinge on foldables) with live values, sent every `set-delay` tick as stock does, or with `-sensors-on-change` once on enable and then only on a change (at most once per `set-delay`; `boot_many` passes it, a lone `boot` doesn't, #2722; the audit in #204 found the every-tick feed at 65–75 host wakeups a second on an idle phone, not yet re-measured with the flag). The flag needs API 31+: those images' multihal sensors HAL replays each continuous sensor (accelerometer, gyroscope, magnetometer) from its last value at the app's rate and already drops repeated on-change values, so apps see little change. API 29's and 30's HALs pass on only what the host sends, so continuous sensors would stop streaming; below API 31 emu prints a notice and keeps the stock feed; GNSS over `qemud:gps`; goldfish battery; fingerprint; clipboard |
 | Telephony | AT modem on a virtio-console `modem` port: the radio HAL registers on LTE with a loaded SIM; incoming SMS and calls from the console |
 | Bluetooth & UWB | A built-in Bluetooth 4.2 controller on stock's `bluetooth` port and a UCI responder on its `uwb` port (a named console, the guest's `hvc2`), with no peers: the stack starts at boot and stays up, `cmd bluetooth_manager disable`/`enable` both work, UWB reports READY, and `IUwb` is looked up once instead of about once a second (API 36, 5 minutes of logcat, 2026-11-25). Discovery finds nothing by default; with a netsim group (`-bt-netsim`, a `bt-netsim` link) devices discover and bond through netsimd ([Bluetooth and netsimd](#bluetooth-and-netsimd), [research](research/bluetooth.md), [#31](https://github.com/auto-mobile-oss/simee/issues/31), [#435](https://github.com/auto-mobile-oss/simee/issues/435)) |
-| Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36). API 29, 30 and 31 images don't enable `VirtioSndCard`; like stock, emu gives them an Intel HDA controller (`8086:2668` at 00:01.0, QEMU's duplex codec; [stock-board.md](reference/stock-board.md#intel-hda-api-29-30-and-31), [#2269](https://github.com/auto-mobile-oss/simee/issues/2269)) as card 0 (without it, API 31's audio HAL aborts with `Assertion failed: !mSource` each time something opens the mic, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), with the same host output, `audio capture`, `audio tee` and injection as virtio-snd: a 440 Hz tone played through each image's audio HAL reached the host's speakers and `audio tee` (2026-12-07), and 10 minutes of swipes and recordings left no audio HAL tombstones. Not yet: recording from the host's microphone (`-allow-host-audio`) on HDA. `EMU_INTEL_HDA=0` leaves the card out; API 30 then records the HAL's generated tone (`androidboot.audio.tinyalsa.simulate_input=1`, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), and API 29's audioserver and API 31's audio HAL crash whenever something records |
+| Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36). API 29, 30 and 31 images don't enable `VirtioSndCard`; like stock, emu gives them an Intel HDA controller (`8086:2668` at 00:01.0, or 00:18.0 on the x86 board, QEMU's duplex codec; [stock-board.md](reference/stock-board.md#intel-hda-api-29-30-and-31), [#2269](https://github.com/auto-mobile-oss/simee/issues/2269)) as card 0 (without it, API 31's audio HAL aborts with `Assertion failed: !mSource` each time something opens the mic, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), with the same host output, `audio capture`, `audio tee` and injection as virtio-snd: a 440 Hz tone played through each image's audio HAL reached the host's speakers and `audio tee` (2026-12-07), and 10 minutes of swipes and recordings left no audio HAL tombstones. Not yet: recording from the host's microphone (`-allow-host-audio`) on HDA. `EMU_INTEL_HDA=0` leaves the card out; API 30 then records the HAL's generated tone (`androidboot.audio.tinyalsa.simulate_input=1`, [#2094](https://github.com/auto-mobile-oss/simee/issues/2094)), and API 29's audioserver and API 31's audio HAL crash whenever something records |
 | Network | virtio-net at stock's net slot (26, MAC `52:54:00:12:34:56`), so the guest has the `eth0` the radio HAL configures from the modem's `+CGCONTRDP` reply (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Behind it, a user-mode NAT in the emu process (`crates/emu-vmm/src/net`, smoltcp for TCP; no root, entitlement or host interface): TCP, UDP and ping (unprivileged ICMP sockets) to anywhere the host reaches; 10.0.2.2 is the host's loopback (except port 41000, the SDK channel's native endpoint: a connection there goes to the Unix socket `<avd>/simee/sdk.sock`, and gets RST when nothing listens; not on Windows, where it answers unsupported until the channel has another transport) and 10.0.2.3 forwards to the host's resolver (`/etc/resolv.conf`), as on stock. The cellular network validates (NetworkMonitor's HTTPS probe returns 204). The guest is untrusted, so its flows are capped by emu's open-file limit (raised at start to 10240 on macOS): 1024 TCP connections (256 still connecting; a SYN past that is reset), 512 UDP and 64 ICMP flows, with 128 descriptors kept for the console, adb bridge and display; a DNS flow closes at its last answer. `EMU_NET=link` keeps the link and drops the NAT (for `scripts/net-bench.sh`). Inbound port forwarding through the console's `redir add (tcp|udp):<host>:<guest>` (#3149): emu listens on the host's loopback at `<host>`, and each TCP connection there becomes a connection from 10.0.2.2, at the client's port, to 10.0.2.15:`<guest>`, under the same TCP cap; each UDP client's datagrams reach the guest from 10.0.2.2 at the client's port (at another gateway port when a guest-started flow already uses that pair), and the guest's replies to that address go back from `<host>` (a client idle for a minute is forgotten). A listener whose `accept` runs out of descriptors (EMFILE, ENFILE) is left alone for 250 ms and the failure logged once. `redir add` answers `KO` (reading as unavailable to `car`, not as a taken port) when the machine has no NAT at all (a guest with no eth0, `EMU_NET=link`, a NAT that couldn't start); while the NAT is still coming up at boot it is kept and served once the NAT attaches. `redir del` closes the port, while TCP connections already open run until either end closes them; redirections outlive a guest reboot and end with emu (`crates/emu-vmm/src/net/redirect.rs`). Not yet: IPv6 (and so `redir add-ipv6`, which answers `KO`), IP fragments from the guest, VPN-scoped resolvers |
 | Wi-Fi | Images that enable `VirtioWifi` (API 31 and later), with `EMU_VIRTIO_WIFI=1`: a virtio mac80211_hwsim radio (slot 13; stock's `virtio-wifi` on PCI), so the guest's `wlan0` (`02:<port>:00:00:00`) associates with an open access point in emu, "AndroidWifi" (stock's BSSID, channel 6, legacy rates to 54 Mbps), and gets 10.0.2.16/24 from the AP's DHCP server; its traffic goes through a second NAT with eth0's limits split between the two and the console's `network` conditions applied to both. Android saves the network at every boot (`googlesdksetup`) and makes it the validated default network, as on stock; `svc wifi disable` falls back to `eth0`. Code: `crates/emu-vmm/src/net/wifi/` (802.11, hwsim's netlink messages, DHCP; unit-tested on any host) and `virtio/wifi.rs`. Stock comparison: `docs/reference/stock-board.md` "Wi-Fi". Not yet: on by default, WPA networks, more than one station, IPv6, Wi-Fi between devices |
 | Images | Phone API 35, 36, 37 and Wear boot (5–8 s warm; Wear gets stock's +512 MB below 1 GB). Phone API 31, 32 and 33 (`google_apis`) boot to the launcher and API 31 and 33 show Gboard (2026-11-26; boot times not yet measured); the Bluetooth stack on API 31 and 32 stays up since the controller answers Read Encryption Key Size (#78; an API 32 phone's adapter stayed on for 5 minutes with no stack restart and 0 crashes, 2026-11-26), and `screenrecord` records on both since they draw over the goldfish pipe (#64; 5 s while swiping: 159 frames at 720x1280 on API 31, 168 on API 32, 2026-11-26). AutoMobile's harness (booted `-no-audio`): API 31 and 33 pass 40 of 43 tools and API 32 39 (all fail the two audio tools and snapshots; API 32 also `recentApps`, over virtio-gpu too, 2026-11-26). Automotive boots to its launcher, with the vehicle HAL channel (`qemud:car`) and the virtio-snd card ([Automotive](#automotive)). Android XR (`google-xr`, `android-xr-*`, `ai-glasses`; provisioned from the `google_xr` site) gets the dual-mode mouse and `qemud:xr_service` (console `xr`); `ai-glasses` 36 and `google-xr` 34 boot ([Device check](#device-check-435-1455)), the XR behavior is not yet exercised: it gets the virtio-snd card too |
@@ -477,9 +477,9 @@ Host requirements:
   `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
   ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
 - **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`
-  (API 34 phones, and Automotive 34 without the Play Store, only [on x86-64](#api-34-on-x86-64-linux)).
-  Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
-  with that reason.
+  (API 34 phones and Automotive 34 only [on x86-64](#api-34-on-x86-64-linux)).
+  Older ones draw with the host's GL, which arm64 Linux's renderer comes without, so `emu` refuses them
+  with that reason. On x86-64 Linux they [boot](#api-29-to-33-on-x86-64-linux).
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -578,7 +578,7 @@ keeps one write in flight and adb uses `delayed_ack` and `sendrecv_v2`.
 
 `simee boot`, `simee boot-many` and the desktop start the release `emu`, because a debug guest
 boots several times slower. In order: `$SIMEE_EMU` (or `$EMU_BIN`) as given; an `emu` beside the
-running executable unless that is a debug build's; this checkout's `target/release/emu`; an `emu`
+running executable, then beside the file it links to (#6027), unless that is a debug build's; this checkout's `target/release/emu`; an `emu`
 beside the executable or `target/debug/emu` only when no release build exists; `emu` on the PATH.
 A release `emu` older than the sources (`apps/emu`, `crates/emu-*`, `crates/sim-core`) is still
 used, with a note on stderr; simee never builds it for you (`cargo build --release -p simee-emu`, then
@@ -706,9 +706,9 @@ overrides it. A guest also needs bootconfig for the Vulkan-only renderer (`guest
 
 | Image | Guest GLES | Renderer | Why |
 |---|---|---|---|
-| API 29 to 33, every form factor | GLES encoder | GL, GL composition | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
+| API 29 to 33, every form factor | GLES encoder | GL, GL composition (Vulkan composition on Linux, [why](#api-29-to-33-on-x86-64-linux)) | their ANGLE finds no EGL config for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever) |
 | API 34 phone, TV, Wear, Automotive (no `GuestAngle`) | GLES encoder | GL, GL composition | their 2024 ANGLE (2.1.24303) feeds a float vertex format to a `uvec2` shader input: black on every host driver, and MoltenVK drops the pipelines (#1290). Boot 15.8 s on the encoder against 9 to 10 s on ANGLE (research note; not in [benchmarks](benchmarks.md)). TV and Automotive 34 weren't checked on a device |
-| API 34 phone, Wear OS and Automotive (Google APIs) on x86-64 Linux | ANGLE | Vulkan-only | there is no host GL for the encoder, and their ANGLE draws right with the memory shared (#5317) and fences kept (#5355). The Play Store Automotive image stays refused there ([why](#api-34-on-x86-64-linux)) |
+| API 34 phone, Wear OS and Automotive on x86-64 Linux | ANGLE | Vulkan-only | their ANGLE draws right there with the memory shared (#5317) and fences kept (#5355), and it is what stock's `GuestAngle` mode uses ([more](#api-34-on-x86-64-linux)) |
 | API 34 google-xr (`GuestAngle`) | ANGLE | Vulkan-only | its 2026 ANGLE draws with no pipeline errors |
 | API 35 | ANGLE | Vulkan-only | draws on ANGLE |
 | API 36 and newer | ANGLE, UI drawn with Skia on Vulkan (`VulkanVirtualQueue`) | Vulkan-only | as stock's `GuestAngle` mode |
@@ -1343,7 +1343,7 @@ twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is t
 | Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |
 
 The other x86_64 images of Google's lists from API 34 on, 2026-12-27, on the same kind of runners with 4 GB: 42 of these 45 booted, each
-twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
+twice in a row on one AVD, and `emu` refused 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
 
 | Image | Draws | Crashes |
 | --- | --- | --- |
@@ -1364,8 +1364,7 @@ twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 secon
 | Automotive, API 36.1 (`android-automotive-playstore`, `android-automotive-ps16k`) | yes | none |
 | Automotive, API 35 extension 15 (`android-automotive-playstore`) | yes, until the crash in 1 of 2 boots | the car service in both boots ("Not registered power policy ID"), and the audio service in one, as on a slow host (above) |
 | Android XR headset, API 34 (`android-xr-v3-playstore`, `android-xr-preview-playstore`) | yes | Bluetooth in the first boot of each, when its start took longer than its limit, and Settings in 1 of 2 boots of each |
-| Automotive, API 34 extension 9 (`android-automotive-playstore`), and API 34 `android-desktop` | refused | they draw with the host's GL, which simee has none of on Linux ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)) |
-| AI glasses, API 36 (`ai-glasses`) | refused | the same |
+| Automotive, API 34 extension 9 (`android-automotive-playstore`); API 34 `android-desktop`; AI glasses, API 36 (`ai-glasses`) | refused then | they boot with KVM since #6013 ([more](#api-29-to-33-on-x86-64-linux)) |
 
 In 1 of 2 boots of three images with 16 KB pages (API 37.1 `google_apis_ps16k`, API 38.0 beta 2 `google_apis_playstore_ps16k` and the
 canary), a screenshot taken as soon as Android called Settings displayed, 10 to 22 seconds after it was started, was black. One taken later in the same boot was
@@ -1458,10 +1457,10 @@ real 16 KB pages and need none of this.
 - **Host:** x86_64 Linux and simee's renderer (`emu -provision` or `emu -provision-renderer`); no GPU. AVDs from
   arm64 images are refused with the reason, on KVM too: an x86_64 host has only x86 boards. The smallest host
   tried had 4 cores and 3.8 GiB, with the guest in QEMU.
-- **Images:** the ones whose GLES is ANGLE: API 35 or newer, API 34 phones and Wear OS, or an API 34 image that lists
-  `GuestAngle` (google-xr) or is Automotive with Google APIs. The others draw with the host's GL, which this board runs the
-  renderer without, so `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen; [API 34 on
-  x86-64 Linux](#api-34-on-x86-64-linux)). Video
+- **Images:** API 29 or newer. The GLES of API 35 and newer, and of most of API 34's, is ANGLE on the guest's Vulkan
+  ([API 34 on x86-64 Linux](#api-34-on-x86-64-linux)). The others draw with the host's GL: simee's own renderer serves them
+  through its ANGLE on lavapipe ([API 29 to 33 on x86-64 Linux](#api-29-to-33-on-x86-64-linux)). With Google's renderer
+  `emu` refuses API 29 to 32 and says to run `emu -provision-renderer`. On ANGLE, video
   plays from API 36, and on API 35 images whose allocator emu knows how to fix
   (`sim_core::vendor_fix`): the fix is a few bytes laid over the vendor partition in memory (#4723). That covers `default` and `google_apis`. On any other API 35 image,
   `google_apis_playstore` included (its vendor partition isn't ext4), the renderer's YUV cache stays
@@ -3534,8 +3533,7 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   its blobs are shared memory there, which emu holds until the unmap ([#5219](https://github.com/auto-mobile-oss/simee/issues/5219)).
   API 33 does the same with a renderer that tells it the size.
 - On Linux the renderer gets no such functions, and API 34 always goes without `GlDirectMem` and maps
-  blobs, as does API 33 with such a renderer (it boots there only with `EMU_GUEST_EGL=angle`, and its screen
-  still doesn't come up, #2239). emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
+  blobs, as does API 33 with such a renderer. emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
   `GlDirectMem`.
 - On x86_64 KVM a new blob of 1 to 256 MB is filled before the guest uses it (`Vm::make_ready`, #5591). A new memory slot is
@@ -3555,10 +3553,50 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   ([#5900](https://github.com/auto-mobile-oss/simee/issues/5900)).
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 
+### API 29 to 33 on x86-64 Linux
+
+These guests draw with the GLES encoder: the image's GLES driver sends each call to the renderer, which draws it with the host's GL
+(#6013). simee's own renderer has a GL there, ANGLE on lavapipe; Google's comes without what API 29 to 32 need. Those four levels
+send their calls over the goldfish `opengles` pipe, and the renderer's `stream_renderer_gl_channel_*` functions (from release
+`simee-2026.12.31`) take them. API 33 sends them over virtio-gpu.
+
+First boots of a fresh AVD on GitHub runners with KVM (4 vCPUs, 4 GB), 2026-12-29, one each. "Video" is color bars played in the guest
+and compared in the host's and the guest's pictures (`scripts/android-decode-check.sh`):
+
+| Image | Boots and draws | Video |
+|---|---|---|
+| API 29 `default`, `google_apis` | yes | right |
+| API 29 `google_apis_playstore` | yes | not checked |
+| API 30 `default`, `google_apis` | yes | right |
+| API 30 `google_apis_playstore` | yes | not checked |
+| API 31 `default`; API 32 `google_apis`; API 33 `default`, `google_apis` | yes | right |
+| API 31 `google_apis`, `google_apis_playstore`; API 33 `google_apis_playstore`, `android-automotive`, `android-wear` | yes | not checked since the fix below |
+| API 34 `android-desktop`, API 36 `ai-glasses` (GLES encoder too) | yes | right |
+
+They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
+
+Without KVM, on simee's own CPU, API 29 doesn't boot and API 30 is very slow. One first boot each on a GitHub runner, 2026-12-29
+([run](https://github.com/auto-mobile-oss/simee/actions/runs/52614305550)):
+
+| Image | Boot |
+|---|---|
+| API 36 `ai-glasses` | 62 s |
+| API 33 `google_apis` | 94 s |
+| API 30 `default` | 730 s ([#6113](https://github.com/auto-mobile-oss/simee/issues/6113)) |
+| API 29 `google_apis` | none in 1,500 s: its kernel uses an instruction that CPU doesn't offer ([#6112](https://github.com/auto-mobile-oss/simee/issues/6112)) |
+
+- **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
+  keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.
+- **Composition** is Vulkan's on Linux, where a Mac uses GL for these guests because Vulkan's drew their videos solid green (#1542).
+  On lavapipe the pictures were right.
+- **API 29 and 30** take their boot settings on the kernel's command line, and `androidboot.boot_devices` names two devices on this board.
+  `emu` joins them with a comma; with a space init sees one, links no partition by name, and Android restarts every 6 seconds.
+- **Sound** on API 29, 30 and 31 is stock's Intel HDA card, at 00:18.0 here (#6080).
+- **arm64 Linux** has no such GL, so `emu` still refuses these images there.
+
 ### API 34 on x86-64 Linux
 
-There is no host GL on Linux for the GLES encoder, so an API 34 image boots only if its own ANGLE draws
-everything. The phones and Automotive were black until the memory was shared (above). What each does now,
+An API 34 image draws with its own ANGLE there. The phones and Automotive were black until the memory was shared (above). What each does now,
 on GitHub runners with KVM and lavapipe, 2026-12-26:
 
 | API 34 image | Launcher, Settings, a WebView page | Video | Unfinished screenshots of a still screen | By default |
@@ -3581,7 +3619,8 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   2800 captures with either renderer, so that count says nothing about the fix; the test program does: 102 of 400
   fences early on Wear OS before it, 0 of 400 after.
 - **Which phones:** those whose Vulkan driver is the build that was checked (`known_34_driver`): `default` r4,
-  `google_apis` r14, the Play Store's r14, and its extension levels 8, 10 (r2), 11 and 12. Another build is refused.
+  `google_apis` r14, the Play Store's r14, and its extension levels 8, 10 (r2), 11 and 12. Another build draws with the
+  host's GL instead, as API 33 does (#6013).
   Wear OS is held to the same check (r1).
 - **Video:** the image's software decoder writes its pictures through the renderer's YUV cache and crashes without
   it. Its pictures are YV12, and the allocator of every API 34 image records no format for them. Automotive's
@@ -3607,8 +3646,8 @@ on GitHub runners with KVM and lavapipe, 2026-12-26:
   each, in the 2 minutes watched. The images' sensor HAL aborts when an app turns on the wrist tilt sensor (`unexpected sensor
   type: 26`), which the watch's UI does at its start and whenever the screen goes on or off. `emu` lists that sensor on Wear OS because stock does.
   The service is back in under 5 s; the tilt sensor never works, so raising the wrist can't wake the screen.
-- `EMU_GUEST_EGL=angle` boots a refused image as it is. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
-  take any image off its ANGLE, so on Linux `emu` refuses the boot and names the setting to remove.
+- `EMU_GUEST_EGL=angle` puts any image on its own ANGLE. `EMU_GUEST_EGL=emulation` and `-feature -GuestAngle`
+  take it off, onto the host's GL.
 - **When the fix can't be applied** (another build of the file, or `-writable-system`), `emu` says at
   boot that videos won't play.
 - **AutoMobile's harness** passes 53 of 54 steps on the phone and tablet (`google_apis`), 49 of 54 on Automotive and 48 of 54 on

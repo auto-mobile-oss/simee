@@ -23,14 +23,19 @@ Per release, each with a `.sha256` in `shasum -a 256` format:
 | `install.sh`, `install.ps1` | macOS (Apple silicon) and Linux; Windows | the install line (`scripts/release/`, #3672): picks this host's CLI archive, checks its `.sha256`, installs per user and runs `simee setup`; release.yml's `install` job runs both on fresh runners before publishing ([install.md](install.md#the-install-line)) |
 | `simee-v<version>-x86_64-pc-windows-msvc.msi` | Windows | per-user install of `simee.exe`, `emu.exe`, `emulator\emu.exe`, `simee-desktop.exe` ([simee.wxs](../packaging/windows/simee.wxs)) |
 
-`simee.app` comes from `scripts/desktop-app.sh --target <target>`. The MSI is built with WiX v5
-(pinned in release.yml), installs to `%LOCALAPPDATA%\Programs\simee`, adds that folder to the
+`simee.app` comes from `scripts/desktop-app.sh --target <target>`. The MSI is built with WiX
+5.0.2 (`scripts/release/windows-msi.sh`, its package checked against a SHA-256), installs to `%LOCALAPPDATA%\Programs\simee`, adds that folder to the
 user's `PATH` and a Start menu "simee" shortcut to the desktop, and keeps one `UpgradeCode`
 (`78C2D2E8-1A76-4C69-8DC6-751D13301D15`, never change it) so `MajorUpgrade` replaces an older
 install. MSI versions are numeric, so a prerelease `0.3.0-rc.1` installs as `0.3.0`; the final
 `0.3.0` still replaces it because `MajorUpgrade` sets `AllowSameVersionUpgrades` (that setting
 draws ICE61, a validation warning only `wix msi validate` reports: `wix build`, in
 `scripts/release/windows-msi.sh`, runs no ICEs and refuses `-sice`).
+
+OpenH264's x86_64 code is assembled with one nasm on Linux and Windows, in releases and in CI:
+`scripts/ci/nasm.sh` names its version and the SHA-256 of nasm.us's source and Windows zip, and a
+download that doesn't match stops the build. So a build needs nasm.us to answer. GitHub's runner
+images (Xcode, MSVC, the linkers) aren't pinned; a run's log names the image version.
 
 The desktop starts beside `build`; only `desktop-windows`, which packs the Windows zips and the MSI, waits for `build`'s signed
 CLI. `github-release` attaches every desktop asset those jobs uploaded and prints a warning for each one missing.

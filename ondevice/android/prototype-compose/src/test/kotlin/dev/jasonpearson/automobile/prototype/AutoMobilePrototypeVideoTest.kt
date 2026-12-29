@@ -10,11 +10,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.IntSize
+import androidx.core.view.WindowInsetsCompat
+import dev.jasonpearson.automobile.ctrlproxy.prototype.FakePictureInPicture
 import dev.jasonpearson.automobile.ctrlproxy.prototype.FakeVideoEngine
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUris
 import dev.jasonpearson.automobile.ctrlproxy.prototype.mediaTime
+import dev.jasonpearson.automobile.ctrlproxy.prototype.pictureInPictureRatio
 import dev.jasonpearson.automobile.ctrlproxy.prototype.shownFraction
+import dev.jasonpearson.automobile.ctrlproxy.prototype.shownSystemBars
 import dev.jasonpearson.automobile.ctrlproxy.prototype.videoFrameSize
 import dev.jasonpearson.automobile.protocol.PrototypeEvent
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -27,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** A `videoPlayer` node over a fake engine: what it draws, and that nothing stays held (#4078). */
 @RunWith(RobolectricTestRunner::class)
@@ -34,6 +39,7 @@ class AutoMobilePrototypeVideoTest {
   @get:Rule val compose = createComposeRule()
   private val host = EmbeddedPrototypeTestHost()
   private val engine = FakeVideoEngine()
+  private val smallWindow = FakePictureInPicture()
   private val events = mutableListOf<PrototypeEvent>()
   private val platform =
     PrototypePlatform(
@@ -42,6 +48,7 @@ class AutoMobilePrototypeVideoTest {
           engine,
           PrototypeMediaUris { "file:///$it.mp4" },
           UnconfinedTestDispatcher(host.scope.testScheduler),
+          smallWindow,
         ),
       ),
     )
@@ -109,6 +116,90 @@ class AutoMobilePrototypeVideoTest {
   }
 
   @Test
+  fun `the full-screen button moves the picture to a layer over the page and back`() {
+    show(
+      spec(
+        """{"type":"column","children":[${video(""","fullscreen":true""")},
+          {"type":"button","testTag":"under","label":"Under"}]}""",
+      ),
+    )
+    val player = engine.live.single()
+    compose.runOnIdle { player.ready() }
+    val inline = player.view
+    compose.onNodeWithTag("clip/fullscreenVideo").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Full screen").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertIsDisplayed()
+    compose.onNodeWithTag("under").assertDoesNotExist()
+    assertTrue(player.view != null && player.view !== inline)
+    // One set of controls is there: the layer's.
+    compose.onNodeWithTag("clip/play").performClick()
+    compose.waitForIdle()
+    assertTrue(player.playing)
+    compose.onNodeWithContentDescription("Exit full screen").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertDoesNotExist()
+    compose.onNodeWithTag("under").assertIsDisplayed()
+    assertTrue("the same player goes on in the node's view", player.view === inline)
+    assertTrue(player.playing)
+    assertEquals(listOf(player), engine.players)
+  }
+
+  // Before API 30 the builder has no `setVisible`: a bar with a size shows.
+  @Test
+  @Config(sdk = [33])
+  fun `full screen hides the bars that show, on a phone without a caption bar`() {
+    val status = WindowInsetsCompat.Type.statusBars()
+    val navigation = WindowInsetsCompat.Type.navigationBars()
+    fun shown(vararg visible: Int) =
+      shownSystemBars(
+        WindowInsetsCompat.Builder()
+          .setVisible(WindowInsetsCompat.Type.captionBar(), false)
+          .setVisible(status, status in visible)
+          .setVisible(navigation, navigation in visible)
+          .build(),
+      )
+    assertEquals(status or navigation, shown(status, navigation))
+    assertEquals(navigation, shown(navigation))
+    assertEquals(0, shown())
+    assertEquals(status or navigation, shownSystemBars(null))
+  }
+
+  @Test
+  fun `the small window has the picture alone, and the page comes back as it was`() {
+    show(spec(video(""","pictureInPicture":true""")))
+    val player = engine.live.single()
+    compose.runOnIdle { player.ready() }
+    val inline = player.view
+    compose.onNodeWithContentDescription("Picture in picture").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertIsDisplayed()
+    compose.onNodeWithTag("clip/play").assertDoesNotExist()
+    assertTrue(player.view != null && player.view !== inline)
+    compose.runOnIdle { smallWindow.active.value = false }
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/play").assertIsDisplayed()
+    assertTrue("the node never left", player.view === inline)
+    assertEquals(listOf(player), engine.players)
+  }
+
+  @Test
+  fun `the small window's ratio stays within what the system takes`() {
+    assertEquals(1.777f, pictureInPictureRatio(16f / 9)?.toFloat())
+    assertEquals(2.38f, pictureInPictureRatio(9f)?.toFloat())
+    assertEquals(0.42f, pictureInPictureRatio(0.1f)?.toFloat())
+    assertEquals(null, pictureInPictureRatio(null))
+    assertEquals(null, pictureInPictureRatio(0f))
+  }
+
+  @Test
+  fun `a node without the field has no full-screen button`() {
+    show(spec())
+    compose.onNodeWithTag("clip/pictureInPicture").assertDoesNotExist()
+    compose.onNodeWithTag("clip/fullscreen").assertDoesNotExist()
+  }
+
+  @Test
   fun `no controls are drawn when the spec draws its own`() {
     show(spec(video(""","controls":"none","autoplay":true""")))
     compose.onNodeWithTag("clip/play").assertDoesNotExist()
@@ -121,7 +212,7 @@ class AutoMobilePrototypeVideoTest {
     compose.onNodeWithTag("clip/error").assertIsDisplayed()
     compose
       .onNodeWithTag("clip/error")
-      .assertTextEquals("Video unavailable: media from a URL isn't played yet, only uploads")
+      .assertTextEquals("Video unavailable: this app plays no media from a URL")
     assertTrue(engine.players.isEmpty())
   }
 
