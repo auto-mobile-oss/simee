@@ -277,6 +277,9 @@ output is dropped, counted (`-verbose` prints the count at exit) and noted in th
 `[emu: N bytes dropped ...]`. hvc1 hands over a whole buffer per kick, so a logcat stream costs
 the guest logcat's formatting, not vCPU exits per byte; sim-android launches with `*:I`.
 
+**Since #2720** the service writes to a virtio port of its own, not to hvc1, on API 31 and later: hvc1 is a terminal, whose driver stops for the host at each tab and
+line end, so "a whole buffer per kick" held only for lines without them ([android.md](android.md#what-emu-changes-in-the-android-image)).
+
 ## UWB (system_server asks for IUwb every second)
 
 `init.ranchu.rc` starts the UWB HAL only `on property:vendor.qemu.vport.uwb=*`, and the HAL opens

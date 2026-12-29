@@ -1064,6 +1064,21 @@ fn owner_of(line: &str) -> (Option<String>, Option<String>) {
     (Some(format!("{uid}:{gid}")), number(mode).then(|| mode.to_owned()))
 }
 
+/// Appended to an `exec-out` command whose output has no length known beforehand: `exec-out` ends
+/// with exit code 0 also when adb loses the device halfway (#5894), so only this line, last in the
+/// output, says that all of it came. [`whole_output`] checks and removes it.
+pub(crate) const END_MARK: &str = "; echo; echo simee-end";
+
+/// The output of a command that ended in [`END_MARK`], without the mark; an error when it is missing.
+pub(crate) fn whole_output(mut stdout: Vec<u8>, what: &str) -> Result<Vec<u8>, String> {
+    const PRINTED: &[u8] = b"\nsimee-end\n";
+    if !stdout.ends_with(PRINTED) {
+        return Err(format!("`{what}` ended early, after {} bytes: adb lost its connection to the device. Try again", stdout.len()));
+    }
+    stdout.truncate(stdout.len() - PRINTED.len());
+    Ok(stdout)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;

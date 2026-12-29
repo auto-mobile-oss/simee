@@ -72,7 +72,7 @@ impl Hit for Node {
 
 /// The classes UIKit lays over an iOS app's content that hand on every touch not on their
 /// contents, or only mirror another view's drawing (a portal).
-const PASS_THROUGH: [&str; 3] = ["_UITouchPassthroughView", "_UIFloatingBarContainerView", "_UIPortalView"];
+pub(crate) const PASS_THROUGH: [&str; 3] = ["_UITouchPassthroughView", "_UIFloatingBarContainerView", "_UIPortalView"];
 
 /// A container that only lays out others: a group (or a view of no known kind) with no action
 /// that says nothing (a developer's identifier alone doesn't count, Safari names its screen-sized

@@ -751,9 +751,17 @@ impl Adb {
         Ok((None, self.v1_signatures(&q, cd, cd_size)?))
     }
 
-    /// `len` bytes at `start` of the file `q` (shell-quoted); `tail -c +N` counts from 1.
+    /// The `len` bytes at `start` of the file `q` (shell-quoted); `tail -c +N` counts from 1. Fewer
+    /// are an error: `exec-out` exits 0 also when adb loses the device halfway (#5894).
     fn range(&self, q: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
-        self.exec_out(&format!("tail -c +{} {q} | head -c {len}", start + 1), len as usize + 1)
+        let read = self.exec_out(&format!("tail -c +{} {q} | head -c {len}", start + 1), len as usize + 1)?;
+        if read.len() as u64 != len {
+            return Err(format!(
+                "reading {q} gave {} of {len} bytes: adb may have lost its connection to the device. Try again",
+                read.len()
+            ));
+        }
+        Ok(read)
     }
 
     /// The v2/v3 signing block just before the central directory at `cd`; `None` when it has none.
@@ -763,8 +771,7 @@ impl Adb {
         let footer = self.range(q, footer_at, FOOTER_LEN)?;
         let Some(len) = block_len(&footer) else { return Ok(None) };
         let Some(start) = cd.checked_sub(len) else { return Ok(None) };
-        let block = self.range(q, start, len)?;
-        Ok((block.len() as u64 == len).then_some(block))
+        self.range(q, start, len).map(Some)
     }
 
     /// The `META-INF/*.RSA|DSA|EC` files of the APK `q`, inflated: the central directory, then
