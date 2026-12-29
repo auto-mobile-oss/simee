@@ -71,6 +71,14 @@ class Drawing : Activity() {
       val b = image.planes[0].buffer
       "${r.surface.isValid} $size ${List(4) { b.get(it).toInt() and 255 }}".also { image.close(); r.close() }
     }
+    trying("images") {
+      val r = ImageReader.newInstance(4, 4, PixelFormat.RGBA_8888, 3)
+      fill(r.surface, Color.RED)
+      fill(r.surface, Color.GREEN)
+      val image = r.acquireLatestImage()
+      val b = image.planes[0].buffer
+      "${List(4) { b.get(it).toInt() and 255 }} ${r.acquireNextImage()}".also { image.close(); r.close() }
+    }
     setContentView(
       LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL

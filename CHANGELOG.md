@@ -7,6 +7,165 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### Highlights
+
+- **A Go client.** `go get simee.dev/go`: a typed call for every API method. On macOS and Linux it can also install and start simee itself (#4126, #5622). A Python client is written, but isn't on PyPI yet.
+- **No QEMU on x86_64 Linux.** `emu` runs Android on simee's own board, with KVM or on simee's own x86-64 CPU. A few hosts can do neither and stay on 0.6.0 (#5252).
+- **What an Android app has synced to its disk survives a power cut or a crash of the host**, by default, once the device's first boot is over (#3273). Making a device on Linux stays as fast as before (#5786).
+- **iOS simulators can move to another drive** with `simee relocate`; they get a new UDID (#5613).
+- **Sound recordings made in a busy Android guest keep their sound**, a known limit of 0.6.0 (#5683).
+- **Notifications:** wait for one, or follow them as a feed, on Android and iOS (#5630). On iOS each has a stable `key`, a locked simulator is listed too, and `unlock: true` unlocks it first (#5632, #5633).
+- **Prototypes without a device:** `prototype` with `device: host-art` runs a spec's app on this Mac and updates it while it runs (#5769).
+
+### Before you update
+
+- x86_64 Linux: unset `EMU_X86_BOARD=qemu` and `EMU_QEMU`, or `emu` ends with an error.
+- Android disks now write to the drive when the guest asks for it. `-disk-cache unsafe` or `SIMEE_DISK_CACHE=unsafe` brings the old behavior back.
+- macOS: if you installed the service with `simee service install --launchd` for an account other than root, install it again. It said it started, but never ran (#4280).
+- iOS: the answers of `notifications` and `notification {action: find}` no longer have `time` and `stacked`; `posted_ms` says when a notification came (#5632).
+- Intel Macs: simee's files for them are now built with the macOS 26.5 SDK instead of 15.5 (#5897).
+- Homebrew users who saw "Failed changing dylib ID" with 0.6.0 no longer need the `0.6.0_1` rebuild (#5807).
+
+### Known limits
+
+- `host_app` is experimental, and on a Mac it has only been run with System Integrity Protection off (#4487).
+- Android XR on x86_64 Linux: the system interface can still crash and start again on a warm start on hosts before Linux 6.11, and where `/sys/module/kvm_intel/parameters/eptad` says `N`: Intel CPUs before 2013 and some cloud VMs (#5900).
+- iOS 26.5: `act` can refuse parts of an open Notification Center while an app is in front; `notification` works (#5850).
+- x86_64 Linux with KVM: adb can lose its connection for about a second while a command copies or prints a lot, mostly in the first minute after a boot. `adb exec-out` then ends early **with exit code 0**, so its output can be cut short without an error. `adb pull`, `adb shell` and `adb logcat` report one. Seen with the API 35 and 36 Play Store images; other hosts and images weren't tested (#5894).
+- Android disks: power cuts were tested on Linux, not on a Mac (#3273).
+- x86_64 Linux without KVM: a few interrupts in millions still wait 1 to 3 ms (#4837).
+
+### Added
+
+- Prototypes: under `theme.design: platform`, the adaptive layout and the video player's controls follow iOS's own look (#4074).
+- Prototypes: under `theme.design: platform`, iOS draws the `ios.bottomAccessory` of a `tabBar` or `bottomNav` above its tabs. It is now checked like the rest of the spec, so a spec with a mistake in one is refused (#4074).
+- Prototypes: under `theme.design: platform`, chips, cards, floating action buttons and badges follow iOS's own look (#4074).
+- Prototypes: under `theme.design: platform`, a `listItem`'s trailing switch and checkbox are iOS's own (#4074).
+- Prototypes: `theme.design: platform` draws `tabBar`, `bottomNav` and `topAppBar` with iOS's own bars, and `ios.navigationTitle` works there (#4074).
+- Prototypes: under `theme.design: platform`, `menu` opens iOS's own menu and `dialog` looks like an iOS alert (#4074).
+- Prototypes: under `theme.design: platform`, `bottomSheet` looks and moves like an iOS sheet (#4074).
+- Prototypes: under `theme.design: platform`, list items, snackbars, tooltips, drawers and popovers follow iOS's own look (#4074).
+- Prototypes: under `theme.design: platform`, `ios.tab.role: search` on a `tabBar` or `bottomNav` sets its last tab apart as iOS 26 does (#4074).
+- Prototypes: under `theme.design: platform`, a `bottomSheet` on an iPad is a card of the size `ios.sheet.sizing` names (#4074).
+- Prototypes: under `theme.design: platform`, text fields, search bars and icon buttons look like iOS's own (#4074).
+- The built-in fake store works in prototypes on iOS simulators too: `commerce.purchase` and `commerce.restore`, with purchases kept in the simulator's Keychain. A second `auth.signIn` right after the first is no longer refused with `too_many_in_flight` there.
+- A client library for Go (`go get simee.dev/go`, Go 1.24 or newer), published for the first time
+  ([#4126](https://github.com/auto-mobile-oss/simee/issues/4126)). It needs nothing besides the standard library, can install and start simee itself on macOS and Linux, and has a
+  typed call for every API method ([docs](https://github.com/auto-mobile-oss/simee/blob/main/docs/clients.md)). The Python client can do the same, but isn't on PyPI yet: use it from a checkout.
+- `crash_reports {wait_ms}` waits, up to 60 s, for the reports of processes that just crashed and answers `{reports, pending, unreported}`, naming each process still without one (#4283). macOS files a simulator app's report many seconds after the crash; call it before `session_close`.
+- `host_app` on a Mac: `PendingIntent`s work, an app gets the behavior of the Android version it is built for, and the package `android`, the device's `ANDROID_ID`, its storage volume and its name for the system (`Linux`, not `Darwin`) and the hardware it has are there for apps and libraries that ask. Native libraries can name classes that Android lacks, have native methods that start with an underscore, bring a `DT_INIT` function, and read the phone's fonts by their paths. The browser, the settings and the choice of a file open and close at once instead of ending the app. A Bitmap's pixels can be copied to a buffer and back, with a phone's order of colors, and a window that asked for a new layout is laid out before it is drawn (#4487).
+- `host_app` starts apps that come as a bundle of a base APK and splits (#4487): an `.apkm`, `.xapk` or `.apks` file, or a
+  directory of them.
+- `host_app` answers more of what apps' native libraries call (#5573): the phone's list of fonts, a thread's processor time,
+  performance hints, `fscanf`, `freopen` and names to addresses. Waking a thread no longer ends some apps.
+- `host_app` runs an app confined on Linux x86-64 (#5573): Landlock for files and a seccomp filter for system calls, so the app writes only in its run's folder, reads only that, the runtime and its APK, has no network of any kind, can't start another program or signal, trace or read another process, and gets none of your environment. It is tried before each run, and a kernel without Landlock version 3 (Linux 6.2) is refused with the kernel feature it lacks and `--no-sandbox`, never half confined. `--no-sandbox` is no longer needed on a kernel that has it.
+- `host_app` answers 135 more C library functions that apps' native libraries call (#5573): text, math, time, memory
+  maps, file locks, `poll` and the size-checked ones.
+- `host_app` on a Mac loads native libraries built for 4 KB pages, as many published apps still bring (#5573).
+- iOS: `crash_reports` takes `bundle_id` for one app's reports, and `details: true` lists each report's process, bundle id, pid, bug type and time instead of its path (#5588).
+- iOS: `add_files {any_type: true}` puts photos, videos and any other file in the Files app, where an app's document picker finds them (#5589).
+- `simee relocate` moves iOS simulators too, to another device set on any volume, by CoreSimulator or `simctl`
+  (`backend`). The simulator keeps its apps, their data and its settings, and gets a new UDID (#5613).
+- Android: `notification` with `action: wait` waits for a notification that arrives after a cursor, or with `absent: true` for none to arrive. `notifications_watch` is the list as a feed of what was added and removed, and each listed notification says when it was posted (#5630).
+- iOS: each listed notification has a `key`, its `bundle_id` and when it was posted. `notification` takes that `key` and acts on the right one of two that read the same, or refuses when nothing on the screen tells them apart: the same app, title and text in the same minute, each alone in a thread of its own. `notification {action: wait}` and `notifications_watch` work on iOS too (#5632, #5630).
+- iOS: `notification` with `unlock: true` unlocks a locked simulator before it taps, dismisses, replies or clears (#5633).
+- An app made with `prototype_stamp` can record voice notes (#5704): `audioRecorder.start` asks for the microphone with Android's own dialog,
+  and the app can play what it recorded. Only an app whose spec asks for the `microphone` permission declares `RECORD_AUDIO`.
+- An app made with `prototype_stamp` carries the license texts of the libraries in it, as `assets/licenses.txt` (#5713).
+- `SIMEE_CALL_SPANS=<file>` has `simee serve` write where each request's time went, step by step; `prototype_stamp` and `host_app` name theirs, the app's process included. `scripts/bench/prototype-frame.py` turns them into a table from a prototype's spec to its first frame.
+- `prototype` with `device: host-art` shows a spec with no device at all: it runs the spec's own app on this Mac's ART and keeps it running, so a patch changes the running app, keeps its state and says when the new frame was drawn.
+- `host_app` runs apps that use a `WebView` (#5775): it is empty, each page fails as on a phone without a network, and the run's
+  answer names it. An app can ask for a role, such as the phone's app for messages, and open a datagram socket.
+- `host_app {grant}` (`simee host-app --grant PERMISSION`) starts an app with permissions it would otherwise ask for, also those a
+  phone gives in a settings screen, such as access to all files (#4487).
+- `host_app` (experimental, Apple silicon): Java's own OpenGL ES works, with `GLSurfaceView`, `GLES10` to `GLES32`, `EGL14` and `GLUtils`, on the
+  renderer in software that an app's native libraries use (#5841).
+- `host_app` (experimental) on a Mac runs apps whose native library draws with OpenGL ES 3.1, Flutter apps among them, when simee's Android
+  renderer is installed (`emu -provision-renderer`). It draws on the CPU, inside the sandbox (#5841).
+- `host_app` (experimental) shows what an app draws by itself: with a `Canvas` in a `SurfaceView`, and on a Mac from its native
+  library in a window or surface (`ANativeWindow_lock`), as an activity in a library (`NativeActivity`) does (#5841).
+- `host_app` (experimental) shows what an app draws in a `TextureView`, and gives an `ImageReader` the pictures drawn into its
+  surface (#5841).
+- Android: `crash_reports {details: true}` lists each report's time, kind, tag, process, pid, package and summary beside its text, as on iOS (#5874).
+
+### Changed
+
+- What an Android app has saved survives a power cut or a crash of the host by default (#3273). Once a new device has finished
+  its first boot, what its guest flushes reaches the drive; a cut before that starts the first boot over. `-disk-cache unsafe`
+  is the old behavior.
+- simee's own renderer is `simee-2026.12.30` (#5317).
+- iOS: `notifications` and `notification {action: find}` read what the simulator keeps as delivered instead of opening Notification Center, so a locked device is listed too (#5632, #5633). `time` and `stacked` are gone from their answers, where `posted_ms` says when, and `app` is the app's own name instead of the capitals the row shows. `notifications` with `source: screen` answers the drawn rows as before, and `source` in the answer says which it is.
+- Checking which capabilities a prototype's spec needs walks the spec once instead of once per capability, so `prototype_stamp` and the other prototype methods start sooner on a large spec.
+- Apps made with `prototype_stamp` are about 20 MB smaller and use less memory: R8 shrinks the code of the `base` and `map` templates (#5729).
+- Making an Android device from its image's golden on Linux doesn't wait for the drive (#5786). The device's next start puts it there
+  while Android boots, and makes it again from the golden if the host lost power or restarted before that.
+- Intel Mac files are now built with the macOS 26 SDK, as the Apple silicon ones already were. On macOS 26 the desktop app may look different on an Intel Mac.
+
+### Removed
+
+- Android on x86_64 Linux: `emu` no longer starts, finds or downloads a QEMU ([#5252](https://github.com/auto-mobile-oss/simee/issues/5252)). v0.6.0 was the last release with it. Guests run on simee's own x86 board, on KVM where `/dev/kvm` is usable and else on simee's own x86-64 CPU, as they did by default in v0.6.0. If you set `EMU_X86_BOARD=qemu` or `EMU_QEMU`, unset it: the start now ends with an error. If the host has no usable KVM and can't run simee's own CPU either, `emu` says why and stops. That CPU needs SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B, and a system that lets a process run code from a memory file. The fixes are access to `/dev/kvm`, another CPU type for the virtual machine (`host` or `x86-64-v2-AES` in place of Proxmox's `kvm64`, for example), or `vm.memfd_noexec` set to 0 or 1 by root on the host. A host with none of these stays on v0.6.0 ([which hosts, and what to do](https://github.com/auto-mobile-oss/simee/blob/main/docs/install.md#hosts-that-cant-run-android)). A QEMU that an older version fetched, in `<sdk>/simee/qemu/`, can be deleted.
+
+### Fixed
+
+- `perf_watch` answers `host.load_per_cpu`, one of its default metrics, without `SIMEE_PERF_SAMPLE`; the desktop's Performance pane records it too, so `perf_check` can tell a window it recorded on a loaded host (#2469).
+- iOS: `notification` replies and presses a notification's buttons on iOS 27, where holding a row in Notification Center opens nothing: it opens the notification with the row's View button (#2471).
+- Android's `notification` works with `backend: stock` when the shade holds no focused view, and answers only once the shade it closed has slid away, so the next tap reaches the app (#2471).
+- A power cut right after `emu` made an image's settled user data (its golden) could leave it damaged without `emu` noticing, and
+  every device made from it later with it (#3273). It is now on the drive before `emu` uses it.
+- A power cut within about half a minute of making an Android device could leave its `config.ini` empty, and `emu` then refused to
+  start it (#3273). The device's settings are on the drive when `emu` says it is created.
+- iOS prototypes: a test id on an adaptive layout no longer replaces the test ids of everything inside it (#4074).
+- iOS prototypes: a linear `progress` takes the theme's primary color, as a circular one does (#4074).
+- iOS prototypes: the `testTag` of a `tabBar` or `bottomNav` names the bar once instead of every item, and a tap on the bar's empty part no longer runs its `onTap` (#4074).
+- The Python client passes `mypy --strict`: five generated methods that take `params` (`plan_run`, `db_query` and others) declared the name twice (#4126). ruff and mypy, pinned in its `uv.lock`, check it in CI (`scripts/python-client.sh`).
+- macOS: `simee service install --launchd` starts for an account other than root (#4280). The daemon's log in `/var/log` couldn't be
+  created by that account, so launchd never started simee, while `install` said it had. Install again to fix a service that is there.
+- `host_app` (experimental): Back in an app built for Android 16 (on Android 16), or one whose manifest turns `enableOnBackInvokedCallback` on, goes to its
+  `OnBackInvokedCallback`s and not to `onBackPressed`, as on a phone (#4487).
+- `host_app` starts more apps (#4487). An app finds its own content providers by authority and is told who signed it,
+  the size of `/data` is known, a toast's text is in the output, flags to open a file have Android's numbers in Java
+  too, and a screen that takes seconds to start is waited for. Native libraries get Android's answers about users,
+  groups, file attributes, file systems, processors and memory; `epoll`, `eventfd`, `timerfd`, `ALooper`, signals and
+  semaphores; the app's assets, a Bitmap's pixels and zlib; the memory and mappings `/proc` tells of; relocations in
+  Android's packed form, and code that asks for a cache line's size; and sockets as on a phone in airplane mode. An app
+  gets the system image's shared libraries its manifest names, such as `org.apache.http.legacy`. One that ends its own
+  process says what made it do so, and one whose libraries are all for another processor is refused with that reason.
+- `host_app` starts apps that open a media session (#4487), TV apps among them. It now sets up the framework's modules (media,
+  telephony, NFC and the rest) as Android does when an app's process starts.
+- `host_app` (experimental): a service that an app has in another process (`android:process`) and that can't start in this one no longer
+  ends the app; it is listed as `outside` (#4487).
+- On x86_64 Linux without KVM, an interrupt could wait milliseconds for a guest whose memory accesses all miss the TLB, a fraction of one for a
+  long backward or overlapping copy, and 0.4 to 0.8 ms now and then for a guest that keeps rewriting its code (#4837). For that last one, a
+  few waits of 1 to 3 ms in millions of interrupts are left.
+- `emu` shares the memory an app maps with `vkMapMemory` with the GPU on API 33 guests with software Vulkan too
+  (#5317): on macOS with `-gpu lavapipe`, `software` or `off`. It needs simee's renderer `simee-2026.12.30` or newer.
+- `host_app` on a Mac loads native libraries larger than 127 MB, as browsers bring, when the code that has to be changed isn't that far from the library's end (#5573).
+- iOS: a video the simulator can't read (a damaged one, or a VP9 `.mp4`) no longer ends simee when `add_media` is given it. `add_media` now reads the Photos library back and answers `indexed` and `asset_id` for each file, with the reason for one the device refused (#5590).
+- x86_64 Linux with KVM: Android XR's system interface no longer crashes on a warm start because its textures took too long to copy
+  ([#5591](https://github.com/auto-mobile-oss/simee/issues/5591)). `emu` now has KVM map a new graphics buffer of 1 to 256 MB in one step (Linux 6.11 or
+  newer, and a CPU whose accessed bits KVM can use: `/sys/module/kvm_intel/parameters/eptad` isn't `N`), where the guest stopped at each 4 KB page of it, and a buffer that goes no longer takes the guest's other memory mappings along (Linux 6.12 or newer).
+- `simee tooling setup` makes the directory `--xcode-dir` names before it installs an Xcode there. `xcodes` refuses a directory that doesn't exist (#5612).
+- iOS: `notification {action: clear_all}` and `dismiss` no longer fail with "Notification Center still shows it" when two notifications read the same (#5632).
+- iOS: `notification` scrolls to a row before it touches it when the row lies in the pile at the bottom edge or under the status bar. A swipe there could dismiss another notification. It no longer takes the buttons of iOS's own question "Keep receiving notifications?" for the row's either, nor the list's own `Clear`, which made a reply fail once older notifications were listed (#5632).
+- A prototype's platform call into a place an open call already writes to ends the older call, on Android as on iOS; before, both ran on Android, and a second sign-in on iOS failed with the first (#5642).
+- Android: keys, buttons and typed text reach a device that a stock emulator runs. Its console accepted them and dropped them, and simee reported success; they now go through adb's `input` there, and `backend: native` is refused with the reason (#5656).
+- Android: a recording no longer goes silent partway when the guest is busy ([#5683](https://github.com/auto-mobile-oss/simee/issues/5683)). The sound card returned every recording buffer the guest had queued, the guest's driver then saw no progress and queued no more, and the rest of the recording had no sound. The card now keeps the last buffer until the guest queues another.
+- `host_app` and `host_test` on an Apple silicon Mac give memory back after a garbage collection (#5702): the runtime they install
+  is now `art-16.0.0_r4-2`. The one before filled freed memory with zeros, which kept all of it in use.
+- In one server, a call on `booted` keeps its own device from being parked after a second device boots: before, the park could freeze the call midway. Calls that touch no device (`scene_describe {body}`, `device_finish {body}`, `recordings`, `camera_links`, `audio_transcribe` and others) no longer wake the one parked device or keep it from being parked, and a call with `platform: ios` no longer keeps an Android device from being parked, or the other way round (#5719).
+- Android's `notification` taps and dismisses with `backend: stock`, and on API 30 with both backends (#5745). By the stock path it failed with "the screen doesn't show them" over an open shade, and on API 30 it found no row. A row partly under the shade's shelf is now swiped above it, so dismissing the last one shown works.
+- The libraries simee puts into iOS simulators no longer carry the path of the machine that built them. Homebrew rewrote
+  that path and signed them again; they now install as released. For 0.6.0, `brew upgrade` to `0.6.0_1` fixes "Failed
+  changing dylib ID" and the broken signature of `simee.app`.
+- The desktop shows the release's version instead of 0.1.0: in About simee, in Finder and in the Windows file properties.
+- iOS: a tap by selector on a text inside a tappable SwiftUI row, such as a prototype's `row` with `onTap`, is no longer refused as covered by the row itself (#5847).
+- iOS 26.5: `notification` opens stacks, scrolls the list, replies with an app in front, and dismisses right after `unlock: true`. Each failed there with an error. On any iOS version it no longer takes a button of the app under Notification Center for one of the notification (#5850).
+- Android: `select` selects text after a capital letter or a symbol was typed; on API 36 it only moved the caret (#5853).
+- iOS: a tap by selector is no longer refused as covered by the keyboard after it slid away, or by the listing of a SwiftUI button's own container (#5879).
+- Desktop: when Apple's simulator service is slow to answer at launch, the device list says it is waiting, shows Android devices meanwhile and fills in once the service answers. It used to show an error until simee was started again (#5898).
+
 ## [0.6.0] - 2026-12-28
 
 ### Known limits

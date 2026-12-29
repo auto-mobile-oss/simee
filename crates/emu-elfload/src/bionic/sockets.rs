@@ -747,6 +747,38 @@ pub unsafe extern "C" fn inet_ntop(family: c_int, from: *const u8, to: *mut c_ch
     }
     to
 }
+/// An address in the forms of old: up to four numbers, the last of which fills what is left, each decimal, octal or
+/// hexadecimal.
+pub fn old_address(text: &str) -> Option<[u8; 4]> {
+    // What follows a space is not looked at.
+    let text = text.split(|c: char| c.is_ascii_whitespace()).next()?;
+    let parts: Vec<u32> = text.split('.').map(number).collect::<Option<_>>()?;
+    let (last, first) = parts.split_last()?;
+    if first.len() > 3 || first.iter().any(|&p| p > 255) || u64::from(*last) >= 1 << (32 - 8 * first.len()) {
+        return None;
+    }
+    let first = first.iter().enumerate().fold(0, |all, (i, p)| all | p << (24 - 8 * i));
+    Some((first | last).to_be_bytes())
+}
+fn number(text: &str) -> Option<u32> {
+    // `from_str_radix` takes a sign, and an address has none.
+    let digits = |s: &str, base| s.bytes().all(|b| b.is_ascii_alphanumeric()).then(|| u32::from_str_radix(s, base).ok()).flatten();
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(rest) => digits(rest, 16),
+        None if text.len() > 1 && text.starts_with('0') => digits(text, 8),
+        None => digits(text, 10),
+    }
+}
+pub unsafe extern "C" fn inet_aton(from: *const c_char, to: *mut [u8; 4]) -> c_int {
+    // SAFETY: a string, and room for an address or null.
+    unsafe {
+        let Some(address) = CStr::from_ptr(from).to_str().ok().and_then(old_address) else { return 0 };
+        if let Some(to) = to.as_mut() {
+            *to = address;
+        }
+    }
+    1
+}
 pub unsafe extern "C" fn inet_pton(family: c_int, from: *const c_char, to: *mut u8) -> c_int {
     // SAFETY: a string, and room for an address of that family.
     unsafe {

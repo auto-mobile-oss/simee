@@ -5,7 +5,11 @@ mod bionic;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod calls;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod gl;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod java;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod java_gl;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;
 // Most of what it makes is for the tests that load it, on a Mac.

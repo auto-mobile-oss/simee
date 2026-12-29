@@ -728,8 +728,18 @@ pub fn open_context() -> Result<Context, ScanError> {
     open().map_err(scan_error)
 }
 
+/// Whether the service answers and lists its devices, for [`crate::service_link::Link`]: the calls that
+/// can block until their deadline, on a thread that holds nothing up.
+pub fn probe_service() -> Result<(), ScanError> {
+    open_context()?.devices().map(drop).map_err(scan_error)
+}
+
 /// A service error with its cause: the variant says it, never the text.
 fn scan_error(e: sim_coresim::Error) -> ScanError {
+    // Out of time, or an earlier call still is: the service may yet answer (#5898).
+    if matches!(e, sim_coresim::Error::TimedOut { .. } | sim_coresim::Error::Stuck { .. }) {
+        return crate::service_link::waiting();
+    }
     let cause = match &e {
         sim_coresim::Error::Setup(_) => ScanCause::Xcode,
         sim_coresim::Error::Unavailable(_) => ScanCause::Service,
