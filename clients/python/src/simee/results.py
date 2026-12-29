@@ -2472,6 +2472,7 @@ class FoldResult(TypedDict, total=False):
     band: Optional[str]
     device_state: str
     display: str
+    display_source: str
     duration: Optional[float]
     folded: bool
     height: float

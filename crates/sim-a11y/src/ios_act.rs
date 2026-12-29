@@ -501,6 +501,9 @@ pub struct Cover {
     pub at: (i32, i32),
 }
 
+/// How the reason for [`Blocked::Covered`] starts.
+pub const COVERED: &str = "the node is covered where a press would land";
+
 impl Blocked {
     /// Why, in a sentence that names what covers the node.
     pub fn reason(&self) -> String {
@@ -519,7 +522,7 @@ impl Blocked {
                 };
                 let key = c.key.as_deref().map(|k| format!(", key `{k}`")).unwrap_or_default();
                 format!(
-                    "the node is covered where a press would land: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
+                    "{COVERED}: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
                      sent (dismiss it, or scroll the node clear, then observe again)",
                     ios_wire::kind(c.kind),
                     c.window,
