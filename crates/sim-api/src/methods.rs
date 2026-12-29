@@ -210,7 +210,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
          through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
          its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
-         filled by a stage, or a read-only https mirror. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
+         filled by a stage, or a read-only https mirror or bucket (`s3://bucket/prefix`, #6014: credentials from the host's environment or its AWS CLI; \
+         the item names the `object`; docs/farm.md). simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the \
          runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in \
          `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't \
          staged: it needs an Apple ID, which simee never handles",
@@ -2737,7 +2738,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
          with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
-         device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
+         device in another language); read through simee's UI server, or a `uiautomator dump` when it can't run (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
          enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
          counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
          Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \

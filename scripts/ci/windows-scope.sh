@@ -8,6 +8,8 @@
 # adds a line about files or paths (`paths` below). That is where Windows differs in ways a lint can't see:
 # separators, absolute paths, renames onto open files, holes. Of the 17 changes since 2026-12-17 whose own test then
 # failed on Windows, 16 added such a line; so did 36% of all changes (owner decision, 2026-12-28).
+# One file starts them whatever changed in it: sim-rtc's `publisher.rs`, whose `crypto_provider` has a line `windows-cross-lint`
+# can't build (its DTLS backend needs C), so only `windows`' clippy lints it for Windows.
 # Other shared code is only linted for Windows, by the Linux `windows-cross-lint` job, and main tests it after the merge. A change of only docs, website, desktop and
 # Markdown never matches a path (`desktop-windows` checks the desktop).
 #
@@ -39,7 +41,7 @@ rest=$(grep -vE '^(docs|website|desktop)/|\.md$' "$1" || true)
 paths='std::fs::|(^|[^[:alnum:]_])fs::(write|rename|copy|read|create|remove|set_perm|open)|File::(open|create|options)|OpenOptions|\.canonicalize\('
 paths+='|is_absolute\(|(^|[^[:alnum:]_])(PathBuf([^[:alnum:]_]|$)|Path::new\()|strip_prefix\(|temp_dir\(|\.display\(\)'
 added=$(grep -E '^\+' "$2" | grep -vE '^\+\+\+ ' | cut -c2- || true)
-if grep -qiE '^(crates/sim-winpipe|crates/emu-whpx)/|windows' <<<"$rest" || grep -qE "$paths" <<<"$added"; then
+if grep -qiE '^(crates/sim-winpipe|crates/emu-whpx)/|^crates/sim-rtc/src/publisher\.rs$|windows' <<<"$rest" || grep -qE "$paths" <<<"$added"; then
   echo "windows=true"
 else
   echo "windows=false"

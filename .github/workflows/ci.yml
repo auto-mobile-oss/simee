@@ -1494,11 +1494,11 @@ jobs:
           deps-path: ${{ steps.setup.outputs.deps-path }}
           commit: ${{ github.sha }}
 
-  # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
-  # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
-  # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
-  # after the merge (`windows`). AGENTS.md's and scripts/check.sh's flags without `simee_no_cross_c`: nasm is here. The cross target lives
-  # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
+  # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc, so a Windows
+  # compile or lint break fails a Linux job on the pull request and the Windows runner only tests after the merge
+  # (`windows`). No MSVC headers or libraries, as `mac-cross-lint` has no Apple SDK: `--cfg simee_no_cross_c` leaves out
+  # the dependencies that build C, and with them one line of simee's, sim-rtc's `crypto_provider`. A change to its file starts
+  # `windows`, which lints it (scripts/ci/windows-scope.sh). The cross target lives in this job's own toolchain entry.
   windows-cross-lint:
     needs: [mac-route, mek-route]
     if: ${{ !cancelled() && !contains(needs.mek-route.outputs.done, ',windows-cross-lint,') && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,')) }}
@@ -1527,27 +1527,6 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (steps.setup.outputs.toolchain != 'hit')
         run: rustup target add x86_64-pc-windows-msvc
-      - if: steps.scope.outputs.run == 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-xwin@0.25.0
-      # cc-rs looks for `llvm-ar` (blake3's C build script) and cargo-xwin for `clang-cl`; the
-      # runner has clang but not the unversioned LLVM tools. aws-lc-sys assembles with nasm.
-      - if: steps.scope.outputs.run == 'true'
-        run: scripts/ci/apt-install.sh llvm clang lld
-        timeout-minutes: 10
-      - if: steps.scope.outputs.run == 'true'
-        run: scripts/ci/nasm.sh
-        timeout-minutes: 10
-      # The MSVC sysroot cargo-xwin unpacks (1.1 GB; the download took 9 m 46 s on a runner, 80 s
-      # elsewhere), kept under a key of its own: it doesn't change with the lockfile, so the deps
-      # entry would save 1.1 GB per lockfile change. Saved after a miss by any run that isn't dispatched.
-      - id: xwin
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/cargo-xwin
-          key: xwin-sysroot-0.25.0
       - name: Workspace crates' mtimes
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
@@ -1555,15 +1534,9 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true'
         run: >-
-          cargo xwin clippy --locked --workspace --no-default-features --all-targets
-          --target x86_64-pc-windows-msvc --profile ci -- -D warnings
-        env:
-          XWIN_ACCEPT_LICENSE: "1"
-      - if: steps.scope.outputs.run == 'true' && steps.xwin.outputs.cache-hit != 'true' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/cargo-xwin
-          key: xwin-sysroot-0.25.0
+          cargo clippy --locked --workspace --no-default-features
+          --config 'target.x86_64-pc-windows-msvc.rustflags=["--cfg","simee_no_cross_c"]'
+          --all-targets --target x86_64-pc-windows-msvc --profile ci -- -D warnings
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:

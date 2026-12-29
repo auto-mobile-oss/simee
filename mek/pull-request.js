@@ -134,8 +134,7 @@ const jobs = [
     env: { CC_aarch64_apple_darwin: "clang", LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
     profile: "ci",
   }),
-  // windows-cross-lint: the workspace's clippy for Windows through cargo-xwin.
-  lint({ report: "windows-cross-lint", when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
+  // Not windows-cross-lint: mek lints that target only through cargo-xwin, and the job no longer needs Microsoft's files.
 ];
 
 // .config/macos-tests.txt's crates but simee-whep-tests, whose browser tests are a step of their own in

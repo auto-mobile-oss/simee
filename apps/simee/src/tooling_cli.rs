@@ -235,9 +235,9 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
-/// `--cache`: a directory made absolute here, an https URL as given.
+/// `--cache`: a directory made absolute here, an address (`https://`, `s3://`) as given.
 fn absolute_cache(cache: &str) -> anyhow::Result<String> {
-    if cache.starts_with("http://") || cache.starts_with("https://") {
+    if cache.contains("://") {
         return Ok(cache.to_owned());
     }
     std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
@@ -264,8 +264,8 @@ pub struct StageArgs {
     /// Xcode license is accepted), then `xcodebuild`.
     #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
     pub source: Option<String>,
-    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
-    /// default `SIMEE_RUNTIME_CACHE`.
+    /// iOS: a shared download cache, a directory (read and filled), or an https mirror or
+    /// `s3://bucket/prefix` (read only; docs/farm.md "A shared runtime cache"); default `SIMEE_RUNTIME_CACHE`.
     #[arg(long)]
     pub cache: Option<String>,
     #[arg(long)]
@@ -1045,6 +1045,15 @@ fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "{:<19} {}  {detail}", text(&i["status"]), text(&i["id"]))?;
         if let Some(w) = i["warning"].as_str() {
             writeln!(out, "{:<19} warning: {w}", "")?;
+        }
+        // An iOS runtime: what served it, and why the sources before that one didn't.
+        let served = matches!(i["status"].as_str(), Some("staged" | "installed"));
+        if let Some(source) = i["source"].as_str().filter(|_| served) {
+            let object = i["object"].as_str().map(|o| format!(", {o}")).unwrap_or_default();
+            writeln!(out, "{:<19} source: {source}{object}", "")?;
+        }
+        for why in i["native_skipped"].as_array().into_iter().flatten() {
+            writeln!(out, "{:<19} not used: {}", "", text(why))?;
         }
         if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
             writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
@@ -1941,6 +1950,31 @@ mod tests {
         let c = absolute_cache("rtcache").expect("path");
         assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
         assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
+        assert_eq!(absolute_cache("s3://farm-cache/rt").expect("bucket"), "s3://farm-cache/rt");
+    }
+
+    #[test]
+    fn a_stage_prints_what_served_a_runtime_and_what_did_not() {
+        let r = json!({"results": [
+            {"id": "ios:24B8118", "status": "staged", "revision": "24B8118", "bytes": 8_000_000_000u64, "source": "catalog",
+             "native_skipped": ["cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials"]},
+            {"id": "tvos:24K122", "status": "staged", "revision": "24K122", "bytes": 4_000_000_000u64, "source": "cache",
+             "object": "s3://farm-cache/rt/tvos-24K122/a.dmg"},
+            {"id": "ios:23F81a", "status": "installed", "revision": "23F81a", "source": "xcodebuild"},
+            {"id": "ios:22G86", "status": "failed", "revision": "22G86", "source": "cache", "reason": "cache: no entry"}]});
+        let mut out = Vec::new();
+        print_change(&r, &mut out).expect("printed");
+        let text = String::from_utf8(out).expect("text");
+        for line in [
+            "source: catalog\n",
+            "not used: cache: ios-24B8118 wasn't read from s3://farm-cache/rt: no AWS credentials\n",
+            "source: cache, s3://farm-cache/rt/tvos-24K122/a.dmg\n",
+            "source: xcodebuild\n",
+            "cache: no entry\n",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        assert_eq!(text.matches("source: ").count(), 3, "nothing served the failed one: {text}");
     }
 
     #[test]

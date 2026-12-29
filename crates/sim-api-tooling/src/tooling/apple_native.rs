@@ -35,6 +35,8 @@ pub struct Native<'a> {
     pub catalog_url: String,
     /// `SIMEE_RUNTIME_CACHE`, used when a call names no cache.
     pub cache_default: Option<String>,
+    /// The environment, for a bucket's endpoint and region.
+    pub var: rf::aws_credentials::Var<'a>,
     /// The architecture to fetch for (arm64 on Apple silicon).
     pub arch: Arch,
 }
@@ -48,6 +50,7 @@ pub struct Staged {
     pub source: &'static str,
     /// The runtime's OS release, when the source said.
     pub version: Option<String>,
+    /// The catalog's link, or `s3://bucket/key`.
     pub url: Option<String>,
 }
 
@@ -173,14 +176,22 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     let (os, build) = (item.os.as_str(), item.build.as_str());
     let key = rf::entry_dir(os, build);
     let canceled = &call_canceled;
+    let bucket = matches!(cache, Cache::S3 { .. });
     let manifest = match cache {
         Cache::Dir(base) => rf::read_bounded(&base.join(&key).join(rf::ENTRY_MANIFEST), rf::MAX_MANIFEST_BYTES)
             .map_err(|_| Miss::Absent(format!("{key} isn't in the cache {}", cache.describe())))?,
-        Cache::Url { .. } => {
+        Cache::Url { .. } | Cache::S3 { .. } => {
             let scratch = dir.join("manifest.part");
-            let url = cache.url_of(&format!("{key}/{}", rf::ENTRY_MANIFEST)).unwrap_or_default();
-            rf::fetch_text(v.native.fetch, &url, &scratch, rf::MAX_MANIFEST_BYTES, canceled).map_err(|e| {
-                if call_canceled() { Miss::Canceled } else { Miss::Absent(format!("{key} isn't on the mirror {}: {e}", cache.describe())) }
+            let rel = format!("{key}/{}", rf::ENTRY_MANIFEST);
+            rf::fetch_text_from(v.native.fetch, cache, &rel, &scratch, rf::MAX_MANIFEST_BYTES, canceled).map_err(|e| {
+                if call_canceled() {
+                    Miss::Canceled
+                } else if bucket {
+                    // Not only absent: the credentials may be missing or refused, and `e` says which.
+                    Miss::Absent(format!("{key} wasn't read from {}: {e}", cache.describe()))
+                } else {
+                    Miss::Absent(format!("{key} isn't on the mirror {}: {e}", cache.describe()))
+                }
             })?
         }
     };
@@ -200,12 +211,10 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
             call_step("copying", 0, entry.bytes, format!("{}: copying from the cache", item.id()));
             std::fs::copy(&src, &part).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()))
         }
-        Cache::Url { .. } => {
-            let url = cache.url_of(&format!("{key}/{}", entry.name)).unwrap_or_default();
-            let id = item.id();
-            v.native
-                .fetch
-                .get(&url, &part, entry.bytes, canceled, &|n| call_step("downloading", n, entry.bytes, format!("{id}: from the mirror")))
+        Cache::Url { .. } | Cache::S3 { .. } => {
+            let (id, from) = (item.id(), if bucket { "bucket" } else { "mirror" });
+            let step = |n| call_step("downloading", n, entry.bytes, format!("{id}: from the {from}"));
+            v.native.fetch.get_from(cache, &format!("{key}/{}", entry.name), &part, entry.bytes, canceled, &step)
         }
     };
     if let Err(e) = got {
@@ -215,10 +224,17 @@ pub fn from_cache(v: &AppleChangeView, cache: &Cache, item: &Item, dir: &Path) -
     // The copy is checked, not the cache's file: what is staged is what was verified.
     if let Err(e) = rf::verify(&part, entry.bytes, Some(&entry.sha256), canceled) {
         let _ = std::fs::remove_file(&part);
-        return Err(if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("the cache entry {key} failed verification: {e}")) });
+        // A directory's entry is filled again by this stage; a bucket's stays as it is.
+        let next = if bucket { "; it isn't used, and stays in the bucket until someone replaces it there" } else { "" };
+        return Err(if call_canceled() {
+            Miss::Canceled
+        } else {
+            Miss::Failed(format!("the cache entry {key} failed verification: {e}{next}"))
+        });
     }
     finish(&part, dir, &entry.name).map_err(Miss::Failed)?;
-    Ok(Staged { name: entry.name, bytes: entry.bytes, sha256: entry.sha256, source: "cache", version: None, url: None })
+    let url = bucket.then(|| format!("{}/{key}/{}", cache.describe(), entry.name));
+    Ok(Staged { name: entry.name, bytes: entry.bytes, sha256: entry.sha256, source: "cache", version: None, url })
 }
 
 /// `item` from Apple's catalog, into `dir`.
@@ -275,7 +291,7 @@ fn finish(part: &Path, dir: &Path, name: &str) -> Result<(), String> {
 }
 
 /// Offers the staged image to a writable cache; the note says what happened, `None` when there is
-/// nothing to say (no cache, or a read-only mirror, which only a person fills).
+/// nothing to say (no cache, or a read-only mirror or bucket, which only a person fills).
 pub fn offer_to_cache(v: &AppleChangeView, cache: Option<&Cache>, item: &Item, image: &Path, staged: &Staged) -> Option<serde_json::Value> {
     let Some(Cache::Dir(base)) = cache else { return None };
     if staged.source == "cache" {

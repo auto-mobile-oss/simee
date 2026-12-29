@@ -58,6 +58,8 @@ class PrototypeMediaModule(
   private val files: PrototypeMediaUris = PrototypeMediaUris.None,
   private val main: CoroutineDispatcher? = null,
   private val pictureInPicture: PrototypePictureInPicture? = null,
+  /** What downloads media from a URL; without it a player refuses one. */
+  private val remote: PrototypeRemoteMedia? = null,
 ) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = NAME
   override val capability = CAPABILITY
@@ -71,7 +73,7 @@ class PrototypeMediaModule(
     mediaFailure(PlatformErrorCode.UNAVAILABLE, "media calls run on a prototype runtime's session")
 
   override fun session(scope: CoroutineScope): PrototypePlatformModule =
-    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate, pictureInPicture)
+    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate, pictureInPicture, remote)
 
   override fun close() = Unit
 
@@ -158,6 +160,7 @@ internal constructor(
   private val files: PrototypeMediaUris,
   private val main: CoroutineDispatcher,
   private val pictureInPicture: PrototypePictureInPicture? = null,
+  private val remote: PrototypeRemoteMedia? = null,
 ) :
   PrototypePlatformModule,
   PrototypePerRuntimeModule,
@@ -472,20 +475,25 @@ internal constructor(
       drop(other, keepPosition = true)
     }
     val generation = ++entry.generation
-    val player = engine.create(Listener(entry, generation))
+    val listener = Listener(entry, generation)
+    val source = found as PrototypePlayableMedia.Playable
+    val player =
+      if (source.remote && remote != null)
+        PrototypeRemoteVideoPlayer(engine, remote, owner, listener)
+      else engine.create(listener)
     entry.player = player
     player.setVolume(entry.loudness())
     player.setRate(entry.rate)
     player.setLoop(entry.loop)
     player.show(entry.slot?.drawn)
     entry.status = LOADING
-    player.load((found as PrototypePlayableMedia.Playable).uri, entry.positionMs)
+    player.load(source.uri, entry.positionMs)
     entry.read()
     return entry.player
   }
 
   private fun resolve(entry: Entry) =
-    PrototypePlayableMedia.resolve(entry.source, data) { id ->
+    PrototypePlayableMedia.resolve(entry.source, data, urls = remote != null) { id ->
       files.find(id) ?: assets?.file(id)?.toURI()?.toString()
     }
 

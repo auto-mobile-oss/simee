@@ -121,6 +121,12 @@ final class PrototypeDeviceMedia {
         return file(id)
     }
 
+    /// What a player opens for `id`: a video or audio item, never a picture or a thumbnail.
+    func playable(_ id: String) -> PrototypeMediaFile? {
+        guard let item = lookup(id), item.kind != "image" else { return nil }
+        return PrototypeMediaFile(url: url(item), mimeType: item.mimeType)
+    }
+
     func remove(_ ids: [String]) {
         for item in items where ids.contains(item.id) {
             try? FileManager.default.removeItem(at: url(item))

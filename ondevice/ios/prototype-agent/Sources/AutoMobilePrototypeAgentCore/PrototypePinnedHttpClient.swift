@@ -245,7 +245,7 @@ struct PrototypePinnedHttpClient: PrototypeHttpClient {
             try Task.checkCancellation()
             let bytes = try await connection.receive(maximumLength: 16 * 1024)
             if let response = try codec.append(bytes, eof: bytes.isEmpty) {
-                if !response.body.isEmpty, PrototypeHttpBody.decode(response.body) == .null {
+                if !request.isRemoteImage, !response.body.isEmpty, PrototypeHttpBody.decode(response.body) == .null {
                     throw PrototypeRequestError(
                         .invalidResponse,
                         "A response body of JSON null cannot be stored in /data."
