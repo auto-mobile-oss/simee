@@ -2061,7 +2061,7 @@ enum Cmd {
         backend: Option<String>,
     },
     /// Grant, revoke, deny, reset or read a privacy permission for an app (photos, camera, contacts,
-    /// all, ...); read prints each service's state as JSON.
+    /// notifications, all, ...); read prints each service's state as JSON.
     Privacy {
         device: String,
         action: String,

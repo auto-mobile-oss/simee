@@ -383,6 +383,7 @@ pub struct DeviceTypeInfo {
 /// device's privacy call (`setPrivacyAccessForService:`). Most are TCC services
 /// (`kTCCService…`); location isn't one on iOS: like `xcrun simctl privacy`, it goes through
 /// locationd under CoreLocation's names `__CoreLocationWhenInUse` and `__CoreLocationAlways`.
+/// Nor are notifications ([`NOTIFICATIONS_SERVICE`]), which that call doesn't take.
 pub const PRIVACY_SERVICES: &[(&str, &str)] = &[
     ("all", "kTCCServiceAll"),
     ("calendar", "kTCCServiceCalendar"),
@@ -401,7 +402,12 @@ pub const PRIVACY_SERVICES: &[(&str, &str)] = &[
     ("speech", "kTCCServiceSpeechRecognition"),
     ("bluetooth", "kTCCServiceBluetoothAlways"),
     ("focus", "kTCCServiceFocusStatus"),
+    ("notifications", NOTIFICATIONS_SERVICE),
 ];
+
+/// The notification permission's identifier: neither TCC nor locationd has it, SpringBoard's
+/// BulletinBoard server does ([`crate::ios_notification_settings`]).
+pub const NOTIFICATIONS_SERVICE: &str = "BulletinBoard";
 
 /// Maps a short privacy service name (`photos`, `camera`, `location`, ...) to the service
 /// identifier the device's privacy call takes. Identifiers that already start with
@@ -474,6 +480,10 @@ pub enum PrivacyState {
     Denied,
     /// iOS's limited access (photos, contacts).
     Limited,
+    /// iOS's notifications without a prompt: delivered to Notification Center only, in silence.
+    Provisional,
+    /// An App Clip's notifications, for some hours.
+    Ephemeral,
     /// Never decided, or reset: the app's next request prompts.
     NotDetermined,
 }
@@ -484,6 +494,8 @@ impl PrivacyState {
             PrivacyState::Granted => "granted",
             PrivacyState::Denied => "denied",
             PrivacyState::Limited => "limited",
+            PrivacyState::Provisional => "provisional",
+            PrivacyState::Ephemeral => "ephemeral",
             PrivacyState::NotDetermined => "not_determined",
         }
     }
@@ -535,8 +547,8 @@ pub fn privacy_service_name(id: &str) -> Option<&'static str> {
     PRIVACY_SERVICES.iter().find(|(short, full)| *full == id && *short != "all").map(|(short, _)| *short)
 }
 
-/// The named services that are TCC rows (short name, `kTCCService…`): every one but `all` and
-/// the two CoreLocation names, which locationd keeps.
+/// The named services that are TCC rows (short name, `kTCCService…`): every one but `all`, the two
+/// CoreLocation names, which locationd keeps, and notifications.
 pub fn tcc_services() -> Vec<(&'static str, &'static str)> {
     PRIVACY_SERVICES.iter().filter(|(short, id)| *short != "all" && id.starts_with("kTCCService")).copied().collect()
 }
@@ -1152,7 +1164,7 @@ mod tests {
         assert_eq!(privacy_service_name("kTCCServiceCamera"), Some("camera"));
         assert_eq!(privacy_service_name("kTCCServiceUbiquity"), None);
         assert_eq!(privacy_service_name("kTCCServiceAll"), None);
-        assert_eq!(tcc_services().len(), PRIVACY_SERVICES.len() - 3, "all and the two CoreLocation names aren't TCC rows");
+        assert_eq!(tcc_services().len(), PRIVACY_SERVICES.len() - 4, "all, the two CoreLocation names and notifications aren't TCC rows");
         // locationd's clients.plist `Authorization`: 1 denied, 2 when in use, 4 always; none is
         // not determined (reset removes the key).
         assert_eq!(location_state(false, Some(2)), PrivacyState::Granted);
@@ -1173,8 +1185,11 @@ mod tests {
         assert_eq!(privacy_service("location-always").as_deref(), Some("__CoreLocationAlways"));
         assert_eq!(privacy_service("__CoreLocationAlways").as_deref(), Some("__CoreLocationAlways"));
         assert!(
-            PRIVACY_SERVICES.iter().filter(|(short, _)| !short.starts_with("location")).all(|(_, id)| id.starts_with("kTCCService")),
-            "every other service is a TCC service"
+            PRIVACY_SERVICES
+                .iter()
+                .filter(|(short, _)| !short.starts_with("location") && *short != "notifications")
+                .all(|(_, id)| id.starts_with("kTCCService")),
+            "every other service but notifications is a TCC service"
         );
         let err = unknown_privacy_service("nope");
         assert!(err.starts_with("unknown privacy service `nope`"), "{err}");

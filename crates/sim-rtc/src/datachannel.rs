@@ -627,7 +627,7 @@ impl Message {
 }
 
 /// Maps stream-frame points to device pixels. `device` is the size of the frames the encoder
-/// takes (the framebuffer), in the coordinate space the device's input path uses.
+/// takes, in the coordinate space the device's input path uses (an iOS device's are upright).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayMap {
     pub device: FrameSize,

@@ -5615,15 +5615,26 @@ class PrivacyResult(_PrivacyResult, total=False):
 
 
 class _PrivacyResultStatesValue(TypedDict):
-    state: Literal["granted", "denied", "limited", "not_determined"]
+    state: Optional[Union[Literal["granted"], Literal["denied"], Literal["limited"], Literal["provisional"], Literal["ephemeral"], Literal["not_determined"]]]
 
 
 class PrivacyResultStatesValue(_PrivacyResultStatesValue, total=False):
     auth_value: Optional[float]
     authorization: Optional[float]
+    error: str
     flags: List[str]
     granted: Optional[bool]
     service: str
+    settings: Optional[PrivacyResultStatesValueSettings]
+
+
+class PrivacyResultStatesValueSettings(TypedDict):
+    alert: Optional[bool]
+    badge: Optional[bool]
+    lock_screen: Optional[bool]
+    notification_center: Optional[bool]
+    sound: Optional[bool]
+    style: Literal["none", "banner", "alert"]
 
 
 class _ProcessesResultItem(TypedDict):
