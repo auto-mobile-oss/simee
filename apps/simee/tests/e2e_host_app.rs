@@ -466,6 +466,39 @@ fn animations_are_at_their_end_at_once_when_they_are_off() {
     }
 }
 
+/// Errors, signals, options and flags have Android's numbers in the app's own code and work with them, as an emulator of
+/// Android 16 answered each. A Mac's own are others; the first line stands for every constant's number.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn the_systems_numbers_are_androids() {
+    let said = [
+        "constants: -1938099584",
+        "none there: 2 ENOENT",
+        "a directory with a file: 39 ENOTEMPTY",
+        "a long name: 36 ENAMETOOLONG",
+        "a loop: 40 ELOOP",
+        "a pipe: 11 EAGAIN, (1, 4), 3, not a socket: 88 ENOTSOCK",
+        "a pair: 11 EAGAIN, 2, no such option: 92 ENOPROTOOPT, gone: 32 EPIPE",
+        "locks: true, OverlappingFileLockException",
+        "memory: true, 7, neither shared nor private: 22 EINVAL",
+        "processes: answered kotlin.Unit, no such signal: 22 EINVAL",
+        "the system: true, true, 100, 22 EINVAL",
+        "java.nio: DirectoryNotEmptyException, NoSuchFileException, FileAlreadyExistsException, 2",
+        "java.net: true, 5, true",
+        "refused: ConnectException",
+    ];
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-numbers");
+    let apk = dir.join("numbers.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let (passed, v) = host_app(&[apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Numbers", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"][0].as_str().expect("a text");
+    assert_eq!(texts.lines().collect::<Vec<_>>(), said, "{v:#}");
+}
+
 /// The screen turns for an activity that asks, as on an Android 16 emulator of the same size: one is made again, one that
 /// handles it is told, another opens sideways by its manifest and gives its result to the one below.
 #[test]

@@ -1,18 +1,27 @@
 package dev.jasonpearson.automobile.ctrlproxy.prototype
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionDisabled
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -24,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -34,12 +44,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -48,6 +60,10 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.jasonpearson.automobile.protocol.PrototypeMediaPool
 import dev.jasonpearson.automobile.protocol.PrototypeScalar
 import dev.jasonpearson.automobile.protocol.PrototypeVideoPlayerNode
@@ -93,6 +109,7 @@ internal fun RenderPrototypeVideoPlayer(
         session.enter(slot)
         onDispose { session.leave(slot) }
       }
+      SideEffect { slot.node = node }
       PrototypeVideoSurface(node, session, slot)
       node.positionKey?.let { PrototypeVideoPosition(it, session, slot, interact) }
     }
@@ -155,16 +172,83 @@ private fun PrototypeVideoSurface(
         picture.caption?.let { PrototypeVideoCaption(it, tag) }
         if (node.controls != "none")
           PrototypeVideoControls(
-            picture,
+            session,
+            slot,
             tag,
-            slot.captions,
-            toggle = { session.toggle(slot) },
-            seek = { session.seek(slot, it) },
-            nextCaptions = { session.nextCaptions(slot) },
+            fullscreen = false.takeIf { node.fullscreen == true },
           )
       }
   }
 }
+
+/**
+ * A player over everything the prototype draws, with the built-in controls whatever the node says
+ * of its own: the spec's buttons are under it. Back and the last button put it back in its place.
+ */
+@Composable
+internal fun PrototypeFullscreenVideo(session: PrototypeMediaSession, slot: PrototypeVideoSlot) {
+  val picture = slot.picture
+  val tag = slot.node?.let { it.testTag ?: it.id } ?: slot.playerId
+  HidePrototypeSystemBars()
+  Box(
+    Modifier.fillMaxSize()
+      .background(Color.Black)
+      // Nothing under the picture hears a touch.
+      .pointerInput(Unit) { detectTapGestures {} }
+      .semantics { testTag = "$tag/fullscreenVideo" },
+    Alignment.Center,
+  ) {
+    key(slot) {
+      AndroidView(
+        factory = { context -> TextureView(context).also { session.drawFull(slot, it) } },
+        modifier = Modifier.videoFrame("fit", picture.aspect),
+        onRelease = { session.drawFull(slot, null) },
+      )
+    }
+    val poster = slot.node?.poster
+    if (poster != null && !picture.started) PrototypeVideoPoster(poster, "fit")
+    Column(
+      Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      picture.caption?.let { PrototypeVideoCaption(it, tag) }
+      PrototypeVideoControls(session, slot, tag, fullscreen = true)
+    }
+  }
+}
+
+/** Hides the bars of an activity's window until this leaves; an overlay's window has none. */
+@Composable
+private fun HidePrototypeSystemBars() {
+  val view = LocalView.current
+  val window = remember(view) { view.context.activity()?.window }
+  DisposableEffect(window) {
+    val shown = window?.let { shownSystemBars(ViewCompat.getRootWindowInsets(it.decorView)) } ?: 0
+    val bars =
+      window?.takeIf { shown != 0 }?.let { WindowCompat.getInsetsController(it, it.decorView) }
+    bars?.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    bars?.hide(shown)
+    onDispose { bars?.show(shown) }
+  }
+}
+
+/**
+ * The status and navigation bars [insets] has on screen, so that a window that had one hidden keeps
+ * it so. One by one: `isVisible` of a mask wants all of it, and `systemBars()` also holds the
+ * caption bar, which a phone never shows.
+ */
+internal fun shownSystemBars(insets: WindowInsetsCompat?): Int =
+  listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars())
+    .filter { insets?.isVisible(it) != false }
+    .fold(0, Int::or)
+
+private tailrec fun Context.activity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.activity()
+    else -> null
+  }
 
 /** How much of a node of [size] its clipped bounds in the window leave, from 0 to 1. */
 internal fun shownFraction(bounds: Rect, size: IntSize): Double {
@@ -231,13 +315,13 @@ private fun PrototypeVideoCaption(text: String, tag: String) {
 
 @Composable
 private fun PrototypeVideoControls(
-  picture: PrototypeVideoPicture,
+  session: PrototypeMediaSession,
+  slot: PrototypeVideoSlot,
   tag: String,
-  captions: List<JsonObject>,
-  toggle: () -> Unit,
-  seek: (Long) -> Unit,
-  nextCaptions: () -> Unit,
+  /** Whether the picture fills the window; null leaves the button for it out. */
+  fullscreen: Boolean?,
 ) {
+  val picture = slot.picture
   // Where a finger holds the bar; the player seeks once, when it lets go.
   var dragged by remember { mutableStateOf<Float?>(null) }
   val end = picture.durationMs.coerceAtLeast(0L)
@@ -246,7 +330,10 @@ private fun PrototypeVideoControls(
     Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).padding(end = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    IconButton(onClick = toggle, modifier = Modifier.semantics { testTag = "$tag/play" }) {
+    IconButton(
+      onClick = { session.toggle(slot) },
+      modifier = Modifier.semantics { testTag = "$tag/play" },
+    ) {
       Icon(
         if (picture.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
         contentDescription = if (picture.playing) "Pause" else "Play",
@@ -263,7 +350,7 @@ private fun PrototypeVideoControls(
       value = position.toFloat(),
       onValueChange = { dragged = it },
       onValueChangeFinished = {
-        dragged?.let { seek(it.toLong()) }
+        dragged?.let { session.seek(slot, it.toLong()) }
         dragged = null
       },
       enabled = end > 0,
@@ -275,7 +362,19 @@ private fun PrototypeVideoControls(
           contentDescription = "Position"
         },
     )
-    if (captions.isNotEmpty()) PrototypeVideoCaptionsButton(picture, tag, captions, nextCaptions)
+    if (slot.captions.isNotEmpty())
+      PrototypeVideoCaptionsButton(picture, tag, slot.captions) { session.nextCaptions(slot) }
+    if (fullscreen != null)
+      IconButton(
+        onClick = { session.toggleFullscreen(slot) },
+        modifier = Modifier.semantics { testTag = "$tag/fullscreen" },
+      ) {
+        Icon(
+          if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+          contentDescription = if (fullscreen) "Exit full screen" else "Full screen",
+          tint = Color.White,
+        )
+      }
   }
 }
 

@@ -38,6 +38,7 @@
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Moving" android:exported="true" />
     <activity android:name=".Native" android:exported="true" />
+    <activity android:name=".Numbers" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />
     <activity android:name=".Sharing" android:exported="true" />
     <activity android:name=".Forwarding" android:exported="true" />
