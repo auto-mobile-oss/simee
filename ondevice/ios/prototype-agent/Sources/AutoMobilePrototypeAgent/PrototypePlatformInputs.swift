@@ -164,6 +164,8 @@
         let model: PrototypeModel
         let style: Style?
         let label: String
+        var icon: String?
+        var tap: (() -> Void)?
 
         var body: some View {
             let colors = ComponentColors(palette: palette)
@@ -172,9 +174,9 @@
             case "large": (56, 32)
             default: (38, 21)
             }
-            let button = Button { model.activate(.node(node)) } label: {
+            let button = Button { if let tap { tap() } else { model.activate(.node(node)) } } label: {
                 HStack(spacing: 8) {
-                    if let symbol = prototypeSymbol(node.icon) {
+                    if let symbol = prototypeSymbol(icon ?? node.icon) {
                         PrototypeGlyph(symbol: symbol).font(.system(size: glyph, weight: .medium))
                     }
                     if node.label != nil { Text(label).font(.body.weight(.semibold)) }
