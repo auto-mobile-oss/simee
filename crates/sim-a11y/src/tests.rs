@@ -13,6 +13,17 @@ fn ios_form() -> A11yNode {
     ax::convert(&serde_json::from_str(FORM_IOS).expect("ax json"), 3.0)
 }
 
+#[test]
+fn a_stretched_screen_converts_each_axis_by_its_own_scale() {
+    let ax = serde_json::from_str(FORM_IOS).expect("ax json");
+    let (even, stretched) = (ax::convert(&ax, 3.0), ax::convert_by(&ax, (3.0, 6.0)));
+    for (a, b) in flat_refs(&even).into_iter().zip(flat_refs(&stretched)) {
+        let (a, b) = (a.bounds.expect("a box"), b.bounds.expect("a box"));
+        assert_eq!((a.x, a.width), (b.x, b.width));
+        assert!((b.y - 2 * a.y).abs() <= 1 && (b.height - 2 * a.height).abs() <= 2, "{a:?} {b:?}");
+    }
+}
+
 fn find_label<'a>(n: &'a A11yNode, label: &str) -> &'a A11yNode {
     flat_refs(n).into_iter().find(|n| n.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no element labeled {label}"))
 }

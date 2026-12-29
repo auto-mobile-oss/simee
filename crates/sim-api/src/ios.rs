@@ -3196,7 +3196,7 @@ impl crate::a11y::Target for A11yTarget<'_> {
             let o = crate::observe_ios::on_screen(self.s.set()?, &device.info().udid)?;
             let screen = sim_a11y::Bounds { x: 0, y: 0, width: width as i32, height: height as i32 };
             let tree = sim_core::foreground::ios_front_tree(&o, screen)?;
-            let scale = device.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0);
+            let scale = o.scale.or_else(|| device.device_type().ok().map(|t| t.screen_scale)).filter(|s| *s > 0.0);
             return Ok(crate::a11y::Reading { tree, source: "axserver", scale, covered: None });
         }
         let root = device.accessibility_tree().map_err(err)?;
@@ -3205,7 +3205,10 @@ impl crate::a11y::Target for A11yTarget<'_> {
         if !(0.5..=8.0).contains(&scale) {
             return Err(format!("the screen is {width} px wide but the app's frame is {points} points: no usable scale"));
         }
-        let tree = sim_a11y::ax::convert(&root, scale);
+        // Display Zoom stretches the picture a little more one way than the other (a zoomed iPhone 17
+        // by 3.769 and 3.784). A window that isn't the screen's shape says nothing about it.
+        let down = root.frame.map(|f| f64::from(height) / f.height).filter(|d| (d / scale - 1.0).abs() < 0.02).unwrap_or(scale);
+        let tree = sim_a11y::ax::convert_by(&root, (scale, down));
         Ok(crate::a11y::Reading { tree, source: "ax", scale: Some(scale), covered: None })
     }
 }
@@ -7967,6 +7970,7 @@ mod tests {
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
+            scale: None,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");
