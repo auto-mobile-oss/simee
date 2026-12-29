@@ -154,13 +154,78 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, found: Found) -> Resu
     let resources = emu_hostart::framework::resources(&found.image, &host.framework_cache(), profile, canceled).map_err(text)?;
     let cache = host.sdk_root.join("simee/host-art/host-app");
     let native = app::native(&cache, compiler, canceled).map_err(text)?;
-    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new() };
+    let mut ready =
+        Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: PathBuf::new(), image: None };
     ready.apk = app::mappable(&req.apk, &cache, canceled).map_err(text)?;
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = app::stubs(&ready.host(), &dir, compiler).map_err(text)?;
     drop(work);
-    launch(host, req, found.build, found.libraries, &ready)
+    #[cfg(unix)]
+    let session = boot_image::find(&mut ready, &cache);
+    let answer = launch(host, req, found.build, found.libraries, &ready);
+    // After the call, so that no run shares the processor with it.
+    #[cfg(unix)]
+    boot_image::make_later(ready, session, &cache, &host.work_root);
+    answer
+}
+
+/// The boot image runs start from (#5702): used when it is there, and made by `simee serve` once a run needed it. A
+/// run never waits for it, and one that fails to be made costs only the time it would have saved.
+#[cfg(unix)]
+mod boot_image {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use emu_hostart::boot_profile;
+    use emu_hostart::image::{self, Made, Store};
+
+    use super::{Ready, WorkDir, app};
+
+    fn store(cache: &Path) -> Option<Store> {
+        Store::at(cache.join("boot-image")).ok()
+    }
+
+    /// Has `ready` start from its image, if there is one, and gives the session that was made in.
+    pub(super) fn find(ready: &mut Ready, cache: &Path) -> Option<String> {
+        if !boot_profile::can_make(&ready.host()) {
+            return None;
+        }
+        let image = boot_profile::find(&ready.host(), &store(cache)?).ok()??;
+        ready.image = Some(image.location);
+        Some(image.session)
+    }
+
+    /// In a server that will be there long enough: makes the image on a thread of its own, when there is none or the
+    /// host was started again since.
+    pub(super) fn make_later(ready: Ready, session: Option<String>, cache: &Path, work_root: &Path) {
+        static MAKING: AtomicBool = AtomicBool::new(false);
+        let Some(now) = image::session() else { return };
+        if !crate::serving() || session.as_deref() == Some(now.as_str()) || !boot_profile::can_make(&ready.host()) {
+            return;
+        }
+        if MAKING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (cache, work_root) = (cache.to_owned(), work_root.to_owned());
+        let made = std::thread::Builder::new().name("boot-image".into()).spawn(move || {
+            if let Err(why) = make(&ready, &now, &cache, &work_root) {
+                eprintln!("simee: no boot image for host ART: {why}");
+            }
+            MAKING.store(false, Ordering::Relaxed);
+        });
+        if made.is_err() {
+            MAKING.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn make(ready: &Ready, session: &str, cache: &Path, work_root: &Path) -> Result<Made, String> {
+        let store = store(cache).ok_or("its folder isn't this user's alone")?;
+        let work = WorkDir::new(work_root)?;
+        let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
+        let host = app::Host { canceled: &|| false, ..ready.host() };
+        boot_profile::make(&host, &ready.stubs, &store, session, &dir).map_err(|e| e.to_string())
+    }
 }
 
 /// Everything a run needs, installed and built.
@@ -174,6 +239,8 @@ struct Ready {
     stubs: PathBuf,
     /// The APK, or a copy ART can map.
     apk: PathBuf,
+    /// The boot image it starts from, if one was made.
+    image: Option<PathBuf>,
 }
 
 impl Ready {
@@ -183,7 +250,7 @@ impl Ready {
             framework: &self.framework,
             resources: &self.resources,
             native: &self.native,
-            image: None,
+            image: self.image.as_deref(),
             sandbox: self.sandbox.as_ref(),
             canceled: &crate::progress::call_canceled,
         }

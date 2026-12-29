@@ -151,6 +151,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
             sandbox: None,
             stubs: root.join("missing.so"),
             apk: "/a.apk".into(),
+            image: None,
         },
     )
     .expect("answers")

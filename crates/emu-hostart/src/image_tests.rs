@@ -156,3 +156,10 @@ fn two_at_once_make_one() {
     });
     assert!(matches!(first, Ok(Made::Image(_))) && ran.get() == 1);
 }
+
+#[test]
+fn a_session_lasts_until_the_host_starts_again() {
+    let now = session().expect("a session");
+    assert_eq!(session(), Some(now));
+    assert_ne!(random().expect("a number"), random().expect("another"));
+}

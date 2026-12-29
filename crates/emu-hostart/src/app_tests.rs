@@ -16,6 +16,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/src/Properties.kt"),
     include_str!("../app/src/Reflect.kt"),
     include_str!("../app/src/Running.kt"),
+    include_str!("../app/src/Sample.kt"),
     include_str!("../app/src/Screen.kt"),
     include_str!("../app/src/Services.kt"),
     include_str!("../app/src/Shared.kt"),
