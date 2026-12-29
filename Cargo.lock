@@ -3821,6 +3821,7 @@ dependencies = [
  "gdbstub",
  "gdbstub_arch",
  "libc",
+ "memchr",
  "rustix",
  "simee-camera",
  "simee-core",
