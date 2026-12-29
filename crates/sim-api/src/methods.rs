@@ -4993,12 +4993,13 @@ fn resolve_query(s: &mut Session, p: &Value, query: &str) -> Result<(Platform, S
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
     // chosen one's full info itself.
-    // A set nothing has made has no simulators (#6025): its error is for a query no Android device matches.
+    // The namespace's own set has no simulators until something makes it (#6025): its error is for a query no Android
+    // device matches. Any other set that isn't there is mistyped, and `booted` must not mean an Android device then.
     let mut unmade = None;
     let mut all = match only {
         Some(Platform::Android) => Vec::new(),
         _ => match simulators(s) {
-            Err(e) if set_made(&s.ios.set()).is_err() => {
+            Err(e) if crate::shutdown_all::lacks_own_set(s, &s.ios.set()) => {
                 unmade = Some(e);
                 Vec::new()
             }

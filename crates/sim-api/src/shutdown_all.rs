@@ -164,7 +164,7 @@ fn within(p: &Value) -> Result<Duration, String> {
 /// Whether `on` is the environment's set, the one its namespace derives, and nothing has made it: it has
 /// no simulators to stop. The CLI sends the environment's set with every call, so a `set` parameter
 /// doesn't mean that somebody named one; its path does.
-fn lacks_own_set(s: &Session, on: &Result<Option<String>, String>) -> bool {
+pub(crate) fn lacks_own_set(s: &Session, on: &Result<Option<String>, String>) -> bool {
     #[cfg(test)]
     let state = s.fake_state_dir.clone();
     #[cfg(not(test))]
