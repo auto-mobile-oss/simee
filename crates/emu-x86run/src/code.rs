@@ -14,8 +14,9 @@ use crate::{Error, Serialized};
 /// The code cache's memory: written through one mapping, run through another. No page is ever both.
 #[derive(Debug)]
 pub struct CodeMemory {
-    writable: Mapping,
-    runnable: Mapping,
+    /// Shared with the thread that makes a large page, for as long as that takes.
+    writable: Arc<Mapping>,
+    runnable: Arc<Mapping>,
     regions: Regions,
     /// The large pages that were asked for: a guest runs code from all over the cache, and the CPU's TLBs hold too few small ones.
     large: Box<[AtomicBool]>,
@@ -120,8 +121,8 @@ impl CodeMemory {
         runnable.place(0, &file, 0, len, libc::PROT_READ | libc::PROT_EXEC).map_err(refused)?;
         let barrier = if sync_core { Barrier::SyncCore } else { Barrier::Ask(Asked::default()) };
         Ok(CodeMemory {
-            writable,
-            runnable,
+            writable: Arc::new(writable),
+            runnable: Arc::new(runnable),
             regions,
             large: (0..len / LARGE_PAGE).map(|_| AtomicBool::new(false)).collect(),
             begun: Default::default(),
@@ -149,17 +150,25 @@ impl CodeMemory {
         }
     }
 
-    /// Has the kernel make one large page of number `page`, the first time something is stored there: it takes one with something in
-    /// it. A kernel that can't leaves small ones, which work as well and slower.
+    /// Has the kernel make large pages of number `page`, where something was stored, and of the next one: the cache fills from the start.
+    /// A kernel that can't leaves small ones, which work as well and slower.
+    ///
+    /// It takes a millisecond, in which a vCPU would see no interrupt. So another thread makes the next one, before anybody needs it. Only
+    /// the first is made here, when no guest has run yet.
     fn make_large(&self, page: usize) {
-        if let Some(asked) = self.large.get(page)
-            && !asked.load(Ordering::Relaxed)
-            && !asked.swap(true, Ordering::Relaxed)
-        {
-            let at = page * LARGE_PAGE;
-            // The first call makes the page, the second has the other mapping use it whole.
-            let _ = self.writable.collapse(at) && self.runnable.collapse(at);
+        if self.asks_for(page) {
+            large(&self.writable, &self.runnable, page);
         }
+        if self.asks_for(page + 1) {
+            let (writable, runnable) = (Arc::clone(&self.writable), Arc::clone(&self.runnable));
+            // Without a thread the page stays small.
+            let _ = std::thread::Builder::new().name("x86-large-page".into()).spawn(move || large(&writable, &runnable, page + 1));
+        }
+    }
+
+    /// Whether the cache has a large page of number `page`, and the caller is the first to ask for it.
+    fn asks_for(&self, page: usize) -> bool {
+        self.large.get(page).is_some_and(|asked| !asked.load(Ordering::Relaxed) && !asked.swap(true, Ordering::Relaxed))
     }
 
     /// Stores a block that others will find. The code of every block before it is stored by now, too.
@@ -326,6 +335,12 @@ impl Asked {
     }
 }
 
+/// The kernel takes only a page with something in it. The first `collapse` makes the page, the second has the other mapping use it whole.
+fn large(writable: &Mapping, runnable: &Mapping, page: usize) {
+    let at = page * LARGE_PAGE;
+    let _ = writable.populate(at) && writable.collapse(at) && runnable.collapse(at);
+}
+
 fn refused(e: io::Error) -> Error {
     match e.raw_os_error() {
         Some(libc::EACCES | libc::EPERM) => Error::NoCode(e),
@@ -367,8 +382,12 @@ mod tests {
         // SAFETY: reads the runnable mapping, which nothing writes any more.
         let seen = |at: usize| unsafe { std::slice::from_raw_parts(code.address(at as u32) as *const u8, 16) };
         assert_eq!((seen(0x40), seen(across), seen(across + 16)), (&[0xaa; 16][..], &[0xbb; 16][..], &[0xcc; 16][..]));
+        // The one after the last that was used is made by another thread, which has the mappings until then.
+        while Arc::strong_count(&code.writable) > 1 {
+            std::thread::yield_now();
+        }
         let asked: Vec<bool> = code.large.iter().map(|l| l.load(Ordering::Relaxed)).collect();
-        assert_eq!(asked, [true, true, false, false]);
+        assert_eq!(asked, [true, true, true, false]);
         // Whether this host has large pages for shared memory at all: then both mappings use them.
         if code.writable.collapse(0) {
             let smaps = std::fs::read_to_string("/proc/self/smaps").expect("smaps");
@@ -376,7 +395,7 @@ mod tests {
                 let of = smaps.split_once(&format!("{:x}-", ptr.addr())).expect("mapped").1;
                 of.lines().find_map(|l| l.strip_prefix("ShmemPmdMapped:")).expect("a count").trim().to_string()
             };
-            assert_eq!((large(code.writable.ptr()), large(code.runnable.ptr())), ("4096 kB".into(), "4096 kB".into()));
+            assert_eq!((large(code.writable.ptr()), large(code.runnable.ptr())), ("6144 kB".into(), "6144 kB".into()));
         } else {
             eprintln!("not tested: this host makes no large pages of shared memory");
         }
