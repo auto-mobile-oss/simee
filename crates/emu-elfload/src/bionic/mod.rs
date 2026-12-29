@@ -283,6 +283,17 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pthread_gettid_np" => p::gettid_of, b"pthread_attr_getguardsize" => p::attr_getguardsize,
         b"pthread_mutexattr_setprotocol" => p::mutexattr_setprotocol, b"__android_log_assert" => s::log_assert,
         b"__android_log_buf_write" => s::log_buf_write,
+        // The phone's fonts.
+        b"ASystemFontIterator_open" => fonts::iterator_open, b"ASystemFontIterator_next" => fonts::iterator_next,
+        b"ASystemFontIterator_close" => fonts::iterator_close, b"AFont_close" => fonts::close, b"AFont_getFontFilePath" => fonts::path,
+        b"AFont_getWeight" => fonts::weight, b"AFont_isItalic" => fonts::is_italic, b"AFont_getLocale" => fonts::locale,
+        b"AFont_getCollectionIndex" => fonts::collection, b"AFont_getAxisCount" => fonts::axis_count,
+        b"AFont_getAxisTag" => fonts::axis_tag, b"AFont_getAxisValue" => fonts::axis_value,
+        // How long a frame may take, which a phone's kernel plans by and this one doesn't.
+        b"APerformanceHint_getManager" => o::hints, b"APerformanceHint_createSession" => o::hint_session,
+        b"APerformanceHint_getPreferredUpdateRateNanos" => o::hint_rate, b"APerformanceHint_updateTargetWorkDuration" => o::hinted,
+        b"APerformanceHint_reportActualWorkDuration" => o::hinted, b"APerformanceHint_closeSession" => o::hint_over,
+        b"android_res_nquery" => k::name_query, b"android_res_nresult" => k::name_result,
         // Floating point's flags have the same numbers, rounding hasn't.
         b"feclearexcept" => sys::feclearexcept, b"fetestexcept" => sys::fetestexcept, b"feraiseexcept" => sys::feraiseexcept,
         b"fegetround" => o::fegetround, b"fesetround" => o::fesetround,

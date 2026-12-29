@@ -104,6 +104,43 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertEqual(prototypePlatformSheetInset(height: nil, container: 800, floats: true), 0)
     }
 
+    /// The frames iPadOS 27.2 gave its own sheets on three iPads.
+    func testAnIPadsSheetIsACardOfTheSystemsSize() {
+        func card(_ sizing: String?, _ width: Double, _ height: Double, detents: Int = 1) -> [Double?]? {
+            PrototypePlatformSheetCard(
+                sizing: sizing, regularWidth: true, detents: detents, window: (width, height)
+            ).map { [$0.width, $0.height, $0.bottom] }
+        }
+        for sizing in [nil, "form"] {
+            XCTAssertEqual(card(sizing, 820, 1180), [580, 660, 260])
+            XCTAssertEqual(card(sizing, 1133, 744), [580, 660, 42])
+            XCTAssertEqual(card(sizing, 820, 1180, detents: 2), [580, 1128, 20])
+        }
+        XCTAssertNil(card("page", 820, 1180))
+        XCTAssertEqual(card("page", 1180, 820), [928, 756, 32])
+        XCTAssertEqual(card("page", 1032, 1376), [928, 1312, 32])
+        XCTAssertEqual(card("fitted", 1180, 820), [nil, 756, 32])
+        // Smaller than any iPad's window: inside it still.
+        XCTAssertEqual(card("form", 500, 400), [500, 336, 32])
+        for sizing in [nil, "form", "page", "fitted"] {
+            XCTAssertNil(PrototypePlatformSheetCard(
+                sizing: sizing, regularWidth: false, detents: 1, window: (956, 440)
+            ))
+        }
+    }
+
+    func testACardShrinksToItsLowestHeightAndThenMovesDown() {
+        func drag(_ heights: [Double], _ current: Double, _ drag: Double) -> [Double] {
+            let shown = prototypePlatformSheetCardDrag(heights: heights, current: current, drag: drag)
+            return [shown.height, shown.offset]
+        }
+        XCTAssertEqual(drag([300, 600], 600, 100), [500, 0])
+        XCTAssertEqual(drag([300, 600], 600, 350), [300, 50])
+        XCTAssertEqual(drag([300, 600], 300, -400), [600, 0])
+        XCTAssertEqual(drag([600], 600, -50), [600, 0])
+        XCTAssertEqual(drag([], 200, 30), [200, 30])
+    }
+
     func testTheSearchRoleSetsTheLastTabApart() throws {
         func search(_ labels: [String], _ fields: String) throws -> Int? {
             let items = labels.map { "{\"label\":\"\($0)\"}" }.joined(separator: ",")

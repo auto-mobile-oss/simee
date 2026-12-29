@@ -508,3 +508,20 @@ pub extern "C" fn fesetround(how: c_int) -> c_int {
     // SAFETY: one of the four, for this thread.
     unsafe { sys::fesetround(how << 22) }
 }
+
+/// `APerformanceHintManager`, and the session it gives: an address each, that nothing is behind.
+static HINTS: [u64; 2] = [0; 2];
+pub extern "C" fn hints() -> *const u64 {
+    &raw const HINTS[0]
+}
+pub extern "C" fn hint_session(_manager: *const u64, _threads: *const c_int, _count: usize, _target: i64) -> *const u64 {
+    &raw const HINTS[1]
+}
+/// An emulator's: a millisecond.
+pub extern "C" fn hint_rate(_manager: *const u64) -> i64 {
+    1_000_000
+}
+pub extern "C" fn hinted(_session: *const u64, _nanoseconds: i64) -> c_int {
+    0
+}
+pub extern "C" fn hint_over(_session: *const u64) {}

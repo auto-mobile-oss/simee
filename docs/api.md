@@ -769,7 +769,9 @@ keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does not
 - Android types one key stroke every 5 ms: a burst with no gap lost stretches of text in Gboard on API 34 to 36.
 - Android's `clear: true` empties the focused field first (Ctrl+A, then Delete). `select` extends a selection with
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
-  replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
+  replaces it. The Shift of a typed capital or symbol can stay in the text view's state on API 36, and the next Shift then
+  selects nothing (#5853), so `select` first presses Shift+Left and Right, which leave the caret where it was: only where
+  adb says there is a caret with text before it (`sim_core::textedit::DROP_SHIFT`). The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with Alt and Shift each pressed once
   and held (a modifier released and pressed again can lock instead, and then nothing is selected, #2213), `clear` is that then

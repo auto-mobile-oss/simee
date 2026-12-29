@@ -364,7 +364,7 @@ fn a_futex_wakes_as_many_as_asked() {
         // SAFETY: as above.
         t.spawn(|| assert_eq!(unsafe { syscall(98, &word, 137, 7, std::ptr::null(), 0, 6) }, 0));
         // SAFETY: as above.
-        let wake = |bits| unsafe { syscall(98, &word, 138, 9, std::ptr::null(), 0, bits) };
+        let wake = |bits| unsafe { syscall(98, &word, 138, 9, std::ptr::without_provenance(8), 0, bits) };
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(wake(1), 0);
         while wake(2) == 0 {
