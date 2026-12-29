@@ -985,11 +985,17 @@ for the current Android SDK License). So an SDK set up by Android Studio or `sdk
 flag, a later simee run isn't asked again, and the stock tools see simee's acceptance. A revised
 license text has a new hash and asks again. `-dry-run` names the license and needs no acceptance.
 
-**A JDK, for what runs on the device (#5575).** `observe`, `watch`, UI actions and simee's own path for settings
-run small Java programs on the device, which simee compiles on the host once per version. That needs a JDK, 11 or
-later: the first of `SIMEE_JAVAC`, `JAVA_HOME`, the `PATH` and Android Studio's own whose `java -version` answers.
+**No JDK, for what runs on the device (#6012).** `observe`, `watch`, UI actions and simee's own path for settings
+run small Java programs on the device. simee carries both already built (`crates/sim-android/native/*.dex`, 160 KB), so
+a host needs no JDK, no `build-tools` and no platform for them, and `simee doctor` asks for none. It writes them to its
+cache directory (`SIMEE_CACHE_DIR`) and pushes them from there.
+
+**A JDK, to change those programs (#5575).** A checkout whose `SimeeUi.java` or `SimeeSettings.java` differs from what
+the checked-in dex was built from compiles it on the host instead, once per version; `crates/sim-android/native/build.sh`
+rebuilds the dexes, and a test fails until they are. Compiling on the host needs the SDK's `build-tools`, a platform from
+API 34 on, and a JDK, 11 or later: the first of `SIMEE_JAVAC`, `JAVA_HOME`, the `PATH` and Android Studio's own whose `java -version` answers.
 The SDK's `d8` is run with the same one, although by itself it takes the `PATH`'s `java`. `simee doctor` says which JDK
-is used and what was wrong with any it skipped. Booting and the rest need none.
+is used then, and what was wrong with any it skipped.
 
 **A JDK, for Gradle projects (#4396).** `emu -provision-package` installs Android packages only. Building an app with Gradle (`simee build-app`, `./gradlew assembleDebug`,
 `connectedDebugAndroidTest`) needs a JDK on the `PATH` or in `JAVA_HOME`: JDK 17, which the Android

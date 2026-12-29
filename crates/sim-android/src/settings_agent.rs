@@ -4,8 +4,9 @@
 //! no `adb shell` per call. It never takes UiAutomation, so it runs beside `observe`'s server
 //! ([`crate::ui`]), uiautomator and instrumentation tests.
 //!
-//! It is built, pushed and run like the UI server: compiled with `javac` and `d8` once per source
-//! version and cached by source hash ([`dex`]), pushed to `/data/local/tmp`, run detached as shell
+//! It is carried, pushed and run like the UI server: simee's own `native/SimeeSettings.dex`, built by
+//! `native/build.sh` and cached by source hash ([`dex`]; a checkout whose source changed since
+//! compiles it with `javac` and `d8`), pushed to `/data/local/tmp`, run detached as shell
 //! (`CLASSPATH=<dex> setsid app_process /system/bin SimeeSettings <version>`). One runs per device,
 //! started by the first call that finds none and reused by every later one; [`Adb::settings_agent_stop`]
 //! stops it. Each call is one connection to `localabstract:simee-settings`: over simee's own adb
@@ -40,11 +41,12 @@ use crate::adb::OpError;
 use crate::adb::native::{DROPPED, dropped};
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
-use crate::ui::{self, Program};
+use crate::ui::{self, Embedded, Program};
 
-/// The agent's Java source, compiled on demand.
+/// The agent's Java source.
 pub const SOURCE: &str = include_str!("../native/SimeeSettings.java");
 const CLASS: &str = "SimeeSettings";
+static EMBEDDED: Embedded = Embedded::new(include_bytes!("../native/SimeeSettings.dex"), include_str!("../native/SimeeSettings.sha256"));
 const DEVICE_TMP: &str = "/data/local/tmp";
 /// Written by the agent once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-settings.pid";
@@ -72,15 +74,20 @@ pub fn dex_name() -> String {
 }
 
 fn program() -> Program {
-    Program { class: CLASS, source: SOURCE, dex: dex_name() }
+    Program { class: CLASS, source: SOURCE, dex: dex_name(), embedded: &EMBEDDED }
 }
 
-/// Builds (or reuses) the agent's dex and returns its path on the host (beside the UI server's).
+/// Whether the agent's checked-in dex is its source's, so this host builds nothing.
+pub fn embedded() -> bool {
+    EMBEDDED.is_of(SOURCE)
+}
+
+/// Writes the agent's dex to the cache, or builds it when its source changed, and returns its path on the host (beside the UI server's).
 pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
     ui::dex_of(&program(), &ui::cache_dir(), sdk_root)
 }
 
-/// The dex `android` pushes: its [`Android::settings_agent_dex`], else this host's build.
+/// The dex `android` pushes: its [`Android::settings_agent_dex`], else simee's own.
 pub fn local_dex(android: &Android) -> Result<PathBuf, String> {
     match &android.settings_agent_dex {
         Some(dex) => Ok(dex.clone()),
@@ -88,16 +95,16 @@ pub fn local_dex(android: &Android) -> Result<PathBuf, String> {
     }
 }
 
-/// Whether this host can supply the agent: its dex is given or cached, or the toolchain that
-/// builds it is here. Touches no device, so `backend: auto` can fall back to stock when it can't.
+/// Whether this host can supply the agent: its dex is given, simee's own or cached, or the
+/// toolchain that builds it is here. Touches no device, so `backend: auto` can fall back to stock when it can't.
 pub fn available(android: &Android) -> Result<(), String> {
     if let Some(dex) = &android.settings_agent_dex {
         return if dex.is_file() { Ok(()) } else { Err(format!("the settings agent's dex {} isn't a file", dex.display())) };
     }
-    if ui::cache_dir().join(dex_name()).is_file() {
+    if embedded() || ui::cache_dir().join(dex_name()).is_file() {
         return Ok(());
     }
-    ui::Toolchain::find(android.env.sdk_root.as_deref()).map(|_| ()).map_err(|e| e.replace("the UI server", "the settings agent"))
+    ui::toolchain(&program(), android.env.sdk_root.as_deref()).map(|_| ()).map_err(|e| e.replace("the UI server", "the settings agent"))
 }
 
 /// One provider call: what the agent's reply carries.

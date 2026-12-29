@@ -2,8 +2,10 @@
 //! every display, from simee's own UiAutomation server (`native/SimeeUi.java`), with no APK
 //! installed.
 //!
-//! The server is Java, built on this host with `javac` and the SDK's `d8` once per source version
-//! and cached by source hash ([`dex`]). It is pushed to `/data/local/tmp` and runs as the shell
+//! The server is Java, and simee carries its dex: `native/SimeeUi.dex`, built by `native/build.sh`, so a
+//! host needs no JDK and no SDK build-tools (#6012). [`dex`] writes it to the cache, named by the
+//! source's hash. Only a checkout whose source differs from the one the dex was built from builds it
+//! on this host, with `javac` and the SDK's `d8`. It is pushed to `/data/local/tmp` and runs as the shell
 //! user, detached with `setsid` (`CLASSPATH=<dex> app_process /system/bin SimeeUi <version>`), the
 //! way scrcpy runs its server. It holds the device's one UiAutomation connection while it runs, so
 //! `uiautomator dump`, instrumentation tests and AutoMobile's PointerInstrumentation can't connect
@@ -24,10 +26,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sim_a11y::act::{self, Act, Acted, Global};
 use sim_a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 use sim_core::ui_events::{self, UiEvent};
@@ -37,10 +41,11 @@ use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
 use crate::jdk::{Jdk, Places};
 
-/// The server's Java source, compiled on demand.
+/// The server's Java source.
 pub const SOURCE: &str = include_str!("../native/SimeeUi.java");
 /// The server's main class (the source has no package).
 const CLASS: &str = "SimeeUi";
+static EMBEDDED: Embedded = Embedded::new(include_bytes!("../native/SimeeUi.dex"), include_str!("../native/SimeeUi.sha256"));
 const DEVICE_TMP: &str = "/data/local/tmp";
 /// The running server's log: each start writes its own ([`start_log`]) and the one that serves
 /// is moved here.
@@ -166,12 +171,40 @@ pub fn cache_dir() -> PathBuf {
 
 // ---- Building ------------------------------------------------------------------------------
 
-/// What the server is built with.
+/// A program's checked-in dex, and the SHA-256 of the source it was built from.
+pub(crate) struct Embedded {
+    pub dex: &'static [u8],
+    /// `native/build.sh`'s record, as `sha256sum` prints it: the source's line, then the dex's.
+    pub sums: &'static str,
+    current: OnceLock<bool>,
+}
+
+impl Embedded {
+    pub(crate) const fn new(dex: &'static [u8], sums: &'static str) -> Embedded {
+        Embedded { dex, sums, current: OnceLock::new() }
+    }
+
+    /// Whether the dex was built from `source` (always the same one for an `Embedded`: asked once).
+    pub(crate) fn is_of(&self, source: &str) -> bool {
+        *self.current.get_or_init(|| self.sums.split_whitespace().next() == Some(sha256(source.as_bytes()).as_str()))
+    }
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether the server's checked-in dex is its source's, so this host builds nothing.
+pub fn embedded() -> bool {
+    EMBEDDED.is_of(SOURCE)
+}
+
+/// What a checkout whose source changed builds the server with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
     pub jdk: Jdk,
     pub d8: PathBuf,
-    /// A platform's `android.jar`, API 30 or later (`getWindowsOnAllDisplays`).
+    /// A platform's `android.jar`, API 34 or later.
     pub android_jar: PathBuf,
 }
 
@@ -191,8 +224,11 @@ fn platform_api(dir: &Path) -> Option<u32> {
     dir.file_name()?.to_str()?.strip_prefix("android-")?.split('.').next()?.parse().ok()
 }
 
+/// The oldest platform whose `android.jar` has every API the sources name (`ACTION_SCROLL_IN_DIRECTION`).
+const MIN_PLATFORM: u32 = 34;
+
 impl Toolchain {
-    /// The first JDK that works ([`crate::jdk`]); the newest build-tools' `d8`; the newest platform's `android.jar` from API 30 on. The error names what is missing.
+    /// The first JDK that works ([`crate::jdk`]); the newest build-tools' `d8`; the newest platform's `android.jar` from API 34 on. The error names what is missing.
     pub fn find(sdk_root: Option<&Path>) -> Result<Toolchain, String> {
         let jdk = Places::from_env().survey().jdk()?;
         let sdk =
@@ -208,10 +244,10 @@ impl Toolchain {
         let android_jar = by_version(&sdk.join("platforms"))
             .into_iter()
             .rev()
-            .filter(|d| platform_api(d).is_some_and(|api| api >= 30))
+            .filter(|d| platform_api(d).is_some_and(|api| api >= MIN_PLATFORM))
             .map(|d| d.join("android.jar"))
             .find(|p| p.is_file())
-            .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API 30 or later) and {} has none: install one with `emu -provision-package platforms;android-36`", sdk.join("platforms").display()))?;
+            .ok_or_else(|| format!("the UI server compiles against a platform's android.jar (API {MIN_PLATFORM} or later) and {} has none: install one with `emu -provision-package platforms;android-36`", sdk.join("platforms").display()))?;
         Ok(Toolchain { jdk, d8, android_jar })
     }
 
@@ -274,13 +310,17 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 /// Builds in this process so far: with the process id, what makes each build's directory unique.
 static BUILDS: AtomicU64 = AtomicU64::new(0);
 
-/// Builds (or reuses) the server's dex and returns its path on the host.
+/// Writes the server's dex to the cache, or builds it when its source changed since simee's own was built, and returns its path on the host.
 pub fn dex(sdk_root: Option<&Path>) -> Result<PathBuf, String> {
     dex_in(&cache_dir(), sdk_root)
 }
 
 fn dex_in(dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
-    dex_of(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, sdk_root)
+    dex_of(&program(), dir, sdk_root)
+}
+
+fn program() -> Program {
+    Program { class: CLASS, source: SOURCE, dex: dex_name(), embedded: &EMBEDDED }
 }
 
 /// A one-file Java program simee runs on a device through `app_process`: this server, or the
@@ -291,22 +331,51 @@ pub(crate) struct Program {
     pub source: &'static str,
     /// Its dex's file name, on the host and on the device.
     pub dex: String,
+    pub embedded: &'static Embedded,
 }
 
-/// Builds (or reuses) `program`'s dex in `dir` and returns its path on the host.
+/// `program`'s dex in `dir`: the checked-in one, written there unless it is already, or, when the source is not the one
+/// that was built from, this host's own build. Returns its path on the host.
 pub(crate) fn dex_of(program: &Program, dir: &Path, sdk_root: Option<&Path>) -> Result<PathBuf, String> {
     let out = dir.join(&program.dex);
+    if program.embedded.is_of(program.source) {
+        return write_dex(program.embedded.dex, dir, out);
+    }
     if out.is_file() {
         return Ok(out);
     }
-    let tools = Toolchain::find(sdk_root)?;
-    build_program(program, dir, &tools)
+    build_program(program, dir, &toolchain(program, sdk_root)?)
+}
+
+/// What builds `program` on this host, whose checked-in dex is another source's. The error says so.
+pub(crate) fn toolchain(program: &Program, sdk_root: Option<&Path>) -> Result<Toolchain, String> {
+    Toolchain::find(sdk_root).map_err(|e| {
+        let class = program.class;
+        format!("{e}. Or run crates/sim-android/native/build.sh: {class}.java changed since simee's own {class}.dex was built from it")
+    })
+}
+
+/// Writes `bytes` to `out`, in `dir`, in one rename, so no reader sees a part of them. A file that already holds them is left alone.
+fn write_dex(bytes: &[u8], dir: &Path, out: PathBuf) -> Result<PathBuf, String> {
+    let there = || std::fs::read(&out).is_ok_and(|b| b == bytes);
+    if there() {
+        return Ok(out);
+    }
+    let part = dir.join(format!("dex.{}.{}", std::process::id(), BUILDS.fetch_add(1, Ordering::Relaxed)));
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&part, bytes)).and_then(|()| std::fs::rename(&part, &out));
+    let _ = std::fs::remove_file(&part);
+    match written {
+        Err(e) if !there() => {
+            Err(format!("couldn't write {}: {e}; {} names another cache directory", out.display(), sim_core::dirs::CACHE_ENV))
+        }
+        _ => Ok(out),
+    }
 }
 
 /// The UI server's [`build_program`].
 #[cfg(test)]
 fn build_cached(dir: &Path, tools: &Toolchain) -> Result<PathBuf, String> {
-    build_program(&Program { class: CLASS, source: SOURCE, dex: dex_name() }, dir, tools)
+    build_program(&program(), dir, tools)
 }
 
 /// Builds `program` into a directory of this build's own and renames the dex into place, so
@@ -596,7 +665,7 @@ pub(crate) fn holder(out: &str) -> Option<String> {
 }
 
 impl Adb {
-    /// Starts the UI server unless this version already runs: builds and pushes it when needed,
+    /// Starts the UI server unless this version already runs: pushes its dex when needed,
     /// stops a server of another version, and waits for it to serve. When another UiAutomation
     /// client holds the connection the error says so and names the processes that look like one.
     pub fn ui_start(&self, sdk_root: Option<&Path>) -> Result<UiServer, String> {

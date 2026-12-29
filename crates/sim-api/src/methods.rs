@@ -2215,7 +2215,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          there); list returns {namespace, count, settings: {key: value}}. Each result names user when one was given. backend: \
          native (API 30+) is simee's settings agent in the guest, a provider call over its socket with no adb shell per call \
          (started on first use and reused); stock is `adb shell settings`; auto prefers native and runs stock, saying why, \
-         when this host can't supply the agent (no cached dex, no javac or d8) or the device is older. A value of null reads \
+         when the agent can't start or the device is older. A value of null reads \
          as no key; over stock, in list, a multi-line value's later lines that look like key=value read as rows (get reads it \
          exactly; native keeps each row whole). Not on iOS",
     ),

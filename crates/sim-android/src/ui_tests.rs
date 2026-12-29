@@ -1438,8 +1438,89 @@ fn the_server_builds_with_javac_and_d8() {
     assert!(bytes.starts_with(b"dex\n"), "a dex file");
     let left: Vec<String> = std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(left, [dex_name()], "no build directory is left");
-    assert_eq!(dex_in(&dir, None).expect("cached"), dex, "a second call reuses it without a toolchain");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each on-device program's class, source, checked-in dex and `native/build.sh`'s record of both.
+const CARRIED: [(&str, &str, &[u8], &str); 2] = [
+    (CLASS, SOURCE, include_bytes!("../native/SimeeUi.dex"), include_str!("../native/SimeeUi.sha256")),
+    (
+        "SimeeSettings",
+        crate::settings_agent::SOURCE,
+        include_bytes!("../native/SimeeSettings.dex"),
+        include_str!("../native/SimeeSettings.sha256"),
+    ),
+];
+
+#[test]
+fn the_carried_dexes_are_built_from_the_sources_beside_them() {
+    for (class, source, dex, sums) in CARRIED {
+        let now = format!("{}  {class}.java\n{}  {class}.dex\n", sha256(source.as_bytes()), sha256(dex));
+        assert_eq!(now, sums, "{class}.java or its dex changed: run crates/sim-android/native/build.sh and commit what it writes");
+        assert!(dex.starts_with(b"dex\n039\0"), "the dex version Android 9 and later read: {:?}", &dex[..8]);
+        let name = format!("L{class};");
+        assert!(dex.windows(name.len()).any(|w| w == name.as_bytes()), "{name} is in it");
+        assert!(dex.len() < 128 * 1024, "a program, not a library: {} bytes", dex.len());
+    }
+    assert!(!crate::jdk::needed(), "so no host is asked for a JDK");
+}
+
+/// This test's name, for the copy of itself it runs.
+const NO_TOOLS: &str = "ui::tests::a_host_with_no_jdk_and_no_build_tools_has_both_dexes";
+
+/// The test runs itself again as a host with nothing to build with: no `java`, `javac` or `d8` on the PATH, no
+/// JAVA_HOME, no Android SDK, and an empty cache.
+#[test]
+fn a_host_with_no_jdk_and_no_build_tools_has_both_dexes() {
+    const CHILD: &str = "SIMEE_TEST_NO_TOOLS";
+    if std::env::var_os(CHILD).is_some() {
+        for tool in ["java", "javac", "d8"] {
+            assert_eq!(sim_core::exe::find(tool), None, "{tool}");
+        }
+        assert!(Toolchain::find(None).is_err(), "nothing builds here");
+        let (ui, agent) = (dex(None).expect("the UI server"), crate::settings_agent::dex(None).expect("the settings agent"));
+        assert_eq!(std::fs::read(&ui).expect("read"), CARRIED[0].2);
+        assert_eq!(std::fs::read(&agent).expect("read"), CARRIED[1].2);
+        println!("both dexes are here");
+        return;
+    }
+    let d = sim_core::scratch::Scratch::new("simee-ui-no-tools");
+    let out = Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", NO_TOOLS, "--nocapture"])
+        .env(CHILD, "1")
+        .env("PATH", d.join("empty"))
+        .env(sim_core::dirs::CACHE_ENV, d.join("cache"))
+        .envs(["JAVA_HOME", "SIMEE_JAVAC", "ANDROID_HOME", "ANDROID_SDK_ROOT", sim_core::dirs::SDK_ENV].map(|k| (k, "")))
+        .output()
+        .expect("runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("both dexes are here"), "{text}");
+}
+
+#[test]
+fn a_dex_the_cache_has_wrong_is_written_again_and_one_that_cant_be_written_says_so() {
+    let d = sim_core::scratch::Scratch::new("simee-ui-carried");
+    let out = d.join(dex_name());
+    std::fs::write(&out, b"").expect("a file never written out");
+    assert_eq!(dex_in(&d, None).expect("written"), out);
+    assert_eq!(std::fs::read(&out).expect("read"), EMBEDDED.dex);
+    assert_eq!(std::fs::read_dir(&*d).expect("dir").count(), 1, "no part of it is left");
+    let file = out.join("a-file-is-no-directory");
+    let e = dex_in(&file, None).expect_err("not a directory");
+    assert!(e.contains("couldn't write") && e.contains(sim_core::dirs::CACHE_ENV), "{e}");
+}
+
+/// A checkout whose source changed since the dex was built never runs the old one: it uses its own build, or says what
+/// would make one.
+#[test]
+fn a_source_that_changed_is_not_served_by_the_carried_dex() {
+    static OTHER: Embedded = Embedded::new(b"dex of the source before", "00  SimeeUi.java\n");
+    let program = Program { embedded: &OTHER, ..program() };
+    let d = sim_core::scratch::Scratch::new("simee-ui-changed");
+    let e = dex_of(&program, &d, None).expect_err("nothing to build with");
+    assert!(e.contains("crates/sim-android/native/build.sh") && e.contains("SimeeUi.java changed"), "{e}");
+    std::fs::write(d.join(dex_name()), b"built here").expect("this host's build");
+    assert_eq!(std::fs::read(dex_of(&program, &d, None).expect("reused")).expect("read"), b"built here");
 }
 
 /// A `java` that does nothing exits 0, and so does the `d8` script around it: the error names both,
