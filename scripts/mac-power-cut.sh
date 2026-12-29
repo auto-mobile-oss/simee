@@ -121,7 +121,7 @@ root() {
 }
 # messages FILE: what the guest's kernel says is wrong with its file systems, without the times.
 messages() {
-  sh 'dmesg | grep -iE "EXT4-fs (error|warning)|F2FS-fs.*(error|corrupt|inconsisten|invalid)|fs_mgr.*(fail|unable)"' |
+  sh 'dmesg | grep -iE "EXT4-fs (error|warning)|F2FS-fs.*(error|corrupt|inconsistent|invalid)|fs_mgr.*(fail|unable)"' |
     sed -E 's/^\[ *[0-9.]+\] *(\[ *T[0-9]+\] *)?//' | sort -u >"$1"
 }
 cut_power() {
