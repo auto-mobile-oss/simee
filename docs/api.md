@@ -1400,8 +1400,8 @@ says what an agent needs to choose and call it. The rest is here.
   - iOS coordinates are upright everywhere (#943): `screen` reports the upright size, and `tap`, `swipe`, `touch`,
     `stylus` and `pointer` take points (and `edge`) of the upright screen, mapped onto the framebuffer through the same
     turn, so a point read off a screenshot is tapped where it shows. `panel: true` on `screen`, `tap`, `swipe` and `touch`
-    takes the framebuffer's own unturned pixels instead, for a client that shows the framebuffer as stored (a stream's
-    viewer: `stream_start` sends it unturned). The `fold` result's `width` and `height` are upright too.
+    takes the framebuffer's own unturned pixels instead, for a client that shows the framebuffer as stored. Streams and
+    recordings are upright, so a stream's viewer needs no `panel` (#3055). The `fold` result's `width` and `height` are upright too.
   - Agent-sized (#200): `scale` (a factor over 0, at most 1) or `max_size` (the longest side's cap in pixels; 0 is full size, as
     in `stream_start`; an image that already fits is left as it is) shrinks the image by area averaging, and `format: "jpeg"`
     with `quality` (1-100, default 80; chroma is subsampled below 90) encodes it as a baseline JPEG, its bytes in `jpeg`

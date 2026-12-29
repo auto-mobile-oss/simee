@@ -11,13 +11,15 @@
 //!
 //! Public frameworks, linked; the symbols newer than macOS 10.15
 //! (`kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel`, macOS 12;
-//! `VTRegisterSupplementalVideoDecoderIfAvailable`, macOS 11) are looked up at runtime, so a
+//! `VTRegisterSupplementalVideoDecoderIfAvailable`, macOS 11; `VTPixelRotationSession*`, macOS 13) are looked up at runtime, so a
 //! missing one is [`Error::Unsupported`].
 
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::Mutex;
 use std::time::Duration;
+
+use sim_core::rotation::Rotation;
 
 use crate::display::Surface;
 use crate::error::{Error, Result};
@@ -455,6 +457,17 @@ impl PixelBufferPool {
         (self.width, self.height)
     }
 
+    /// A buffer from the pool, its pixels whatever they last were.
+    fn empty(&self) -> Result<PixelBuffer> {
+        let mut out = ptr::null_mut();
+        // SAFETY: `self.pool` is live; `out` is written on success.
+        let rc = unsafe { CVPixelBufferPoolCreatePixelBuffer(ptr::null(), self.pool, &mut out) };
+        if rc != 0 || out.is_null() {
+            return Err(Error::Service { op: "CVPixelBufferPoolCreatePixelBuffer", message: format!("CVReturn {rc}") });
+        }
+        Ok(PixelBuffer(out))
+    }
+
     /// A buffer from the pool holding `pixels`: `height` rows of `stride` bytes, each starting with
     /// `width * 4` bytes of pixels in the pool's [`PixelFormat`]. One copy: a single `memcpy` when
     /// the strides match.
@@ -464,13 +477,8 @@ impl PixelBufferPool {
         if stride < row || pixels.len() < stride * (rows - 1) + row {
             return Err(Error::Invalid(format!("{} bytes for {}x{} at stride {stride}", pixels.len(), self.width, self.height)));
         }
-        let mut out = ptr::null_mut();
-        // SAFETY: `self.pool` is live; `out` is written on success.
-        let rc = unsafe { CVPixelBufferPoolCreatePixelBuffer(ptr::null(), self.pool, &mut out) };
-        if rc != 0 || out.is_null() {
-            return Err(Error::Service { op: "CVPixelBufferPoolCreatePixelBuffer", message: format!("CVReturn {rc}") });
-        }
-        let buffer = PixelBuffer(out);
+        let buffer = self.empty()?;
+        let out = buffer.0;
         // SAFETY: `out` is a live pixel buffer; flags 0 locks for writing.
         check("CVPixelBufferLockBaseAddress", unsafe { CVPixelBufferLockBaseAddress(out, 0) })?;
         // SAFETY: the buffer is locked, so its base address and stride are stable.
@@ -507,6 +515,94 @@ impl Drop for PixelBufferPool {
     fn drop(&mut self) {
         // SAFETY: this handle owns one reference to a live pool.
         unsafe { CFRelease(self.pool.cast_const()) }
+    }
+}
+
+/// Turns pictures by quarters into buffers of its own: a `VTPixelRotationSession`, or a copy on the
+/// CPU where VideoToolbox has none (before macOS 13; its functions are looked up at runtime).
+pub struct PixelRotator {
+    session: Option<RotationSession>,
+    pool: Option<PixelBufferPool>,
+}
+
+type RotateImage = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> OSStatus;
+
+struct RotationSession {
+    /// An owned `VTPixelRotationSessionRef`.
+    session: Cf,
+    rotate: RotateImage,
+    /// The turn the session is set to.
+    turn: Option<Rotation>,
+}
+
+// SAFETY: a VTPixelRotationSession is a reference-counted CF object with no thread of its own; this
+// handle owns the one reference and uses it from one thread at a time (`&mut self`).
+unsafe impl Send for RotationSession {}
+
+impl RotationSession {
+    fn new() -> Result<RotationSession> {
+        let create = rt::default_symbol(c"VTPixelRotationSessionCreate")?;
+        let rotate = rt::default_symbol(c"VTPixelRotationSessionRotateImage")?;
+        type Create = unsafe extern "C" fn(CFAllocatorRef, *mut *mut c_void) -> OSStatus;
+        // SAFETY: the symbols are VideoToolbox's functions of these signatures
+        // (`VTPixelRotationSession.h`).
+        let (create, rotate) = unsafe {
+            (std::mem::transmute::<*mut c_void, Create>(create.as_ptr()), std::mem::transmute::<*mut c_void, RotateImage>(rotate.as_ptr()))
+        };
+        let mut out = ptr::null_mut();
+        // SAFETY: a null allocator is the default one; `out` is written on success.
+        check("VTPixelRotationSessionCreate", unsafe { create(ptr::null(), &mut out) })?;
+        if out.is_null() {
+            return Err(Error::Service { op: "VTPixelRotationSessionCreate", message: "no session".into() });
+        }
+        Ok(RotationSession { session: Cf(out.cast_const()), rotate, turn: None })
+    }
+
+    fn set(&mut self, turn: Rotation) -> Result<()> {
+        if self.turn == Some(turn) {
+            return Ok(());
+        }
+        let name = match turn {
+            Rotation::Deg0 => c"kVTRotation_0",
+            Rotation::Deg90 => c"kVTRotation_CW90",
+            Rotation::Deg180 => c"kVTRotation_180",
+            Rotation::Deg270 => c"kVTRotation_CCW90",
+        };
+        let (key, value) = (rt::default_symbol(c"kVTPixelRotationPropertyKey_Rotation")?, rt::default_symbol(name)?);
+        // SAFETY: both symbols are `const CFStringRef`s VideoToolbox exports, live for the process.
+        let (key, value) = unsafe { (*key.as_ptr().cast::<CFStringRef>(), *value.as_ptr().cast::<CFStringRef>()) };
+        // SAFETY: the session is live, and the property takes one of these strings.
+        check("VTSessionSetProperty(Rotation)", unsafe { VTSessionSetProperty(self.session.0.cast_mut(), key, value) })?;
+        self.turn = Some(turn);
+        Ok(())
+    }
+}
+
+impl Default for PixelRotator {
+    fn default() -> Self {
+        PixelRotator { session: RotationSession::new().ok(), pool: None }
+    }
+}
+
+impl PixelRotator {
+    /// `picture` (BGRA) turned clockwise by `turn`, in a buffer of the rotator's pool.
+    pub fn turned(&mut self, picture: &PixelBuffer, turn: Rotation) -> Result<PixelBuffer> {
+        let size = turn.turned(picture.size());
+        if self.pool.as_ref().is_none_or(|p| p.size() != size) {
+            self.pool = Some(PixelBufferPool::new(size.0, size.1, PixelFormat::Rgba)?);
+        }
+        let pool = self.pool.as_ref().ok_or_else(|| Error::Invalid("no pool".into()))?;
+        let Some(session) = &mut self.session else {
+            let (width, height) = picture.size();
+            let mut out = vec![0; width as usize * height as usize * 4];
+            sim_core::rotation::rotate_rgba_into(&picture.rgba()?, width, height, turn, &mut out);
+            return pool.fill(&out, size.0 as usize * 4);
+        };
+        session.set(turn)?;
+        let out = pool.empty()?;
+        // SAFETY: the session and both pixel buffers are live; `out` has the turned size.
+        check("VTPixelRotationSessionRotateImage", unsafe { (session.rotate)(session.session.0.cast_mut(), picture.0, out.0) })?;
+        Ok(out)
     }
 }
 
@@ -1128,6 +1224,28 @@ mod tests {
         assert_eq!(CMTime::INVALID.to_duration(), None);
         let ninety_k = CMTime { value: 90_000, timescale: 90_000, flags: CMTIME_VALID, epoch: 0 };
         assert_eq!(ninety_k.to_duration(), Some(Duration::from_secs(1)));
+    }
+
+    /// Every pixel of a picture ends up where a clockwise turn puts it, on VideoToolbox and on the
+    /// CPU fallback alike.
+    #[test]
+    fn a_picture_turns_clockwise() {
+        let (w, h) = (64usize, 32usize);
+        let block = |x: usize, y: usize| [(x / 16) as u8 * 60, (y / 16) as u8 * 200, 30, 255];
+        let pixels: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| block(x, y))).collect();
+        let pool = PixelBufferPool::new(w as u32, h as u32, PixelFormat::Rgba).expect("pool");
+        let picture = pool.fill(&pixels, w * 4).expect("fill");
+        let mut rotators = [PixelRotator::default(), PixelRotator { session: None, pool: None }];
+        assert!(rotators[0].session.is_some(), "VideoToolbox turns pictures on macOS 13 and later");
+        for turn in [Rotation::Deg90, Rotation::Deg180, Rotation::Deg270, Rotation::Deg90] {
+            let mut want = vec![0; pixels.len()];
+            let size = sim_core::rotation::rotate_rgba_into(&pixels, w as u32, h as u32, turn, &mut want);
+            for (i, rotator) in rotators.iter_mut().enumerate() {
+                let turned = rotator.turned(&picture, turn).expect("turned");
+                assert_eq!((turned.size(), &turned.fourcc()), (size, b"BGRA"));
+                assert!(turned.rgba().expect("pixels") == want, "{turn:?}, rotator {i}");
+            }
+        }
     }
 
     #[test]
