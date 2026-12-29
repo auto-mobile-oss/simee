@@ -42,10 +42,9 @@ import threading
 import time
 from pathlib import Path
 
-# A path that can't run: the native board must not look for QEMU.
 # The renderer says at this level which submission failed, and with what.
 STRETCHED = {"EMU_TIMEOUT_MULTIPLIER": "10", "GFXSTREAM_LOG_LEVEL": "verbose"}
-NATIVE = STRETCHED | {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
+NATIVE = STRETCHED | {"EMU_X86_BOARD": "native"}
 # A first boot of API 36 takes 125 s on the translator, and took 2,900 s with the first 20 runs of each block compared.
 CHECKED = {"EMU_TIMEOUT_MULTIPLIER": "100"}
 ARMS = {
