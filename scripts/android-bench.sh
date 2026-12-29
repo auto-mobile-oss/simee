@@ -86,7 +86,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     r=$(ps -o rss= -p $pid $(pgrep -P $pid) 2>/dev/null | awk '{s+=$1} END{print s+0}'); [ "$r" -gt "$rss" ] && rss=$r
   fi
   [ -z "$t_adb" ] && "$adb" -s "$serial" get-state 2>/dev/null | grep -q device && t_adb=$(since "$t0")
-  if [ "$kind" != emu ] || [ -n "$t_line" ] || [ $((tick % 14)) -eq 0 ] || { grep -q '^emu: boot completed' "$out/$label.log" 2>/dev/null && t_line=$(since "$t0" 2); }; then
+  if [ "$kind" != emu ] || [ -n "$t_line" ] || [ $((tick % 14)) -eq 0 ] || { grep -q 'emu: boot completed in' "$out/$label.log" 2>/dev/null && t_line=$(since "$t0" 2); }; then
     [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { state=booted; break; }
   fi
   sleep "${POLL:-0.15}"
@@ -107,7 +107,7 @@ wrong=$(emu_not_simees_renderer "$out/$label.log" 2>/dev/null) && {
 renderer=$(log_renderer "$out/$label.log" | tr ' ' '_')
 cpu_boot=$(cpu_s); l1=$(load1)
 # emu's own figure (seconds from its start to the guest's boot event), when it printed one.
-emu_s=$(sed -n 's/^emu: boot completed in \([0-9.]*\)s.*/\1/p' "$out/$label.log" 2>/dev/null | head -1)
+emu_s=$(sed -n 's/.*emu: boot completed in \([0-9.]*\)s.*/\1/p' "$out/$label.log" 2>/dev/null | head -1)
 # vCPU0's guest entries at boot: the sum of its exit counters on emu's -verbose line.
 runs0=$(sed -n 's/^emu: at boot completed: *vcpu0: //p' "$out/$label.log" 2>/dev/null | head -1 | tr ' ' '\n' | awk -F= 'NF == 2 { s += $2; n++ } END { if (n) print s }')
 starved=$(awk -v a="$l0" -v b="$l1" -v n="$ncpu" 'BEGIN { print (a > n || b > n) ? "yes" : "no" }')

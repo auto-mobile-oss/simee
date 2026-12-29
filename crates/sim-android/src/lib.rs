@@ -284,7 +284,8 @@ impl LogTail {
         self.partial.extend_from_slice(&new);
         let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return false };
         let done: Vec<u8> = self.partial.drain(..=end).collect();
-        String::from_utf8_lossy(&done).lines().any(|l| l.starts_with("emu: boot completed"))
+        // Anywhere in a line: the renderer writes to the same log, and half a line of its own can come first.
+        String::from_utf8_lossy(&done).contains("emu: boot completed in ")
     }
 }
 
@@ -6481,6 +6482,8 @@ esac
         file.write_all(b"leted in 9.1s\nmore\n").expect("write");
         assert!(tail.saw_boot());
         assert!(!tail.saw_boot(), "seen lines aren't read again");
+        std::fs::write(&path, "gfxstream: emu: boot completed in 15.5s\n").expect("log");
+        assert!(LogTail::new(&path).saw_boot(), "half a line of the renderer's came first");
         std::fs::remove_dir_all(dir).ok();
     }
 
