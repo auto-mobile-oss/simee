@@ -22,14 +22,15 @@ for way in stock port; do
     sleep 0.2
   done
   sleep 20
+  timeout 60 $adb wait-for-device
   mark="the last line of $way $RANDOM"
   $adb shell "log -t LogPort 'first	tab
 second line'; log -t LogPort '$mark'" || true
   before=$($adb emu rotation 2>&1 | head -1 | tr -d '\r')
-  $adb emu rotate >/dev/null 2>&1
+  $adb shell cmd window user-rotation lock 1 >/dev/null 2>&1
   sleep 4
   after=$($adb emu rotation 2>&1 | head -1 | tr -d '\r')
-  prop=$($adb shell getprop vendor.qemu.vport.logcat | tr -d '\r')
+  prop=$($adb shell 'getprop vendor.qemu.vport.modem; ls /dev/vport*p11' 2>&1 | tr -d '\r' | paste -sd' ')
   kill -INT $pid
   wait $pid
   cat "$out/$way.txt".1 "$out/$way.txt" >"$out/all" 2>/dev/null || cp "$out/$way.txt" "$out/all"

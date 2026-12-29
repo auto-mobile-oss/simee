@@ -85,16 +85,15 @@ jobs:
       fail-fast: false
       matrix:
         i:
-          - {api: "31", tag: google_apis}
-          - {api: "32", tag: google_apis}
-          - {api: "33", tag: google_apis}
           - {api: "34", tag: google_apis}
           - {api: "35", tag: google_apis}
           - {api: "36", tag: default}
           - {api: "36", tag: google_apis_playstore}
           - {api: "37.0", tag: default}
           - {api: "36", tag: android-tv}
-          - {api: "36", tag: android-wear}
+          - {api: "36", tag: android-wear-signed}
+          - {api: "36.1", tag: google_apis}
+          - {api: "36", tag: google_apis}
           - {api: "34-ext9", tag: android-automotive}
     steps:
       - name: Paths
@@ -120,4 +119,4 @@ jobs:
           name: image-${{ matrix.i.api }}-${{ matrix.i.tag }}
           path: out
 
-# second try
+# third try
