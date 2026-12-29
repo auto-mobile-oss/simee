@@ -88,17 +88,29 @@ fn load(v: &AppleChangeView, id: &str) -> Result<Catalog, Miss> {
         Exec::Cancelled => return Err(Miss::Canceled),
         Exec::Failed { .. } => {
             return Err(Miss::Absent(
-                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`)"
+                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`; \
+                 without sudo, `simee tooling xcode prepare --print` prints the script an administrator runs)"
                     .into(),
             ));
         }
     }
-    let scratch = rf::unique_sibling(&v.state.join(rt::DIR).join(".catalog"), "part");
+    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
+    read_catalog(v.native.fetch, &v.native.catalog_url, v.state)
+}
+
+/// The catalog's URL: `SIMEE_RUNTIME_CATALOG_URL` (a mirror, for a farm that reaches Apple's through
+/// one), else Apple's.
+pub fn catalog_url() -> String {
+    std::env::var("SIMEE_RUNTIME_CATALOG_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| rf::CATALOG_URL.to_owned())
+}
+
+/// Fetches and parses the catalog at `url`. The caller has checked the Xcode license.
+pub fn read_catalog(fetch: &dyn Fetch, url: &str, state: &Path) -> Result<Catalog, Miss> {
+    let scratch = rf::unique_sibling(&state.join(rt::DIR).join(".catalog"), "part");
     if let Some(dir) = scratch.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
-    let text = rf::fetch_text(v.native.fetch, &v.native.catalog_url, &scratch, rf::MAX_CATALOG_BYTES, &call_canceled)
+    let text = rf::fetch_text(fetch, url, &scratch, rf::MAX_CATALOG_BYTES, &call_canceled)
         .map_err(|e| if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("Apple's runtime catalog: {e}")) })?;
     rc::parse(&text).map_err(|e| Miss::Failed(format!("Apple's runtime catalog: {}", e.0)))
 }

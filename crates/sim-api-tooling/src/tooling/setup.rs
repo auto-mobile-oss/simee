@@ -8,7 +8,9 @@
 //! the user in their terminal) runs what is left.
 //!
 //! simee runs the user's own tools and bundles none. A step that needs root runs as `sudo -n`, and
-//! when sudo wants a password the run stops and names the command for the user's terminal; an
+//! when sudo wants a password the run stops and names the command for the user's terminal. A user
+//! who can't use sudo (#6016) never tries it: the run stops with `needs_admin` and saves
+//! `xcode-prepare.sh`, the script an administrator runs once, and the same call then goes on. An
 //! Apple ID sign-in is never simee's: the run stops and says to run `xcodes signin`.
 //!
 //! What it keeps, in `<state>/tooling/setup/` (0700): `plans/<token>.json` (each plan's commands,
@@ -23,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_setup::{self as setup, Plan, Probe, Request, Step};
+use sim_apple_tooling::xcode_prepare;
 
 use crate::params::str_param;
 use crate::progress::{call_canceled, call_step};
@@ -105,6 +108,7 @@ pub fn detected(p: &Probe) -> Value {
             "license_accepted": x.license_accepted,
             "license_id": x.license_id,
             "first_launch_done": x.first_launch_done,
+            "needs_root": x.needs_root(),
             "runtimes_ready": match &x.ready {
                 Ok(r) => json!(r.iter().map(|os| setup::runtime_name(*os)).collect::<Vec<_>>()),
                 Err(e) => json!({"error": e}),
@@ -114,6 +118,7 @@ pub fn detected(p: &Probe) -> Value {
         })).collect::<Vec<_>>(),
         "xcode_select": p.xcode_select,
         "homebrew_ask": p.homebrew_ask,
+        "can_sudo": p.can_sudo,
     })
 }
 
@@ -408,10 +413,30 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let mut accepted = Vec::new();
     let total = steps.len() as u64;
     let mut stopped = None;
+    let mut needs_admin = None;
     for (i, s) in steps.iter().enumerate() {
         let entry = |status: &str| json!({"id": s.id, "command": s.command(), "status": status});
         if stopped.is_some() {
             results.push(entry("not_run"));
+            continue;
+        }
+        if s.sudo && probe.can_sudo == Some(false) {
+            // Never tried: this user's sudo could only refuse, and be logged as an incident.
+            let admin = admin_script(v, fresh.target.as_ref().map(|t| t.app.as_str()).unwrap_or_default(), o.request.select)?;
+            let why = format!(
+                "this step needs root and this user can't use sudo (not root, not in the admin group): an administrator reads {} and runs `{}` once, then repeat this call with the same `plan_token`",
+                admin["script"].as_str().unwrap_or("?"),
+                admin["run"].as_str().unwrap_or("?")
+            );
+            let mut r = entry("needs_admin");
+            r["reason"] = json!(why);
+            log(
+                v.state,
+                &json!({"at": unix(SystemTime::now()), "plan_token": given, "step": s.id, "command": s.command(), "status": "needs_admin", "reason": why}),
+            );
+            results.push(r);
+            needs_admin = Some(admin);
+            stopped = Some(why);
             continue;
         }
         call_step("setup", i as u64, total, s.what.clone());
@@ -496,7 +521,70 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     if let Some(why) = stopped {
         out["stopped"] = json!(why);
     }
+    if let Some(admin) = needs_admin {
+        out["status"] = json!("needs_admin");
+        out["needs_admin"] = admin;
+    }
     Ok(out)
+}
+
+/// Saves the administrator's script for `app` (#6016) and says how to run it. The Xcode is read again:
+/// this run may have installed it.
+fn admin_script(v: &SetupView, app: &str, select: bool) -> Result<Value, String> {
+    let now = (v.probe)()?;
+    let license_id = now.installed.iter().find(|x| x.app == app).and_then(|x| x.license_id.clone());
+    let path = setup_dir(v.state).join(xcode_prepare::FILE);
+    let text = xcode_prepare::script(app, license_id.as_deref(), select);
+    sim_core::perf::private_dir(&setup_dir(v.state))
+        .and_then(|()| sim_core::perf::private_file().write(true).create(true).truncate(true).open(&path))
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("saving the administrator's script {}: {e}", path.display()))?;
+    Ok(json!({
+        "script": path,
+        "run": xcode_prepare::run_line(&path.display().to_string()),
+        "xcode": app,
+        "license": {"name": setup::XCODE_LICENSE, "license_id": license_id},
+    }))
+}
+
+/// `tooling_xcode {prepare: "plan"}` (#6016): the privileged steps left for the Xcode `req` names (else
+/// the one simee uses), and the script that takes them. It reads only.
+pub fn prepare(probe: &Probe, req: &Request) -> Result<Value, String> {
+    if let Some(v) = req.xcode
+        && !probe.installed.iter().any(|x| x.version == Some(v))
+    {
+        return Err(format!("Xcode {v} isn't installed: install it first (`simee tooling setup`), then prepare it"));
+    }
+    let p = setup::plan(probe, req);
+    if let Some(b) = p.blocked {
+        return Err(b);
+    }
+    let target = p.target.ok_or("no Xcode to prepare")?;
+    let Some(x) = probe.installed.iter().find(|x| x.app == target.app) else {
+        return Err(format!("{}: install it first (`simee tooling setup`), then prepare it", target.why));
+    };
+    let steps: Vec<Value> = p.steps.iter().filter(|s| s.sudo).map(step_json).collect();
+    let done = steps.is_empty();
+    Ok(json!({
+        "prepare": "plan",
+        "app": x.app,
+        "version": x.version.map(|v| v.to_string()),
+        "build": x.build,
+        "why": target.why,
+        "license": {"name": setup::XCODE_LICENSE, "license_id": x.license_id, "accepted": x.license_accepted,
+                    "text": format!("{}/Contents/Resources/License.rtf", x.app)},
+        "first_launch_done": x.first_launch_done,
+        "needs_root": x.needs_root(),
+        "can_sudo": probe.can_sudo,
+        "steps": steps,
+        "script": xcode_prepare::script(&x.app, x.license_id.as_deref(), req.select),
+        "accept_flag": xcode_prepare::ACCEPT,
+        "next": if done {
+            "nothing needs root: the script would change nothing".to_owned()
+        } else {
+            format!("save `script` to a file; an administrator reads it and runs `sudo /bin/sh <file> {}`", xcode_prepare::ACCEPT)
+        },
+    }))
 }
 
 /// How long a cancelled step's process group gets after SIGINT, and again after SIGTERM, before

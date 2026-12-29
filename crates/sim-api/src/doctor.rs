@@ -208,8 +208,14 @@ fn jdk() -> core::JdkReport {
     }
 }
 
-/// Everything `doctor` returns.
-pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+/// The feature matrix's rows, of one platform when `scope` names it.
+fn features(host: &support::Host, scope: Option<sim_core::platform::Platform>) -> Vec<support::Status> {
+    support::evaluate(host).into_iter().filter(|f| scope.is_none_or(|s| s.as_str() == f.platform)).collect()
+}
+
+/// Everything `doctor` returns. `platform` judges the host for that platform's devices alone (#6024).
+pub(crate) fn call(_: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+    let scope = crate::params::opt_platform(p)?;
     let m = sim_host::machine();
     let (dev, reason, tried) = developer_dir();
     let xc = dev.as_ref().and_then(|(d, _)| xcode(d));
@@ -275,6 +281,9 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
         v.largest_device = emu_avd::volume::largest_device(&emu_avd::Env::from_env().avd_home);
     }
     findings.extend(volumes.iter().flat_map(|(uses, v)| uses.iter().flat_map(|u| sim_core::volume::findings(*u, v))));
+    if let Some(scope) = scope {
+        findings = core::scoped(findings, scope);
+    }
     let health = sim_host::global().report(sim_host::Thresholds::default());
     let health = serde_json::to_value(health).ok();
     Ok(json!({
@@ -289,6 +298,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "selected_by": dev.as_ref().map(|d| d.1),
             "reason": reason,
             "tried": tried,
+            "installed": crate::tooling::apple::first_runs(),
         },
         "hypervisor": {
             "hv_support": m.hv_support,
@@ -306,7 +316,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "reason": h["verdict"]["reason"],
         })),
         "encoder": core::encoder_report(os, sim_encode::available()),
-        "features": support::evaluate(&host),
+        "features": features(&host, scope),
         "floors": support::FLOORS,
         "directories": directories,
         "volumes": volumes.iter().map(|(uses, v)| {
@@ -315,7 +325,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             row
         }).collect::<Vec<_>>(),
         "findings": findings,
-        "summary": core::summary(&findings),
+        "summary": core::summary(&findings, scope),
     }))
 }
 
@@ -390,6 +400,7 @@ fn avds_left(home: &Path, usual: &Path) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::platform::Platform;
 
     #[test]
     fn the_entitlement_must_be_true() {
@@ -464,6 +475,19 @@ mod tests {
             assert!(crate::METHODS.iter().any(|(m, ..)| *m == method), "{method}");
             assert_eq!(crate::schema::check_params(method, &params), Ok(()), "{method} {params}");
         }
+    }
+
+    /// On a made-up host: nothing of this one is asked.
+    #[test]
+    fn a_platform_scopes_the_features() {
+        let host = support::Host::default();
+        for scope in [Platform::Ios, Platform::Android] {
+            let rows = features(&host, Some(scope));
+            assert!(!rows.is_empty() && rows.iter().all(|f| f.platform == scope.as_str()), "{scope:?}");
+        }
+        assert_eq!(features(&host, None).len(), support::FLOORS.len());
+        // Refused before anything is read.
+        assert!(call(&mut crate::methods::Session::default(), &json!({"platform": "windows"})).is_err());
     }
 
     /// The method on this host: the report holds every part, and each warning or failure a fix.

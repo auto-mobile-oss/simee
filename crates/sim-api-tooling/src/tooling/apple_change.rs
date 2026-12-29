@@ -4,7 +4,10 @@
 //! - **Stage** downloads a runtime build's disk image into `<state dir>/apple-staged/<os>-<build>/`
 //!   with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath <dir>` (retried once
 //!   with `-architectureVariant arm64` on Apple silicon), after the policy's `download` class says
-//!   yes and the volume has room for the image. Nothing is installed. `items` names builds
+//!   yes and the volume has room for the image. simee installs nothing, but some Xcodes'
+//!   `-downloadPlatform` does, and may then fail (#6021): after a failure, or a download that left no
+//!   image, the installed runtimes are read again, and a build that is there now is `installed`,
+//!   recorded in `<state dir>/tooling/history.jsonl`, with xcodebuild's error as `warning`. `items` names builds
 //!   (`tvos:24K122`); by default every SDK pairing the inventory calls `missing` whose fix is a
 //!   download is staged.
 //! - **Apply** adds a stage with `simctl runtime add <dmg> --move`, after the `apply` class says
@@ -38,8 +41,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use emu_sdk::stage::{Action as HistoryAction, HistoryEntry, append_history, unix_secs};
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item, Wanted};
+use sim_apple_tooling::runtime_catalog as rc;
 use sim_apple_tooling::runtime_fetch::{self as rf, Cache, Source};
 use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::platform::AppleOs;
@@ -267,7 +272,7 @@ fn report(method: &str, results: Vec<Value>, rules: &Rules, extra: Value) -> Val
     let mut out = json!({
         "platform": "ios",
         "method": method,
-        "done": count("staged") + count("applied"),
+        "done": count("staged") + count("applied") + count("installed"),
         "needs_confirmation": count("needs_confirmation") > 0,
         "results": results,
         "note_xcode": "Xcode itself isn't staged or applied here: it needs an Apple ID, which simee never handles (`tooling_setup_plan` prints the xcodes command for your terminal)",
@@ -301,6 +306,8 @@ struct StageCtx {
     source: Source,
     cache: Option<Cache>,
     catalogs: Catalogs,
+    /// No `items` were named: xcodebuild is asked only for builds Apple's catalog lists (#6022).
+    listed_only: bool,
 }
 
 /// `tooling_stage {platform: ios}`: gets each runtime build's disk image from the cache, Apple's
@@ -309,7 +316,12 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     let rules = Rules::read(v.state);
     let inv = (v.inventory)(true)?;
     let cache = o.cache.clone().or_else(|| v.native.cache_default.clone()).filter(|c| !c.trim().is_empty());
-    let ctx = StageCtx { source: o.source, cache: cache.as_deref().map(Cache::parse).transpose()?, catalogs: Catalogs::default() };
+    let ctx = StageCtx {
+        source: o.source,
+        cache: cache.as_deref().map(Cache::parse).transpose()?,
+        catalogs: Catalogs::default(),
+        listed_only: o.items.is_none(),
+    };
     let mut todo: Vec<Wanted> = match &o.items {
         Some(items) => items.iter().map(|item| Wanted { item: item.clone(), version: None, reason: None }).collect(),
         None => rt::wanted(&inv),
@@ -387,7 +399,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         info["wanted_because"] = json!(why);
     }
     let action = Action { class: Class::Download, id: &id, revision: Some(&item.build), in_use: None, unreferenced: false };
-    match tooling_apply::gate(rules.decide(v.minute, &action), confirm) {
+    let by_policy = match tooling_apply::gate(rules.decide(v.minute, &action), confirm) {
         Gate::Refused(why) => return result(&id, "refused", json!({"reason": why, "revision": item.build})),
         Gate::NeedsPerson(why) => {
             let mut fields = ask_fields(why, info);
@@ -399,8 +411,8 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             ));
             return result(&id, "needs_confirmation", fields);
         }
-        Gate::Go { .. } => {}
-    }
+        Gate::Go { by_policy } => by_policy,
+    };
     // The largest installed runtime of the same OS is the estimate.
     let estimate = inv["items"]
         .as_array()
@@ -477,6 +489,17 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
                    "hint": "`source: auto` falls back to xcodebuild when the cache and the catalog can't serve a runtime"}),
         );
     }
+    if native_staged.is_none() && ctx.listed_only {
+        match ctx.catalogs.get(v, &id) {
+            Ok(c) if !c.lists(item.os, &item.build) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return result(&id, "skipped", not_published(c, w));
+            }
+            Err(Miss::Canceled) => return canceled_stage(&dir, item),
+            // Not known: xcodebuild answers.
+            Ok(_) | Err(_) => {}
+        }
+    }
     let mut ran = Vec::new();
     let (name, bytes, source, sha256, url, version_hint) = match native_staged {
         Some(s) => (s.name, s.bytes, s.source, Some(s.sha256), s.url, s.version),
@@ -484,8 +507,16 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
             ran.push(rt::command(&argv));
             let mut exec = (v.run)(&id, &argv);
             let mut errors = Vec::new();
+            let by_itself = |errors: &[String], ran: &[String]| {
+                let done = SelfInstalled { errors, ran, skipped: &skipped, by: if by_policy { "policy" } else { "api" } };
+                self_installed(v, item, &dir, ctx.cache.as_ref(), &done)
+            };
             if matches!(exec, Exec::Failed { .. }) && v.arm64 && !call_canceled() {
                 errors.push(failed(&exec));
+                // Asked before the retry: it would download the same runtime again.
+                if let Ok(Some(r)) = by_itself(&errors, &ran) {
+                    return r;
+                }
                 let retry = rt::download_argv(item, &dir.display().to_string(), true);
                 ran.push(rt::command(&retry));
                 exec = (v.run)(&id, &retry);
@@ -494,14 +525,18 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
                 Exec::Done => {}
                 Exec::Cancelled => return canceled_stage(&dir, item),
                 e @ Exec::Failed { .. } => {
-                    let _ = std::fs::remove_dir_all(&dir);
                     errors.push(failed(&e));
-                    return result(
-                        &id,
-                        "failed",
-                        json!({"reason": errors.join("; then: "), "commands": ran, "revision": item.build, "native_skipped": skipped,
-                               "hint": "xcodebuild's own error is above; `xcodes runtimes install` in your terminal is the other way to get a runtime"}),
-                    );
+                    let now = by_itself(&errors, &ran);
+                    if let Ok(Some(r)) = now {
+                        return r;
+                    }
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let mut fields = json!({"reason": errors.join("; then: "), "commands": ran, "revision": item.build, "native_skipped": skipped,
+                               "hint": "xcodebuild's own error is above; `xcodes runtimes install` in your terminal is the other way to get a runtime"});
+                    if let Err(e) = now {
+                        fields["installed_unknown"] = json!(e);
+                    }
+                    return result(&id, "failed", fields);
                 }
             }
             let entries: Vec<(String, u64)> = std::fs::read_dir(&dir)
@@ -513,7 +548,18 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
                 .collect();
             match rt::pick_dmg(&entries) {
                 Ok((name, bytes)) => (name, bytes, "xcodebuild", None, None, None),
-                Err(why) => return result(&id, "failed", json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build})),
+                Err(why) => {
+                    errors.push(why.clone());
+                    let now = by_itself(&errors, &ran);
+                    if let Ok(Some(r)) = now {
+                        return r;
+                    }
+                    let mut fields = json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build});
+                    if let Err(e) = now {
+                        fields["installed_unknown"] = json!(e);
+                    }
+                    return result(&id, "failed", fields);
+                }
             }
         }
     };
@@ -563,6 +609,85 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         out["cache_fill"] = f;
     }
     result(&id, "staged", out)
+}
+
+/// Why a pairing's build isn't downloaded: Apple's catalog doesn't list it, so xcodebuild can't
+/// either, now or on the next call.
+fn not_published(catalog: &rc::Catalog, w: &Wanted) -> Value {
+    let item = &w.item;
+    let mut out = json!({
+        "reason": format!("Apple's runtime catalog lists no {} build {}, so there is nothing to download", item.os.label(), item.build),
+        "revision": item.build,
+        "published": false,
+        "hint": "name the build in `items` to ask xcodebuild anyway",
+    });
+    let release = w.version.as_deref().and_then(sim_core::apple_runtime::version_of).and_then(|v| catalog.release_build(item.os, v));
+    if let Some(build) = release {
+        out["hint"] =
+            json!(format!("the catalog's build for that release is {build}: `items` [\"{}:{build}\"] stages it", item.os.as_str()));
+    }
+    out
+}
+
+/// A download that failed, or left no image, as [`self_installed`] reports it.
+struct SelfInstalled<'a> {
+    /// What xcodebuild said, each run's.
+    errors: &'a [String],
+    ran: &'a [String],
+    skipped: &'a [String],
+    /// Who let the download run: `policy` or `api`.
+    by: &'static str,
+}
+
+/// The result when `xcodebuild -downloadPlatform` installed the runtime itself although it was told
+/// to export it (#6021: Xcode 26.6 does, and can then fail with "CoreSimulator did not return
+/// status for the downloaded disk image"). `None`: the build isn't installed; `Err`: the
+/// inventory couldn't be read again, so that isn't known.
+fn self_installed(v: &AppleChangeView, item: &Item, dir: &Path, cache: Option<&Cache>, d: &SelfInstalled) -> Result<Option<Value>, String> {
+    let unknown =
+        |why: &str| format!("the installed runtimes couldn't be read again ({why}), so whether xcodebuild installed it isn't known");
+    let now = (v.inventory)(false).map_err(|e| unknown(&e))?;
+    let Some(r) = rt::installed(&now, item) else {
+        return match now["errors"].as_array() {
+            Some(e) if !e.is_empty() => Err(unknown(&e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))),
+            _ => Ok(None),
+        };
+    };
+    let _ = std::fs::remove_dir_all(dir);
+    let entry = HistoryEntry {
+        action: HistoryAction::Apply,
+        package: item.id(),
+        from: None,
+        to: Some(item.build.clone()),
+        at: unix_secs(std::time::SystemTime::now()),
+        who: d.by.to_owned(),
+    };
+    let history = v.state.join(super::registry::DIR).join("history.jsonl");
+    let mut fields = json!({
+        "reason": "xcodebuild installed the runtime itself instead of exporting its image, so nothing is staged and `tooling_apply` isn't needed for it",
+        "warning": d.errors.join("; then: "),
+        "revision": item.build,
+        "runtime": r["id"],
+        "runtime_version": r["version"],
+        "state": r["state"],
+        "staged": false,
+        "installed_by": "xcodebuild",
+        "source": "xcodebuild",
+        "by": d.by,
+        "commands": d.ran,
+        "history": match append_history(&history, &entry) {
+            Ok(()) => json!({"recorded": true, "file": history}),
+            Err(e) => json!({"recorded": false, "reason": format!("{}: {e}", history.display())}),
+        },
+    });
+    if !d.skipped.is_empty() {
+        fields["native_skipped"] = json!(d.skipped);
+    }
+    if matches!(cache, Some(Cache::Dir(_))) {
+        fields["cache_fill"] =
+            json!({"stored": false, "reason": "xcodebuild left no image to copy, so the cache got no entry for this build"});
+    }
+    Ok(Some(result(&item.id(), "installed", fields)))
 }
 
 fn clear_dir(dir: &Path) {

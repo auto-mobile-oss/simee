@@ -252,14 +252,14 @@ impl Request {
 /// Whether a build number looks like the device-specific build of a release that ships two.
 ///
 /// Inferred, not documented: in the 27.2 entries (beta 4, the candidate and the final) the
-/// build for iPhone Duo is `24B91011`, `24B91014` and `24B91016s`, five digits starting with 91,
+/// build for iPhone Duo is `24B91011`, `24B91014` and `24B91016s`, five digits starting with 9,
 /// while the general build is `24B5110a`, `24B114` and `24B8117`. The `s` suffix alone isn't the
 /// signal (the first two lack it), nor is the highest build (24B91016s sorts above the older
 /// general one). Revisit when a catalog shows another pair.
 fn device_specific_build(build: &str) -> bool {
     let digits: String =
         build.chars().skip_while(|c| c.is_ascii_digit()).skip_while(|c| c.is_ascii_uppercase()).take_while(char::is_ascii_digit).collect();
-    digits.len() == 5 && digits.starts_with("91")
+    digits.len() == 5 && digits.starts_with('9')
 }
 
 /// Why nothing was resolved.
@@ -286,6 +286,21 @@ impl fmt::Display for ResolveError {
 impl std::error::Error for ResolveError {}
 
 impl Catalog {
+    /// Whether Apple publishes runtime build `build` of `os`, for any architecture or host.
+    pub fn lists(&self, os: AppleOs, build: &str) -> bool {
+        self.assets.iter().any(|a| a.os == os && a.build.eq_ignore_ascii_case(build))
+    }
+
+    /// The build to run `version` on: that release's, else its major.minor's (26.5 for 26.5.1).
+    /// Never one for a single device model.
+    pub fn release_build(&self, os: AppleOs, version: Version) -> Option<String> {
+        [version, Version { patch: 0, ..version }]
+            .into_iter()
+            .find_map(|v| self.resolve(&Request::new(os, Selector::Version(v))).ok())
+            .map(|a| a.build.clone())
+            .filter(|b| !device_specific_build(b))
+    }
+
     /// The asset for `request`. A release is chosen over a candidate over a beta, then the newest
     /// asset version; of the assets for that build, the one listing only the requested
     /// architecture (the smaller download), then one listing it with others, then one that lists
@@ -437,8 +452,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_91_build_with_five_digits_is_device_specific() {
-        for b in ["24B91011", "24B91014", "24B91016s"] {
+    fn only_a_five_digit_build_starting_with_9_is_device_specific() {
+        for b in ["24B91011", "24B91014", "24B91016s", "24A94401", "24A94425"] {
             assert!(device_specific_build(b), "{b}");
         }
         for b in ["24B8117", "24B114", "24B5110a", "24B5084k", "22G86", "23A343"] {

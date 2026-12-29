@@ -398,6 +398,22 @@ pub enum XcodeAction {
         #[arg(long)]
         json: bool,
     },
+    /// What of an Xcode's setup needs root (its license, first launch, `--select`'s xcode-select), for a
+    /// host whose user can't use sudo: `--print` prints the script an administrator runs once. It
+    /// accepts the license only when run with `--accept-license`; simee runs none of it.
+    Prepare {
+        /// Print only the script, to save or pipe.
+        #[arg(long, conflicts_with = "json")]
+        print: bool,
+        /// The installed release (`26.4`); without it, the Xcode simee uses.
+        #[arg(long, value_name = "VERSION")]
+        xcode: Option<String>,
+        /// Also point xcode-select at it.
+        #[arg(long)]
+        select: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Move an installed Xcode to the Trash. Refuses the one in use, simee's pin, a project's
     /// `.xcode-version` or `.simee/tooling.toml` pin, and one a booted device runs from.
     Remove {
@@ -487,6 +503,14 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             let (r, json) = match action {
                 XcodeAction::List { refresh, prerelease, limit, json } => {
                     (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
+                }
+                XcodeAction::Prepare { print, xcode, select, json } => {
+                    let r = call("tooling_xcode", json!({"prepare": "plan", "version": xcode, "select": select}))?;
+                    if print {
+                        write!(out, "{}", text(&r["script"]))?;
+                        return Ok(());
+                    }
+                    (r, json)
                 }
                 XcodeAction::Remove { target, dry_run, json } => {
                     let key = if target.starts_with('/') { "developer_dir" } else { "version" };
@@ -1151,7 +1175,7 @@ fn print_apple_check(r: &Value, out: &mut dyn Write) -> Result<()> {
     }
     let (n, m) = (r["updates"].as_u64().unwrap_or(0), r["mismatches"].as_u64().unwrap_or(0));
     writeln!(out, "apple: {n} update{} available, {m} SDK{} paired with a missing runtime", plural(n), plural(m))?;
-    if let Some(note) = r["note"].as_str() {
+    for note in ["note", "published_unknown"].iter().filter_map(|k| r[*k].as_str()) {
         writeln!(out, "note: {note}")?;
     }
     Ok(())
@@ -1240,7 +1264,39 @@ fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> 
     Ok(())
 }
 
+fn print_prepare(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let known = |v: &Value, yes: &str, no: &str| match v.as_bool() {
+        Some(true) => yes.to_owned(),
+        Some(false) => no.to_owned(),
+        None => "unknown: it couldn't be asked".to_owned(),
+    };
+    let l = &r["license"];
+    writeln!(out, "Xcode         {}", text(&r["app"]))?;
+    let id = l["license_id"].as_str().unwrap_or("version unknown");
+    writeln!(out, "license       {} ({id}): {}", text(&l["name"]), known(&l["accepted"], "accepted", "not accepted"))?;
+    writeln!(out, "first launch  {}", known(&r["first_launch_done"], "done", "not done"))?;
+    let steps = r["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for s in steps {
+        writeln!(out, "needs root    {}", text(&s["command"]))?;
+    }
+    if steps.is_empty() {
+        writeln!(out, "nothing needs root")?;
+    } else {
+        writeln!(
+            out,
+            "`simee tooling xcode prepare --print` prints these as a script. An administrator reads it and runs it with sudo and \
+             {}, which accepts the agreement above (its text: {})",
+            text(&r["accept_flag"]),
+            text(&l["text"])
+        )?;
+    }
+    Ok(())
+}
+
 fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if r["prepare"] == "plan" {
+        return print_prepare(r, out);
+    }
     if r["removed"].is_boolean() {
         let app = text(&r["app"]);
         match (r["removed"] == true, r["dry_run"] == true) {
@@ -2472,5 +2528,34 @@ mod tests {
             assert_eq!(calls[0].1, json!({"action": "remove", key: target, "dry_run": false}));
             assert_eq!(out, "moved /A/Xcode-16.2.app to /h/.Trash/Xcode-16.2.app\n");
         }
+    }
+
+    #[test]
+    fn xcode_prepare_prints_the_script_alone_or_says_what_needs_root() {
+        let cmd = |print, json| {
+            ToolingCmd::Xcode(XcodeArgs {
+                action: Some(XcodeAction::Prepare { print, xcode: Some("27.2".into()), select: true, json }),
+                path: None,
+                unpin: false,
+                json: false,
+            })
+        };
+        let mut reply = json!({"prepare": "plan", "app": "/A/Xcode-27.2.0.app", "script": "#!/bin/sh\n:\n", "accept_flag": "--accept-license",
+            "license": {"name": "Xcode and Apple SDKs Agreement", "license_id": "EA2002", "accepted": false, "text": "/A/License.rtf"},
+            "first_launch_done": null, "steps": [{"command": "sudo /x/xcodebuild -license accept"}]});
+        let (out, calls) = printed(cmd(true, false), reply.clone());
+        assert_eq!(out, "#!/bin/sh\n:\n", "only the script, so it can be saved");
+        assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"prepare": "plan", "version": "27.2", "select": true}))]);
+        let (out, _) = printed(cmd(false, false), reply.clone());
+        for want in [
+            "Xcode and Apple SDKs Agreement (EA2002): not accepted",
+            "first launch  unknown",
+            "needs root    sudo /x/xcodebuild -license accept",
+            "--accept-license",
+        ] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+        reply["steps"] = json!([]);
+        assert!(printed(cmd(false, false), reply).0.contains("nothing needs root"));
     }
 }

@@ -8,8 +8,7 @@
 //! `change_exec`, which runs `tooling_stage`/`tooling_apply`'s runtime commands (#867). A device
 //! set that doesn't exist isn't listed: simctl would create it.
 
-#[cfg(not(target_os = "macos"))]
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Why there is no Apple half on this host.
 #[cfg(not(target_os = "macos"))]
@@ -40,6 +39,19 @@ pub fn change_exec(_id: &str, _argv: &[String]) -> super::setup::Exec {
     super::setup::Exec::Failed { status: "not run".into(), tail: NOT_HERE.into() }
 }
 
+/// One Xcode's row in `tooling_check` and `doctor`: a step that couldn't be asked about is null.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn first_run_json(app: &str, version: Option<String>, (license, launch): (Option<bool>, Option<bool>)) -> Value {
+    json!({"app": app, "version": version, "license_accepted": license, "first_launch_done": launch,
+           "needs_root": sim_apple_tooling::xcode_prepare::needs_root(license, launch)})
+}
+
+/// Each installed Xcode with its first-run state (#6016); none off macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn first_runs() -> Vec<Value> {
+    Vec::new()
+}
+
 /// What guided setup (`tooling_setup_plan`, #1357) reads of this host.
 #[cfg(not(target_os = "macos"))]
 pub fn setup_probe() -> Result<sim_apple_tooling::apple_setup::Probe, String> {
@@ -53,7 +65,7 @@ pub fn setup_exec(_step: &sim_apple_tooling::apple_setup::Step) -> super::setup:
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{change_exec, check, delete_runtime, inventory, runtime_hints, setup_exec, setup_probe};
+pub use mac::{change_exec, check, delete_runtime, first_runs, inventory, runtime_hints, setup_exec, setup_probe};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -64,7 +76,7 @@ mod mac {
 
     use serde_json::{Value, json};
     use sim_apple_tooling::apple_setup as setup;
-    use sim_apple_tooling::apple_tooling::{self as at, Available, DeviceSet, Inventory, Xcode};
+    use sim_apple_tooling::apple_tooling::{self as at, Available, DeviceSet, Inventory, Known, Xcode};
     use sim_apple_tooling::xcode_host;
     use sim_core::support::{xcode_app, xcode_version};
 
@@ -90,7 +102,8 @@ mod mac {
             Ok(g) => (g, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let mut out = at::inventory(&Inventory { xcodes, runtimes, sets, sizes: sizes.any(), goldens, goldens_error }, kind);
+        let device_types = device_types();
+        let mut out = at::inventory(&Inventory { xcodes, runtimes, device_types, sets, sizes: sizes.any(), goldens, goldens_error }, kind);
         out["developer_dir"] = match &resolution.chosen {
             Ok(c) => json!({"dir": c.dir, "source": c.source.label(), "reason": c.reason}),
             Err(e) => json!({"error": e}),
@@ -173,11 +186,40 @@ mod mac {
                 },
             }
         };
-        let mut out = at::check(&xcodes, runtimes.as_deref().unwrap_or_default(), &available);
-        if let Err(e) = runtimes {
-            out["errors"] = json!([e]);
+        let types = device_types();
+        let known = Known { device_types: types.as_ref().ok(), catalog: None };
+        let installed = runtimes.as_deref().unwrap_or_default();
+        let mut out = at::check(&xcodes, installed, &available, &known);
+        // Apple's catalog is asked only when a download is the fix: whether that build exists there.
+        if at::wants_download(&out) {
+            match if offline { Err("offline: it wasn't read".to_owned()) } else { catalog() } {
+                Ok(c) => out = at::check(&xcodes, installed, &available, &Known { catalog: Some(&c), ..known }),
+                Err(e) => out["published_unknown"] = json!(format!("whether Apple publishes the builds to download isn't known: {e}")),
+            }
+        }
+        out["xcodes"] = json!(first_runs());
+        let errors: Vec<String> = [runtimes.err(), types.err()].into_iter().flatten().collect();
+        if !errors.is_empty() {
+            out["errors"] = json!(errors);
         }
         Ok(out)
+    }
+
+    /// Apple's runtime catalog, read only when the Xcode license is accepted here (`apple_native`).
+    fn catalog() -> Result<sim_apple_tooling::runtime_catalog::Catalog, String> {
+        use super::super::apple_native as native;
+        let mut license = xcode_host::xcrun();
+        license.args(["xcodebuild", "-license", "check"]);
+        if passes(license, SIMCTL) != Some(true) {
+            return Err("the Xcode license isn't accepted on this host, and the catalog is only read after it is".to_owned());
+        }
+        let state = crate::state_dir().ok_or("no home directory for simee's state")?;
+        native::read_catalog(&sim_apple_tooling::runtime_fetch::Curl::default(), &native::catalog_url(), &state).map_err(|m| m.reason())
+    }
+
+    /// The device types each runtime runs; `simctl runtime list` doesn't say.
+    fn device_types() -> Result<at::DeviceTypes, String> {
+        simctl(&[], &["list", "runtimes", "-j"]).and_then(|o| at::parse_device_types(&o))
     }
 
     fn xcodes_cmd(bin: &Path, sub: &str) -> Command {
@@ -367,6 +409,12 @@ mod mac {
             cmd.env("DEVELOPER_DIR", d).args(["simctl", "runtime", "list", "-j"]);
             run(cmd, SIMCTL, "simctl runtime list -j").and_then(|o| sim_core::apple_runtime::parse_runtimes(&o))
         });
+        let types = dirs.first().and_then(|d| {
+            let mut cmd = Command::new(xcode_host::xcrun_program());
+            cmd.env("DEVELOPER_DIR", d).args(["simctl", "list", "runtimes", "-j"]);
+            run(cmd, SIMCTL, "simctl list runtimes -j").and_then(|o| at::parse_device_types(&o)).ok()
+        });
+        let known = Known { device_types: types.as_ref(), catalog: None };
         let installed = dirs
             .iter()
             .filter_map(|dir| {
@@ -375,17 +423,11 @@ mod mac {
                     .ok()
                     .and_then(|p| xcode_version(&p))
                     .map_or((None, None), |(v, b)| (Some(v), b));
-                let xcodebuild = |arg: &str| {
-                    let mut cmd = Command::new(format!("{dir}/usr/bin/xcodebuild"));
-                    cmd.env("DEVELOPER_DIR", dir).arg(arg);
-                    cmd
-                };
-                let mut check = xcodebuild("-license");
-                check.arg("check");
+                let (license_accepted, first_launch_done) = first_run(dir);
                 let mut matches = Command::new(xcode_host::xcrun_program());
                 matches.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
                 let ready = match (run(matches, SIMCTL, "simctl runtime match list -j").and_then(|o| at::parse_matches(&o)), &runtimes) {
-                    (Ok(m), Some(Ok(r))) => Ok(at::check_matches(&m, r)
+                    (Ok(m), Some(Ok(r))) => Ok(at::check_matches(&m, r, &known)
                         .into_iter()
                         .filter(|c| c.status != at::MatchStatus::Missing)
                         .filter_map(|c| c.sdk.os)
@@ -398,8 +440,8 @@ mod mac {
                     app: app.to_owned(),
                     version,
                     build,
-                    license_accepted: passes(check, SIMCTL),
-                    first_launch_done: passes(xcodebuild("-checkFirstLaunchStatus"), SIMCTL),
+                    license_accepted,
+                    first_launch_done,
                     license_id: std::fs::read_to_string(Path::new(app).join("Contents/Resources/LicenseInfo.plist"))
                         .ok()
                         .and_then(|p| setup::license_id(&p)),
@@ -419,6 +461,53 @@ mod mac {
             arm64: cfg!(target_arch = "aarch64"),
             // Set by `tooling::setup`, which owns the state directory.
             installer: String::new(),
+            can_sudo: id("-u").zip(id("-Gn")).and_then(|(uid, groups)| sim_apple_tooling::xcode_prepare::can_sudo(&uid, &groups)),
+        })
+    }
+
+    fn id(arg: &str) -> Option<String> {
+        let mut cmd = Command::new("/usr/bin/id");
+        cmd.arg(arg);
+        run(cmd, VERSION, "id").ok()
+    }
+
+    /// Whether the license is accepted and the first launch done for the Xcode at `dir`, as
+    /// `xcodebuild` says without root; `None`: it couldn't be asked.
+    fn first_run(dir: &str) -> (Option<bool>, Option<bool>) {
+        let asked = |args: &[&str]| {
+            let mut cmd = Command::new(format!("{dir}/usr/bin/xcodebuild"));
+            cmd.env("DEVELOPER_DIR", dir).args(args);
+            passes(cmd, SIMCTL)
+        };
+        (asked(&["-license", "check"]), asked(&["-checkFirstLaunchStatus"]))
+    }
+
+    /// Each installed Xcode with its first-run state and whether it needs root (#6016).
+    pub fn first_runs() -> Vec<Value> {
+        let mut dirs = xcode_host::installed_dirs();
+        if let Ok(d) = xcode_host::developer_dir()
+            && xcode_app(&d).is_some()
+            && !dirs.contains(&d)
+        {
+            dirs.push(d);
+        }
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = dirs
+                .iter()
+                .filter_map(|dir| {
+                    let app = xcode_app(dir)?;
+                    Some((dir, app, scope.spawn(move || first_run(dir))))
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|(dir, app, job)| {
+                    let version = std::fs::read_to_string(Path::new(dir).join("../version.plist"))
+                        .ok()
+                        .and_then(|p| xcode_version(&p))
+                        .map(|(v, _)| v.to_string());
+                    super::first_run_json(app, version, job.join().unwrap_or((None, None)))
+                })
+                .collect()
         })
     }
 

@@ -46,12 +46,14 @@ const DEFS: &[(&str, &str)] = &[
         "apple_check",
         r#"{platform: "ios", updates: number, mismatches: number, matches: [@sdk_match],
             items: [{kind: "xcode"|"sim_runtime", id: string, installed: string|null, status: "up_to_date"|"update"|"ahead"|"unknown",
-                newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, errors?: [string]}"#,
+                newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, published_unknown?: string, errors?: [string],
+            xcodes?: [{app: string, version: string|null, license_accepted: boolean|null, first_launch_done: boolean|null, needs_root: boolean|null}]}"#,
     ),
     (
         "sdk_match",
         r#"{xcode: string, sdk?: string, platform?: string|null, sdk_build?: string, runtime?: string|null,
-            status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string}"#,
+            status: "match"|"substitute"|"missing"|"unknown", installed?: [object], reason?: string, fix?: string,
+            served_by?: string, published?: boolean}"#,
     ),
     // fault and fault_state (#165): each value as the device reports it, null where it can't say.
     (
@@ -263,7 +265,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 clones: boolean|null, holes: boolean|null, punch: boolean|null, locks: "work"|"refused"|"shared"|null, sockets: boolean|null,
                 exec: boolean|null, modes: boolean|null, case_sensitive: boolean|null, rename: boolean|null, fsync: boolean|null,
                 write_bytes_per_s: number|null, largest_device: {name: string, bytes: number}|null, problem: string|null}],
-            summary: {ok: number, info: number, warn: number, fail: number, ready: boolean}}"#,
+            summary: {ok: number, info: number, warn: number, fail: number, ready: boolean, platform: "android"|"ios"|"all"}}"#,
     ),
     (
         "host",
@@ -408,15 +410,19 @@ pub const OUTPUTS: &[(&str, &str)] = &[
               blocked_by: [{why: string, reason: string}]}], source: string, limit: number, origin?: string,
               available?: [{name: string, version: string, build: string, date: string|null, prerelease: boolean,
               requires_macos: string|null, download: string|null, installed: boolean}], available_error?: string, unreadable_pins?: [string]}
-            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}"#,
+            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}
+            | {prepare: "plan", app: string, version: string|null, build: string|null, why: string,
+              license: {name: string, license_id: string|null, accepted: boolean|null, text: string}, first_launch_done: boolean|null,
+              needs_root: boolean|null, can_sudo: boolean|null, steps: [object], script: string, accept_flag: string, next: string}"#,
     ),
     (
         "tooling_setup",
         r#"{platform: "ios"|"android", executed: boolean, plan_token: string,
-            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled", note?: string,
-            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"declined"|"failed"|"cancelled"|"not_run",
+            status?: "replanned"|"complete"|"needs_restart"|"needs_license"|"needs_admin"|"declined"|"failed"|"cancelled", note?: string,
+            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"needs_restart"|"needs_license"|"needs_admin"|"declined"|"failed"|"cancelled"|"not_run",
                 id?: string, reason?: string, exit?: string, output_tail?: string}],
             done?: number, complete?: boolean, stopped?: string, log?: string,
+            needs_admin?: {script: string, run: string, xcode: string, license: {name: string, license_id: string|null}},
             licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: number}],
             detected?: object, target?: object|null, steps?: [object], licenses?: [object], notes?: [string], blocked?: string, next?: string}"#,
     ),

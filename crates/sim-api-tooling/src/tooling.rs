@@ -207,6 +207,9 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             })
         }
         "tooling_xcode" => {
+            if let Some(req) = xcode::prepare(p)? {
+                return setup::prepare(&apple::setup_probe()?, &req);
+            }
             if let Some(action) = xcode::action(p)? {
                 let state = state_dir()?;
                 sim_apple_tooling::xcode_host::invalidate();
@@ -360,11 +363,7 @@ fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fet
         arm64: cfg!(target_arch = "aarch64"),
         native: apple_native::Native {
             fetch,
-            // A mirror of Apple's catalog, for a farm that reaches it through one.
-            catalog_url: std::env::var("SIMEE_RUNTIME_CATALOG_URL")
-                .ok()
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_else(|| sim_apple_tooling::runtime_fetch::CATALOG_URL.to_owned()),
+            catalog_url: apple_native::catalog_url(),
             cache_default: std::env::var("SIMEE_RUNTIME_CACHE")
                 .ok()
                 .or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string())),
@@ -552,8 +551,11 @@ pub fn pin_sets(p: &Value) -> bool {
 }
 
 /// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins, or
-/// removes an Xcode (a dry run and a list only read).
+/// removes an Xcode (a dry run, a list and a `prepare` plan only read).
 pub fn xcode_sets(p: &Value) -> bool {
+    if let Ok(Some(_)) = xcode::prepare(p) {
+        return false;
+    }
     match xcode::action(p) {
         Ok(Some(xcode::Action::Remove { dry_run, .. })) => !dry_run,
         Ok(Some(xcode::Action::List { .. })) => false,

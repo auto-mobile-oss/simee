@@ -518,8 +518,10 @@ type AppleCheck struct {
 	Mismatches float64               `json:"mismatches"`
 	Note       *string               `json:"note,omitzero"`
 	// One of "ios".
-	Platform string  `json:"platform"`
-	Updates  float64 `json:"updates"`
+	Platform         string                 `json:"platform"`
+	PublishedUnknown *string                `json:"published_unknown,omitzero"`
+	Updates          float64                `json:"updates"`
+	Xcodes           []AppleCheckXcodesItem `json:"xcodes,omitzero"`
 }
 
 // AppleCheckItemsItem is part of a result.
@@ -534,6 +536,15 @@ type AppleCheckItemsItem struct {
 	Reason *string        `json:"reason,omitzero"`
 	// One of "up_to_date", "update", "ahead", "unknown".
 	Status string `json:"status"`
+}
+
+// AppleCheckXcodesItem is part of a result.
+type AppleCheckXcodesItem struct {
+	App             string  `json:"app"`
+	FirstLaunchDone *bool   `json:"first_launch_done"`
+	LicenseAccepted *bool   `json:"license_accepted"`
+	NeedsRoot       *bool   `json:"needs_root"`
+	Version         *string `json:"version"`
 }
 
 // AppleInventory is part of a result.
@@ -1992,11 +2003,13 @@ type DoctorResultFindingsItemFix3 struct {
 
 // DoctorResultSummary is part of a result.
 type DoctorResultSummary struct {
-	Fail  float64 `json:"fail"`
-	Info  float64 `json:"info"`
-	Ok    float64 `json:"ok"`
-	Ready bool    `json:"ready"`
-	Warn  float64 `json:"warn"`
+	Fail float64 `json:"fail"`
+	Info float64 `json:"info"`
+	Ok   float64 `json:"ok"`
+	// One of "android", "ios", "all".
+	Platform string  `json:"platform"`
+	Ready    bool    `json:"ready"`
+	Warn     float64 `json:"warn"`
 }
 
 // DoctorResultVolumesItem is part of a result.
@@ -7129,10 +7142,12 @@ type SDKMatch struct {
 	Fix       *string          `json:"fix,omitzero"`
 	Installed []map[string]any `json:"installed,omitzero"`
 	Platform  *string          `json:"platform,omitzero"`
+	Published *bool            `json:"published,omitzero"`
 	Reason    *string          `json:"reason,omitzero"`
 	Runtime   *string          `json:"runtime,omitzero"`
 	SDK       *string          `json:"sdk,omitzero"`
 	SDKBuild  *string          `json:"sdk_build,omitzero"`
+	ServedBy  *string          `json:"served_by,omitzero"`
 	// One of "match", "substitute", "missing", "unknown".
 	Status string `json:"status"`
 	Xcode  string `json:"xcode"`
@@ -8608,6 +8623,7 @@ type ToolingSetupResult struct {
 	Licenses         []map[string]any                         `json:"licenses,omitzero"`
 	LicensesAccepted []ToolingSetupResultLicensesAcceptedItem `json:"licenses_accepted,omitzero"`
 	Log              *string                                  `json:"log,omitzero"`
+	NeedsAdmin       *ToolingSetupResultNeedsAdmin            `json:"needs_admin,omitzero"`
 	Next             *string                                  `json:"next,omitzero"`
 	Note             *string                                  `json:"note,omitzero"`
 	Notes            []string                                 `json:"notes,omitzero"`
@@ -8615,7 +8631,7 @@ type ToolingSetupResult struct {
 	// One of "ios", "android".
 	Platform string                          `json:"platform"`
 	Results  []ToolingSetupResultResultsItem `json:"results,omitzero"`
-	// One of "replanned", "complete", "needs_restart", "needs_license", "declined", "failed", "cancelled".
+	// One of "replanned", "complete", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled".
 	Status  *string          `json:"status,omitzero"`
 	Steps   []map[string]any `json:"steps,omitzero"`
 	Stopped *string          `json:"stopped,omitzero"`
@@ -8632,6 +8648,20 @@ type ToolingSetupResultLicensesAcceptedItem struct {
 	Xcode      string  `json:"xcode"`
 }
 
+// ToolingSetupResultNeedsAdmin is part of a result.
+type ToolingSetupResultNeedsAdmin struct {
+	License ToolingSetupResultNeedsAdminLicense `json:"license"`
+	Run     string                              `json:"run"`
+	Script  string                              `json:"script"`
+	Xcode   string                              `json:"xcode"`
+}
+
+// ToolingSetupResultNeedsAdminLicense is part of a result.
+type ToolingSetupResultNeedsAdminLicense struct {
+	LicenseID *string `json:"license_id"`
+	Name      string  `json:"name"`
+}
+
 // ToolingSetupResultResultsItem is part of a result.
 type ToolingSetupResultResultsItem struct {
 	Command    string  `json:"command"`
@@ -8639,7 +8669,7 @@ type ToolingSetupResultResultsItem struct {
 	ID         *string `json:"id,omitzero"`
 	OutputTail *string `json:"output_tail,omitzero"`
 	Reason     *string `json:"reason,omitzero"`
-	// One of "done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "declined", "failed", "cancelled", "not_run".
+	// One of "done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled", "not_run".
 	Status string `json:"status"`
 }
 
@@ -8712,6 +8742,32 @@ type ToolingXcodeResult3 struct {
 	Removed   bool    `json:"removed"`
 	TrashedTo *string `json:"trashed_to,omitzero"`
 	Version   *string `json:"version"`
+}
+
+// ToolingXcodeResult4 is part of a result.
+type ToolingXcodeResult4 struct {
+	AcceptFlag      string                     `json:"accept_flag"`
+	App             string                     `json:"app"`
+	Build           *string                    `json:"build"`
+	CanSudo         *bool                      `json:"can_sudo"`
+	FirstLaunchDone *bool                      `json:"first_launch_done"`
+	License         ToolingXcodeResult4License `json:"license"`
+	NeedsRoot       *bool                      `json:"needs_root"`
+	Next            string                     `json:"next"`
+	// One of "plan".
+	Prepare string           `json:"prepare"`
+	Script  string           `json:"script"`
+	Steps   []map[string]any `json:"steps"`
+	Version *string          `json:"version"`
+	Why     string           `json:"why"`
+}
+
+// ToolingXcodeResult4License is part of a result.
+type ToolingXcodeResult4License struct {
+	Accepted  *bool   `json:"accepted"`
+	LicenseID *string `json:"license_id"`
+	Name      string  `json:"name"`
+	Text      string  `json:"text"`
 }
 
 // ToolingXcodeResultInUse is part of a result.

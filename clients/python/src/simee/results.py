@@ -527,6 +527,8 @@ class _AppleCheck(TypedDict):
 class AppleCheck(_AppleCheck, total=False):
     errors: List[str]
     note: str
+    published_unknown: str
+    xcodes: List[AppleCheckXcodesItem]
 
 
 class _AppleCheckItemsItem(TypedDict):
@@ -541,6 +543,14 @@ class AppleCheckItemsItem(_AppleCheckItemsItem, total=False):
     fix: str
     newest: Dict[str, Any]
     reason: str
+
+
+class AppleCheckXcodesItem(TypedDict):
+    app: str
+    first_launch_done: Optional[bool]
+    license_accepted: Optional[bool]
+    needs_root: Optional[bool]
+    version: Optional[str]
 
 
 class _AppleInventory(TypedDict):
@@ -1984,6 +1994,7 @@ class DoctorResultSummary(TypedDict):
     fail: float
     info: float
     ok: float
+    platform: Literal["android", "ios", "all"]
     ready: bool
     warn: float
 
@@ -7144,10 +7155,12 @@ class SdkMatch(_SdkMatch, total=False):
     fix: str
     installed: List[Dict[str, Any]]
     platform: Optional[str]
+    published: bool
     reason: str
     runtime: Optional[str]
     sdk: str
     sdk_build: str
+    served_by: str
 
 
 class SdkRequestResult(TypedDict):
@@ -8620,11 +8633,12 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     licenses: List[Dict[str, Any]]
     licenses_accepted: List[ToolingSetupResultLicensesAcceptedItem]
     log: str
+    needs_admin: ToolingSetupResultNeedsAdmin
     next: str
     note: str
     notes: List[str]
     results: List[ToolingSetupResultResultsItem]
-    status: Literal["replanned", "complete", "needs_restart", "needs_license", "declined", "failed", "cancelled"]
+    status: Literal["replanned", "complete", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
     target: Optional[Dict[str, Any]]
@@ -8639,9 +8653,21 @@ class ToolingSetupResultLicensesAcceptedItem(TypedDict):
     xcode: str
 
 
+class ToolingSetupResultNeedsAdmin(TypedDict):
+    license: ToolingSetupResultNeedsAdminLicense
+    run: str
+    script: str
+    xcode: str
+
+
+class ToolingSetupResultNeedsAdminLicense(TypedDict):
+    license_id: Optional[str]
+    name: str
+
+
 class _ToolingSetupResultResultsItem(TypedDict):
     command: str
-    status: Literal["done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "declined", "failed", "cancelled", "not_run"]
+    status: Literal["done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "needs_admin", "declined", "failed", "cancelled", "not_run"]
 
 
 class ToolingSetupResultResultsItem(_ToolingSetupResultResultsItem, total=False):
@@ -8724,6 +8750,29 @@ class _ToolingXcodeResult3(TypedDict):
 class ToolingXcodeResult3(_ToolingXcodeResult3, total=False):
     dry_run: bool
     trashed_to: str
+
+
+class ToolingXcodeResult4(TypedDict):
+    accept_flag: str
+    app: str
+    build: Optional[str]
+    can_sudo: Optional[bool]
+    first_launch_done: Optional[bool]
+    license: ToolingXcodeResult4License
+    needs_root: Optional[bool]
+    next: str
+    prepare: Literal["plan"]
+    script: str
+    steps: List[Dict[str, Any]]
+    version: Optional[str]
+    why: str
+
+
+class ToolingXcodeResult4License(TypedDict):
+    accepted: Optional[bool]
+    license_id: Optional[str]
+    name: str
+    text: str
 
 
 class ToolingXcodeResultInUse(TypedDict):
