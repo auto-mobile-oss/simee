@@ -166,6 +166,8 @@ pub struct Publisher {
     whip: WhipClient,
     session: WhipSession,
     negotiated: ProfileLevelId,
+    /// The last SPS seen, when its level is above the negotiated one.
+    above_level: Option<ProfileLevelId>,
     mtu: usize,
     sets: ParameterSets,
     sent_keyframe: bool,
@@ -304,6 +306,7 @@ impl Publisher {
             whip,
             session,
             negotiated,
+            above_level: None,
             mtu: config.mtu,
             sets: ParameterSets::default(),
             sent_keyframe: false,
@@ -349,9 +352,10 @@ impl Publisher {
         }
         let nals = h264::nal_units(access_unit);
         for stream in nals.iter().filter_map(|n| ProfileLevelId::from_sps(n)) {
-            if !self.negotiated.accepts(stream) {
+            if !self.negotiated.carries(stream) {
                 return Err(Error::ProfileMismatch { negotiated: self.negotiated, stream });
             }
+            self.above_level = (!self.negotiated.accepts(stream)).then_some(stream);
         }
         self.sets.observe(&nals);
         let keyframe = h264::is_keyframe(&nals);
@@ -374,6 +378,12 @@ impl Publisher {
     /// The `profile-level-id` the server answered.
     pub fn negotiated_profile(&self) -> ProfileLevelId {
         self.negotiated
+    }
+
+    /// The stream's own `profile-level-id` while its level is above the one the server answered: it
+    /// is sent, and a viewer that can't decode the larger picture shows nothing (#5491).
+    pub fn above_negotiated_level(&self) -> Option<ProfileLevelId> {
+        self.above_level
     }
 
     /// The session's WHIP resource (DELETE target).

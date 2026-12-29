@@ -14,6 +14,7 @@ import android.view.Display
 import android.view.DisplayInfo
 import android.view.InputDevice
 import android.view.InsetsState
+import android.view.Surface
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -22,10 +23,18 @@ import android.view.WindowRelayoutResult
 import java.io.File
 import java.util.Locale
 
-/** The phone's screen: a common size, in pixels, at its usual density. */
+/** The phone's screen: a common size, in pixels, at its usual density. This is held upright. */
 const val WIDTH = 1080
 const val HEIGHT = 2400
 const val DPI = 420
+
+/** How the screen is turned, a Surface.ROTATION_ number: [Stack] turns it as the activity on top asks. */
+@Volatile var rotation = Surface.ROTATION_0
+
+val isWide get() = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+
+/** The screen as it is turned. */
+fun screen() = if (isWide) Rect(0, 0, HEIGHT, WIDTH) else Rect(0, 0, WIDTH, HEIGHT)
 
 /** The framework's end of a window. */
 private fun rootOf(window: Any?) = (WindowManagerGlobal.getInstance().get("mRoots") as List<*>).firstOrNull { it?.get("mWindow") === window }
@@ -236,22 +245,23 @@ private val autofill: Map<String, Answer> =
 
 /** The services an app's process asks while it starts and draws. Any other answers defaults. */
 fun services(app: App, config: Configuration, stack: Stack, permissions: Permissions): Map<String, Map<String, Answer>> {
-  val screen = Rect(0, 0, WIDTH, HEIGHT)
   val mode = Display.Mode(1, WIDTH, HEIGHT, 60f)
-  val display =
+  fun display() =
     DisplayInfo().apply {
+      val screen = screen()
       displayId = Display.DEFAULT_DISPLAY
       type = Display.TYPE_INTERNAL
       name = "Host ART"
       uniqueId = "local:0"
-      appWidth = WIDTH
-      appHeight = HEIGHT
+      rotation = simee.host.rotation
+      appWidth = screen.width()
+      appHeight = screen.height()
       smallestNominalAppWidth = WIDTH
       smallestNominalAppHeight = WIDTH
       largestNominalAppWidth = HEIGHT
       largestNominalAppHeight = HEIGHT
-      logicalWidth = WIDTH
-      logicalHeight = HEIGHT
+      logicalWidth = screen.width()
+      logicalHeight = screen.height()
       logicalDensityDpi = DPI
       physicalXDpi = DPI.toFloat()
       physicalYDpi = DPI.toFloat()
@@ -263,7 +273,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       state = Display.STATE_ON
       committedState = Display.STATE_ON
     }
-  val windows = Windows(screen)
+  val windows = Windows()
   val session: Map<String, Answer> =
     mapOf(
       "addToDisplayAsUser" to { a ->
@@ -275,9 +285,11 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       "relayout" to { a ->
         val out = a.last() as WindowRelayoutResult
         out.frames.frame.set(windows.lay(a[0], a[1] as WindowManager.LayoutParams?, a[2] as Int, a[3] as Int))
-        for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen)
+        for (r in listOf(out.frames.displayFrame, out.frames.parentFrame)) r.set(screen())
         bars(out.insetsState)
-        out.mergedConfiguration.setConfiguration(config, config)
+        // A covered activity keeps the configuration it had: it is told when it is on the screen again.
+        val own = stack.configurationOf(windows.owner(a[0])) ?: config
+        out.mergedConfiguration.setConfiguration(own, own)
         val frame = out.frames.frame
         val first = rootOf(a[0])?.let { Surfaces.lay(it, a[4] == View.VISIBLE, frame.width(), frame.height(), (it.get("mWindowAttributes") as WindowManager.LayoutParams).format) }
         if (first == true) WindowManagerGlobal.RELAYOUT_RES_FIRST_TIME else 0
@@ -296,6 +308,8 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
   val provider = mapOf<String, Answer>("call" to { a ->
     Bundle().apply {
       if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.ANDROID_ID) putString("value", number)
+      // The keyboard every phone has one of. Launchers and fields look at its name.
+      if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.DEFAULT_INPUT_METHOD) putString("value", "com.android.inputmethod.latin/.LatinIME")
       if (!animations && a[2] == "GET_global" && a[3] in ANIMATION_SCALES) putString("value", "0")
     }
   })
@@ -421,7 +435,7 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to
       mapOf(
-        "getDisplayInfo" to { _ -> DisplayInfo(display) },
+        "getDisplayInfo" to { _ -> display() },
         "getWifiDisplayStatus" to { _ -> android.hardware.display.WifiDisplayStatus() },
         "getDisplayIds" to { _ -> intArrayOf(Display.DEFAULT_DISPLAY) },
         "getOverlaySupport" to
@@ -455,16 +469,18 @@ private val ANIMATION_SCALES =
     android.provider.Settings.Global.WINDOW_ANIMATION_SCALE,
   )
 
+/** The phone's configuration, with the screen as it is turned. */
 fun configuration() =
   Configuration().apply {
+    val screen = screen()
     setToDefaults()
     setLocales(LocaleList(Locale.US))
     fontScale = 1f
     densityDpi = DPI
-    screenWidthDp = WIDTH * 160 / DPI
-    screenHeightDp = HEIGHT * 160 / DPI
-    smallestScreenWidthDp = screenWidthDp
-    orientation = Configuration.ORIENTATION_PORTRAIT
+    screenWidthDp = screen.width() * 160 / DPI
+    screenHeightDp = screen.height() * 160 / DPI
+    smallestScreenWidthDp = WIDTH * 160 / DPI
+    orientation = if (isWide) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
     touchscreen = Configuration.TOUCHSCREEN_FINGER
     keyboard = Configuration.KEYBOARD_NOKEYS
     navigation = Configuration.NAVIGATION_NONAV
@@ -474,7 +490,8 @@ fun configuration() =
     navigationHidden = Configuration.NAVIGATIONHIDDEN_YES
     uiMode = Configuration.UI_MODE_TYPE_NORMAL or Configuration.UI_MODE_NIGHT_NO
     screenLayout = Configuration.SCREENLAYOUT_SIZE_NORMAL or Configuration.SCREENLAYOUT_LONG_YES or Configuration.SCREENLAYOUT_LAYOUTDIR_LTR or Configuration.SCREENLAYOUT_ROUND_NO
-    val screen = Rect(0, 0, WIDTH, HEIGHT)
+    windowConfiguration.setRotation(rotation)
+    windowConfiguration.setDisplayRotation(rotation)
     windowConfiguration.setBounds(screen)
     windowConfiguration.setAppBounds(screen)
     windowConfiguration.setMaxBounds(screen)

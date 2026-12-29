@@ -142,6 +142,11 @@ pub trait Publication: Send {
     fn send(&mut self, access_unit: &[u8], pts: Duration) -> sim_rtc::Result<Sent>;
     /// The WHIP resource (the DELETE target).
     fn resource(&self) -> String;
+    /// Why some viewers may show nothing: the stream's H.264 level is above the one the server
+    /// answered.
+    fn level_note(&self) -> Option<String> {
+        None
+    }
     /// Stops the media and sends the WHIP DELETE.
     fn close(self: Box<Self>) -> sim_rtc::Result<()>;
 }
@@ -227,9 +232,23 @@ impl Publication for sim_rtc::Publisher {
         sim_rtc::Publisher::resource(self).to_string()
     }
 
+    fn level_note(&self) -> Option<String> {
+        self.above_negotiated_level().map(|stream| level_note(self.negotiated_profile(), stream))
+    }
+
     fn close(self: Box<Self>) -> sim_rtc::Result<()> {
         sim_rtc::Publisher::close(*self)
     }
+}
+
+/// What `stream_status` says of a stream above the level the server answered (#5491).
+fn level_note(negotiated: ProfileLevelId, stream: ProfileLevelId) -> String {
+    let level = |p: ProfileLevelId| format!("{}.{}", p.level_idc / 10, p.level_idc % 10);
+    format!(
+        "the video is H.264 level {} and the server answered level {}: it is sent anyway; if a viewer shows nothing, start the stream with a smaller `max_size`",
+        level(stream),
+        level(negotiated)
+    )
 }
 
 /// The host's encoder on the device's own frames: VideoToolbox on macOS (the iOS framebuffer's
@@ -524,6 +543,8 @@ struct Progress {
     last_input_error: Option<String>,
     /// Why the stream runs without the input it asked for (the server refused the channel).
     input_note: Option<String>,
+    /// Why some viewers may show nothing ([`level_note`]).
+    level_note: Option<String>,
     resource: Option<String>,
     /// Why it is ending or ended: the first reason given wins.
     reason: Option<String>,
@@ -1020,6 +1041,9 @@ impl Streams {
         if let Some(note) = &p.input_note {
             v["input_note"] = json!(note);
         }
+        if let Some(note) = &p.level_note {
+            v["level_note"] = json!(note);
+        }
         if let Some(e) = &p.last_input_error {
             v["stats"]["last_input_error"] = json!(e);
         }
@@ -1119,7 +1143,12 @@ impl Worker {
                 publication = Some(p);
             }
             let Some(p) = publication.as_mut() else { return Ok(Flow::Stop) };
-            match p.send(&unit.data, unit.pts).map_err(|e| sim_encode::Error::Encoder(format!("WHIP {url}: {e}")))? {
+            let sent = p.send(&unit.data, unit.pts).map_err(|e| sim_encode::Error::Encoder(format!("WHIP {url}: {e}")))?;
+            // Only a keyframe carries the level, which a turned or resized screen changes.
+            if unit.keyframe {
+                shared.lock().level_note = p.level_note();
+            }
+            match sent {
                 Sent::Queued { .. } => shared.lock().sent += 1,
                 Sent::WaitingForKeyframe => {}
             }
@@ -1860,6 +1889,8 @@ mod tests {
     #[derive(Clone)]
     struct FakeSession {
         profile: ProfileLevelId,
+        /// A level below the stream's, when the server answers one.
+        answered: Option<ProfileLevelId>,
         token: Option<String>,
         input: Arc<Mutex<Option<InputSession>>>,
         events: Events,
@@ -1886,6 +1917,8 @@ mod tests {
         refuse: Option<u16>,
         /// Models a server that refuses the input data channel: the session runs without it.
         refuse_input: bool,
+        /// Answers this level, whatever is offered.
+        answers: Option<ProfileLevelId>,
         clock: Option<Arc<FakeClock>>,
         log: Arc<Mutex<Vec<String>>>,
         sessions: Mutex<Vec<FakeSession>>,
@@ -1922,6 +1955,7 @@ mod tests {
             let resource = format!("{}/session-{}", config.endpoint, sessions.len());
             let session = FakeSession {
                 profile: config.profile,
+                answered: self.answers,
                 token: config.whip.bearer_token.clone(),
                 input: Arc::new(Mutex::new(input)),
                 events: Arc::new(Mutex::new(Some(on_event))),
@@ -1946,6 +1980,11 @@ mod tests {
 
         fn resource(&self) -> String {
             self.resource.clone()
+        }
+
+        fn level_note(&self) -> Option<String> {
+            let stream = ProfileLevelId::new(0x42, 0xe0, 0x34);
+            self.session.answered.map(|a| level_note(a, stream))
         }
 
         fn close(self: Box<Self>) -> sim_rtc::Result<()> {
@@ -2449,6 +2488,24 @@ mod tests {
         assert!(note.contains("refused the input data channel"), "{note}");
         let status = f.status("stream-1");
         assert_eq!((&status["input"], &status["input_note"]), (&json!(false), &json!(note)), "{status}");
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+    }
+
+    #[test]
+    fn a_stream_above_the_answered_level_runs_and_says_so() {
+        let low = FakeWhip { answers: Some(ProfileLevelId::CONSTRAINED_BASELINE_3_1), ..FakeWhip::default() };
+        let f = fixture_with(low, FakeMedia::default());
+        f.start(json!({"whip_url": URL})).expect("start");
+        let status = f.wait_for("stream-1", |s| s.get("level_note").is_some());
+        assert_eq!(status["state"], "running", "{status}");
+        let note = status["level_note"].as_str().expect("a note");
+        assert!(note.contains("level 5.2") && note.contains("answered level 3.1") && note.contains("max_size"), "{note}");
+        f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+
+        let f = fixture();
+        f.start(json!({"whip_url": URL})).expect("start");
+        let status = f.wait_for("stream-1", |s| s["stats"]["sent"].as_u64() > Some(1));
+        assert!(status.get("level_note").is_none(), "{status}");
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
     }
 

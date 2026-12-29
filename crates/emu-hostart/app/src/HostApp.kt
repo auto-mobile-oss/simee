@@ -176,7 +176,7 @@ object HostApp {
       crashed("on main: ${trace(t)}")
     }
     crash?.let(::crashed)
-    answer.put("ok", ok).put("ms", ms(at)).put("activities", JSONArray(stack.names)).put("home", stack.home)
+    answer.put("ok", ok).put("ms", ms(at)).put("activities", JSONArray(stack.names)).put("home", stack.home).put("width", screen().width()).put("height", screen().height())
       .put("texts", JSONArray(screen.texts()))
       .put("stood_in", StoodIn.take())
     write("step", answer)

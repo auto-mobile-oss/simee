@@ -167,7 +167,7 @@ errors as on an Android 16 emulator in a test screen that tries each kind.
 | Step | What it does |
 |---|---|
 | `observe` | lists the window's elements (`elements`, as the `observe` method does) |
-| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen, in the answer when there is no path |
+| `screenshot [PATH]` | a PNG of the 1080 x 2400 screen (2400 x 1080 when it is turned), in the answer when there is no path |
 | `tap TEXT`, `tap X,Y` | taps the element whose whole text or description is TEXT, or a point |
 | `hold TEXT`, `hold X,Y` | a long press |
 | `swipe X,Y X,Y [MS]` | a drag from the first point to the second |
@@ -271,7 +271,9 @@ on the network and a native library that doesn't load here always make a run ine
 - A `native` entry never has a `from`, and under `--strict` the run ends after the piece of work that called it, not
   inside it.
 - A native library that doesn't load here is listed because the APK has it, whether or not the app asks for it.
-- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme.
+- One screen: 1080 x 2400 at 420 dpi, English (United States), light theme. It turns when the activity in front asks for
+  landscape, in its manifest or with `setRequestedOrientation`, and back when an upright one is in front; a step's answer then
+  has `screen`, and points are the turned screen's. Nothing else turns it: there is no sensor.
 - `host_app`'s tests run our Playground: on an Apple silicon Mac (Android 16) and on Linux x86_64 (Android 15). On the Mac
   it has also been tried once with ten published apps, in the sandbox: six drew their first screen, and the others stopped or
   stayed on a splash screen or a message.

@@ -28,13 +28,14 @@ packages=$(python3 scripts/bazel-gen.py --packages) || exit 1
 # Playback tests that need Chromium on this machine: Bazel builds them, but never on grotz.
 packages=" $packages "
 packages=${packages/ -p simee-whep-tests / }
+packages=${packages/ -p xtask / } # built on the client, which a Mac can't for Linux
 covered=$(tr ' ' '\n' <<<"$packages" | grep -v '^-p$' | grep . | sort)
 all=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print("\n".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))') || exit 1
 left=$(comm -13 <(echo "$covered") <(echo "$all"))
 count() { grep -c . <<<"$1"; }
 
 left_out() {
-  echo "Not tested by this run: integration tests, clippy, code for another system than $1, and $(count "$left") of $(count "$all") packages:"
+  echo "Not tested by this run: ${2:-}clippy, code for another system than $1, and $(count "$left") of $(count "$all") packages:"
   tr '\n' ' ' <<<"$left" | fold -s -w 110 | sed 's/^/  /; s/ *$//'
   echo
 }
@@ -109,5 +110,5 @@ case $status in
   69 | 75) echo "rust tests: NOT RUN, the build scheduler gave no turn (exit $status)" ;;
   *) echo "rust tests: FAILED here with cargo ($host), not on grotz: $why" ;;
 esac
-left_out "$host"
+left_out "$host" "integration tests, "
 exit "$status"

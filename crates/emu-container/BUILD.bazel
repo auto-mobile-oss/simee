@@ -6,4 +6,10 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-container",
     crate_name = "simee_emu_container",
+    integration = {
+        "real_host": "tests/real_host.rs",
+    },
+    programs = {
+        "simee-container-helper": "src/bin/simee-container-helper.rs",
+    },
 )

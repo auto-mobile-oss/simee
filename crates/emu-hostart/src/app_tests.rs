@@ -50,6 +50,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/OpenGl.kt"),
     include_str!("../app/fixture/Playing.kt"),
     include_str!("../app/fixture/Sharing.kt"),
+    include_str!("../app/fixture/Turning.kt"),
 ];
 
 #[test]

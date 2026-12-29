@@ -11,7 +11,7 @@ root BUILD.bazel gets one filegroup per crate for the files above `crates/` (doc
   scripts/bazel-gen.py --check    # exit 1 when a BUILD file is stale
   scripts/bazel-gen.py --packages # `-p <crate>` for each crate it covers, for the same `cargo test`
 """
-import difflib, json, os, re, subprocess, sys
+import difflib, json, os, re, subprocess, sys, tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
@@ -43,6 +43,7 @@ ROOTS = [
     "simee-emu-x86interp",
     "simee-emu-x86math",
     "simee-emu-x86walk",
+    "xtask",
 ]
 # Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
 # doesn't have.
@@ -87,10 +88,14 @@ SKIP = {
 LOCAL = {
     # sim-rtc's MediaMTX harness, included by `#[path]`, includes tests/mediamtx/mediamtx.yml.
     "simee-whep-tests",
+    # The prototype models' tests include the generated files under ondevice/.
+    "xtask",
 }
 # Files above `crates/` that the scan can't see, by crate: named in files a crate includes from another.
 EXTRA = {
     "simee-whep-tests": ["tests/mediamtx/mediamtx.yml"],
+    # Its test that it finds the repository root.
+    "xtask": ["Cargo.toml"],
 }
 # Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
 # grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
@@ -111,14 +116,17 @@ CFGS = {
     "simee-emu": ["soft", "boots"],
     "simee-emu-vmm": ["hv_x86", "hv_kvm_x86", "boots"],
 }
-# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need a program Cargo builds first
-# (`CARGO_BIN_EXE_*`: simee, simee-emu, simee-emu-container), Chromium (simee-whep-tests) or a Mac (simee-coresim).
+# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need Chromium (simee-whep-tests) or
+# a Mac (simee-coresim).
 INTEGRATION = {
+    "simee",
     "simee-aap",
     "simee-api",
     "simee-audio",
     "simee-camera",
     "simee-core",
+    "simee-emu",
+    "simee-emu-container",
     "simee-emu-elfload",
     "simee-emu-ext4",
     "simee-emu-gfxstream",
@@ -139,6 +147,8 @@ INTEGRATION = {
 }
 # Integration test files Bazel leaves to Cargo, by crate, each with why.
 INTEGRATION_SKIP = {
+    # Every test in them is ignored or for a Mac: they need a device, the SDK or an installed runtime.
+    "simee": {"e2e_host_app", "e2e_host_app_ios", "e2e_host_test", "e2e_prototype_host_art"},
     "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
 }
 # The codecs CI's `linux` job turns on for its tests. Their crates are optional dependencies, which crate_universe leaves
@@ -194,14 +204,14 @@ def literals(path):
     return out
 
 
-def outside_files(pkg_dir, sub="src"):
+def outside_files(pkg_dir, sub="src", skip=()):
     """Files outside `pkg_dir` that its sources (or, with "tests", its integration tests) name by a path that exists (relative to the source
     file, the crate or the repository root)."""
     found = set()
     src = os.path.join(ROOT, pkg_dir, sub)
     for base, _, files in os.walk(src):
         for f in files:
-            if not f.endswith(".rs"):
+            if not f.endswith(".rs") or f[:-3] in skip:
                 continue
             for lit in literals(os.path.join(base, f)):
                 if "/" not in lit and not lit.startswith(".."):
@@ -249,6 +259,18 @@ def pins():
     for name, version in sorted(lock("bazel/codecs/Cargo.lock") - lock("Cargo.lock")):
         yield (f"bazel/codecs/Cargo.lock has {name} {version}, which Cargo.lock hasn't: copy Cargo.lock over it and run "
                "`cargo metadata --format-version 1 >/dev/null` in bazel/codecs")
+
+
+def unwatched(root_groups):
+    """The files above crates/ that tests read and a pull request can change without starting bazel.yml."""
+    workflow = open(os.path.join(ROOT, ".github/workflows/bazel.yml"), encoding="utf-8").read()
+    paths = re.findall(r'^      - "(.+)"$', workflow.split("\n  pull_request:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0], re.M)
+    for srcs, _ in root_groups.values():
+        for src in srcs:
+            # `glob(["docs/**"], ...)`, "docs/api.md" or "//ondevice/android/protocol:src/x.kt".
+            f = src.split('"')[1].removeprefix("//").replace(":", "/")
+            if f not in paths and not any(p.endswith("/**") and f.startswith(p[:-2]) for p in paths):
+                yield f
 
 
 def main():
@@ -315,9 +337,13 @@ def main():
                     data.add(f"//{pkg_dir[owner]}:testdata")
             elif f.startswith(".") or f.split("/")[0] in ("crates", "apps", "desktop", "website", "tear", "target") or f.startswith("ondevice/out"):
                 continue
+            elif f.startswith("ondevice/ios/") and os.path.isdir(os.path.join(ROOT, f)):
+                continue  # A folder of the iOS package, which tests read on a Mac only.
             elif f.endswith("/*"):
                 top.add(f'glob(["{f}"])')
             elif os.path.isdir(os.path.join(ROOT, f)):
+                if home := package_of(f + "/x"):
+                    raise SystemExit(f"{d} reads {f}/, a folder of the package //{home}, which no glob of the root's can reach")
                 # docs/ holds images no test reads.
                 ex = ', exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]' if f.startswith("docs") else ""
                 top.add(f'glob(["{f}/**"]{ex})')
@@ -381,8 +407,19 @@ def main():
         if tests:
             root = os.path.join(ROOT, d)
             args.append("    integration = {\n" + "".join(f'        "{t["name"]}": "{os.path.relpath(t["src_path"], root)}",\n' for t in tests) + "    },")
-            if more := data_labels(n, outside_files(d, "tests"), "_integration_files") - data:
+            if more := data_labels(n, outside_files(d, "tests", INTEGRATION_SKIP.get(n, ())), "_integration_files") - data:
                 args.append("    integration_data = [\n" + "".join(f'        "{x}",\n' for x in sorted(more)) + "    ],")
+            with open(p["manifest_path"], "rb") as f:
+                own_main = sorted(t["name"] for t in tomllib.load(f).get("test", []) if not t.get("harness", True))
+            if own_main:
+                args.append(f"    no_harness = {json.dumps(own_main)},")
+            bins = {t["name"]: os.path.relpath(t["src_path"], root) for t in p["targets"] if t["kind"] == ["bin"]}
+            started = "".join(open(t["src_path"], encoding="utf-8").read() for t in tests)
+            if not lib and list(bins) != [n]:
+                (program,) = bins
+                args.append(f'    program = "{program}",')
+            elif lib and (own := {b: f for b, f in sorted(bins.items()) if f"CARGO_BIN_EXE_{b}\"" in started}):
+                args.append("    programs = {\n" + "".join(f'        "{b}": "{f}",\n' for b, f in own.items()) + "    },")
         macro = "simee_library" if lib else "simee_binary"
         builds[os.path.join(d, "BUILD.bazel")] = (
             HEADER + f'load("//bazel:crate.bzl", "{macro}")\n\nexports_files(["Cargo.toml"])\n\n'
@@ -420,6 +457,10 @@ def main():
             f"    srcs = {' + '.join(parts)},\n    visibility = [\"//{d}:__pkg__\"],\n)\n"
         )
     builds["BUILD.bazel"] = root
+    if missing := sorted(set(unwatched(root_groups))):
+        print("tests read these, but .github/workflows/bazel.yml's `pull_request.paths` doesn't name them:", *missing, sep="\n  ",
+              file=sys.stderr)
+        return 1
 
     stale = []
     for path, text in sorted(builds.items()):

@@ -499,6 +499,56 @@ fn the_systems_numbers_are_androids() {
     assert_eq!(texts.lines().collect::<Vec<_>>(), said, "{v:#}");
 }
 
+/// The screen turns for an activity that asks, as on an Android 16 emulator of the same size: one is made again, one that
+/// handles it is told, another opens sideways by its manifest and gives its result to the one below.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn the_screen_turns_for_an_activity_that_asks() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-turning");
+    let apk = dir.join("turning.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    for (name, sideways, upright) in
+        [("Turning", "made 2, told 0", "made 3, told 0"), ("TurningItself", "made 1, told 1", "made 1, told 2")]
+    {
+        let activity = format!("simee.fixture.broadcasts.{name}");
+        let steps = ["tap sideways", "tap other side", "tap upright", "tap open wide", "tap done"];
+        let mut args = vec![apk, "--activity", &activity];
+        args.extend(steps.iter().flat_map(|step| ["--step", *step]));
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let wide = |by: &str, rotation: u8, asked: u8, bars: &str, last: &str| {
+            format!(
+                "{by}: landscape 914x411 smallest 411\napplication 914x411, window 2400x1080, view 2400x1080\n\
+                 rotation {rotation}, asked for {asked}, bars {bars}\n{last}, result none"
+            )
+        };
+        let high = format!(
+            "{name}: portrait 411x914 smallest 411\napplication 411x914, window 1080x2400, view 1080x2400\n\
+             rotation 0, asked for 1, bars 0,63,0,126\n{upright}, result none"
+        );
+        let want = [
+            wide(name, 1, 6, "0,63,126,0", sideways),
+            wide(name, 3, 8, "126,63,0,0", sideways),
+            high,
+            wide("Wide", 1, 0, "0,63,126,0", "made 1, told 0"),
+        ];
+        let said = |i: usize| {
+            let texts = v["steps"][i]["texts"].as_array().expect("texts");
+            texts.iter().filter_map(Value::as_str).find(|t| t.contains("rotation")).expect("what it found").to_owned()
+        };
+        for (i, want) in want.iter().enumerate() {
+            assert_eq!(&said(i), want, "{} of {name}: {v:#}", steps[i]);
+            let screen = if i == 2 { Value::Null } else { serde_json::json!({"width": 2400, "height": 1080}) };
+            assert_eq!(v["steps"][i]["screen"], screen, "{} of {name}", steps[i]);
+        }
+        let back = said(4);
+        assert!(back.contains("portrait 411x914") && back.ends_with(&format!("{upright}, result 7")), "{back}");
+    }
+}
+
 /// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and
 /// `onBackPressed` is only for a screen whose manifest entry says so. Android 15 has it the other way round.
 #[test]

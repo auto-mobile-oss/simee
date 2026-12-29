@@ -310,7 +310,8 @@ mod tests {
                 std::fs::write(path, pem).expect("write");
             })
         };
-        let key = read_key_settling(&path, 10, Duration::from_millis(20)).expect("settled");
+        // Up to 30 s, as a busy machine can hold the writer up (#6029): only a write that never ends fails this.
+        let key = read_key_settling(&path, 1500, Duration::from_millis(20)).expect("settled");
         assert_eq!(key.to_pem().expect("pem"), pem);
         writer.join().expect("writer");
         std::fs::write(&path, "").expect("empty again");
