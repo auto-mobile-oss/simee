@@ -479,26 +479,28 @@ static void swapClass(const char *c, const char *s, IMP f) {
   Method m = class_getClassMethod(objc_getClass(c), sel_registerName(s));
   if (m) method_setImplementation(m, f);
 }
-static void stubSingletons(const char *prefix) {
-  unsigned n;
-  Class *l = objc_copyClassList(&n);
-  for (unsigned j = 0; j < n; j++) {
-    if (strncmp(class_getName(l[j]), prefix, strlen(prefix))) continue;
-    unsigned k;
-    Method *m = class_copyMethodList(object_getClass(l[j]), &k);
-    Class c = l[j];
-    for (unsigned q = 0; q < k; q++) {
-      const char *s = sel_getName(method_getName(m[q]));
-      if (strncmp(s, "shared", 6) || strchr(s, ':') || method_getTypeEncoding(m[q])[0] != '@') continue;
-      HostStub *one = [HostStub new];
-      one->real = c;
-      method_setImplementation(m[q], imp_implementationWithBlock(^id(id self) {
-                                 return one;
-                               }));
-    }
-    free(m);
+static void stubSharedOf(Class c) {
+  unsigned k;
+  Method *m = class_copyMethodList(object_getClass(c), &k);
+  for (unsigned q = 0; q < k; q++) {
+    const char *s = sel_getName(method_getName(m[q]));
+    if (strncmp(s, "shared", 6) || strchr(s, ':') || method_getTypeEncoding(m[q])[0] != '@') continue;
+    HostStub *one = [HostStub new];
+    one->real = c;
+    method_setImplementation(m[q], imp_implementationWithBlock(^id(id self) {
+                               return one;
+                             }));
   }
-  free(l);
+  free(m);
+}
+// Every shared object of the library `c` is in, for classes named `prefix`…. By their names there: a list of all classes would
+// have the runtime set each of them up, which costs the app 9 MB, and asking every library for its names takes 3 s.
+static void stubSingletons(const char *prefix, Class c) {
+  unsigned n = 0;
+  const char *image = class_getImageName(c), **names = image ? objc_copyClassNamesForImage(image, &n) : NULL;
+  for (unsigned j = 0; j < n; j++)
+    if (!strncmp(names[j], prefix, strlen(prefix)) && (c = objc_getClass(names[j]))) stubSharedOf(c);
+  free(names);
 }
 
 static void swap(const char *c, const char *s, IMP f) {
@@ -508,7 +510,9 @@ static void swap(const char *c, const char *s, IMP f) {
 __attribute__((constructor)) static void install(void) {
   if (!namesPresent()) return;
   answerUnavailable();
-  stubSingletons("BKS");
+  stubSingletons("BKS", objc_getClass("BKSHIDEventDeliveryManager"));
+  Class workspace = objc_getClass("BKSWorkspace"); // the one in another library
+  if (workspace) stubSharedOf(workspace);
   swap("_UIScreenInitialDisplayConfigurationLoader", "initialDisplayContext", (IMP)fake_initialDisplayContext);
   Method m = class_getClassMethod(objc_getClass("CAContext"), sel_registerName("remoteContextWithOptions:"));
   method_setImplementation(m, (IMP)fake_remoteContext);
