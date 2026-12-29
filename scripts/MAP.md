@@ -103,6 +103,7 @@
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `pool-check.sh` (device pools on real devices, #2466: per platform a pool of 4 it creates is warmed, loses two members, serves a session, is reaped, drained and deleted, under a state directory of its own)
 - `post-merge-verify.sh` (run by hand: rebuilds `origin/main` in a worktree of its own, runs `check.sh --quick` with every test, then restarts what `start NAME CMD` runs from that build; docs/development.md "What runs after a merge")
+- `prototype-goldens.py` (records and compares the reference pictures of prototypes' platform look in `ondevice/goldens/prototype/`, on a device behind a running `simee serve`; #4074)
 - `publish.sh` (publishes every publishable workspace crate whose version is not yet on crates.io, safe to rerun; `--dry-run` packages without uploading; run by `release.yml`)
 - `pytests/` (Python unittests that `pythonTest` and `python3 -I -m unittest discover -s scripts/pytests` run: `test_ci_scope.py` runs `ci-scope.py check`, so a runner of Python tests, such as mek, checks the scopes too; `test_issue_gate.py`: `issues.py` and its hook against a fake `gh`)
 - `python-client.sh`: the Python client's linters (`clients/python`): ruff, its formatter and mypy from `uv.lock`; `--fix` applies them, `--require` fails without uv
