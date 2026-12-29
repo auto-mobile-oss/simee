@@ -81,6 +81,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // the runtime root by its Info.plist (#3188). Stock: `xcrun simctl get_app_container`. Both
     // read the same bundle.
     ("app_info", Platform::Ios, Support::All, Support::All),
+    // `push_readiness` (#5631). Android: `app_ops`' two paths, for `dumpsys package`, `notification` and
+    // `activity service`. iOS: `app_info`'s two ways to the bundle and `logs`' two to the device's log.
+    ("push_readiness", Platform::Android, Support::Since(30), Support::All),
+    ("push_readiness", Platform::Ios, Support::All, Support::All),
     // `tasks` and `window_mode` (#2483). Stock: `dumpsys activity activities`, `am start
     // --windowingMode`, `am task resize` and the WM Shell. Native `tasks`: simee's guest agent
     // asks the activity service for the same dump (from API 30, the agent's floor). Native

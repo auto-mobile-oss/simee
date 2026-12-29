@@ -354,6 +354,7 @@ screenshot says to use native. Other methods refuse the key.
 | `wear` | missing (the guest agent) | `adb shell input keyevent KEYCODE_SLEEP`/`KEYCODE_WAKEUP` read back from `dumpsys power`; `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE` for tiles, complications and watch faces | n/a | n/a |
 | `app_ops` | missing (AppOpsManager from an `app_process` server) | `adb shell appops get\|set`, read back; its zero-exit failures are read from the output | n/a | n/a |
 | `notification_policy` | missing (NotificationManager from an `app_process` server) | `adb shell cmd notification allow_listener\|allow_dnd`, `pm grant\|revoke` POST_NOTIFICATIONS (API 33+; the POST_NOTIFICATION op below it, where `enabled: true` sets `default`), read back from `dumpsys package`, `settings get secure` and `dumpsys notification` | n/a | n/a |
+| `push_readiness` | simee's guest agent (API 30+): the package, notification and activity services' own dumps and `appops get`, with no shell | the same through `adb shell dumpsys` and `appops` | the installed bundle found on the host, and `log show` through CoreSimulator | `simctl get_app_container`, and `simctl spawn log show` |
 | `privacy` | missing (the guest agent's PackageManager calls) | `adb shell pm grant\|revoke`, `pm set\|clear-permission-flags`, `dumpsys package` and `appops`, read back | CoreSimulator's `setPrivacyAccessForService:` and `resetPrivacyAccessForService:`, read back from TCC.db and locationd's `clients.plist` | `simctl privacy grant\|revoke\|reset` (deny is revoke; the services simctl takes; a change needs a booted device), read back the same way |
 | `location` | n/a | n/a | CoreSimulator's `setLocationWithLatitude:andLongitude:` and `clearSimulatedLocation` | `simctl location set\|clear` |
 | `appearance` | n/a | n/a | CoreSimulator's `setUIInterfaceStyle:`; a read is `defaults` in the device | `simctl ui appearance` |
@@ -619,6 +620,9 @@ simee drag-and-drop booted --from "Milk" --to "Done"
 ```
 
 ## Notifications (`notification`)
+
+`push` and `notification_post` are injection: they test how an app or the device handles a payload, and can't show what a server sent or that it
+sent nothing. [push.md](push.md) is about testing real FCM and APNs pushes, with `push_readiness`.
 
 `notification` does what AutoMobile's `systemTray` does (#2471): it waits for one notification, acts on it, checks that it worked where the
 device can say so, and leaves the shade or Notification Center as it was.

@@ -299,6 +299,7 @@ pub mod port_probe;
 pub use sim_trace::profile;
 pub mod prototype_agent;
 pub mod prototype_template;
+pub mod push_readiness;
 pub mod r8;
 pub mod redact;
 pub mod redir;

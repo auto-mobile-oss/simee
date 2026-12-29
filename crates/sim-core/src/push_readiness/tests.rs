@@ -1,0 +1,194 @@
+use super::*;
+use crate::notification_policy::Channel;
+
+fn check<'a>(checks: &'a [Check], name: &str) -> &'a Check {
+    checks.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}: {checks:?}"))
+}
+
+#[test]
+fn an_unknown_check_is_never_ready() {
+    let pass = || Check::pass("a", json!(1));
+    assert_eq!(answer("ios", "x", &[pass()])["ready"], true);
+    let v = answer("ios", "x", &[pass(), Check::unknown("b", "why"), Check::fail("c", json!(0), "do")]);
+    assert_eq!((&v["ready"], &v["failing"], &v["unknown"]), (&json!(false), &json!(["c"]), &json!(["b"])));
+    assert_eq!(v["checks"][1], json!({"name": "b", "ok": null, "value": null, "hint": "why"}));
+    assert_eq!(answer("ios", "x", &[pass(), Check::unknown("b", "why")])["ready"], false);
+    assert_eq!(answer("ios", "x", &[])["ready"], false);
+}
+
+const APP: &str = "com.example.app";
+
+/// An app's `dumpsys package`, trimmed to what is read; `granted` is POST_NOTIFICATIONS' state.
+fn app(receiver: bool, granted: Option<bool>) -> String {
+    let mut s = String::from(
+        "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n        1a2b3c4 com.example.app/.Main filter 5d6e7f8\n          Action: \"android.intent.action.MAIN\"\n\n",
+    );
+    if receiver {
+        s.push_str("Receiver Resolver Table:\n  Non-Data Actions:\n      com.google.android.c2dm.intent.RECEIVE:\n        9a8b7c6 com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver filter 5d4e3f2 permission com.google.android.c2dm.permission.SEND\n          Action: \"com.google.android.c2dm.intent.RECEIVE\"\n\n");
+    }
+    s.push_str("Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n    User 0: ceDataInode=1 installed=true hidden=false enabled=0 instant=false\n");
+    if let Some(g) = granted {
+        s.push_str(&format!(
+            "      runtime permissions:\n        android.permission.POST_NOTIFICATIONS: granted={g}, flags=[ USER_SET ]\n"
+        ));
+    }
+    s
+}
+
+fn no_package() -> Result<String, String> {
+    Ok("Activity Resolver Table:\n\nPackages:\n".to_owned())
+}
+
+fn channel(id: &str, importance: Option<i32>) -> Channel {
+    Channel { id: id.into(), name: None, importance }
+}
+
+fn read<'a>() -> Android<'a> {
+    Android {
+        package: APP,
+        api: Ok(36),
+        play_services: no_package(),
+        gcm: Ok(String::new()),
+        app: Ok(app(true, Some(true))),
+        posting: Ok(true),
+        channels: Ok(vec![channel("alerts", Some(4))]),
+    }
+}
+
+#[test]
+fn an_image_without_play_services_fails_with_what_to_use() {
+    let checks = android(&read());
+    let play = check(&checks, "play_services");
+    assert_eq!((play.ok, &play.value["installed"]), (Some(false), &json!(false)));
+    assert!(play.hint.as_deref().is_some_and(|h| h.contains("google_apis_playstore")), "{play:?}");
+    assert_eq!(check(&checks, "push_connection").ok, Some(false));
+    assert_eq!(check(&checks, "fcm_registration").ok, None);
+    assert_eq!(answer("android", APP, &checks)["ready"], false);
+}
+
+#[test]
+fn the_apps_own_checks_say_what_is_in_the_way() {
+    let checks = android(&read());
+    let receiver = check(&checks, "fcm_receiver");
+    assert_eq!(
+        (receiver.ok, &receiver.value),
+        (Some(true), &json!(["com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver"]))
+    );
+    for name in ["app_installed", "notification_permission", "notifications_enabled", "notification_channels"] {
+        assert_eq!(check(&checks, name).ok, Some(true), "{name}");
+    }
+    let bad = android(&Android {
+        app: Ok(app(false, Some(false))),
+        posting: Ok(false),
+        channels: Ok(vec![channel("alerts", Some(0)), channel("misc", Some(2))]),
+        ..read()
+    });
+    for name in ["fcm_receiver", "notification_permission", "notifications_enabled", "notification_channels"] {
+        let c = check(&bad, name);
+        assert!(c.ok == Some(false) && c.hint.is_some(), "{c:?}");
+    }
+    assert_eq!(check(&bad, "notification_channels").value["blocked"], json!(["alerts"]));
+    // Before API 33 there is no permission to grant.
+    let old = android(&Android { api: Ok(30), app: Ok(app(true, None)), ..read() });
+    assert_eq!(check(&old, "notification_permission").value, "not_needed");
+    // An app for API 36 that never asks can't show anything.
+    let silent = app(true, None).replace("      android.permission.POST_NOTIFICATIONS\n", "");
+    assert_eq!(check(&android(&Android { app: Ok(silent), ..read() }), "notification_permission").value, "not_requested");
+}
+
+#[test]
+fn a_read_that_fails_is_unknown_with_its_reason_and_costs_no_other_check() {
+    let checks = android(&Android {
+        api: Err("no answer".into()),
+        play_services: Err("timed out".into()),
+        gcm: Err("timed out".into()),
+        posting: Err("no op".into()),
+        channels: Err("no dump".into()),
+        ..read()
+    });
+    for name in [
+        "play_services",
+        "push_connection",
+        "fcm_registration",
+        "notification_permission",
+        "notifications_enabled",
+        "notification_channels",
+    ] {
+        let c = check(&checks, name);
+        assert!(c.ok.is_none() && c.hint.is_some(), "{c:?}");
+    }
+    assert_eq!(check(&checks, "fcm_receiver").ok, Some(true));
+    let unread = android(&Android { channels: Ok(vec![channel("alerts", None)]), ..read() });
+    assert_eq!(check(&unread, "notification_channels").ok, None);
+    // A missing app is the one thing to fix; what it would answer is unknown.
+    let gone = android(&Android { app: no_package(), ..read() });
+    assert_eq!((check(&gone, "app_installed").ok, check(&gone, "fcm_receiver").ok), (Some(false), None));
+    assert_eq!(gone.len(), checks.len(), "the same checks whatever was read");
+    let kept_data = app(true, None).replace("installed=true", "installed=false");
+    assert_eq!(check(&android(&Android { app: Ok(kept_data), ..read() }), "app_installed").ok, Some(false));
+}
+
+fn v(major: u32, minor: u32) -> Option<Version> {
+    Some(Version { major, minor, patch: 0 })
+}
+
+fn simulator<'a>() -> Ios<'a> {
+    Ios {
+        bundle_id: APP,
+        host: Host { apple_silicon: true, macos: v(27, 1), xcode: v(27, 2) },
+        runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+        installed: Ok(true),
+        entitlements: Ok(json!({"aps-environment": "development"})),
+        token_lines: Ok(vec!["a line".into()]),
+        settings: Ok(NotificationSettings { authorization: "authorized".into(), alert: Some(true), badge: Some(true), sound: Some(false) }),
+    }
+}
+
+#[test]
+fn a_simulator_with_everything_is_ready() {
+    let v = answer("ios", APP, &ios(&simulator()));
+    assert_eq!(v["ready"], true, "{v}");
+}
+
+#[test]
+fn a_simulators_checks_fail_or_are_unknown_one_by_one() {
+    let one = |r: Ios, name: &str| check(&ios(&r), name).clone();
+    for (env, ok) in [(json!({}), Some(false)), (json!({"aps-environment": "production"}), Some(false))] {
+        assert_eq!(one(Ios { entitlements: Ok(env.clone()), ..simulator() }, "aps_environment").ok, ok, "{env}");
+    }
+    let none_yet = one(Ios { token_lines: Ok(Vec::new()), ..simulator() }, "apns_registration");
+    assert!(none_yet.ok.is_none() && none_yet.hint.is_some(), "a log without it proves nothing: {none_yet:?}");
+    let settings = |authorization: &str, alert| {
+        ios(&Ios {
+            settings: Ok(NotificationSettings { authorization: authorization.into(), alert, badge: None, sound: None }),
+            ..simulator()
+        })
+    };
+    assert_eq!(check(&settings("provisional", Some(true)), "notification_authorization").ok, Some(true));
+    assert_eq!(check(&settings("denied", Some(false)), "notification_authorization").ok, Some(false));
+    assert_eq!(check(&settings("authorized", Some(false)), "notification_settings").ok, Some(false));
+    assert_eq!(check(&settings("authorized", None), "notification_settings").ok, None);
+    let host = |apple_silicon, macos, xcode| one(Ios { host: Host { apple_silicon, macos, xcode }, ..simulator() }, "host").ok;
+    assert_eq!(host(true, v(12, 6), v(14, 0)), Some(false));
+    assert_eq!(host(true, v(13, 0), v(13, 4)), Some(false));
+    assert_eq!(host(true, v(13, 0), v(14, 0)), Some(true));
+    assert_eq!(host(false, v(13, 0), v(14, 0)), None, "a T2 chip would do");
+    assert_eq!(host(true, None, v(14, 0)), None);
+    let runtime = |os: &str| one(Ios { runtime: &format!("com.apple.CoreSimulator.SimRuntime.{os}"), ..simulator() }, "runtime").ok;
+    assert_eq!((runtime("iOS-15-5"), runtime("iOS-16-0"), runtime("tvOS-26-5")), (Some(false), Some(true), None));
+    let gone = ios(&Ios { installed: Ok(false), ..simulator() });
+    assert_eq!(
+        (check(&gone, "app_installed").ok, check(&gone, "aps_environment").ok, gone.len()),
+        (Some(false), None, ios(&simulator()).len())
+    );
+}
+
+#[test]
+fn the_logs_filter_line_is_not_a_token() {
+    let predicate = token_predicate(APP);
+    let line = "2026-12-29 09:00:00.000 Df usernotificationsd[812:1f3] [com.apple.usernotificationsserver:Remote] [com.example.app] Sending received device token to 1 connections";
+    let lines =
+        vec![format!("Filtering the log data using \"{predicate}\""), "Timestamp               Ty Process[PID:TID]".into(), line.into()];
+    assert_eq!(token_lines(lines, APP), [line]);
+    assert!(token_lines(vec![line.into()], "com.example").is_empty());
+}

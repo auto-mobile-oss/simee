@@ -2,7 +2,7 @@
 //! and the runtime (or system image) for a [`Requirement`], picked from what the host lists as
 //! installed. There is no defaults source yet, so an omitted field takes what `create` itself
 //! picks: a phone, the first listed device type of the form factor the runtime runs, and the
-//! newest installed release that satisfies `os`. A family is its newest type an installed runtime
+//! newest installed release that satisfies `os` and has the `capabilities` asked for. A family is its newest type an installed runtime
 //! runs, and `api_level_min` the lowest image that satisfies it. A field the requirement names is
 //! never swapped for another.
 
@@ -110,7 +110,13 @@ pub fn runtimes_for<'a>(req: &Requirement, runtimes: &'a [RuntimeInfo], types: &
     let runs = |r: &RuntimeInfo| platform == Platform::Android || runtime_runs(r, plan.hardware.as_deref());
     let mut found: Vec<&RuntimeInfo> = runtimes
         .iter()
-        .filter(|r| r.available && r.platform == platform && runtime_fits(platform, plan.form_factor, &r.identifier) && runs(r))
+        .filter(|r| {
+            r.available
+                && r.platform == platform
+                && runtime_fits(platform, plan.form_factor, &r.identifier)
+                && req.capable(&r.identifier, host_abi)
+                && runs(r)
+        })
         .collect();
     found.sort_by(|a, b| preferred(platform, b, a, host_abi));
     found
@@ -172,6 +178,7 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
         .iter()
         .filter(|r| r.available && r.platform == platform && runtime_fits(platform, form_factor, &r.identifier))
         .filter(|r| req.os.as_ref().is_none_or(|os| runtime_satisfies(os, r)))
+        .filter(|r| req.capable(&r.identifier, host_abi))
         .filter_map(|r| runs(r).map(|hardware| (r, hardware)))
         .max_by(|(a, (i, _)), (b, (j, _))| {
             j.cmp(i).then_with(|| match platform {
@@ -185,16 +192,17 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
             let have: Vec<&str> = runtimes.iter().filter(|r| r.platform == platform && r.available).map(|r| r.name.as_str()).collect();
             Refusal::missing_runtime(
                 format!(
-                    "no installed {} runtime fits a {} with {}; installed: {}",
+                    "no installed {} runtime fits a {} with {}{}; installed: {}",
                     platform.label(),
                     match &req.hardware {
                         Some(Hardware::Family(name)) => name,
                         _ => best.map_or(form_factor.as_str(), |t| t.name.as_str()),
                     },
                     req.os.as_ref().map_or_else(|| "any release".to_owned(), describe),
+                    req.capabilities.iter().map(|c| format!(" and {}", c.needs(platform))).collect::<String>(),
                     if have.is_empty() { "none".to_owned() } else { have.join(", ") }
                 ),
-                Some("os"),
+                Some(if req.capabilities.is_empty() { "os" } else { "capabilities" }),
             )
         })?;
     Ok(Provision { form_factor, hardware, runtime: runtime.identifier.clone() })
@@ -213,7 +221,7 @@ fn describe(os: &OsSpec) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::super::{Archetype, Code};
+    use super::super::{Archetype, Capability, Code};
     use super::*;
 
     fn runtime(platform: Platform, identifier: &str, version: &str, types: &[&str]) -> RuntimeInfo {
@@ -358,6 +366,25 @@ mod tests {
         assert_eq!(pick(&Requirement { os: Some(OsSpec::ApiLevel(36)), ..ios() }).unwrap_err().code, Code::InvalidRequirement);
         assert_eq!(api_of("system-images;android-37.0;android-wear-signed;arm64-v8a"), Some(37));
         assert_eq!((api_of("android-34"), api_of("system-images;android-Baklava;google_apis;arm64-v8a")), (Some(34), None));
+    }
+
+    #[test]
+    fn real_push_skips_a_runtime_that_cannot_and_changes_nothing_unasked() {
+        let (mut runtimes, types) = host();
+        let bare = "system-images;android-37;default;arm64-v8a";
+        runtimes.push(runtime(Platform::Android, bare, "37", &[]));
+        let pick = |req: &Requirement, runtimes: &[RuntimeInfo], abi| provision(req, runtimes, &types, abi);
+        let push = |platform| Requirement { capabilities: vec![Capability::RealPush], ..Requirement::new(platform) };
+        assert_eq!(pick(&Requirement::new(Platform::Android), &runtimes, "arm64-v8a").unwrap().runtime, bare, "the newest, as before");
+        let p = pick(&push(Platform::Android), &runtimes, "arm64-v8a").unwrap();
+        assert_eq!(p.runtime, "system-images;android-36;google_apis;arm64-v8a");
+        let listed = runtimes_for(&push(Platform::Android), &runtimes, &types, "arm64-v8a");
+        assert!(listed.iter().all(|r| r.identifier != bare), "{listed:?}");
+        let e = pick(&Requirement { os: Some(OsSpec::ApiLevel(37)), ..push(Platform::Android) }, &runtimes, "arm64-v8a").unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (Code::MissingRuntime, Some("capabilities")), "{e}");
+        assert!(e.message.contains("API level 37 and real_push (a google_apis"), "{e}");
+        assert!(pick(&push(Platform::Ios), &runtimes, "arm64-v8a").unwrap().runtime.ends_with("iOS-27-2"));
+        assert_eq!(pick(&push(Platform::Ios), &runtimes, "x86_64").unwrap_err().code, Code::MissingRuntime, "an Intel host");
     }
 
     #[test]

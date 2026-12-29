@@ -433,6 +433,9 @@ fn satisfies(req: &Requirement, d: &Listed, runtimes: &[RuntimeInfo]) -> bool {
         Some(Hardware::Archetype(a)) if text("form_factor") != Some(a.0.as_str()) => return false,
         Some(Hardware::Archetype(_)) => {}
     }
+    if !req.capabilities.is_empty() && !text("runtime_id").is_some_and(|r| req.capable(r, sim_core::form_factor::host_abi())) {
+        return false;
+    }
     let Some(os) = &req.os else { return true };
     if let Some(ok) = text("runtime_id").and_then(requirement::api_of).and_then(|api| os.matches_api(api)) {
         return ok;

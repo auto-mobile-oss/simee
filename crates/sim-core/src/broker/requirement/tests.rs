@@ -381,6 +381,35 @@ fn android_ties_prefer_runnable_abis_then_plain_google_apis() {
     assert_eq!(resolve(&n, &d, &c).unwrap().abi.as_deref(), Some("x86_64"));
 }
 
+#[test]
+fn real_push_picks_a_play_services_image_and_is_its_own_pool() {
+    let mut c = catalog();
+    let mut bare = image(36, "16", Precision::Major, "system-images;android-36;default;arm64-v8a");
+    bare.flavor = "default".into();
+    c.system_images = vec![bare];
+    let plain = norm(json!({"platform": "android", "os": {"major": 16}})).unwrap();
+    let push = norm(json!({"platform": "android", "os": {"major": 16}, "capabilities": ["real_push", "real_push"]})).unwrap();
+    assert_eq!(push.capabilities, [Capability::RealPush]);
+    assert!(!plain.canonical_json().contains("capabilities"), "a requirement without them keeps its digest");
+    assert_ne!(plain.digest(), push.digest());
+    assert_eq!(resolve(&plain, &defaults(), &c).unwrap().flavor.as_deref(), Some("default"));
+    let e = resolve(&push, &defaults(), &c).unwrap_err();
+    assert_eq!((e.code, e.field.as_deref()), (Code::MissingRuntime, Some("capabilities")), "{e}");
+    let play = "system-images;android-36;google_apis_playstore;arm64-v8a";
+    c.system_images.push(SystemImage { flavor: "google_apis_playstore".into(), ..image(36, "16", Precision::Major, play) });
+    assert_eq!(resolve(&push, &defaults(), &c).unwrap().runtime, play);
+    let ios = norm(json!({"platform": "ios", "capabilities": ["real_push"]})).unwrap();
+    assert!(resolve(&ios, &defaults(), &c).is_ok());
+    c.host_abis = vec!["x86_64".into()];
+    assert_eq!(code(resolve(&ios, &defaults(), &c)), Code::MissingRuntime, "an Intel Mac");
+    assert_eq!(code(Requirement::from_json(&json!({"platform": "ios", "capabilities": ["telepathy"]}))), Code::InvalidRequirement);
+    // A device has it only when it is known to.
+    let device = DeviceProfile { form_factor: Some(F::Phone), api_level: Some(36), ..DeviceProfile::new(Platform::Android) };
+    let any = Normalized { os: OsSpec::ApiLevel(36), ..push };
+    assert_eq!(any.matches(&device), Match::Mismatch(Mismatch::Capability));
+    assert_eq!(any.matches(&DeviceProfile { capabilities: vec![Capability::RealPush], ..device }), Match::Match);
+}
+
 // Matching.
 
 fn ios_device(hardware: Option<&str>, ff: Option<F>, version: Option<&str>) -> DeviceProfile {

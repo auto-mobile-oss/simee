@@ -1,5 +1,5 @@
 //! A device requirement: what a client needs, never which device (docs/design/session-broker.md
-//! "Requirement"). `{platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?}`.
+//! "Requirement"). `{platform, form_factor?, sub_platform?, hardware?, os?, capabilities?, apps?, state?}`.
 //!
 //! [`normalize`] fills omitted fields from the host's [`Defaults`] and records which it defaulted
 //! ([`Provenance`]); the result has a canonical JSON encoding and a [`Normalized::digest`], which
@@ -10,6 +10,7 @@
 //! fills.
 
 mod automobile;
+mod capability;
 mod catalog;
 mod family;
 mod provision;
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 pub use automobile::from_automobile_v1;
+pub use capability::{Capability, REAL_PUSH_IOS};
 pub use catalog::{AvdProfile, Catalog, DeviceType, Runtime, SystemImage};
 pub use family::{families, find_family};
 pub use provision::{Provision, api_of, find_type, provision, release, runtime_satisfies, runtimes_for};
@@ -169,6 +171,9 @@ pub struct Requirement {
     pub hardware: Option<Hardware>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<OsSpec>,
+    /// What the device's image or runtime has to offer (#5634).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
     /// Installed after acquisition; not part of the digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
@@ -179,7 +184,21 @@ pub struct Requirement {
 
 impl Requirement {
     pub fn new(platform: Platform) -> Requirement {
-        Requirement { platform, form_factor: None, sub_platform: None, hardware: None, os: None, apps: Vec::new(), state: None }
+        Requirement {
+            platform,
+            form_factor: None,
+            sub_platform: None,
+            hardware: None,
+            os: None,
+            capabilities: Vec::new(),
+            apps: Vec::new(),
+            state: None,
+        }
+    }
+
+    /// Whether a device of `runtime` on a host that runs `host_abi` has every capability asked for.
+    pub fn capable(&self, runtime: &str, host_abi: &str) -> bool {
+        self.capabilities.iter().all(|c| c.met(self.platform, runtime, host_abi))
     }
 
     /// Reads a request body; a malformed one is `invalid_requirement`.
@@ -189,7 +208,7 @@ impl Requirement {
             // The field a request can't do without, named as the caller writes it (#4205).
             if text.starts_with("missing field `platform`") {
                 return Refusal::invalid(
-                    "requirements needs a `platform` (android or ios), and may add form_factor, hardware, os, apps and state",
+                    "requirements needs a `platform` (android or ios), and may add form_factor, hardware, os, capabilities, apps and state",
                     "platform",
                 );
             }
@@ -287,6 +306,8 @@ pub struct Normalized {
     pub sub_platform: SubPlatform,
     pub hardware: Hardware,
     pub os: OsSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
     pub apps: Vec<String>,
     pub state: Option<String>,
     pub provenance: Provenance,
@@ -383,12 +404,16 @@ pub fn normalize(request: &Requirement, defaults: &Defaults, catalog: &Catalog) 
     if request.state.as_deref() == Some("") {
         return Err(Refusal::invalid("state must name a baseline", "state"));
     }
+    let mut capabilities = request.capabilities.clone();
+    capabilities.sort();
+    capabilities.dedup();
     Ok(Normalized {
         platform,
         form_factor,
         sub_platform: kind.sub_platform,
         hardware,
         os,
+        capabilities,
         apps,
         state: request.state.clone(),
         provenance: Provenance {
@@ -401,11 +426,18 @@ pub fn normalize(request: &Requirement, defaults: &Defaults, catalog: &Catalog) 
 }
 
 impl Normalized {
+    /// Whether `runtime` has every capability asked for, on the host `catalog` describes.
+    fn capable(&self, runtime: &str, catalog: &Catalog) -> bool {
+        let abi = catalog.host_abis.first().map_or("", String::as_str);
+        self.capabilities.iter().all(|c| c.met(self.platform, runtime, abi))
+    }
+
     /// The canonical JSON a digest is taken over: what the device must be, with object keys
     /// sorted. Provenance is left out (two spellings of one requirement share a digest) and so
-    /// are `apps` (installed after acquisition, so they must not split a pool).
+    /// are `apps` (installed after acquisition, so they must not split a pool). `capabilities` are
+    /// in it only when there are any, so a requirement without them keeps the digest it had.
     pub fn canonical_json(&self) -> String {
-        let value = json!({
+        let mut value = json!({
             "platform": self.platform,
             "form_factor": self.form_factor,
             "sub_platform": self.sub_platform,
@@ -413,6 +445,9 @@ impl Normalized {
             "os": self.os,
             "state": self.state,
         });
+        if !self.capabilities.is_empty() {
+            value["capabilities"] = json!(self.capabilities);
+        }
         let mut out = String::new();
         write_canonical(&value, &mut out);
         out
@@ -432,6 +467,9 @@ impl Normalized {
         }
         if !device.current {
             return Match::Mismatch(M::StaleMetadata);
+        }
+        if self.capabilities.iter().any(|c| !device.capabilities.contains(c)) {
+            return Match::Mismatch(M::Capability);
         }
         match &self.hardware {
             Hardware::Exact(id) => match &device.hardware {
@@ -516,11 +554,22 @@ pub struct DeviceProfile {
     pub precision: Option<Precision>,
     /// Android only: its image's API level.
     pub api_level: Option<u64>,
+    /// Those it is known to have ([`Capability::met`]).
+    pub capabilities: Vec<Capability>,
 }
 
 impl DeviceProfile {
     pub fn new(platform: Platform) -> DeviceProfile {
-        DeviceProfile { platform, form_factor: None, current: true, hardware: None, os_version: None, precision: None, api_level: None }
+        DeviceProfile {
+            platform,
+            form_factor: None,
+            current: true,
+            hardware: None,
+            os_version: None,
+            precision: None,
+            api_level: None,
+            capabilities: Vec::new(),
+        }
     }
 }
 
@@ -538,6 +587,7 @@ pub enum Mismatch {
     UnknownOsMetadata,
     Hardware,
     Os,
+    Capability,
 }
 
 /// The sub-platforms a runtime of `sub` serves: iPads and CarPlay run iOS runtimes.
