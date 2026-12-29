@@ -37,8 +37,31 @@ pub const LOCKS_DIR: &str = "ios-goldens";
 /// The registry's format version. A newer file is refused, never rewritten.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Why a golden kept though its boot never settled (`on_unsettled: "keep"`, #6023) didn't: the
+/// wait's last window, as the boot's result has it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Unsettled {
+    pub settle_error: String,
+    /// Percent of one core, all of it and its foreground part; `None` when it wasn't read.
+    #[serde(default)]
+    pub cpu_pct: Option<f64>,
+    #[serde(default)]
+    pub foreground_cpu_pct: Option<f64>,
+    /// The busiest processes, busiest first.
+    #[serde(default)]
+    pub busiest: Vec<Busiest>,
+}
+
+/// A process of [`Unsettled::busiest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Busiest {
+    pub name: Option<String>,
+    pub pid: i32,
+    pub cpu_pct: f64,
+}
+
 /// One golden.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Golden {
     pub udid: String,
     pub name: String,
@@ -61,6 +84,16 @@ pub struct Golden {
     /// profile's first boot leaves; `None` for none. Clones don't inherit the profile's disables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// `false` for one kept though its boot didn't settle: its data may still be mid-migration.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub settled: bool,
+    /// The last load of one that didn't settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<Unsettled>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Golden {
@@ -72,7 +105,7 @@ impl Golden {
 }
 
 /// The registry file's contents.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Registry {
     pub schema_version: u32,
     #[serde(default)]
@@ -199,10 +232,13 @@ pub fn validity(g: &Golden, device_exists: bool, installed_build: Option<&str>) 
 }
 
 /// What `golden_ensure` does for a (set, device type, runtime).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ensure {
     /// That golden is valid: return it.
     Use(Golden),
+    /// That golden is valid but was kept unsettled: boot its device again until it settles, which
+    /// costs no new device and no first boot (#6023).
+    Settle(Golden),
     /// Build one; `stale` is the record it replaces and why (its device is deleted first when it
     /// still exists).
     Build { stale: Option<(Golden, Validity)> },
@@ -226,6 +262,7 @@ pub fn ensure(
             Validity::Valid if g.profile.as_deref() != profile => Ensure::Build {
                 stale: Some((g.clone(), Validity::OtherProfile { recorded: g.profile.clone(), asked: profile.map(str::to_owned) })),
             },
+            Validity::Valid if !rebuild && !g.settled => Ensure::Settle(g.clone()),
             Validity::Valid if !rebuild => Ensure::Use(g.clone()),
             v => Ensure::Build { stale: Some((g.clone(), v)) },
         },
@@ -414,6 +451,8 @@ mod tests {
             created_unix: 1_800_000_000,
             set: None,
             profile: None,
+            settled: true,
+            unsettled: None,
         }
     }
 
@@ -547,6 +586,34 @@ mod tests {
         let old = br#"{"schema_version": 1, "goldens": [{"udid": "U-3", "name": "g", "device_type": "t", "runtime": "r",
             "runtime_build": "1", "created_unix": 1}]}"#;
         assert_eq!(Registry::parse(old).unwrap().goldens[0].profile, None);
+    }
+
+    #[test]
+    fn a_golden_kept_unsettled_is_recorded_so_and_settled_again() {
+        let tmp = Tmp::new("unsettled");
+        let mut kept = golden("U-1", "1");
+        kept.settled = false;
+        kept.unsettled = Some(Unsettled {
+            settle_error: "device did not settle within 60s".into(),
+            cpu_pct: Some(62.0),
+            foreground_cpu_pct: None,
+            busiest: vec![Busiest { name: Some("diagnosticd".into()), pid: 120, cpu_pct: 41.0 }],
+        });
+        update(&tmp.0, |r| r.record(kept.clone())).unwrap();
+        let text = std::fs::read_to_string(path(&tmp.0)).unwrap();
+        assert!(text.contains("\"settled\": false") && text.contains("diagnosticd"), "{text}");
+        let r = read(&tmp.0).unwrap();
+        let what = |rebuild, profile| ensure(&r, None, PHONE, IOS, profile, rebuild, |_| Validity::Valid);
+        assert_eq!(what(false, None), Ensure::Settle(kept.clone()));
+        assert!(matches!(what(true, None), Ensure::Build { stale: Some(_) }), "`rebuild` starts afresh");
+        assert!(matches!(what(false, Some("slim")), Ensure::Build { stale: Some(_) }), "so does another profile");
+        let stale = ensure(&r, None, PHONE, IOS, None, false, |_| Validity::DeviceGone);
+        assert!(matches!(stale, Ensure::Build { stale: Some(_) }), "and a stale one");
+        // A settled one's record is what it always was, and an older record reads as settled.
+        let mut r = Registry::default();
+        r.record(golden("U-1", "1"));
+        assert!(!String::from_utf8(r.to_bytes()).unwrap().contains("settled"));
+        assert!(Registry::parse(&r.to_bytes()).unwrap().goldens[0].settled);
     }
 
     #[test]

@@ -95,8 +95,16 @@ impl ClonePlan {
         None
     }
 
+    pub(crate) fn warning(&self) -> Option<&str> {
+        None
+    }
+
     pub(crate) fn cloned(&self) -> Vec<Value> {
         Vec::new()
+    }
+
+    pub(crate) fn udid_of(&self, _: &str) -> Option<String> {
+        None
     }
 }
 
@@ -114,8 +122,8 @@ pub(crate) fn boot_many_cloning(s: &mut Session, p: &Value, _: &dyn crate::progr
 }
 
 /// Never reached: no clones are made here.
-pub(crate) fn discard_clones(_: &mut Session, _: &ClonePlan) -> String {
-    String::new()
+pub(crate) fn discard_clones(_: &mut Session, _: &ClonePlan, _: &[String]) -> Option<String> {
+    None
 }
 
 /// No goldens on this host.

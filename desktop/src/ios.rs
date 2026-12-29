@@ -758,6 +758,8 @@ pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, ScanError> {
 /// Boots a device and waits until its home screen draws (booting blocks for seconds): the window
 /// runs it as the device's job ([`crate::jobs`]).
 pub fn boot(udid: &str) -> Result<(), String> {
+    // Not while a canceled call is shutting it down.
+    sim_api::refuse_undone(sim_core::platform::Platform::Ios, udid)?;
     let result = open().and_then(|c| c.device(udid)).and_then(|d| {
         if d.state() != DeviceState::Booted {
             d.boot()?;

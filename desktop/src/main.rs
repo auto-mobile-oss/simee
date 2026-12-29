@@ -1759,11 +1759,14 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             if let Some(backend) = s.android_backend.clone() {
                 let id = udid.clone();
                 if s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                    sim_api::refuse_undone(Platform::Android, &udid)?;
                     let device = backend.device(&udid)?;
                     backend.shutdown(&device)?;
                     backend
                         .device(&udid)?
-                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| {
+                            sim_api::refuse_undone(Platform::Android, &udid)
+                        })
                         .map(drop)
                 }) {
                     // Booting again: the scan's state is the one shown, not a stop's.
@@ -2199,9 +2202,12 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
                 // With audio: a person is watching this one (tools and farms boot silent), and
                 // with emu's Metal renderer when the settings ask (#1642).
                 Some(Box::new(move || {
+                    // Not while a canceled call is shutting it down.
                     backend
                         .device(&udid)?
-                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| Ok(()))
+                        .boot_asking_with(&backend, Duration::from_secs(300), true, android::boot_flags(), &|| {
+                            sim_api::refuse_undone(Platform::Android, &udid)
+                        })
                         .map(drop)
                 }))
             }

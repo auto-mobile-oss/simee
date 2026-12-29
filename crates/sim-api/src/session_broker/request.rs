@@ -109,9 +109,12 @@ impl Underway {
         Ok(Underway { file, params: request.params.clone(), failed })
     }
 
-    /// Leaves how this open failed to those that wait for it; nothing when it worked.
+    /// Leaves how this open failed to those that wait for it; nothing when it worked, or was canceled:
+    /// its client may have lost its connection and be the one that waits, on a new one (#6042), so
+    /// that one opens for itself.
     pub fn over(mut self, result: &Result<Value, String>) {
-        let text = result.as_ref().err().map(|e| json!({"params": self.params, "error": e}).to_string()).unwrap_or_default();
+        let failed = result.as_ref().err().filter(|_| !crate::progress::call_canceled());
+        let text = failed.map(|e| json!({"params": self.params, "error": e}).to_string()).unwrap_or_default();
         // One that isn't written leaves the next one to try for itself.
         let _ = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.set_len(0)).and_then(|()| self.file.write_all(text.as_bytes()));
     }

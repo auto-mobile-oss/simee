@@ -245,6 +245,10 @@ impl BootHook for Timed<'_> {
         Ok(())
     }
 
+    fn undo(&self, i: usize) -> Option<sim_core::boot_watch::Undo> {
+        self.inner.undo(i)
+    }
+
     fn finished(&self, i: usize, device: &Value) {
         let launched = self.launched().remove(&i);
         if let Some((kind, since)) = launched

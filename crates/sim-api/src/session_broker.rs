@@ -1003,6 +1003,8 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         match prepare::prepare(t, &target, &req.apps, deadline, &mut ready) {
             Ok(()) => return Ok(commit(t, open, &target, ready)?),
             Err(fail) => {
+                // Nothing of this open's is left to shut down where its boot undid itself.
+                let target = prepare::Target { booted: target.booted || ready.boot_undone, ..target };
                 let left = prepare::give_back(t, &target, &ready.installed, matches!(fail, Fail::Device(_)));
                 let (why, app) = match fail {
                     Fail::Device(why) => (format!("{}: {why}", d.id), None),
@@ -1140,9 +1142,14 @@ impl Within<'_> {
     }
 }
 
-/// Stores the session of a device made ready. Its idle window and its client's first heartbeat run
+/// Stores the session of a device made ready, unless the open was canceled meanwhile: nobody would know of
+/// it (one with a `request_id` is asked for again). Its idle window and its client's first heartbeat run
 /// from here, not from the call.
 fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut ready: Ready) -> Result<Value, String> {
+    if crate::progress::call_canceled() {
+        let left = prepare::give_back(t, target, &ready.installed, false);
+        return Err(refuse(Code::NotReady, format!("canceled{}", join_reasons(&left))));
+    }
     let held = Lease::new(target.id, target.owner, open.asked.rules);
     if let Err(e) = lease(t, target.id, "renew", target.owner, held.ttl_s()) {
         let left = prepare::give_back(t, target, &ready.installed, false);
