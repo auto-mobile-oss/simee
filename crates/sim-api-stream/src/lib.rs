@@ -144,7 +144,9 @@ pub trait Publication: Send {
     fn resource(&self) -> String;
     /// Why some viewers may show nothing: the stream's H.264 level is above the one the server
     /// answered.
-    fn level_note(&self) -> Option<String>;
+    fn level_note(&self) -> Option<String> {
+        None
+    }
     /// Stops the media and sends the WHIP DELETE.
     fn close(self: Box<Self>) -> sim_rtc::Result<()>;
 }

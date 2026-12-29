@@ -60,10 +60,6 @@ impl Publication for FilePublication {
         self.resource.clone()
     }
 
-    fn level_note(&self) -> Option<String> {
-        None
-    }
-
     fn close(self: Box<Self>) -> sim_rtc::Result<()> {
         if self.wedged {
             loop {
