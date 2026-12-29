@@ -285,7 +285,11 @@ fn a_web_view_is_empty() {
     assert!(missing.is_empty(), "missing {missing:#?} in {said}");
     assert!(v["stood_in"].to_string().contains("WebView: an empty one"), "{v:#}");
 
-    let (passed, v) = host_app(&[apk, "--activity", "simee.fixture.broadcasts.Browsing", "--strict"]);
+    // Without the native library, which alone has a strict run refused where simee doesn't load one.
+    let plain = dir.join("plain.apk");
+    pack(&fixture().join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &plain).expect("packed before");
+    let plain = plain.to_str().expect("a path");
+    let (passed, v) = host_app(&[plain, "--activity", "simee.fixture.broadcasts.Browsing", "--strict"]);
     assert!(!passed && v["status"] == "refused", "{v:#}");
 }
 
