@@ -1196,7 +1196,8 @@ type ClipboardGetResult struct {
 
 // ClipboardSetResult is part of a result.
 type ClipboardSetResult struct {
-	Warning string `json:"warning"`
+	Unparked *bool   `json:"unparked,omitzero"`
+	Warning  *string `json:"warning,omitzero"`
 }
 
 // ClockResult is part of a result.
@@ -2916,9 +2917,9 @@ type HostAppResultRuntime struct {
 // HostAppResultScreen is part of a result.
 type HostAppResultScreen struct {
 	DPI    *int64   `json:"dpi,omitzero"`
-	Height float64  `json:"height"`
+	Height int64    `json:"height"`
 	Scale  *float64 `json:"scale,omitzero"`
-	Width  float64  `json:"width"`
+	Width  int64    `json:"width"`
 }
 
 // HostAppResultStepsItem is part of a result.
@@ -5619,9 +5620,9 @@ type PrivacyResult struct {
 // PrivacyResultStatesValue is part of a result.
 type PrivacyResultStatesValue struct {
 	// Nil is null or absent: both mean no value.
-	AuthValue *float64 `json:"auth_value,omitzero"`
+	AuthValue *int64 `json:"auth_value,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Authorization *float64 `json:"authorization,omitzero"`
+	Authorization *int64   `json:"authorization,omitzero"`
 	Error         *string  `json:"error,omitzero"`
 	Flags         []string `json:"flags,omitzero"`
 	// Nil is null or absent: both mean no value.

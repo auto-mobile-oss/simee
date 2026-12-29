@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 )
 
 // TableHash is the hash of the method table this client was generated from, as the server's `identity` says its
@@ -22,11 +23,20 @@ func TableHash() string {
 // The other tables a warning was given for, by hash.
 var otherTables sync.Map
 
+// The longest checkTable waits for the answer.
+var tableCheckTimeout = 2 * time.Second
+
 // checkTable compares the server's method table with this client's. Whatever goes wrong is left to the call
-// that connected.
+// that connected, and so is most of its time: a server that never answers takes half of it at most.
 func (l *link) checkTable(ctx context.Context) error {
 	l.tableChecked = true
-	reply, _, err := l.send(ctx, "identity", map[string]any{}, false)
+	wait := tableCheckTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	asking, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	reply, _, err := l.send(asking, "identity", map[string]any{}, false)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

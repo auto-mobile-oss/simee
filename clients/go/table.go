@@ -141,7 +141,7 @@ var methodHashes = [...]uint64{
 	0xa69ad70598eea3d8, // demo_list
 	0x3cbc03afb6538dc3, // demo_render
 	0x2845a08e8ba02a00, // build_app
-	0x99ace72778df349a, // host_app
+	0x394667a84acddc4f, // host_app
 	0x7ceaa4c21709c84c, // host_test
 	0xa1f2b5350b473f96, // pools
 	0x1593ff707e560735, // pool_run
@@ -189,7 +189,7 @@ var methodHashes = [...]uint64{
 	0x6271f768c428d0e4, // screen_awake
 	0x58aa8913edf4324d, // location
 	0x52fe9ff100c76c07, // location_route
-	0xb921d2fc0133de41, // privacy
+	0x8b1db115485e7e6b, // privacy
 	0xff823b0566601da4, // push
 	0x219c8fe5e845ecd7, // status_bar
 	0xf0104b1ee73be5fb, // clear_status_bar
@@ -223,7 +223,7 @@ var methodHashes = [...]uint64{
 	0x31963d90b5912d48, // keystore
 	0x0cb0ad49c937068a, // prototype
 	0xe46949fa364637e3, // clipboard_get
-	0x11f2657721a2023e, // clipboard_set
+	0xdf0b1508e107428c, // clipboard_set
 	0x89674e592ebe3fc9, // locale
 	0x689575250b7365f0, // add_media
 	0xafd32a448673c69b, // add_files

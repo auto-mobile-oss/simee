@@ -26,6 +26,13 @@ func TestAReplyThatDoesntFitSaysWhere(t *testing.T) {
 	if err := Check("farm_status", []byte(farm(good))); err != nil {
 		t.Errorf("a key it doesn't know: %v", err)
 	}
+	for _, method := range []string{"touch", "kill", "write", "button", "clipboard_set"} {
+		for _, reply := range []string{`null`, `{"unparked": true}`, `{"unparked": true, "warning": "the clock wasn't stepped"}`} {
+			if err := Check(method, []byte(reply)); err != nil {
+				t.Errorf("a call that may have unparked its device: %v", err)
+			}
+		}
+	}
 	for _, c := range []struct{ method, reply, says string }{
 		{"farm_status", farm(good + "," + strings.Replace(good, `"pid": 2`, `"pid": 2.0`, 1)), "$.queue[1].pid is 2.0, not integer"},
 		{"farm_status", farm(strings.Replace(good, "waiting", "asleep", 1)), `$.queue[0].state is "asleep", not one of ["waiting","booting"]`},
@@ -33,6 +40,8 @@ func TestAReplyThatDoesntFitSaysWhere(t *testing.T) {
 		{"session_heartbeat", `{"session": 1}`, "$.session is 1, not string"},
 		{"devices", `[{"udid": null}]`, "$[0] has no `name`"},
 		{"touch", `true`, "$ is true, not null"},
+		{"touch", `{"warning": "w"}`, "$ has no `unparked`"},
+		{"farm_status", farm(strings.Replace(good, `"pid": 2`, `"pid": 9223372036854775808`, 1)), "$.queue[0].pid is 9223372036854775808, not integer"},
 		{"logs", `{"lines": 1}`, "$ is none of 3 shapes ("},
 	} {
 		var got *Mismatch

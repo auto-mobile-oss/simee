@@ -1195,7 +1195,8 @@ class ClipboardGetResult(_ClipboardGetResult, total=False):
     url: str
 
 
-class ClipboardSetResult(TypedDict):
+class ClipboardSetResult(TypedDict, total=False):
+    unparked: bool
     warning: str
 
 
@@ -2946,8 +2947,8 @@ class HostAppResultRuntime(_HostAppResultRuntime, total=False):
 
 
 class _HostAppResultScreen(TypedDict):
-    height: float
-    width: float
+    height: int
+    width: int
 
 
 class HostAppResultScreen(_HostAppResultScreen, total=False):
@@ -5724,8 +5725,8 @@ class _PrivacyResultStatesValue(TypedDict):
 
 
 class PrivacyResultStatesValue(_PrivacyResultStatesValue, total=False):
-    auth_value: Optional[float]  # None or absent: no value
-    authorization: Optional[float]  # None or absent: no value
+    auth_value: Optional[int]  # None or absent: no value
+    authorization: Optional[int]  # None or absent: no value
     error: str
     flags: List[str]
     granted: Optional[bool]  # None or absent: no value

@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import sys
+import threading
 import unittest
 import unittest.mock
 import warnings
@@ -79,6 +80,21 @@ class TableTests(unittest.TestCase):
             with simee.Client(server.path, timeout=5) as client:
                 self.assertEqual(client.call("tap"), "up")
 
+    def test_a_server_that_never_answers_the_question_holds_no_call_up(self) -> None:
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def silent(request: dict[str, Any]) -> Any:
+            done.wait()
+            return ok(request)
+
+        with unittest.mock.patch.object(simee.client, "TABLE_CHECK_S", 0.05):
+            server = self.server(silent)
+            for timeout in (None, 5):
+                with simee.Client(server.path, timeout=timeout) as client:
+                    self.assertEqual(client.call("tap"), "up")
+                    self.assertEqual(client._conn.gettimeout(), timeout, "a call waits as long as it was told to")
+
     def test_nothing_goes_to_stdout(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), warnings.catch_warnings():
@@ -107,6 +123,9 @@ class SchemaTests(unittest.TestCase):
 
         schema.check("farm_status", farm(brand_new=1))
         self.assertNotIn("brand_new", schema.example("farm_status")["queue"][0], "an example is a copy")
+        for method in ("touch", "kill", "write", "button", "clipboard_set"):
+            for unparked in (None, {"unparked": True}, {"unparked": True, "warning": "the clock wasn't stepped"}):
+                schema.check(method, unparked)
         for method, reply, says in (
             ("farm_status", farm(pid=2.0), "$.queue[0].pid is 2.0, not integer"),
             ("farm_status", farm(pid=True), "$.queue[0].pid is True, not integer"),
@@ -114,6 +133,8 @@ class SchemaTests(unittest.TestCase):
             ("farm_status", {}, "$ has no `ceiling`"),
             ("devices", [{"udid": None}], "$[0] has no `name`"),
             ("touch", True, "$ is True, not null"),
+            ("touch", {"warning": "w"}, "$ has no `unparked`"),
+            ("farm_status", farm(pid=2**63), "$.queue[0].pid is 9223372036854775808, not integer"),
             ("logs", {"lines": 1}, "$ is none of 3 shapes ("),
         ):
             with self.subTest(says), self.assertRaises(schema.SchemaMismatch) as raised:

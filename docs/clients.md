@@ -76,7 +76,7 @@ Both clients take a result's types from the method's `output_schema`, so they sa
 - **Another method table.** A client carries the hash of the table it was generated from (`simee.TABLE_HASH`,
   `simee.TableHash()`) and, when it first connects, compares it with `table_hash` in the server's `identity`. When they differ
   it says so once in a process for each other table: a `simee.TableMismatchWarning` in Python, a line on stderr or a call of
-  `Options.Warn` in Go. It is never on stdout and never fails a call, and a server from before `table_hash` gets no warning.
+  `Options.Warn` in Go. It is never on stdout and never fails a call, waits at most 2 seconds for the answer, and a server from before `table_hash` gets no warning.
   `Client(table_check=False)` and `Options.SkipTableCheck` leave the question out.
 
 ### Example replies and a validator
@@ -100,7 +100,9 @@ err := schema.Check("farm_status", reply) // a *schema.Mismatch, which says wher
 
 The common methods' examples are as a server answers. The others are made from the schema and show every key a reply can
 have, where a real one has those that apply. The check lets an unknown key pass, and refuses a string outside a closed set and
-a fraction (`5.0` too) for an integer. The client itself never checks a reply. Go programs that don't import the package don't carry it.
+a fraction (`5.0` too) or more than 64 bits for an integer. It takes `{"unparked": true}` from a method that otherwise
+answers null, which is how a call says that it unparked its device first: in Go, a method that returns only an error leaves it
+out, and one with a result returns an otherwise empty one. The client itself never checks a reply. Go programs that don't import the package don't carry it.
 
 ## Find, install and start simee
 

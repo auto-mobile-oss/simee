@@ -527,7 +527,7 @@ pub use farm::sets_limits as sets_farm_limits;
 pub use inspect::reveals_secrets;
 pub use mcp_front::{CallMethod, McpFront, set_mcp_front};
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
-pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs};
+pub use outputs::{mismatch, output_def, output_schema, output_schema_with_refs, with_unparked};
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};

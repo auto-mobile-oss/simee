@@ -65,7 +65,8 @@ def check(method: str, reply: Any) -> None:
     """Raise `SchemaMismatch` unless `reply` fits the output schema of `method`.
 
     A key the schema doesn't name is fine: a newer server may add one. A string outside a closed set is
-    not, and neither is `5.0` for an integer.
+    not, and neither is `5.0` for an integer, or one past 64 bits. A method that answers null may answer
+    `{"unparked": True}` where the call unparked its device first.
     """
     found = _mismatch(_method(method)["output_schema"], reply, "$")
     if found is not None:
@@ -78,7 +79,8 @@ def _is(kind: str, value: Any) -> bool:
     if kind == "boolean":
         return isinstance(value, bool)
     if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        # As the Go client decodes it: an int64.
+        return isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63
     if kind == "number":
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     if kind == "string":

@@ -9286,6 +9286,24 @@ pub(crate) mod tests {
         assert_eq!(ok["unparked"], true, "{ok}");
         assert_eq!(records.read(AVD), Ok(None));
         assert!(!fake.clock.lock().expect("clock").0, "resumed");
+        // Nor does one with nothing to report answer null then: what checks replies takes that one too (#5971).
+        for (method, p) in [
+            ("touch", json!({"device": AVD, "x": 5, "y": 6, "phase": "down"})),
+            ("location", json!({"device": AVD, "latitude": 37.5, "longitude": -122.25})),
+        ] {
+            let fits = |schema: Value, reply: &Value| crate::outputs::mismatch(&schema, reply);
+            let plain = || crate::output_schema(method).expect(method);
+            let running = call(&mut s, method, &p).expect(method);
+            assert_eq!((&running, fits(plain(), &running)), (&Value::Null, None), "{method}");
+            call(&mut s, "park", &json!({"device": AVD, "force": true})).expect("park once more");
+            let woken = call(&mut s, method, &p).expect(method);
+            assert_eq!(woken["unparked"], true, "{method}: {woken}");
+            assert!(fits(plain(), &woken).is_some(), "{method}");
+            for reply in [&running, &woken] {
+                assert_eq!(fits(crate::outputs::with_unparked(method, plain()), reply), None, "{method}");
+            }
+            assert!(fits(crate::outputs::with_unparked(method, plain()), &json!({"other": 1})).is_some(), "{method}");
+        }
         std::fs::remove_dir_all(root).ok();
     }
 

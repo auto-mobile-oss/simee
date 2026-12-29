@@ -3,11 +3,13 @@
 package simee
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // other is a server whose method table has hash, and which answers "up" to anything else.
@@ -72,6 +74,31 @@ func TestTheSameTableAndAServerThatSaysNoneGetNoWarning(t *testing.T) {
 		})
 		check(t, "warnings", len(warnings(t, s, Options{})), 0)
 	}
+}
+
+func TestAServerThatNeverAnswersTheQuestionHoldsNoCallUp(t *testing.T) {
+	done := make(chan struct{})
+	defer close(done)
+	s := serve(t, func(r request) answer {
+		if r.Method == "identity" {
+			<-done
+		}
+		return answer{result: "up"}
+	})
+	before := tableCheckTimeout
+	defer func() { tableCheckTimeout = before }()
+	tableCheckTimeout = 50 * time.Millisecond
+	check(t, "warnings", len(warnings(t, s, Options{})), 0)
+	// A deadline nearer than the check's own.
+	tableCheckTimeout = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	c, err := Connect(ctx, Options{Endpoint: s.path})
+	must(t, err)
+	defer c.Close()
+	var got string
+	must(t, c.Call(ctx, "tap", nil, &got))
+	check(t, "answer", got, "up")
 }
 
 func TestTheWarningGoesToStderrByDefault(t *testing.T) {

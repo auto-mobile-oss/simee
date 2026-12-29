@@ -949,8 +949,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "privacy",
         "{bundle_id: string, service: string, action: \"grant\"|\"revoke\"|\"deny\"|\"reset\"|\"read\", granted: boolean, \
-         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"provisional\"|\"ephemeral\"|\"not_determined\"|null, service?: string, auth_value?: number|null, \
-         authorization?: number|null, granted?: boolean|null, flags?: [string], settings?: {alert: boolean|null, badge: boolean|null, \
+         states: {*: {state: \"granted\"|\"denied\"|\"limited\"|\"provisional\"|\"ephemeral\"|\"not_determined\"|null, service?: string, auth_value?: integer|null, \
+         authorization?: integer|null, granted?: boolean|null, flags?: [string], settings?: {alert: boolean|null, badge: boolean|null, \
          sound: boolean|null, lock_screen: boolean|null, notification_center: boolean|null, style: \"none\"|\"banner\"|\"alert\"}|null, \
          error?: string}}, target_sdk?: integer|null, \
          permissions?: {*: boolean|null}, app_ops?: {*: string|null}, commands?: [string], installed?: boolean, \
@@ -1114,7 +1114,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             skew_s: integer, commands: [string]}"#,
     ),
     ("clipboard_get", "{text: string, url?: string, types?: [string]}"),
-    ("clipboard_set", "{warning: string}|null"),
+    ("clipboard_set", "{warning?: string, unparked?: boolean}|null"),
     (
         "locale",
         "{setting: string, value: [string]|string|boolean|null, bundle_id?: string, commands: [string], restarted: boolean, \
@@ -1657,7 +1657,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             steps: [{step: string, ok: boolean, ms: integer, activity?: string, home?: boolean, settled?: boolean, texts: [string], x?: number, y?: number, elements?: [object],
             screenshot?: object, error?: string, stood_in?: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}]}],
             stood_in: [{kind: "service"|"native"|"library"|"outside", name: string, from?: string, harmless?: string}], exact: boolean, sandboxed: boolean, network?: boolean,
-            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: number, height: number, dpi?: integer, scale?: number},
+            refused?: {kind: string, name: string, from?: string}, error?: string, stack?: string, screen: {width: integer, height: integer, dpi?: integer, scale?: number},
             runtime: {release: string, api?: integer, build?: string}, pid: integer, duration_ms: integer, timeout_s: integer, output: string, output_truncated: boolean, backend_used: "native"}"#,
     ),
     (
@@ -1871,6 +1871,25 @@ pub fn output_schema(method: &str) -> Option<Value> {
 pub fn output_schema_with_refs(method: &str) -> Option<Value> {
     let (_, spec) = OUTPUTS.iter().find(|(m, _)| *m == method)?;
     Some(parse_with(spec, true).unwrap_or_else(|e| panic!("OUTPUTS[{method}]: {e}")))
+}
+
+/// `schema`, `method`'s output schema, with the reply it doesn't say: a call that first unparks its device (#653) and
+/// has nothing to report answers `{"unparked": true}`, maybe with a `warning`, where it answers null otherwise. For a
+/// check of replies ([`mismatch`]); a client's types leave it out. The method table says which methods can: those
+/// that take a device and need it running.
+pub fn with_unparked(method: &str, schema: Value) -> Value {
+    let unparks = sim_core::park::before(method).reaches() && crate::lease::takes_device(method);
+    let refused = output_schema(method)
+        .is_some_and(|plain| mismatch(&plain, &Value::Null).is_none() && mismatch(&plain, &json!({"unparked": true})).is_some());
+    if !(unparks && refused) {
+        return schema;
+    }
+    let mut alternatives = match schema.get("anyOf") {
+        Some(Value::Array(alternatives)) => alternatives.clone(),
+        _ => vec![schema],
+    };
+    alternatives.push(parse("{unparked: boolean, warning?: string}").expect("a schema"));
+    json!({"anyOf": alternatives})
 }
 
 /// The schema of the shared type an [`output_schema_with_refs`] names, its own shared types left as
@@ -2092,8 +2111,8 @@ fn mismatch_at(schema: &Value, value: &Value, at: &str) -> Option<String> {
         "null" => value.is_null(),
         "string" => value.is_string(),
         "number" => value.is_number(),
-        // `5.0` is not one: Go doesn't decode it into an int64.
-        "integer" => value.is_i64() || value.is_u64(),
+        // Neither `5.0` nor one past an int64 is: Go decodes neither into one.
+        "integer" => value.is_i64(),
         "boolean" => value.is_boolean(),
         "array" => value.is_array(),
         "object" => value.is_object(),
@@ -2151,12 +2170,13 @@ mod tests {
     fn a_mismatch_says_where_it_is() {
         let schema = parse(r#"{n: integer, f?: number, k?: "a"|"b"|null, l?: [{x: string}], m?: {*: integer}, u?: string|{y: integer}}"#)
             .expect("schema");
-        for ok in [json!({"n": 1, "f": 1.5}), json!({"n": u64::MAX, "k": null, "new": []}), json!({"n": -1, "f": 2, "u": {"y": 1}})] {
+        for ok in [json!({"n": 1, "f": 1.5}), json!({"n": i64::MAX, "k": null, "new": []}), json!({"n": -1, "f": 2, "u": {"y": 1}})] {
             assert_eq!(mismatch(&schema, &ok), None, "{ok}");
         }
         for (value, says) in [
             (json!({}), "$ has no `n`"),
             (json!({"n": 5.0}), "$.n is 5.0, not \"integer\""),
+            (json!({"n": u64::MAX}), "$.n is 18446744073709551615, not \"integer\""),
             (
                 json!({"n": 1, "k": "c"}),
                 "$.k is none of 3 shapes ($.k is \"c\", not one of [\"a\"]; $.k is \"c\", not one of [\"b\"]; $.k is \"c\", not \"null\")",

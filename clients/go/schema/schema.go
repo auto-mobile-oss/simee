@@ -103,7 +103,8 @@ func Example(method string) json.RawMessage {
 
 // Check returns a *Mismatch unless reply, the JSON of a result, fits the output schema of method. A key the schema
 // doesn't name is fine: a newer server may add one. A string outside a closed set is not, and neither is 5.0 for an
-// integer.
+// integer, or one past an int64. A method that answers null may answer {"unparked": true} where the call
+// unparked its device first.
 func Check(method string, reply []byte) error {
 	schema := load().schemas[method]
 	if schema == nil {
@@ -142,10 +143,10 @@ func is(kind string, value any) bool {
 	}
 }
 
+// whole says whether n is an integer the client can decode: an int64.
 func whole(n json.Number) bool {
-	_, signed := strconv.ParseInt(n.String(), 10, 64)
-	_, unsigned := strconv.ParseUint(n.String(), 10, 64)
-	return signed == nil || unsigned == nil
+	_, err := strconv.ParseInt(n.String(), 10, 64)
+	return err == nil
 }
 
 func show(value any) string {

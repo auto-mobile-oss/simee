@@ -89,6 +89,10 @@ def _start_server(endpoint: str, simee: str, directories: dict[str, str]) -> Non
         raise ConnectError(f"no simee server at {endpoint}, and starting one failed: {why}")
 
 
+# The longest a client waits, when it first connects, to hear which method table the server has.
+TABLE_CHECK_S = 2.0
+
+
 class _Pipe:
     """A Windows named pipe opened as a file, with the socket methods the client uses."""
 
@@ -254,7 +258,12 @@ class Client(Methods):
         """Warn when the server has another method table. Whatever goes wrong is left to the call that connected."""
         self._table_check = False
         try:
+            # A server that takes the connection and never answers holds up no call. (A Windows pipe has no timeout.)
+            if not _WINDOWS:
+                self._conn.settimeout(TABLE_CHECK_S if self.timeout is None else min(TABLE_CHECK_S, self.timeout))
             reply, _ = self._exchange("identity", {}, False)
+            if not _WINDOWS:
+                self._conn.settimeout(self.timeout)
         except (OSError, SimeeError):
             # What this connection still holds is unknown: the call gets a new one.
             self._disconnect()

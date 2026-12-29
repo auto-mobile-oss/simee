@@ -152,14 +152,17 @@ fn text(name: &str) -> String {
     }
 }
 
+/// What a reply of `method` is checked against: its output schema, and the answer of a call that unparked its device.
+fn reply_schema(method: &str) -> Option<Value> {
+    Some(sim_api::with_unparked(method, sim_api::output_schema_with_refs(method)?))
+}
+
 /// `schemas.json`: `defs`, and each method's `output_schema` and `example`, a method a line, so two changes to
 /// the table conflict only where they change the same method.
 pub(crate) fn schemas_json(types: &Types) -> String {
     let line = |(name, value): (&str, Value)| format!("    {}: {value}", json!(name));
     let defs: Vec<String> = types.defs.iter().map(|(name, schema)| line((name.as_str(), schema.clone()))).collect();
-    let methods = METHODS
-        .iter()
-        .map(|(name, ..)| (*name, json!({"output_schema": sim_api::output_schema_with_refs(name), "example": example(name)})));
+    let methods = METHODS.iter().map(|(name, ..)| (*name, json!({"output_schema": reply_schema(name), "example": example(name)})));
     let methods: Vec<String> = methods.map(line).collect();
     format!("{{\n  \"defs\": {{\n{}\n  }},\n  \"methods\": {{\n{}\n  }}\n}}\n", defs.join(",\n"), methods.join(",\n"))
 }
@@ -185,6 +188,27 @@ fn every_method_has_an_example_that_fits_its_output_schema() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     for (name, _) in WRITTEN {
         assert!(METHODS.iter().any(|(m, ..)| m == name), "WRITTEN has `{name}`, which is not a method any more: remove it");
+    }
+}
+
+#[test]
+fn every_method_that_can_unpark_its_device_may_say_only_that() {
+    let unparked = json!({"unparked": true, "warning": "unparked, but the clock wasn't stepped"});
+    let mut widened = Vec::new();
+    for (name, ..) in METHODS {
+        let plain = output_schema(name).expect(name);
+        let checked = sim_api::with_unparked(name, plain.clone());
+        if checked != plain {
+            assert_eq!((mismatch(&checked, &Value::Null), mismatch(&checked, &unparked)), (None, None), "{name}");
+            widened.push(*name);
+        }
+    }
+    for name in ["touch", "kill", "write", "button"] {
+        assert!(widened.contains(&name), "{name}: {widened:?}");
+    }
+    // One takes its device from no parameter, one never unparks, and two say it in their own schema.
+    for name in ["identity", "park", "clipboard_set", "tap"] {
+        assert!(!widened.contains(&name), "{name}");
     }
 }
 
