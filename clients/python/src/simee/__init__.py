@@ -24,6 +24,7 @@ from .errors import (
     UnsupportedHost,
 )
 from .install import VERSION, Found, find_simee, install_simee
+from .table import TABLE_HASH, TableMismatchWarning
 
 __all__ = [
     "ApiError",
@@ -43,6 +44,8 @@ __all__ = [
     "Session",
     "SimeeError",
     "SimeeTooOld",
+    "TABLE_HASH",
+    "TableMismatchWarning",
     "UnsupportedHost",
     "VERSION",
     "default_endpoint",

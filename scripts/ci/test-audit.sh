@@ -76,7 +76,7 @@ run clean/Cargo.lock clean2/Cargo.lock
 check "clean lockfiles exit 0" "$(is [ "$rc" = 0 ])"
 check "clean is reported" "$(is grep -q 'clean/Cargo.lock: clean' <<<"$out")"
 check "result=clean is written" "$(is grep -qx 'result=clean' "$work/gh")"
-check "--config comes before check, with --locked" "$(is grep -q 'cargo deny --locked --manifest-path clean/Cargo.toml --config .*/deny.toml --format json check advisories' "$work/log")"
+check "--config comes before check, with --locked and --all-features" "$(is grep -q 'cargo deny --locked --all-features --manifest-path clean/Cargo.toml --config .*/deny.toml --format json check advisories' "$work/log")"
 
 : >"$work/gh"
 run adv/Cargo.lock
