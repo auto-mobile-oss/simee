@@ -17,7 +17,9 @@ use sha2::{Digest, Sha256};
 use crate::{Error, Result, lock};
 
 /// What an image consists of, under its folder. ART adds the instruction set to the location it is given.
-pub const FILES: [&str; 3] = ["arm64/boot.art", "arm64/boot.oat", "arm64/boot.vdex"];
+pub const FILES: [&str; 4] = ["arm64/boot.art", "arm64/boot.oat", "arm64/boot.vdex", FONTS];
+/// The system's fonts as the runner reads them (`SimeeRunner.readFonts`), which a run would else build at its start.
+pub const FONTS: &str = "arm64/fonts.map";
 const LOCATION: &str = "boot.art";
 /// Written last, so that a folder without it is no image.
 const MANIFEST: &str = "image.json";

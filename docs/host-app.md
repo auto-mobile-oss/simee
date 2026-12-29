@@ -34,6 +34,7 @@ goes without and says so in `no_boot_image`. The answer's `boot_image` says whet
 with an image of its own parts and gets none of these.
 
 - Which code goes in comes from a run of simee's own sample screen, in the sandbox. Nothing of an app's goes in.
+- The table of the system's fonts is kept with it (0.7 MB). A run maps it, as an app on a phone does, where building it takes over 20 ms.
 - The images are in `simee/host-art/host-app/boot-image` in the SDK's folder, which only the user can write to. A start uses one
   only if its owner, its mode and the SHA-256 of each file are still what they were; otherwise the run goes without it
   and another is made. An app in the sandbox can read it and not change it.

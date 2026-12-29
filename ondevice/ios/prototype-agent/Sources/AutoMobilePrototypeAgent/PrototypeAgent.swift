@@ -160,6 +160,7 @@ final class PrototypeAgent: NSObject {
             mode: .session, registry: .feedbackModules(includePermissions: false, deviceMedia: deviceMedia)
         )
         agent.model.deviceMedia = deviceMedia
+        PrototypeMediaLibrary.shared.items = deviceMedia
         instance = agent
         return agent
     }
