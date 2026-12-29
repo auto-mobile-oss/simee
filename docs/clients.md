@@ -6,8 +6,8 @@ API method needs no client work; only the connection, sessions, errors and feeds
 
 | Client | Status | Where |
 | --- | --- | --- |
-| Python | starting a server, sessions, typed calls, results and errors, feeds; not on PyPI yet (the name waits on #3893) | [clients/python](../clients/python/README.md) |
-| Go | the same; no version tagged yet | [clients/go](../clients/go/README.md) |
+| Python | starting a server, sessions, typed calls, results and errors, feeds; `pip install simee`, from 0.7.0 on | [clients/python](../clients/python/README.md) |
+| Go | the same; `go get simee.dev/go`, from v0.7.0 on | [clients/go](../clients/go/README.md) |
 
 ## Python
 
