@@ -173,12 +173,12 @@ __strncpy_chk	same	yes	-	read
 __strrchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
 __vsnprintf_chk	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 __strncpy_chk2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__open_2	same	yes	#open #file	measured	
+__open_2	shim	yes	#open #file	measured	as open, with bionic's fortified check (no mode for O_CREAT)
 __assert2	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
 __fread_chk	shim	yes	-	read	same name in glibc, other arguments
 __fwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
 __memchr_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
-__openat_2	same	yes	#open #file	measured	
+__openat_2	shim	yes	#open #file	measured	as openat, with bionic's fortified check (no mode for O_CREAT)
 __pread_chk	same	yes	-	read	
 __pread64_chk	same	yes	-	read	
 __pwrite_chk	shim	no	-	read	bionic's own _FORTIFY_SOURCE entry: check the size, then call the plain function
@@ -408,7 +408,7 @@ fgetc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n
 rewind	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 clearerr	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 getline	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
-fopen64	same	yes	-	read	
+fopen64	shim	yes	-	read	as fopen
 fseeko64	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 ftello64	shim	yes	off_t off64_t	measured	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 putchar	same	yes	-	read	
@@ -631,20 +631,20 @@ fchmod	same	yes	-	read
 fchmodat	same	yes	#file	measured	
 fdopendir	same	yes	-	read	
 fstat	same	yes	stat #file	measured	
-fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 fstatat64	shim	yes	stat #file	measured	as fstatat
 ftruncate	same	yes	off_t off64_t	measured	
 getcwd	same	yes	-	read	
 link	same	yes	-	read	
 lseek	same	yes	#file	measured	
-lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 mkdir	same	yes	-	read	
 mkstemp	same	yes	-	read	
 mkstemp64	same	yes	-	read	
 readlinkat	same	yes	#file	measured	
 faccessat	shim	yes	#file	measured	Android refuses every flag, glibc knows two
-open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
-openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
+openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 opendir	same	yes	-	read	
 pathconf	shim	yes	#pc	measured	other numbers: #pc
 pipe2	same	yes	-	read	
@@ -657,25 +657,25 @@ rename	same	yes	-	read
 rmdir	same	yes	-	read	
 sendfile	same	yes	off_t off64_t	measured	
 sendfile64	same	yes	off_t off64_t	measured	
-stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 statvfs	same	yes	statvfs	measured	
 statvfs64	same	yes	statvfs	measured	
 symlink	same	yes	#file	measured	
 symlinkat	same	yes	#file	measured	
 truncate	same	yes	off_t off64_t	measured	
 umask	same	yes	-	read	
-access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 fchown	same	yes	-	read	
 fstat64	same	yes	stat #file	measured	
 ftruncate64	same	yes	off_t off64_t	measured	
 gettimeofday	same	yes	timeval timezone	measured	
 lseek64	same	yes	#file	measured	
-lstat64	same	yes	stat #file	measured	
-open64	same	yes	#open #file	measured	
-openat64	same	yes	#open #file	measured	
+lstat64	shim	yes	stat #file	measured	as lstat
+open64	shim	yes	#open #file	measured	as open
+openat64	shim	yes	#open #file	measured	as openat
 pipe	same	yes	-	read	
 readdir64	same	yes	dirent	measured	
-stat64	same	yes	stat #file	measured	
+stat64	shim	yes	stat #file	measured	as stat
 unlink	same	yes	-	read	
 utimes	same	yes	timeval	measured	
 utime	same	yes	utimbuf	measured	
@@ -720,7 +720,7 @@ ferror	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[
 fflush	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fgets	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fileno	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
-fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (phone_fonts.rs), passes other paths to glibc
 fputc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 putc	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
 fputs	shim	yes	-	read	takes a FILE*: a library built for API < 23 passes &__sF[n] (os/linux/bionic/stdio.rs)
@@ -862,7 +862,7 @@ pthread_getcpuclockid	same	yes	-	read
 fscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vfscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
-freopen	shim	yes	-	read	answers /system/fonts itself (fonts.rs), and refuses the three streams simee reads
+freopen	shim	yes	-	read	answers /system/fonts itself (phone_fonts.rs), and refuses the three streams simee reads
 vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 lutimes	same	yes	timeval	measured	
 execve	ours	yes	-	read	no program is started here: process.rs
