@@ -26,10 +26,12 @@ use crate::{Error, Result, lock, mapped, stubs};
 pub const DEX: &[u8] = include_bytes!("../app/HostApp.dex");
 /// The native half's source.
 pub const NATIVE: &str = include_str!("../app/native/hostapp.c");
-/// What loads an APK's arm64 libraries in the program's process, on a host that can: an Apple silicon Mac.
+/// What loads an APK's own libraries in the program's process, on a host that can: an Apple silicon Mac (arm64) or an x86-64 Linux one.
 pub const LOADER: Option<&[u8]> = emu_elfload::LIBRARY;
 /// Its file beside the native half, where the program looks.
-const LOADER_FILE: &str = "libsimee_loader.dylib";
+const LOADER_FILE: &str = if cfg!(target_os = "macos") { "libsimee_loader.dylib" } else { "libsimee_loader.so" };
+/// The folder of an APK's libraries that this host runs, by Android's name for its ABI.
+const ABI: &str = if cfg!(target_os = "macos") { "arm64-v8a" } else { "x86_64" };
 /// Its main class.
 const MAIN: &str = "simee.host.HostApp";
 
@@ -188,7 +190,7 @@ pub fn mappable(apk: &Path, cache: &Path, canceled: &(dyn Fn() -> bool + Sync)) 
 }
 
 /// The native libraries an app ([`mappable`]'s file or directory) carries that won't load here, by file name: all of them where there is no [`LOADER`],
-/// and those it has no arm64 build of where there is.
+/// and those it has no build of for this host's ABI (arm64-v8a on a Mac, x86_64 on Linux) where there is.
 pub fn not_loaded(app: &Path) -> Result<Vec<String>> {
     not_loaded_with(LOADER.is_some(), app)
 }
@@ -197,13 +199,13 @@ fn not_loaded_with(loader: bool, app: &Path) -> Result<Vec<String>> {
     let named = |n: &str| {
         let mut parts = n.split('/');
         let (lib, abi, file, end) = (parts.next(), parts.next()?, parts.next()?, parts.next());
-        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == "arm64-v8a"))
+        (lib == Some("lib") && end.is_none() && file.ends_with(".so")).then(|| (file.to_owned(), abi == ABI))
     };
     let mut all: Vec<(String, bool)> = Vec::new();
     for apk in mapped::apks(app)? {
         all.extend(mapped::open(&apk)?.file_names().filter_map(|n| named(&n.ok()?)));
     }
-    let loads = |file: &str| loader && all.iter().any(|(f, arm64)| *arm64 && f == file);
+    let loads = |file: &str| loader && all.iter().any(|(f, ours)| *ours && f == file);
     let mut found: Vec<String> = all.iter().filter(|(f, _)| !loads(f)).map(|(f, _)| f.clone()).collect();
     found.sort();
     found.dedup();
@@ -309,8 +311,9 @@ pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
-    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
-    if LOADER.is_some() {
+    // Where no native library loads, an app without a build for this host of its own runs as any other: `not_loaded` names
+    // them. On a Mac an app with none is refused, which a Linux host did not do before it loaded libraries either.
+    if LOADER.is_some() && cfg!(target_os = "macos") {
         mapped::for_arm64(req.apk)?;
     }
     // Who signed the app, and the system: a line of hex for each certificate.

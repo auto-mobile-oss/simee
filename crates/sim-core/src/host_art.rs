@@ -111,10 +111,10 @@ pub static LINUX_X86_64: Build = Build {
 /// auto-mobile-oss/host-art (`build/package.sh` there packs it).
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
-    release: "art-16.0.0_r4-2",
+    release: "art-16.0.0_r4-3",
     files: &["bin/dalvikvm64", "framework/core-all.jar"],
     dirs: &["lib", "root", "LICENSES"],
-    installed: "about 54 MB",
+    installed: "about 68 MB",
     boot_jars: &["framework/core-all.jar"],
     recorded_under: None,
     boot_image: None,

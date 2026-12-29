@@ -26290,6 +26290,12 @@
                           "max": 1
                         },
                         "optional": false
+                      },
+                      "promote": {
+                        "rule": {
+                          "kind": "boolean"
+                        },
+                        "optional": true
                       }
                     }
                   },
@@ -26301,6 +26307,12 @@
                           "kind": "true"
                         },
                         "optional": false
+                      },
+                      "promote": {
+                        "rule": {
+                          "kind": "boolean"
+                        },
+                        "optional": true
                       }
                     }
                   }
@@ -26627,6 +26639,12 @@
                           "max": 1
                         },
                         "optional": false
+                      },
+                      "promote": {
+                        "rule": {
+                          "kind": "boolean"
+                        },
+                        "optional": true
                       }
                     }
                   },
@@ -26638,6 +26656,12 @@
                           "kind": "true"
                         },
                         "optional": false
+                      },
+                      "promote": {
+                        "rule": {
+                          "kind": "boolean"
+                        },
+                        "optional": true
                       }
                     }
                   }

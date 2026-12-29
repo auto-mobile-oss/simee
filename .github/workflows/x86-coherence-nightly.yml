@@ -62,6 +62,8 @@ jobs:
             cargo test --locked --release --no-fail-fast -p simee-emu-x86soft --test copies --test litmus --test mmstress --test reclaim --test smp --test unmap -- --test-threads=1 || rc=$?
             # A million changes of mappings, where the run above makes 50,000 (#4840).
             cargo test --locked --release -p simee-emu-x86soft --test mmstress -- --ignored --exact --nocapture mmstress || rc=$?
+            # Two million changes while memory is moved, cleaned and reclaimed, where the run above makes 100,000 (#4838).
+            cargo test --locked --release -p simee-emu-x86soft --test reclaim -- --ignored --exact --nocapture reclaim || rc=$?
           fi
           exit "$rc"
       - name: Random invalidations

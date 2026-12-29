@@ -36,7 +36,7 @@ pub const RUNTIME: Pinned = Pinned {
 /// auto-mobile-oss/host-art, whose notes have these lines. A new build gets a new release name, never
 /// a new file under an old one.
 pub const RUNTIME_MACOS: Pinned = Pinned {
-    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-2/art-16.0.0_r4-2-macos-aarch64.tar.gz",
+    url: "https://github.com/auto-mobile-oss/host-art/releases/download/art-16.0.0_r4-3/art-16.0.0_r4-3-macos-aarch64.tar.gz",
     size: 24_163_294,
     sha256: "9abb4d40b8616198c7376373951254db95eb91f26b413c441090cad002b0d1e9",
 };

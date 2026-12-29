@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.put
 
 /**
@@ -61,12 +62,14 @@ internal constructor(
 
   companion object {
     const val CAPABILITY = "prototype_platform_notifications_v1"
+    const val SCHEDULED_CAPABILITY = "prototype_platform_notifications_scheduled_v1"
     private const val EVENT_BUFFER = 64
     private const val SETTLE_MS = 300L
   }
 
   override val name = "notifications"
   override val capability = CAPABILITY
+  override val callCapabilities = setOf(SCHEDULED_CAPABILITY)
   override val supportsSimulation = true
   override val platformMode = PrototypePlatformReport.Mode.REAL
 
@@ -140,6 +143,7 @@ internal constructor(
     val id = prototypeId ?: return failure(PlatformErrorCode.UNAVAILABLE, "No prototype is shown")
     return when (call.call) {
       "notifications.post" -> mutex.withLock { post(id, call.args) }
+      "notifications.schedule" -> mutex.withLock { post(id, call.args, delayMs(call.args)) }
       "notifications.cancel" -> mutex.withLock { cancel(id, call.args) }
       "notifications.setBadge" ->
         failure(
@@ -150,7 +154,16 @@ internal constructor(
     }
   }
 
-  private suspend fun post(prototypeId: String, args: JsonObject): PlatformCallResult {
+  /** The contract has checked that `delaySeconds` is a whole number in range. */
+  private fun delayMs(args: JsonObject): Long =
+    (args.getValue("delaySeconds") as JsonPrimitive).double.toLong() * 1000
+
+  /** Posts now, or in [delayMs]. */
+  private suspend fun post(
+    prototypeId: String,
+    args: JsonObject,
+    delayMs: Long? = null,
+  ): PlatformCallResult {
     refusal(args)?.let {
       return it
     }
@@ -181,7 +194,7 @@ internal constructor(
       withContext(io) {
         request.images.mapNotNull { id -> assets?.read(id)?.let { id to it } }.toMap()
       }
-    source.post(request, images)
+    if (delayMs == null) source.post(request, images) else source.schedule(request, images, delayMs)
     settle()
     return PlatformCallResult.Success(JsonObject(emptyMap()))
   }
@@ -202,8 +215,9 @@ internal constructor(
   }
 
   private fun limit(id: String): PlatformCallResult? {
-    val posted = snapshot.posted
-    if (posted.none { it.id == id } && posted.size >= PrototypeNotificationLimits.maxActive)
+    // A scheduled one keeps its place, since it may come while the prototype is closed.
+    val active = (snapshot.posted.map { it.id } + snapshot.pending.map { it.id }).toSet()
+    if (id !in active && active.size >= PrototypeNotificationLimits.maxActive)
       return failure(PlatformErrorCode.TOO_MANY_IN_FLIGHT, "Notification limit reached")
     val now = clock()
     updates.entries.removeAll { (_, times) -> times.all { now - it >= 1000 } }
@@ -224,9 +238,9 @@ internal constructor(
     val id = args.text("id")
     val group = args.text("group")
     val ids =
-      snapshot.posted
-        .filter { (id == null || it.id == id) && (group == null || it.group == group) }
-        .map { it.id }
+      (snapshot.posted.map { it.id to it.group } + snapshot.pending.map { it.id to it.group })
+        .filter { (id == null || it.first == id) && (group == null || it.second == group) }
+        .map { it.first }
         .toSet()
     if (ids.isNotEmpty()) source.cancel(prototypeId, ids)
     settle(gone = ids)
@@ -256,7 +270,17 @@ internal constructor(
             ),
           )
           put("posted", JsonArray(current.posted.map(::reported)))
-          put("pending", JsonArray(emptyList()))
+          put(
+            "pending",
+            JsonArray(
+              current.pending.map {
+                buildJsonObject {
+                  put("tag", PrototypeNotificationsReport.TAG_PREFIX + it.id)
+                  put("fireAt", it.fireAt)
+                }
+              },
+            ),
+          )
         },
       )
     }
@@ -277,6 +301,7 @@ internal constructor(
         },
       )
     }
+    if (entry.promoted) put("promoted", true)
     put("actions", JsonArray(entry.actions.map(::JsonPrimitive)))
     put("postedAt", entry.postedAt)
   }
@@ -302,7 +327,7 @@ internal constructor(
       put("authorization", current.permission.wire)
       put("badge", badge(current))
       put("active", current.posted.size.coerceAtMost(PrototypeNotificationLimits.maxActive))
-      put("pending", 0)
+      put("pending", current.pending.size)
       put(
         "channels",
         JsonObject(
@@ -315,7 +340,7 @@ internal constructor(
   }
 
   /**
-   * A tap, an action, a reply or a dismissal that nobody made (#4049). Only the event is delivered:
+   * A tap, an action, a reply, a dismissal or a due time that didn't happen (#4049). Only the event is delivered:
    * a posted notification stays in the shade.
    */
   override suspend fun simulate(event: PlatformEvent): Boolean {

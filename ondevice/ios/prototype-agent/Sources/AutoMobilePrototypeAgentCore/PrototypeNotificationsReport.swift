@@ -79,6 +79,7 @@ enum PrototypeNotificationsReport {
         if let body = entry["body"]?.stringValue { fields["body"] = .string(body) }
         if let group = entry["group"]?.stringValue { fields["group"] = .string(group) }
         if let progress = Self.progress(entry["progress"]) { fields["progress"] = progress }
+        if entry["promoted"]?.boolValue == true { fields["promoted"] = .bool(true) }
         return Sorted(id: id, time: postedAt, json: .object(fields))
     }
 

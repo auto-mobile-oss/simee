@@ -52,10 +52,12 @@ boot() {
       limit=90 adb exec-out 'screencap -p 2>/dev/null' >"$dir/screen.png" 2>/dev/null || true
       # An XR headset's screencap gives nothing: the console's picture is what emu shows on its screen.
       [ -s "$dir/screen.png" ] || adb emu screenshot "$(realpath "$dir")/screen.png" >/dev/null 2>&1 || true
-      if python3 -I "$here/png-drawn.py" "$dir/screen.png" 10000 >/dev/null 2>&1; then
-        drawn=yes
+      # Why not, for the row: a file that was cut off isn't a screen with nothing on it (#5445).
+      if note=$(python3 -I "$here/png-drawn.py" "$dir/screen.png" 10000 2>&1); then
+        drawn=yes note=
         break
       fi
+      note="screenshot: $(tail -1 <<<"$note" | tr '\t' ' ' | sed 's/^.*screen\.png: //' | cut -c1-200)"
       sleep 4
     done
   else
