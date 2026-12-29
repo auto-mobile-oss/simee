@@ -44,6 +44,10 @@ fn evals_dir() -> PathBuf {
 
 /// `target/mcp-evals`, beside the target directory's `tmp`.
 fn out_dir() -> PathBuf {
+    // Bazel has no target/: a test may write in the folder it names.
+    if let Some(dir) = std::env::var_os("TEST_TMPDIR") {
+        return PathBuf::from(dir).join("mcp-evals");
+    }
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
     tmp.parent().unwrap_or(tmp).join("mcp-evals")
 }

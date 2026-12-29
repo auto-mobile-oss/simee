@@ -1,0 +1,107 @@
+//! `push_readiness` on a simulator (#5631): what `sim_core::push_readiness` judges, read from the
+//! host: its chip, macOS and Xcode, the installed bundle's entitlements, and what the device keeps of
+//! the app's notification settings and its registration for pushes. Nothing is changed and nothing is sent.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sim_core::ios_notification_settings::Authorization;
+use sim_core::ios_notifications::PushRegistration;
+use sim_core::push_readiness::{self as push, Host};
+use sim_coresim::Device;
+
+use super::{Session, app_container_stock, booted_with_simctl};
+use crate::params::need_str;
+
+/// An app's notification authorization and settings, as `privacy`'s `notifications` reads them from
+/// the device's store (#2470), which iPhones and iPads alone are known to keep.
+fn notification_settings(d: &Device, bundle_id: &str) -> Result<Authorization, String> {
+    if !d.info().runtime_id.contains(".SimRuntime.iOS-") {
+        return Err("simee reads notification settings on iPhone and iPad simulators only".to_owned());
+    }
+    super::privacy::notification_authorization(Path::new(&d.data_path()), bundle_id)
+}
+
+/// The app's registration for pushes, from the store simee has seen on iPhone and iPad simulators.
+fn registration(d: &Device, bundle_id: &str) -> Result<PushRegistration, String> {
+    if !d.info().runtime_id.contains(".SimRuntime.iOS-") {
+        return Err("simee reads an app's registration for pushes on iPhone and iPad simulators only".to_owned());
+    }
+    super::notifications::push_registration(Path::new(&d.data_path()), bundle_id)
+}
+
+pub(super) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
+    crate::backend::run(
+        "push_readiness",
+        sim_core::platform::Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| {
+                need_str(p, "bundle_id")?;
+                s.device(p)
+            },
+            |_: &mut Session, d: Device| {
+                let root = d.runtime_root().ok().map(PathBuf::from);
+                let app = crate::app_info::ios_app_find(Path::new(&d.data_path()), root.as_deref(), p);
+                probe(&d, need_str(p, "bundle_id")?, app)
+            },
+        ),
+        (
+            |s: &mut Session| {
+                need_str(p, "bundle_id")?;
+                booted_with_simctl(s, p)
+            },
+            |_: &mut Session, d: Device| {
+                let id = need_str(p, "bundle_id")?;
+                probe(&d, id, app_container_stock(&d, id))
+            },
+        ),
+    )
+}
+
+/// The checks on either path: `app` is the installed bundle.
+fn probe(d: &Device, id: &str, app: Result<PathBuf, String>) -> Result<Value, String> {
+    let info = d.info();
+    // Neither path tells a missing app from a container it couldn't read; the device's own list does.
+    let installed = match &app {
+        Ok(_) => Ok(true),
+        Err(e) => match d.installed_app_records() {
+            Ok(all) if all.iter().any(|a| a.get("CFBundleIdentifier").is_some_and(|a| a == id)) => Err(e.clone()),
+            Ok(_) => Ok(false),
+            // Only a booted device lists its apps.
+            Err(_) => Err(e.clone()),
+        },
+    };
+    let checks = push::ios(&push::Ios {
+        bundle_id: id,
+        host: host(),
+        runtime: &info.runtime_id,
+        installed,
+        entitlements: app.and_then(|app| entitlements(&app)),
+        registration: registration(d, id),
+        settings: notification_settings(d, id),
+    });
+    Ok(push::answer("ios", id, &checks))
+}
+
+/// This Mac: its chip, macOS and the Xcode simee uses.
+fn host() -> Host {
+    let xcode = sim_apple_tooling::xcode_host::developer_dir().ok().and_then(|dir| crate::doctor::xcode(&dir)).map(|(v, _)| v);
+    Host { xcode, ..crate::session_broker::push_host() }
+}
+
+/// The entitlements of the app's executable: a simulator build's `__entitlements` section, else its
+/// signature's. An executable with neither has none.
+fn entitlements(app: &Path) -> Result<Value, String> {
+    let bytes = std::fs::read(app.join("Info.plist")).map_err(|e| format!("{}: no Info.plist: {e}", app.display()))?;
+    let info = crate::app_info::info_plist(&bytes)?;
+    let exe = info["CFBundleExecutable"].as_str().ok_or_else(|| format!("{}: Info.plist names no executable", app.display()))?;
+    let (mut file, _) = crate::app_info::open_executable(app, exe)?;
+    let sig = sim_core::codesign::read_from(&mut file).ok_or_else(|| format!("{}: `{exe}` isn't a 64-bit Mach-O", app.display()))?;
+    match sig.entitlements_xml.as_deref() {
+        None => Ok(json!({})),
+        Some(xml) => sim_core::plist::xml_to_json(xml).ok_or_else(|| "its entitlements aren't a property list".to_owned()),
+    }
+}

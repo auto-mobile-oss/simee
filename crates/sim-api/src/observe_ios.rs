@@ -45,6 +45,7 @@ use sim_a11y::A11yNode;
 use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_a11y::ios_ax::{AppOrder, Observation, Panel, Screen, Turn};
 use sim_a11y::ios_wire::{self, Read};
+use sim_a11y::screen_reader;
 use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
@@ -527,13 +528,7 @@ pub(crate) fn defaults(
     for fresh in [conn.is_none(), true] {
         if fresh {
             *conn = None;
-            let socket = reader
-                .with(udid, Automation::Off, |_, server| {
-                    server.ping().map_err(ios_error)?;
-                    Ok(Ok(server.socket().to_path_buf()))
-                })
-                .map_err(DefaultsFailure::Start)?;
-            *conn = Some(Prefs::connect(&socket).map_err(|e| DefaultsFailure::Untouched(e.to_string()))?);
+            *conn = Some(connect_prefs(&reader, udid)?);
         }
         let Some(prefs) = conn.as_mut() else { continue };
         match prefs.defaults(args, within) {
@@ -549,6 +544,46 @@ pub(crate) fn defaults(
         }
     }
     Err(DefaultsFailure::Untouched("the helper's connection went".into()))
+}
+
+/// How long the pointer waits for the screen's size, and how long after a failure it goes without.
+const SCREEN_WITHIN: Duration = Duration::from_secs(2);
+const SCREEN_AGAIN: Duration = Duration::from_secs(60);
+
+/// `udid`'s main display as it is now (#6017), from its helper on the preferences' connection
+/// ([`PREFS`]; the helper is started when none runs): Display Zoom changes its size in points, which
+/// nothing on the host says. `None` when the device doesn't say or its helper can't be had; that
+/// isn't tried again for a minute, so each move of a pointer doesn't wait for it.
+pub(crate) fn live_screen(set: Option<String>, udid: &str) -> Option<sim_a11y::ios_ax::LiveScreen> {
+    static FAILED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if failed().get(udid).is_some_and(|at| at.elapsed() < SCREEN_AGAIN) {
+        return None;
+    }
+    let slot = PREFS.lock().unwrap_or_else(PoisonError::into_inner).entry(udid.to_owned()).or_default().clone();
+    let mut conn = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(Ok(screen)) = conn.as_mut().map(|c| c.screen(SCREEN_WITHIN)) {
+        return screen;
+    }
+    *conn = None;
+    let fresh = connect_prefs(&IosReader { set }, udid).ok().and_then(|mut c| c.screen(SCREEN_WITHIN).ok().map(|s| (c, s)));
+    let Some((c, screen)) = fresh else {
+        failed().insert(udid.to_owned(), Instant::now());
+        return None;
+    };
+    *conn = Some(c);
+    screen
+}
+
+/// A connection of its own to `udid`'s kept helper, started when no read started it.
+fn connect_prefs(reader: &IosReader, udid: &str) -> Result<Prefs, DefaultsFailure> {
+    let socket = reader
+        .with(udid, Automation::Off, |_, server| {
+            server.ping().map_err(ios_error)?;
+            Ok(Ok(server.socket().to_path_buf()))
+        })
+        .map_err(DefaultsFailure::Start)?;
+    Prefs::connect(&socket).map_err(|e| DefaultsFailure::Untouched(e.to_string()))
 }
 
 /// How a restarted helper asserts: as the one it replaces wanted to (a feed's assert outlives a
@@ -640,6 +675,24 @@ impl Reader for IosReader {
                 o = server.observe().map_err(ios_error)?;
             }
             Ok(Ok(h.frame(server, &o)))
+        })
+    }
+
+    fn observe_reader(&mut self, device: &str) -> Result<(Value, Option<String>), String> {
+        self.with(device, Automation::Default, |h, server| {
+            if let Err(e) = assert_on(h, server, Automation::Default, "observe")? {
+                return Ok(Err(e));
+            }
+            let mut o = server.observe().map_err(ios_error)?;
+            // Asked of the elements that read held: the next read lets go of them.
+            let unread = match server.reader_focus() {
+                Ok(focus) if focus.ax_id.is_some() && !screen_reader::mark_focus(&mut o, &focus) => {
+                    Some("VoiceOver's focus is on an element the read left out".to_owned())
+                }
+                Ok(focus) => focus.unread(&o),
+                Err(e) => Some(ios_error(e)),
+            };
+            Ok(Ok((h.frame(server, &o), unread)))
         })
     }
 

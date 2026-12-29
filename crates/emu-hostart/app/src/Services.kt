@@ -291,10 +291,13 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
       },
     )
   val system = android.content.res.Resources.getSystem()
-  // The one setting an app can count on: a number of its own on this phone.
+  // What an app can count on: a number of its own on this phone, and whether things move.
   val number = java.security.MessageDigest.getInstance("SHA-256").digest(app.name.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
   val provider = mapOf<String, Answer>("call" to { a ->
-    Bundle().apply { if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.ANDROID_ID) putString("value", number) }
+    Bundle().apply {
+      if (a[2] == "GET_secure" && a[3] == android.provider.Settings.Secure.ANDROID_ID) putString("value", number)
+      if (!animations && a[2] == "GET_global" && a[3] in ANIMATION_SCALES) putString("value", "0")
+    }
   })
   val running = Running(app, stack, permissions)
   val pending = Pending(app, stack, running)
@@ -433,13 +436,24 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "window" to
       mapOf(
         "openSession" to { _ -> Fake(session).implement(android.view.IWindowSession::class.java, session) },
-        "getCurrentAnimatorScale" to { _ -> 1f },
+        "getCurrentAnimatorScale" to { _ -> if (animations) 1f else 0f },
         "hasNavigationBar" to { _ -> true },
         "getInitialDisplayDensity" to { _ -> DPI },
         "getBaseDisplayDensity" to { _ -> DPI },
       ),
   )
 }
+
+/** Whether animations take their time. Off, they are at their end at once, as with a phone's developer options. */
+var animations = true
+
+/** The settings that say how fast things move. Compose reads the first; a view's animator asks the window manager. */
+private val ANIMATION_SCALES =
+  setOf<Any?>(
+    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+    android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE,
+    android.provider.Settings.Global.WINDOW_ANIMATION_SCALE,
+  )
 
 fun configuration() =
   Configuration().apply {

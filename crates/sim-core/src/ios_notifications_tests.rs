@@ -171,3 +171,14 @@ fn another_format_is_refused_whole() {
     assert!(delivered("a.b", &encode_bytes(&Obj::Dict(Vec::new())).expect("an archive")).is_err());
     assert!(super::apps(&encode_bytes(&Obj::Dict(vec![(text("a.b"), Obj::Int(1))])).expect("an archive")).is_err());
 }
+
+#[test]
+fn a_push_registration_has_its_token_or_waits_for_it() {
+    let read = |bytes: &[u8]| registration(bytes).expect("a registration");
+    assert_eq!(read(include_bytes!("../testdata/ios-push-registration/ios-26-5-token.plist")), PushRegistration::Token);
+    assert_eq!(read(include_bytes!("../testdata/ios-push-registration/ios-27-2-token.plist")), PushRegistration::Token);
+    assert_eq!(read(include_bytes!("../testdata/ios-push-registration/ios-27-2-asked.plist")), PushRegistration::Asked);
+    assert!(registration(b"").is_err());
+    let index = include_bytes!("../testdata/ios-notifications/data/Library/UserNotifications/Library.plist");
+    assert!(registration(index).is_err(), "another file says neither");
+}

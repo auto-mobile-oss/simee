@@ -14,4 +14,10 @@ simee_library(
         "//crates/emu-avd:simee-emu-avd",
         "//crates/sim-rtc:simee-rtc",
     ],
+    integration = {
+        "live": "tests/live.rs",
+        "openh264": "tests/openh264.rs",
+        "videotoolbox": "tests/videotoolbox.rs",
+        "vt_decode": "tests/vt_decode.rs",
+    },
 )

@@ -35,7 +35,7 @@ pub(crate) const METHODS: [&str; 5] = ["app_ops", "notification_policy", "notifi
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// The op a notification post is gated by (API 33+).
-const POST_OP: &str = "POST_NOTIFICATION";
+pub(crate) const POST_OP: &str = "POST_NOTIFICATION";
 
 /// What the procedure needs of a device: one command's output and whether it exited 0.
 pub(crate) trait Guest {
@@ -58,6 +58,13 @@ pub(crate) struct AgentGuest<'a, A: Agent> {
     refused: Cell<bool>,
     /// The commands that changed something and were answered with exit 0, in order.
     applied: RefCell<Vec<String>>,
+}
+
+impl<A: Agent> AgentGuest<'_, A> {
+    /// Whether the agent was refused a command before anything changed.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused.get()
+    }
 }
 
 impl<A: Agent> Guest for AgentGuest<'_, A> {
@@ -103,7 +110,7 @@ pub(crate) fn run_native<A: Agent>(
 
 /// The native path's check: the request reads, the device has adb, and this host can supply the
 /// agent. Touches no device.
-fn native_check<'a, R>(d: &Device, android: &'a Android, req: Result<R, String>) -> Result<(R, DeviceAgent<'a>), String> {
+pub(crate) fn native_check<'a, R>(d: &Device, android: &'a Android, req: Result<R, String>) -> Result<(R, DeviceAgent<'a>), String> {
     let req = req?;
     let adb = d.adb(android)?;
     sim_android::settings_agent::available(android)?;
@@ -111,7 +118,7 @@ fn native_check<'a, R>(d: &Device, android: &'a Android, req: Result<R, String>)
 }
 
 /// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
-fn api_level(g: &impl Guest, known: Option<u32>) -> Result<u32, String> {
+pub(crate) fn api_level(g: &impl Guest, known: Option<u32>) -> Result<u32, String> {
     if let Some(api) = known {
         return Ok(api);
     }
@@ -222,7 +229,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
 
 /// `cmd`'s output; a non-zero exit or a refusal in the text is the error, named by the stock
 /// command line on either path.
-fn run(g: &impl Guest, cmd: &Command, refusal: fn(&str) -> Option<String>) -> Result<String, String> {
+pub(crate) fn run(g: &impl Guest, cmd: &Command, refusal: fn(&str) -> Option<String>) -> Result<String, String> {
     let (out, ok) = g.run(cmd)?;
     if let Some(why) = refusal(&out) {
         return Err(format!("`{}` failed: {why}", cmd.shell_line()));
@@ -255,7 +262,7 @@ pub(crate) fn ops_request(p: &Value) -> Result<OpsRequest, String> {
     Ok(OpsRequest { package, op, mode })
 }
 
-fn read_ops(g: &impl Guest, package: &str, op: Option<&str>) -> Result<Vec<Op>, String> {
+pub(crate) fn read_ops(g: &impl Guest, package: &str, op: Option<&str>) -> Result<Vec<Op>, String> {
     let cmd = Command::OpsGet { package: package.to_owned(), op: op.map(str::to_owned) };
     Ok(ops::parse(&run(g, &cmd, ops::refusal)?))
 }
@@ -336,7 +343,7 @@ fn dnd_access(g: &impl Guest, dump: Option<&str>) -> Result<Vec<String>, String>
     }
 }
 
-fn dump_notification(g: &impl Guest) -> Result<String, String> {
+pub(crate) fn dump_notification(g: &impl Guest) -> Result<String, String> {
     run(g, &Command::DumpNotification, |_| None)
 }
 

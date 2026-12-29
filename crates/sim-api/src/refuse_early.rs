@@ -77,6 +77,7 @@ const IOS: &[(&str, Early)] = &[
     ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("screen_reader_nav", |p| crate::screen_reader_nav::early(Platform::Ios, p)),
     ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
@@ -125,6 +126,7 @@ const IOS: &[(&str, Early)] = &[
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
     ("notification_post", |p| post_request(p).map(drop)),
+    ("push_readiness", |p| bundle_id(p).map(drop)),
     ("notifications_watch", |p| crate::android_app_ops::watch_of(p, None).map(drop)),
     ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBar::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),

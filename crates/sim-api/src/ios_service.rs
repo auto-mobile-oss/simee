@@ -90,6 +90,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "sdk_request",
     // A prototype spec as code, on the host (#2533).
     "prototype_export",
+    // A prototype spec run in this process (#4061).
+    "prototype_run",
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",

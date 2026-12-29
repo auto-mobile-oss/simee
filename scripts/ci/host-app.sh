@@ -23,6 +23,8 @@ pins=crates/emu-sdk/src/hostart.rs
 sdk=${ANDROID_HOME:?"the folder of an SDK"}
 # `linux`'s features and profile over the whole workspace, so its cache entry's builds are the ones this uses.
 test=(cargo test --locked --workspace --features "simee/openh264,simee/hevc,simee/vp9,simee/av1" --profile ci --test e2e_host_app)
+# The sandbox's own tests. Alone, their package's dependencies get fewer features than above, so this is a compile of its own.
+sandbox=(cargo test --locked --profile ci -p simee-emu-hostart --lib)
 
 die() {
   echo "::error::host-app: $*"
@@ -68,7 +70,14 @@ prepare() {
   pids+=($!)
   for i in "${!pids[@]}"; do wait "${pids[i]}" || failed+=("${names[i]}"); done
   ((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
-  timed install install
+  # Neither needs the other. The install runs no cargo, so it doesn't wait for this one's lock.
+  timed "compile of the sandbox's tests" "${sandbox[@]}" --no-run &
+  i=$!
+  # In a shell of its own, as a failed install ends its shell and the compile must be waited for all the same.
+  timed install install &
+  wait $! || failed+=(install)
+  wait "$i" || failed+=("the sandbox's tests")
+  ((${#failed[@]} == 0)) || die "failed: ${failed[*]}"
 }
 
 # An APK with nothing in it: `host-app` installs the runtime and builds what each run shares, then finds no app to start.
@@ -141,7 +150,7 @@ run() {
   for name in GH_TOKEN GITHUB_TOKEN GROTZ_KEY; do [[ -z ${!name:-} ]] || die "$name is set"; done
   log=$(mktemp)
   # The sandbox's own tests, on this kernel, then the Playground in it.
-  SIMEE_REQUIRE_SANDBOX=1 timed sandbox cargo test --locked --profile ci -p simee-emu-hostart --lib sandbox -- --nocapture 2>&1 | tee "$log"
+  SIMEE_REQUIRE_SANDBOX=1 timed sandbox "${sandbox[@]}" sandbox -- --nocapture 2>&1 | tee "$log"
   SIMEE_REQUIRE_SANDBOX=1 SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee -a "$log"
   # A test that finds something missing says so and passes: here that is a failure.
   ! grep -q skipped: "$log" || die "a test skipped itself: $(grep -m 1 skipped: "$log")"

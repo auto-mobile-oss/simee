@@ -6,3 +6,13 @@ exports_files([
     "rules_kotlin-associates-across-modules.patch",
     "rules_rust-build-script-data.patch",
 ])
+
+# Where a crate's `cfgs` apply (crate.bzl).
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    visibility = ["//visibility:public"],
+)
