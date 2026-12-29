@@ -278,7 +278,10 @@ fn two_opens_at_once_never_pass_the_ceiling() {
     let host = Shared::new(&[], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-none"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
-    assert!(answers.iter().any(|a| a.as_ref().is_err_and(|e| e.starts_with("host_hold:"))), "{answers:?}");
+    // The other finds no device, or, when it looks later, the first one's phone, which is held (#5952).
+    let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("the other");
+    let held = refused.starts_with("device_cap: every matching device is held") && refused.contains("farm_ceiling");
+    assert!(refused.starts_with("host_hold:") || held, "{refused}");
     let host = Shared::new(&[("x", false), ("y", false)], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-off"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
