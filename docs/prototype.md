@@ -437,8 +437,8 @@ also lets PNG, JPEG and WebP through. `put_prototype_media_item {id, upload, nam
 the item store, out of reach of any cleanup of uploads. Sizes, thumbnails and drawing all apply EXIF orientation.
 An image or a recording is at most 32 MiB and a video 64 MiB; a prototype's items are at most 64 and 512 MiB together, and a
 full store refuses. If one of several files is refused, the others are taken back. iOS can't open WebM or Ogg: such an
-item has no size, duration or thumbnail there. CtrlProxy and the iOS agent don't play an item yet: a player
-whose source names one stops with `source_not_found`.
+item has no size, duration or thumbnail there. A `videoPlayer` whose source is `{data}` plays a
+picked video, and loads the next one when a pick writes another ("The `videoPlayer` node" below).
 
 Items belong to their prototype: another `show` of the same id keeps them, and they are deleted once it has
 left the screen. They leave the device only through `pull`, and neither side logs names or bytes. A value
@@ -936,9 +936,9 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   shows most. `/platform/media/players/<id>` has the status, position and length, and `media.statusChanged`,
   `media.ended` and `media.error` fire as the contract says. `positionKey` follows the player; a value written to
   it, by a slider for one, seeks once it has rested for 250 ms.
-- **What it plays.** Uploads, the media saved with a prototype that CtrlProxy opens from its shortcut and, in a
-  stamped app, its voice notes: a source is `{asset}`, or `{data}` that names one, on Android loaded again when
-  a write to `/data` names another. A URL is refused with
+- **What it plays.** Uploads, picked and captured videos, voice notes, and the media saved with a prototype that
+  CtrlProxy opens from its shortcut: a source is `{asset}`, or `{data}` that names one, loaded again when a write
+  to `/data` names another. A picture among the picks is `source_not_found`. A URL is refused with
   `blocked_egress` before any player exists, because playing one through the network switch and the egress
   policy isn't written yet. Media3 is linked without an HTTP client and gets files and packaged assets only.
   iOS refuses WebM and Ogg with `unsupported_format` and says why: AVFoundation can't open them.

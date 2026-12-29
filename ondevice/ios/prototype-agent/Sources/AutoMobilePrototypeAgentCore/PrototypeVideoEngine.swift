@@ -66,8 +66,12 @@ struct PrototypeMediaFile: Equatable, Sendable {
 final class PrototypeMediaLibrary {
     static let shared = PrototypeMediaLibrary()
     private var files: [String: PrototypeMediaFile] = [:]
+    /// The device media items (#4055), which players find by their `media:` ids; nil in a viewer.
+    weak var items: PrototypeDeviceMedia?
 
-    func find(_ id: String) -> PrototypeMediaFile? { files[id] }
+    func find(_ id: String) -> PrototypeMediaFile? {
+        PrototypeMediaItems.isMediaId(id) ? items?.playable(id) : files[id]
+    }
 
     func put(_ id: String, _ file: PrototypeMediaFile?) { files[id] = file }
 

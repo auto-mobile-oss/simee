@@ -127,6 +127,8 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         var slot: PrototypeVideoSlot?
         var player: (any PrototypeVideoPlayer)?
         var listener: Listener?
+        /// What its source named when it was last looked up.
+        var found: PrototypePlayableMedia?
         var used = 0
         var picture = PrototypeVideoPicture()
         var buffering = false
@@ -214,6 +216,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
             if let slot = entry.slot { waiting.append(slot) }
             remove(entry)
         }
+        followData()
         for (id, value) in declared.sorted(by: { $0.key < $1.key }) {
             guard let declaration = value.objectFields else { continue }
             let known = entries.first { $0.owner == nil && $0.id == id }
@@ -238,6 +241,27 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         nodes.forEach(admit)
         publish()
         return state != before
+    }
+
+    /// A player whose source is in `/data` loads again when it names another file, as when a video was
+    /// just picked; one whose value stays keeps playing.
+    private func followData() {
+        for entry in entries where entry.source?.objectFields?["data"] != nil {
+            guard let found = entry.found,
+                  PrototypePlayableMedia.resolve(entry.source, data: data, library: library) != found
+            else { continue }
+            drop(entry)
+            entry.found = nil
+            entry.error = nil
+            entry.interrupted = false
+            entry.picture.status = "idle"
+            entry.picture.note = nil
+            entry.picture.positionMs = 0
+            entry.picture.durationMs = -1
+            entry.picture.aspect = nil
+            if entry.slot?.video.autoplay == .on { play(entry) }
+            else if held < Self.decoders { _ = hold(entry) }
+        }
     }
 
     /// A node came on screen: its player loads, and plays when the node says so. Idempotent.
@@ -365,7 +389,9 @@ final class PrototypeMediaModule: PrototypePlatformModule {
         if let player = entry.player { return player }
         guard entry.error == nil else { return nil }
         let file: PrototypeMediaFile
-        switch PrototypePlayableMedia.resolve(entry.source, data: data, library: library) {
+        let found = PrototypePlayableMedia.resolve(entry.source, data: data, library: library)
+        entry.found = found
+        switch found {
         case let .refused(code, note):
             fail(entry, code, note)
             return nil
