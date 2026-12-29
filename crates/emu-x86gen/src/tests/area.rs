@@ -38,6 +38,9 @@ fn a_pages_jumps_are_in_entries_of_its_own() {
         let first = area::jump_offset(page);
         let mut places: Vec<usize> = (0..4096).map(|i| area::jump_offset(page | i)).collect();
         assert!(places.iter().enumerate().all(|(i, at)| *at == first ^ i & !15));
+        let others: Vec<usize> = (0..4096).map(|i| area::jump_offset(page | i) ^ area::jump_other(page | i)).collect();
+        assert!(others.iter().zip(&places).all(|(other, at)| other / 64 != at / 64 && places.contains(other)));
+        assert_eq!(others[..64].iter().map(|at| at / 64).collect::<std::collections::HashSet<_>>().len(), 32);
         places.dedup();
         assert_eq!(places.len(), area::JUMPS_IN_PAGE);
     }

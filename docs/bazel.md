@@ -1,8 +1,8 @@
 # Bazel pilot
 
 A pilot of a second build next to Cargo. It covers `simee`, `simee-api`, `simee-whep-tests` and
-the workspace crates they build on for x86_64 Linux, each library's unit tests and `simee`'s binary
-tests. The question is whether Bazel and
+the workspace crates they build on for x86_64 Linux, and the emulator's crates that need nothing but Rust (`ROOTS` in
+`scripts/bazel-gen.py`): each library's unit tests and `simee`'s binary tests. The question is whether Bazel and
 [grotz](https://github.com/tinkworks/grotz) make simee's CI faster. grotz is a remote cache and
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
 
@@ -141,9 +141,11 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   (tinkworks/grotz#33), so this is most of its input setup time for simee.
 - **Not the same as Cargo's profile.** Cargo's `[profile.dev]` settings (16 codegen units, line
   tables, opt-level 2 or 3 for a few hot dependencies) aren't carried over: Bazel builds
-  `fastbuild` with rules_rust's defaults.
+  `fastbuild` with rules_rust's defaults. Crates whose tests need optimized code are in `OPTIMIZED` in
+  `scripts/bazel-gen.py` (the x86 decoder and code generator: unoptimized, the generator's sweeps ran past Bazel's
+  300 s on grotz); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (the emulator, desktop, website), macOS-only code, integration
+Not covered: the other crates (`simee-emu`, `simee-emu-vmm` and what runs a guest or a GPU, `xtask`, desktop, website), macOS-only code, integration
 tests, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS

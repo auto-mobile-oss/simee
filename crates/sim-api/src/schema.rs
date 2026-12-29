@@ -351,7 +351,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "steps" | "grant" if method == "host_app" => Strings,
         // prototype_run (#4061): one object with one key per step.
         "steps" if method == "prototype_run" => Objects,
-        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
+        "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
