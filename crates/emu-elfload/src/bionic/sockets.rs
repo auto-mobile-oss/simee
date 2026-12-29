@@ -544,6 +544,67 @@ pub unsafe extern "C" fn freeaddrinfo(mut at: *mut Found) {
         at = one.found.next;
     }
 }
+
+/// Android's `struct ifaddrs`.
+#[repr(C)]
+pub struct Interface {
+    next: *mut Interface,
+    name: *const c_char,
+    flags: c_uint,
+    address: *mut u8,
+    mask: *mut u8,
+    /// Where its other end is, or whom it reaches at once: nobody.
+    far: *mut u8,
+    data: *mut c_void,
+}
+/// One of a list, with its address and mask beside it.
+#[repr(C)]
+struct KeptInterface {
+    interface: Interface,
+    address: [u8; 28],
+    mask: [u8; 28],
+}
+
+/// The network interfaces: the loopback one alone, by both its addresses, as on a phone in flight mode. The host's own are its user's,
+/// and nothing here reaches a network by them.
+pub unsafe extern "C" fn getifaddrs(to: *mut *mut Interface) -> c_int {
+    let (mut four, mut four_mask) = ([0; 28], [0; 28]);
+    let (mut six, mut six_mask) = ([0; 28], [0; 28]);
+    for b in [&mut four, &mut four_mask] {
+        b[..2].copy_from_slice(&INET.to_le_bytes());
+    }
+    for b in [&mut six, &mut six_mask] {
+        b[..2].copy_from_slice(&INET6.to_le_bytes());
+    }
+    four[4..8].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    four_mask[4] = 0xff;
+    six[8..24].copy_from_slice(&Ipv6Addr::LOCALHOST.octets());
+    six_mask[8..24].fill(0xff);
+    let mut first = std::ptr::null_mut();
+    for (address, mask) in [(six, six_mask), (four, four_mask)] {
+        let null = std::ptr::null_mut();
+        // IFF_UP, IFF_LOOPBACK and IFF_RUNNING.
+        let interface =
+            Interface { next: first, name: c"lo".as_ptr(), flags: 0x49, address: null, mask: null, far: null, data: null.cast() };
+        let one = Box::into_raw(Box::new(KeptInterface { interface, address, mask }));
+        // SAFETY: just made.
+        unsafe {
+            (*one).interface.address = (&raw mut (*one).address).cast();
+            (*one).interface.mask = (&raw mut (*one).mask).cast();
+        }
+        first = one.cast();
+    }
+    // SAFETY: room for one, says the caller.
+    unsafe { to.write(first) };
+    0
+}
+pub unsafe extern "C" fn freeifaddrs(mut at: *mut Interface) {
+    while !at.is_null() {
+        // SAFETY: `getifaddrs` made each of them, as a `KeptInterface`.
+        let one = unsafe { Box::from_raw(at.cast::<KeptInterface>()) };
+        at = one.interface.next;
+    }
+}
 pub extern "C" fn gai_strerror(n: c_int) -> *const c_char {
     const SAID: [&CStr; 15] = [
         c"Success",
@@ -601,10 +662,19 @@ pub unsafe extern "C" fn inet_addr(from: *const c_char) -> u32 {
 }
 
 /// No interface of a phone's is here.
-pub extern "C" fn if_indextoname(_n: c_uint, _to: *mut c_char) -> *const c_char {
+pub unsafe extern "C" fn if_indextoname(n: c_uint, to: *mut c_char) -> *const c_char {
+    if n == 1 {
+        // SAFETY: room for 16, says the caller.
+        unsafe { to.copy_from_nonoverlapping(c"lo".as_ptr(), 3) };
+        return to;
+    }
     refuse_none(6).unwrap_or(std::ptr::null())
 }
-pub extern "C" fn if_nametoindex(_name: *const c_char) -> c_uint {
+pub unsafe extern "C" fn if_nametoindex(name: *const c_char) -> c_uint {
+    // SAFETY: a string, says the caller.
+    if unsafe { CStr::from_ptr(name) } == c"lo" {
+        return 1;
+    }
     set_errno(19);
     0
 }

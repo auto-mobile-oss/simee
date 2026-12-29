@@ -131,6 +131,7 @@ pub fn loading() -> Option<Object> {
 pub extern "C" fn Java_simee_host_Natives_loader(e: Env, class: Object, runtime: Object, system: Object, original: i64) -> u8 {
     ART.store(original as usize, Ordering::Release);
     // It is called on the main thread, before anything of the app's runs.
+    crate::said::keep();
     crate::bionic::threads::this_is_main();
     calls::ready(e, class);
     if !thread::ready() || !jni::ready(e) {
@@ -418,6 +419,18 @@ pub fn find(lib: Option<LibId>, name: &CStr, from: u64) -> Option<u64> {
     library::address(&scope, name).or_else(|| bionic::find(name))
 }
 
+/// The address of `name` for `RTLD_NEXT`: in what the library that asks needs, not in itself. A library that stands in
+/// for a function of Android's finds that one so. (Android begins after it among all that were opened with it, which
+/// can only leave out what it needs and find more in what its neighbors do.)
+pub fn next(name: &CStr, from: u64) -> Option<u64> {
+    let scope = with(|l| {
+        let linker = l.libraries.linker();
+        let me = linker.owner(from)?;
+        Some(l.sources(linker.handle_scope(me).into_iter().filter(|&l| l != me), &BTreeMap::new()))
+    });
+    library::address(&scope?, name)
+}
+
 /// The library that has this address in one of its segments.
 pub fn owner(address: u64) -> Option<&'static Loaded> {
     with(|l| l.libraries.linker().owner(address).and_then(|o| l.loaded.get(&o).copied()))
@@ -437,7 +450,7 @@ pub fn every() -> (Vec<&'static Loaded>, u64) {
 
 fn initialize(f: Entry) {
     let none: [*const c_char; 1] = [std::ptr::null()];
-    // SAFETY: an address in the library's code, which its DT_INIT_ARRAY calls a function of these arguments.
+    // SAFETY: an address in the library's code, which its DT_INIT or DT_INIT_ARRAY calls a function of these arguments.
     unsafe {
         let f = std::mem::transmute::<usize, unsafe extern "C" fn(i32, *const *const c_char, *const *const c_char)>(f.address());
         f(0, none.as_ptr(), none.as_ptr());

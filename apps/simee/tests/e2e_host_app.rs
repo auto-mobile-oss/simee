@@ -246,6 +246,92 @@ fn a_media_session_opens() {
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
 }
 
+/// What the fixture's screen says of its PendingIntents, of the system's own package and of the phone, as an Android 16
+/// emulator does.
+const ASKED: &[&str] = &[
+    "none yet: null",
+    "a broadcast: [true, true, false, true, false, false, true]",
+    "an activity: [true, true, true, false, false, false, false]",
+    "a service: [true, true, false, false, true, false, true]",
+    "a foreground service: [true, true, false, false, false, true, true]",
+    "the same: [true, true, false, false]",
+    "parceled: true",
+    "neither: IllegalArgumentException",
+    "open to all: IllegalArgumentException",
+    "canceled: false canceled null",
+    "as made: 1 null 5, true true 7",
+    "filled in: 1 x 5, true true 7",
+    "changed: 2 null 5, true true 7",
+    "not changed: 1 null 5, true true 7",
+    "once: 1 null 5, true true 7",
+    "and no more: CanceledException",
+    "a service started: service: 3 0 1",
+    "own result: 9 1 y",
+    "an activity's: -1 2",
+];
+
+/// The same screen's lines about the system and the phone, for any version of Android.
+const PHONE: &[&str] = &[
+    "its signers: (1, true)",
+    "its permissions: true",
+    "its uid: 1000",
+    "signed alike: [-3, 0, -4]",
+    "nobody: NameNotFoundException",
+    "nobody's uid: NameNotFoundException",
+    "number: true",
+    "storage: [true, true]",
+    "features: [true, true, true, true, true, true]",
+    "screen on: true",
+    "routes: [true, true]",
+    "installed by: [null, com.android.shell, null]",
+    "its services: [Working]",
+    "touch: 3",
+    "exact alarms: false",
+    "playback session: 16",
+    "switched off: [0, 0, false, 1, 1, false, 0, 0, false]",
+    "all files: [false, false]",
+    "operations: [1, 1, 3, 0, 0]",
+    "fonts: [Roboto-Regular.ttf, true, true, true, false]",
+    "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
+    "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
+    "drawn: true 0",
+    "services: [true, true, true, true, false, false]",
+];
+
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn an_app_asks_for_what_a_phone_has() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-asking");
+    let apk = dir.join("asking.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][0]["texts"][0].as_str().unwrap_or_default();
+    let lines: Vec<&str> = said.lines().collect();
+    let missing: Vec<&&str> = ASKED.iter().chain(PHONE).filter(|l| !lines.contains(l)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    if cfg!(target_os = "macos") {
+        assert!(lines.contains(&"kernel: [Linux, aarch64, Linux, Dalvik]"), "{said}");
+    }
+
+    // One built for Android 9 gets that version's rules: it needn't say whether another may change what it sends.
+    let old = dir.join("old.apk");
+    let manifest = std::fs::read_to_string(fixture().join("AndroidManifest.xml")).expect("the manifest");
+    let manifest = manifest.replace("android:targetSdkVersion=\"36\"", "android:targetSdkVersion=\"28\"");
+    std::fs::write(dir.join("AndroidManifest.xml"), manifest).expect("written");
+    pack(&dir.join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &old).expect("packed as before");
+    let (passed, v) = host_app(&[old.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"]);
+    assert!(passed, "{v:#}");
+    // Its first text is the title such an app's bar has.
+    let said = v["steps"][0]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
+    for line in ["neither: PendingIntent{", "open to all: PendingIntent{"] {
+        assert!(said.lines().any(|l| l.starts_with(line)), "{line}: {said}");
+    }
+}
+
 /// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
 /// library makes no Ed25519 key, and that no certificate vouches for a key where there is no hardware to.
 const KEYS: &[&str] = &[

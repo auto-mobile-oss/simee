@@ -88,9 +88,11 @@ class FakeServices : HashMap<String, IBinder>() {
 
   /**
    * Content capture is off on a phone whose maker gave it no service to send what is on the screen to, and the
-   * framework then finds none. The watchlist only takes notes of the names an app looks up.
+   * framework then finds none. The watchlist only takes notes of the names an app looks up. The rest are a TV's, a tablet
+   * maker's and a remote control's, whose managers an Android phone has none of.
    */
-  private val absent = setOf("content_capture", "network_watchlist")
+  private val absent =
+    setOf("content_capture", "network_watchlist", "tv_input", "tv_ad", "tv_interactive_app", "media_quality", "consumer_ir", "persistent_data_block")
 
   override fun get(key: String): IBinder? = if (key in absent) null else super.get(key) ?: Fake(answers[key].orEmpty()).also { put(key, it) }
 }

@@ -103,16 +103,18 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
   }
 
   /** The arguments are broadcastIntentWithFeature's. */
-  @Synchronized
   private fun send(a: Array<out Any?>): Int {
-    val intent = Intent(a[2] as Intent)
-    val type = a[3] as String?
-    val then = a[4] as IIntentReceiver?
-    val code = a[5] as Int
-    val data = a[6] as String?
-    val extras = (a[7] as Bundle?)?.let(::Bundle)
-    val required = (a[8] as Array<*>?).orEmpty()
-    if (a[14] as Boolean) {
+    fun names(i: Int) = (a[i] as Array<*>?).orEmpty().map { it as String? }
+    return send(Intent(a[2] as Intent), a[3] as String?, a[4] as IIntentReceiver?, a[5] as Int, names(8), a[13] as Boolean, a[6] as String?, (a[7] as Bundle?)?.let(::Bundle), names(9), names(10), a[14] as Boolean)
+  }
+
+  /** [then] gets the result; it reaches who holds all that is [required], none of [without], and isn't of an app in [notTo]. */
+  @Synchronized
+  fun send(
+    intent: Intent, type: String?, then: IIntentReceiver?, code: Int, required: List<String?>, ordered: Boolean, data: String? = null,
+    extras: Bundle? = null, without: List<String?> = emptyList(), notTo: List<String?> = emptyList(), sticky: Boolean = false,
+  ): Int {
+    if (sticky) {
       mayKeep("broadcastIntent() requesting a sticky broadcast")
       // ActivityManager.BROADCAST_STICKY_CANT_HAVE_PERMISSION: it goes nowhere.
       if (required.isNotEmpty()) return -1
@@ -121,11 +123,11 @@ class Broadcasts(private val app: App, private val permissions: Permissions, pri
       kept += Intent(intent) to type
     }
     // This app is the receiver too: it gets what it may, and nothing that leaves it out.
-    val may = required.all { has(it as String?) } && (a[9] as Array<*>?).orEmpty().none { it != null && has(it as String) } && app.name !in (a[10] as Array<*>?).orEmpty()
+    val may = required.all(::has) && without.none { it != null && has(it) } && app.name !in notTo
     val to = if (may) targets(intent, type) else emptyList()
     // The app only learns of a receiver from an answer it asked for: with none, its own comes back as it was.
     if (to.isEmpty()) StoodIn.add(StoodIn.OUTSIDE, "a broadcast ${if (then == null) "nothing here receives" else "nothing here answers"}: ${intent.action}")
-    if (a[13] as Boolean) {
+    if (ordered) {
       waiting += Ordered(intent, ArrayDeque(to), then, code, data, extras)
       if (waiting.size == 1) next()
     } else {
