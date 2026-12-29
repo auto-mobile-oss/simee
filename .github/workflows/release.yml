@@ -154,14 +154,13 @@ jobs:
       # needs none. macOS encodes with VideoToolbox.
       - name: Install nasm (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: scripts/ci/apt-install.sh nasm
+        run: scripts/ci/nasm.sh
         timeout-minutes: 10
       - name: Install nasm (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - name: Build simee and emu
         if: matrix.target != 'x86_64-unknown-linux-gnu'
         shell: bash
@@ -318,7 +317,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with: {cache: "false"}
       - name: Install nasm
-        run: scripts/ci/apt-install.sh nasm
+        run: scripts/ci/nasm.sh
         timeout-minutes: 10
       - name: emu that counts
         id: pgo-counters
@@ -461,15 +460,14 @@ jobs:
         timeout-minutes: 10
       - name: Install nasm (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: scripts/ci/apt-install.sh nasm
+        run: scripts/ci/nasm.sh
         timeout-minutes: 10
       # OpenH264's x86 assembly (#2024), as ci.yml's desktop-windows installs it.
       - name: Install nasm (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # The desktop is its own workspace (Rune), so it builds apart, with its own `dist` profile on
       # Linux and Windows and `release` on macOS (desktop-app.sh, into desktop/target/app). It builds cold, with no
       # rust-cache entry (#1977): saved on main at each version bump, its four release-profile

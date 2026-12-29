@@ -43,6 +43,7 @@ ROOTS = [
     "simee-emu-x86interp",
     "simee-emu-x86math",
     "simee-emu-x86walk",
+    "xtask",
 ]
 # Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
 # doesn't have.
@@ -87,10 +88,14 @@ SKIP = {
 LOCAL = {
     # sim-rtc's MediaMTX harness, included by `#[path]`, includes tests/mediamtx/mediamtx.yml.
     "simee-whep-tests",
+    # The prototype models' tests include the generated files under ondevice/.
+    "xtask",
 }
 # Files above `crates/` that the scan can't see, by crate: named in files a crate includes from another.
 EXTRA = {
     "simee-whep-tests": ["tests/mediamtx/mediamtx.yml"],
+    # Its test that it finds the repository root.
+    "xtask": ["Cargo.toml"],
 }
 # Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
 # grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
@@ -254,6 +259,18 @@ def pins():
     for name, version in sorted(lock("bazel/codecs/Cargo.lock") - lock("Cargo.lock")):
         yield (f"bazel/codecs/Cargo.lock has {name} {version}, which Cargo.lock hasn't: copy Cargo.lock over it and run "
                "`cargo metadata --format-version 1 >/dev/null` in bazel/codecs")
+
+
+def unwatched(root_groups):
+    """The files above crates/ that tests read and a pull request can change without starting bazel.yml."""
+    workflow = open(os.path.join(ROOT, ".github/workflows/bazel.yml"), encoding="utf-8").read()
+    paths = re.findall(r'^      - "(.+)"$', workflow.split("\n  pull_request:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0], re.M)
+    for srcs, _ in root_groups.values():
+        for src in srcs:
+            # `glob(["docs/**"], ...)`, "docs/api.md" or "//ondevice/android/protocol:src/x.kt".
+            f = src.split('"')[1].removeprefix("//").replace(":", "/")
+            if f not in paths and not any(p.endswith("/**") and f.startswith(p[:-2]) for p in paths):
+                yield f
 
 
 def main():
@@ -440,6 +457,10 @@ def main():
             f"    srcs = {' + '.join(parts)},\n    visibility = [\"//{d}:__pkg__\"],\n)\n"
         )
     builds["BUILD.bazel"] = root
+    if missing := sorted(set(unwatched(root_groups))):
+        print("tests read these, but .github/workflows/bazel.yml's `pull_request.paths` doesn't name them:", *missing, sep="\n  ",
+              file=sys.stderr)
+        return 1
 
     stale = []
     for path, text in sorted(builds.items()):
