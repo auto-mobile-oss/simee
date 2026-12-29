@@ -189,7 +189,7 @@ class Bench:
 
     def command(self, arm, kind="timed"):
         first = self.arms[0]["name"]
-        native = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
+        native = {"EMU_X86_BOARD": "native"}
         if arm in ("qemu", "qemu4"):
             cores = "4" if arm == "qemu4" else "1"
             return f"bins/{first}/timed", {"EMU_X86_BOARD": "qemu"}, ["-cores", cores, "-accel", "off"]

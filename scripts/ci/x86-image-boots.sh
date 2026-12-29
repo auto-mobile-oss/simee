@@ -52,7 +52,7 @@ boards() {
 # for_board <board>: sets what emu's environment has for it, how long a boot may take, the seconds before the first look
 # at the screen, for more looks after five, for one adb command and for a stop.
 for_board() {
-  vars=(EMU_X86_BOARD=native EMU_QEMU=/nonexistent/qemu-system-x86_64) # Our board must not look for a QEMU.
+  vars=(EMU_X86_BOARD=native)
   limit=180 settle=20 looks=0 patience=20 stopping=15
   case $1 in
     qemu) vars=(EMU_X86_BOARD=qemu) && return ;;

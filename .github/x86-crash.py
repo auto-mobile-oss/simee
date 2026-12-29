@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-NATIVE = {"EMU_X86_BOARD": "native", "EMU_QEMU": "/nonexistent/qemu-system-x86_64"}
+NATIVE = {"EMU_X86_BOARD": "native"}
 ARMS = {
     "soft": NATIVE | {"EMU_X86_CPU": "soft"},
     "interpreter": NATIVE | {"EMU_X86_CPU": "interpreter"},
