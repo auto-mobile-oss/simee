@@ -61,6 +61,8 @@ pub struct Vm {
     memory: Mutex<Memory>,
     #[cfg(target_arch = "x86_64")]
     pub(crate) routes: Mutex<crate::irqchip::Routes>,
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) spare: std::sync::OnceLock<crate::ready::Spare>,
 }
 
 impl Vm {
@@ -74,6 +76,8 @@ impl Vm {
             }),
             #[cfg(target_arch = "x86_64")]
             routes: Mutex::default(),
+            #[cfg(target_arch = "x86_64")]
+            spare: std::sync::OnceLock::new(),
         }
     }
 
