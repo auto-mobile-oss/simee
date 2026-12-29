@@ -42184,6 +42184,139 @@
     },
     {
       "deprecated": null,
+      "description": "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to 2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "next",
+              "previous",
+              "activate",
+              "scroll_forward",
+              "scroll_backward",
+              "first"
+            ],
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "via": {
+            "enum": [
+              "gesture",
+              "action"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "screen_reader_nav",
+      "output_schema": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "number"
+          },
+          "focus_error": {
+            "type": "string"
+          },
+          "focused": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gesture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "moved": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "moves": {
+            "type": "number"
+          },
+          "note": {
+            "type": "string"
+          },
+          "reader": {
+            "enum": [
+              "talkback",
+              "voiceover"
+            ],
+            "type": "string"
+          },
+          "sent": {
+            "type": "number"
+          },
+          "via": {
+            "enum": [
+              "gesture",
+              "action"
+            ],
+            "type": "string"
+          },
+          "visited": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reader",
+          "action",
+          "via",
+          "gesture",
+          "count",
+          "sent",
+          "moves",
+          "moved",
+          "focused"
+        ],
+        "type": "object"
+      },
+      "parameters": "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "input"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or keyboard says which to ask for. Android native clicks the keyboard's own action key through the UI reader (API 30+; via: act return key), so the field's OnEditorActionListener receives the action's id; when the keyboard shows no such key (Gboard hides its keys once a hardware key was typed) it presses the emulator's Enter (via: key enter), as stock does; stock sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native also can't act (and auto runs stock) when the frame has no focused node or neither the focused editor nor the keyboard names the return key; stock then reads imeOptions and refuses, sending nothing, when the field names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}). With the software keyboard down (after `type`'s hardware keys or a hide), iOS reads again for 0.6 s (a keyboard just tapped up is still coming); if it stays down and a text field has focus, the hardware keyboard is taken to be connected (simee can't read it): it is disconnected to bring the keyboard up (waiting up to 2 s), whose return key is checked as above, HID Return is pressed, and it is connected again, answering software_keyboard: \"brought up\" and hardware_keyboard saying it was connected again; with no focused field nothing is touched and the call is refused. Every iOS answer says in `hardware_keyboard` whether the call changed the connection (left as found, or connected). It has no stock path",
       "input_schema": {
         "properties": {

@@ -94,6 +94,12 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
     apply(&adb, api, &plan)
 }
 
+/// Whether TalkBack runs on `d` now (`screen_reader_nav`, #673).
+pub(crate) fn talkback_runs(android: &Android, d: &Device) -> Result<bool, String> {
+    let adb = d.adb(android)?;
+    accessibility::reader_runs(&mut AdbExec { sh: &adb, ran: Vec::new() }, Platform::Android)
+}
+
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal
 /// is an error naming it.
 fn run(sh: &impl Shell, argv: &Argv, ran: &mut Vec<String>) -> Result<String, String> {

@@ -3963,6 +3963,27 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
+/// The device's own `defaults` (through its helper), `launchctl` and `notifyutil`, as the
+/// accessibility settings run them.
+struct AccessibilityExec<'a>(Option<&'a str>, &'a Device);
+impl sim_core::accessibility::Exec for AccessibilityExec<'_> {
+    fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let out = self.read(argv)?;
+        if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
+    }
+
+    fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
+        let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let (out, stderr) = if program == "defaults" {
+            run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
+        } else {
+            let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
+            (o.stdout, o.stderr)
+        };
+        Ok(format!("{out}{stderr}"))
+    }
+}
+
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
 /// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
 /// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
@@ -3970,24 +3991,6 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
-    struct Defaults<'a>(Option<&'a str>, &'a Device);
-    impl a::Exec for Defaults<'_> {
-        fn run(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let out = self.read(argv)?;
-            if out.contains("rror") { Err(out.trim().to_owned()) } else { Ok(out) }
-        }
-
-        fn read(&mut self, argv: &sim_core::android_settings::Argv) -> Result<String, String> {
-            let (program, args) = argv.split_first().ok_or("an empty command")?;
-            let (out, stderr) = if program == "defaults" {
-                run_defaults(self.0, self.1, args, Some(Duration::from_secs(10)))?
-            } else {
-                let o = self.1.exec_within(program, args, &[], Duration::from_secs(10)).map_err(err)?;
-                (o.stdout, o.stderr)
-            };
-            Ok(format!("{out}{stderr}"))
-        }
-    }
     if let Some(req) = &req {
         // Refused before the device is asked anything, as on Android.
         a::check(sim_core::platform::Platform::Ios, 0, req)?;
@@ -3995,11 +3998,44 @@ fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibil
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `accessibility` runs the device's own defaults".into());
     }
-    let mut sh = Defaults(set, d);
+    let mut sh = AccessibilityExec(set, d);
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
     }
+}
+
+/// Whether VoiceOver runs on the simulator `p` names now (`screen_reader_nav`, #673).
+pub(crate) fn voiceover_runs(s: &mut Session, p: &Value) -> Result<bool, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: a screen reader runs on a booted device".into());
+    }
+    sim_core::accessibility::reader_runs(&mut AccessibilityExec(set.as_deref(), &d), sim_core::platform::Platform::Ios)
+}
+
+/// Why the VoiceOver that runs on the simulator `p` names leaves touches to the app, if it may: one
+/// that simee didn't start, on a runtime not known to take them anyway (iOS 27.2 is, #673).
+pub(crate) fn voiceover_ignores_touches(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    let set = s.set()?;
+    let d = s.device(p)?;
+    if sim_core::accessibility::voiceover_always_takes_touches(&d.info().runtime_id)
+        || sim_core::accessibility::voiceover_takes_touches(&mut AccessibilityExec(set.as_deref(), &d))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        "VoiceOver was turned on some other way, and on this runtime it may leave simee's touches to the app, so nothing was sent: \
+         `accessibility {voiceover: true}` restarts it to take them"
+            .into(),
+    ))
+}
+
+/// Why the accessibility actions aren't sent on the simulator `p` names, if they aren't
+/// (`sim_a11y::ios_act::runtime_refusal`): `screen_reader_nav`'s activate runs one (#673).
+pub(crate) fn action_refusal(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    s.device(p).map(|d| sim_a11y::ios_act::runtime_refusal(&d.info().runtime_id))
 }
 
 /// The keyboards a simulator lists (`AppleKeyboards`), read from its global preferences on the host's

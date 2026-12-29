@@ -1754,6 +1754,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("setprop", |p| crate::android_users::assignment(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
+    ("screen_reader_nav", |p| crate::screen_reader_nav::early(sim_core::platform::Platform::Android, p)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("clone", |p| crate::refuse_early::clone_name(p).map(drop)),
     ("fold", |p| fold_request(p).map(drop)),
@@ -3528,7 +3529,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)

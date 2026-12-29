@@ -3297,6 +3297,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend \
          stock is refused as unsupported, as is any other Apple device, which has no remote",
     ),
+    // The screen reader's own navigation (#673).
+    (
+        "screen_reader_nav",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
+         element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
+         as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
+         swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the \
+         first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to \
+         2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the \
+         screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the \
+         element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or \
+         the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
+         the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
+         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
+         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+    ),
     (
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
@@ -4673,6 +4691,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ime_action",
     // Focus moved to an element with the D-pad or Siri Remote (#2522).
     "focus_navigate",
+    // TalkBack and VoiceOver moved with their own gestures (#673).
+    "screen_reader_nav",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
@@ -7577,6 +7597,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             let result = crate::focus_navigate::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, method, result)
+        }
+        // The screen reader's gestures (#673): touches, and the UI reader for where its focus is.
+        "screen_reader_nav" => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let result = crate::screen_reader_nav::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
         // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
@@ -11851,6 +11878,10 @@ pub(crate) mod tests {
         (
             "focus_navigate",
             "reads through the device's UI reader, which the shared fake adb can't run: focus_navigate_tests.rs runs it on a fake remote",
+        ),
+        (
+            "screen_reader_nav",
+            "reads through the device's UI reader, which the shared fake adb can't run: screen_reader_nav_tests.rs runs it on a fake form",
         ),
         (
             "ime_action",

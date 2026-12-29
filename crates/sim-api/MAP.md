@@ -153,6 +153,7 @@ the JSON-lines unix socket API:
 - `scene_play/` (`scene_play` (#254): a scripted run of the 3D scene, each planned call a `scene_set` at its time on one clock, with `stop` and `status`; a long-running method; tests in `scene_play/tests.rs`)
 - `scene_view.rs` (`scene_describe`, `scene_render`, `scene_locate` and `scene_tap` (#156): a device's 3D scene as the desktop would frame it for a client with no window, and a picture point mapped to the device pixel it lands on)
 - `schema.rs` (JSON Schemas for the method table's parameters from `METHODS`' short grammar, and the type each parameter name has, for the MCP server's tool definitions)
+- `screen_reader_nav.rs` (`screen_reader_nav`, #673: TalkBack's or VoiceOver's focus moved with the reader's own gestures through simee's touch input, waited for in the observe reader's frames (`Reader::observe_reader`), and the element it is on with what the reader says of it; the rules are `sim_a11y::screen_reader`'s; tests in `screen_reader_nav_tests.rs`)
 - `settle.rs` (the settle wait's API side (options, result, wait loop) over `sim_core::settle`'s rule and `Settler`, with Android's tree read through `sim_android::settle`)
 - `share_sheet.rs`, `share_sheet_tests.rs` (`share_sheet`, #4100: an open share sheet's targets listed, one tapped by label or package after its whole list was looked through, or the sheet closed, over `by_selector`'s seam)
 - `shrink.rs` (a screenshot shrunk to cost an agent a few hundred tokens (MCP's `screen` resource), leaving the method's own answer full size)

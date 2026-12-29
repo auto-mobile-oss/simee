@@ -6930,6 +6930,25 @@ class ScreenLockResult(_ScreenLockResult, total=False):
     fallback_reason: str
 
 
+class _ScreenReaderNavResult(TypedDict):
+    action: str
+    count: float
+    focused: Optional[Dict[str, Any]]
+    gesture: Optional[str]
+    moved: Optional[bool]
+    moves: float
+    reader: Literal["talkback", "voiceover"]
+    sent: float
+    via: Literal["gesture", "action"]
+
+
+class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
+    changed: bool
+    focus_error: str
+    note: str
+    visited: List[Dict[str, Any]]
+
+
 class ScreenResult(TypedDict):
     height: float
     width: float

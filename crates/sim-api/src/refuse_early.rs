@@ -77,6 +77,7 @@ const IOS: &[(&str, Early)] = &[
     ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("screen_reader_nav", |p| crate::screen_reader_nav::early(Platform::Ios, p)),
     ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
