@@ -84,7 +84,7 @@ const DEFS: &[(&str, &str)] = &[
             helpers?: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
             device_sets: [{path: string, sources: [string], exists: boolean, devices?: integer, booted?: integer, error?: string}],
             items: [{kind: "xcode"|"sim_runtime"|"sim_device"|"ios_golden", id: string, path: string|null, revision?: string|null, bytes?: integer,
-                last_used_unix?: integer, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, note?: string}],
+                last_used_unix?: integer, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, device_specific?: boolean|null, note?: string}],
             mismatches: [@sdk_match], totals: {*: {count: integer, bytes?: integer}}, bytes?: integer, errors?: [string]}"#,
     ),
     (
@@ -92,7 +92,12 @@ const DEFS: &[(&str, &str)] = &[
         r#"{platform: "ios", updates: integer, mismatches: integer, matches: [@sdk_match],
             items: [{kind: "xcode"|"sim_runtime", id: string, installed: string|null, status: "up_to_date"|"update"|"ahead"|"unknown",
                 newest?: object, channel?: string, reason?: string, fix?: string}], note?: string, published_unknown?: string, errors?: [string],
-            xcodes?: [{app: string, version: string|null, license_accepted: boolean|null, first_launch_done: boolean|null, needs_root: boolean|null}]}"#,
+            xcodes?: [@xcode_first_run]}"#,
+    ),
+    // An installed Xcode and what of its setup needs root (#6016), null where it couldn't be asked.
+    (
+        "xcode_first_run",
+        "{app: string, version: string|null, license_accepted: boolean|null, first_launch_done: boolean|null, needs_root: boolean|null}",
     ),
     (
         "sdk_match",
@@ -301,7 +306,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "doctor",
         r#"{os: "mac_os"|"linux"|"windows", arch: string, chip: {family: string|null, cpu: string|null, model: string|null, translated: boolean|null}, macos: {version: string|null, build: string|null},
-            xcode: {version: string|null, build: string|null, developer_dir: string|null, selected_by: string|null, reason: string|null, tried: [object]|null}, hypervisor: object, health: object|null,
+            xcode: {version: string|null, build: string|null, developer_dir: string|null, selected_by: string|null, reason: string|null, tried: [object]|null,
+                installed: [@xcode_first_run]}, hypervisor: object, health: object|null,
             encoder: {h264: boolean, encoder: string|null, reason: string|null},
             features: [{id: string, name: string, platform: string, on: boolean, reason: string}], floors: [object],
             findings: [{area: string, id: string, status: "ok"|"info"|"warn"|"fail", finding: string,
@@ -441,7 +447,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "ios"|"android", host?: {os: string, arch: string, abi: string},
             whpx?: {state: "enabled"|"restart_pending"|"feature_off"|"firmware_off", reason: string}|null,
             prompts?: integer, consent?: string, note?: string, detected?: {helpers: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
-                xcodes: [object], xcode_select: string|null, homebrew_ask: boolean},
+                xcodes: [object], xcode_select: string|null, homebrew_ask: boolean, can_sudo?: boolean|null},
             target?: {app: string, installed: boolean, why: string}|null,
             steps: [{id: string, what: string, command: string, sudo?: boolean, installs?: [string], accepts?: string|null,
                 elevated?: boolean, action?: object}],
@@ -460,7 +466,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}
             | {prepare: "plan", app: string, version: string|null, build: string|null, why: string,
               license: {name: string, license_id: string|null, accepted: boolean|null, text: string}, first_launch_done: boolean|null,
-              needs_root: boolean|null, can_sudo: boolean|null, steps: [object], script: string, accept_flag: string, next: string}"#,
+              needs_root: boolean|null, can_sudo: boolean|null, steps: [object], script: string, accept_flag: "--accept-license", next: string}"#,
     ),
     (
         "tooling_setup",

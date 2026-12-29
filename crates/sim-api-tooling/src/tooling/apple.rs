@@ -193,7 +193,14 @@ mod mac {
         // Apple's catalog is asked only when a download is the fix: whether that build exists there.
         if at::wants_download(&out) {
             match if offline { Err("offline: it wasn't read".to_owned()) } else { catalog() } {
-                Ok(c) => out = at::check(&xcodes, installed, &available, &Known { catalog: Some(&c), ..known }),
+                Ok(c) => {
+                    out = at::check(
+                        &xcodes,
+                        installed,
+                        &available,
+                        &Known { catalog: Some((&c, sim_apple_tooling::runtime_catalog::Arch::host())), ..known },
+                    )
+                }
                 Err(e) => out["published_unknown"] = json!(format!("whether Apple publishes the builds to download isn't known: {e}")),
             }
         }

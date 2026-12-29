@@ -493,7 +493,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         match ctx.catalogs.get(v, &id) {
             Ok(c) if !c.lists(item.os, &item.build) => {
                 let _ = std::fs::remove_dir_all(&dir);
-                return result(&id, "skipped", not_published(c, w));
+                return result(&id, "skipped", not_published(c, w, v.native.arch));
             }
             Err(Miss::Canceled) => return canceled_stage(&dir, item),
             // Not known: xcodebuild answers.
@@ -613,7 +613,7 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
 
 /// Why a pairing's build isn't downloaded: Apple's catalog doesn't list it, so xcodebuild can't
 /// either, now or on the next call.
-fn not_published(catalog: &rc::Catalog, w: &Wanted) -> Value {
+fn not_published(catalog: &rc::Catalog, w: &Wanted, arch: rc::Arch) -> Value {
     let item = &w.item;
     let mut out = json!({
         "reason": format!("Apple's runtime catalog lists no {} build {}, so there is nothing to download", item.os.label(), item.build),
@@ -621,7 +621,7 @@ fn not_published(catalog: &rc::Catalog, w: &Wanted) -> Value {
         "published": false,
         "hint": "name the build in `items` to ask xcodebuild anyway",
     });
-    let release = w.version.as_deref().and_then(sim_core::apple_runtime::version_of).and_then(|v| catalog.release_build(item.os, v));
+    let release = w.version.as_deref().and_then(sim_core::apple_runtime::version_of).and_then(|v| catalog.release_build(item.os, v, arch));
     if let Some(build) = release {
         out["hint"] =
             json!(format!("the catalog's build for that release is {build}: `items` [\"{}:{build}\"] stages it", item.os.as_str()));

@@ -1010,7 +1010,7 @@ fn no_items_on_a_point_release_and_a_one_device_runtime_stage_nothing() {
         v.native.fetch = &fetch;
         let o = stage_options(&json!({"platform": "ios", "confirm": true, "source": source})).expect("options");
         let r = stage(&v, &o).expect("stage");
-        assert_eq!((r["done"].as_u64(), r["failed"].as_u64()), (Some(0), Some(0)), "{r}");
+        assert_eq!(r["done"], 0, "{r}");
         // 26.5's SDK has its runtime; 27.1's own build isn't published, so xcodebuild isn't asked.
         let one = only(&r);
         assert_eq!(

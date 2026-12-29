@@ -291,12 +291,18 @@ impl Catalog {
         self.assets.iter().any(|a| a.os == os && a.build.eq_ignore_ascii_case(build))
     }
 
-    /// The build to run `version` on: that release's, else its major.minor's (26.5 for 26.5.1).
-    /// Never one for a single device model.
-    pub fn release_build(&self, os: AppleOs, version: Version) -> Option<String> {
+    /// Whether runtime build `build` of `os` has an image that runs on `arch`: the newest are for
+    /// Apple silicon only.
+    pub fn runs_on(&self, os: AppleOs, build: &str, arch: Arch) -> bool {
+        self.assets.iter().any(|a| a.os == os && a.build.eq_ignore_ascii_case(build) && a.supports(arch))
+    }
+
+    /// The build to run `version` on, on a Mac of `arch`: that release's, else its major.minor's
+    /// (26.5 for 26.5.1). Never one for a single device model.
+    pub fn release_build(&self, os: AppleOs, version: Version, arch: Arch) -> Option<String> {
         [version, Version { patch: 0, ..version }]
             .into_iter()
-            .find_map(|v| self.resolve(&Request::new(os, Selector::Version(v))).ok())
+            .find_map(|v| self.resolve(&Request { arch, ..Request::new(os, Selector::Version(v)) }).ok())
             .map(|a| a.build.clone())
             .filter(|b| !device_specific_build(b))
     }

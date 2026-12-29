@@ -24,7 +24,7 @@ use sim_core::apple_runtime::{Runtime, os_of_platform, text, unix_time, version_
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
 
-use crate::runtime_catalog::Catalog;
+use crate::runtime_catalog::{Arch, Catalog};
 
 /// The OS xcodes names in its headings and lines (`iOS`, `tvOS`, `watchOS`, `visionOS`).
 fn os_of_label(label: &str) -> Option<AppleOs> {
@@ -130,8 +130,9 @@ pub fn parse_device_types(json: &str) -> Result<DeviceTypes, String> {
 pub struct Known<'a> {
     /// `None`: couldn't be read, so no runtime is shown to be a general one.
     pub device_types: Option<&'a DeviceTypes>,
-    /// Apple's catalog; `None`: not asked, so whether a build is published isn't known.
-    pub catalog: Option<&'a Catalog>,
+    /// Apple's catalog and the architecture of the Mac that would run its runtimes; `None`: not
+    /// asked, so whether a build is published isn't known.
+    pub catalog: Option<(&'a Catalog, Arch)>,
 }
 
 impl Known<'_> {
@@ -231,20 +232,28 @@ fn not_installed(m: &SdkMatch, wanted: Option<&str>, same_os: &[&Runtime], insta
             });
         }
         if let Some(os) = m.os {
-            out.published = known.catalog.map(|c| c.lists(os, &m.sdk_build));
+            out.published = known.catalog.map(|(c, _)| c.lists(os, &m.sdk_build));
             if out.published == Some(false) {
                 reason.push_str(&format!(
                     "; Apple's runtime catalog lists no {label} build {}, so there is no download to offer",
                     m.sdk_build
                 ));
-                if let Some(build) =
-                    known.catalog.zip(sdk).and_then(|(c, v)| c.release_build(os, v)).filter(|b| !same_os.iter().any(|r| r.build == *b))
+                if let Some(build) = known
+                    .catalog
+                    .zip(sdk)
+                    .and_then(|((c, arch), v)| c.release_build(os, v, arch))
+                    .filter(|b| !same_os.iter().any(|r| r.build == *b))
                 {
                     reason.push_str(&format!(
                         "; it does list {build} for that release (`tooling_stage` with items [\"{}:{build}\"])",
                         os.as_str()
                     ));
                 }
+            } else if known.catalog.is_some_and(|(c, arch)| !c.runs_on(os, &m.sdk_build, arch)) {
+                reason.push_str(&format!(
+                    "; Apple publishes {label} build {} for Apple silicon only, so there is no download for this Mac",
+                    m.sdk_build
+                ));
             } else {
                 out.fix = Some(format!("xcodebuild -downloadPlatform {} -buildVersion {}", download_name(os), m.sdk_build));
             }
@@ -1374,7 +1383,7 @@ mod tests {
         runtimes.retain(|r| r.build == "24A434");
         let mut catalog = crate::runtime_catalog::parse(include_str!("../testdata/index2-pairings.plist")).expect("catalog");
         let none = Available::Unavailable("xcodes isn't installed".into());
-        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some(&catalog) });
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::Arm64)) });
         let m = row(&v["matches"], "iphoneos26.5");
         assert_eq!((m["status"].as_str(), m["published"].as_bool()), (Some("missing"), Some(false)));
         assert!(m.get("fix").is_none(), "{m}");
@@ -1383,14 +1392,24 @@ mod tests {
         // The catalog's only 27.1 build is the iPhone Duo's: not pointed to.
         let m = row(&v["matches"], "iphoneos27.1");
         assert!(m["published"] == false && !m.to_string().contains("24A94425"), "{m}");
+        // An Intel Mac can't run 23F77, whose image is arm64's alone: not pointed to there.
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::X86_64)) });
+        let m = row(&v["matches"], "iphoneos26.5");
+        assert_eq!((m["published"].as_bool(), m.get("fix")), (Some(false), None));
+        assert!(!m.to_string().contains("23F77"), "{m}");
         // Listed: the download stays. Not asked: it stays too, and nothing is claimed.
         catalog.assets.iter_mut().find(|a| a.build == "24A94425").expect("27.1").build = "24A9275".into();
-        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some(&catalog) });
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::Arm64)) });
         let m = row(&v["matches"], "iphoneos27.1");
         assert_eq!(
             (m["published"].as_bool(), m["fix"].as_str()),
             (Some(true), Some("xcodebuild -downloadPlatform iOS -buildVersion 24A9275"))
         );
+        // Listed, but not for this Mac.
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::X86_64)) });
+        let m = row(&v["matches"], "iphoneos27.1");
+        assert_eq!((m["published"].as_bool(), m.get("fix")), (Some(true), None));
+        assert!(m["reason"].as_str().is_some_and(|r| r.contains("for Apple silicon only")), "{m}");
         let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: None });
         let m = row(&v["matches"], "iphoneos26.5");
         assert!(m["fix"].is_string() && m.get("published").is_none(), "{m}");
