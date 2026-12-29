@@ -9,7 +9,8 @@ use super::*;
 type Answers = Box<dyn FnMut(&Value) -> Option<Vec<Value>> + Send>;
 
 /// An app that shows `spec` and answers as `reply` does for a device that showed it. A patch whose value is "crash"
-/// lands and then ends the app.
+/// lands and then ends the app. So do "vanish" after any answer, "swallow" before one and "leave" once it landed, with
+/// nothing that says why.
 fn app(spec: Value, mut reply: Answers, of: Stamped, used: &Use) -> Option<String> {
     let mut to = of.socket.try_clone().unwrap();
     let mut lines = 0;
@@ -41,12 +42,18 @@ fn app(spec: Value, mut reply: Answers, of: Stamped, used: &Use) -> Option<Strin
                 }
             }
             "patch_prototype" => {
+                if request["ops"][0]["value"] == "swallow" {
+                    return Some("signal 9".into());
+                }
                 let (mut sent, mut landed) = (0, true);
                 for answer in reply(&request).unwrap() {
                     landed &= answer["success"] != false;
                     sent = say(answer);
                 }
                 if request["ops"][0]["value"] == "vanish" {
+                    return Some("signal 9".into());
+                }
+                if landed && request["ops"][0]["value"] == "leave" {
                     return Some("signal 9".into());
                 }
                 if landed && request["ops"][0]["value"] == "crash" {
@@ -202,12 +209,19 @@ fn an_app_that_fails_with_a_patch_is_told_and_gone() {
 #[test]
 fn an_app_that_ends_during_a_call_is_told_with_its_reason() {
     let b = Bench::new(vec![]);
-    b.call(json!({"action": "show", "spec": named("vanishes")})).unwrap();
-    let mut patch = set(1, "name", json!("vanish"));
-    patch["id"] = json!("vanishes");
-    let e = b.call(patch).unwrap_err();
-    assert!(e.contains("(signal 9)") && e.contains("`show` starts one"), "{e}");
-    assert!(ids(&b.apps).is_empty());
+    for (how, landed) in [("vanish", false), ("swallow", false), ("leave", true)] {
+        let id = format!("ends-{how}");
+        b.call(json!({"action": "show", "spec": named(&id)})).unwrap();
+        let mut patch = set(1, "name", json!(how));
+        patch["id"] = json!(id);
+        let e = b.call(patch.clone()).unwrap_err();
+        assert!(e.contains("(signal 9)") && e.contains("`show` starts "), "{how}: {e}");
+        assert_eq!(e.contains("the patch landed"), landed, "{how}: {e}");
+        assert!(!e.contains("connects afresh"), "{how}: {e}");
+        assert!(ids(&b.apps).is_empty(), "{how}");
+        let e = b.call(patch).unwrap_err();
+        assert!(e.contains(&format!("no app on host ART shows \"{id}\" (signal 9)")), "{how}: {e}");
+    }
 }
 
 #[test]
