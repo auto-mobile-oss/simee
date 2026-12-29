@@ -20,7 +20,8 @@
 //!
 //! What is supported is what Android's images are: 4–64 KiB blocks, compact and extended inodes,
 //! shared and inline extended attributes, uncompressed (`FLAT_PLAIN`, `FLAT_INLINE`)
-//! directories. LZ4-compressed files are read (`zdata`, #2719); chunked files can be listed but not read. Features that change
+//! directories. LZ4-compressed files are read (`zdata`, #2719) and take small edits where they are (#5968); chunked files can be
+//! listed but not read. Features that change
 //! how inodes or block addresses are laid out (48-bit addresses, or any this doesn't know) are
 //! refused.
 
