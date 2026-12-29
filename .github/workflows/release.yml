@@ -739,7 +739,7 @@ jobs:
           "$bin/simee" --version
           "$bin/emu" -version
           # A release without the H.264 encoder can't record or stream (#3657).
-          HOME="$home" "$bin/simee" call doctor '{}' |
+          HOME="$home" "$bin/simee" doctor --json |
             python3 -c 'import json, sys; e = json.load(sys.stdin)["encoder"]; print("encoder:", e); sys.exit(not e["h264"])'
           # 0 with a usable hypervisor, 1 without (hosted macOS runners have none); either way it answers.
           accel=$("$bin/emu" -accel-check) || true
@@ -805,7 +805,7 @@ jobs:
           & "$dir\emu.exe" -version
           & "$dir\emulator\emu.exe" -version
           # Only printed: Windows has no frame source for its encoder yet (#250).
-          (& "$dir\simee.exe" call doctor '{}' | Out-String | ConvertFrom-Json).encoder | ConvertTo-Json -Compress
+          (& "$dir\simee.exe" doctor --json | Out-String | ConvertFrom-Json).encoder | ConvertTo-Json -Compress
           $accel = & "$dir\emu.exe" -accel-check
           $accel
           if (-not ($accel -contains 'accel:')) { throw 'emu -accel-check printed no accel: block' }
