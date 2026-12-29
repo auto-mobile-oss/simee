@@ -3,6 +3,16 @@
 
 use std::ffi::{c_int, c_uint, c_void};
 
+// The math library, which a library's `sin` and the rest are found in by name: it has to be in the process, which a
+// linker leaves out of a program that calls none of it. A function of it that is held by a static is called by none and
+// is enough for the linker to need the library.
+#[link(name = "m")]
+unsafe extern "C" {
+    fn cos(x: f64) -> f64;
+}
+#[used]
+static MATH_LIBRARY: unsafe extern "C" fn(f64) -> f64 = cos;
+
 pub const NONE: c_int = 0;
 pub const READ: c_int = 1;
 pub const WRITE: c_int = 2;

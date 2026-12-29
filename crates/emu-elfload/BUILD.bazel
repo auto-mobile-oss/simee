@@ -9,5 +9,6 @@ simee_library(
     deps = [
         "//crates/emu-elfmath:simee-emu-elfmath",
         "//crates/emu-libset:simee-emu-libset",
+        "//crates/emu-x86dec:simee-emu-x86dec",
     ],
 )

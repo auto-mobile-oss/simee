@@ -2,16 +2,17 @@
 
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
-The loader of an app's arm64 native libraries for `host_app` on an Apple silicon Mac (#5573). `build.rs` compiles `src/` a second
+The loader of an app's native libraries for `host_app`: arm64 on an Apple silicon Mac, and x86-64 on x86-64 Linux (#5573). `build.rs` compiles `src/` a second
 time, as the library ART's process loads, and `lib.rs` embeds it. `emu-elfmath` judges every number of a file, `emu-libset` says
 which library comes next, and this crate maps, writes and calls.
 
 - `android.rs` (the end of a process that calls what the host doesn't have, with the names)
-- `arch/` (what depends on the CPU, arm64 so far: `arm64/calls.rs` arguments Android and Apple pass differently, variable ones and those on the stack; `arm64/entries.rs` the entries in assembly, as macros a module invokes; `arm64/thunk.rs` the instructions written at run time)
+- `arch/` (what depends on the CPU. `arm64/`: `calls.rs` arguments Android and Apple pass differently, variable ones and those on the stack, `entries.rs` the entries in assembly, as macros a module invokes, `thunk.rs` the instructions written at run time. `x86_64/`: `calls.rs` the System V `va_list` and the entry for `...`, `entries.rs` the entries, `thread_pointer.rs` the scan of a library's code for what it reads of `%fs`, `thunk.rs` the code written at run time, as bytes)
 - `assets.rs` (the app's assets, through its `AssetManager`)
 - `bionic/` (Android's C library over the Mac's: `mod.rs` the table by name, `checked.rs` the fortified functions, `data.rs` variables that libraries read, `proc.rs` the files of `/proc`, `zlib.rs` the Mac's zlib, `events.rs` `epoll`, `eventfd` and `timerfd` on kqueues, `files.rs`, `fonts.rs` the phone's fonts by their paths, `kernel.rs` Linux's system calls, `maps.rs` memory, locks and `poll`, `print.rs` the printf family with Android's `long double`, `process.rs` limits, properties and memory by size, `signals.rs` signal numbers, sets and handlers, `sockets.rs` addresses, options and messages without a network, `streams.rs` `FILE`s, `text.rs` characters and locales, `users.rs` users and groups, `threads.rs` mutexes, semaphores, keys and a thread's exit)
 - `bitmap.rs` (`libjnigraphics.so`: a Java Bitmap's size and pixels)
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
+- `errno.rs` (what Android calls its error numbers; the host's own are mapped by `os/`)
 - `exports.rs` (what a library gives to others: names, addresses, thread-local variables)
 - `jni.rs` (the JNI environment a library gets, `RegisterNatives` and `Java_*` functions, `FindClass`)
 - `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
@@ -19,11 +20,11 @@ which library comes next, and this crate maps, writes and calls.
 - `loads.rs` (`Runtime.nativeLoad`: which libraries are loaded, in `emu-libset`'s order, and running their code)
 - `looper.rs` (`ALooper`: a thread's Looper, and the files a library has it watch)
 - `memory.rs` (the image and the pages of code written at run time)
-- `os/` (what depends on the host's operating system, macOS so far: `macos/sys.rs` the system calls, declared by hand, the library links no crate; `macos/errno.rs` error numbers and their texts, as Android has them)
+- `os/` (what depends on the host's operating system. `macos/`: `sys.rs` the system calls, declared by hand, the library links no crate, `errno.rs` the Mac's error numbers as Android has them. `linux/`: `sys.rs` the same for Linux, `errno.rs` (the same numbers), `thread.rs` thread-local variables through `__tls_get_addr`, `bionic/` Android's C library over glibc: `mod.rs` what `abi/names.tsv` says each name is and the functions written for it, `printf.rs` the formats with a `long double`, `stdio.rs` `__sF` and the stream functions, `threads.rs` mutexes of bionic's initializers, `loaded.rs` `dl_iterate_phdr`)
 - `plan.rs` (a file's headers, tables and relocations, from its bytes)
 - `quad.rs` (Android's 128-bit `long double`: arithmetic and text)
 - `said.rs` (what the loader and the log say, on the standard error the process began with)
-- `tests/` (`made.rs` builds libraries byte by byte; `many.rs` several at once, `java.rs` a stand-in for ART, `mac.rs`, `registers.rs`, `calls.rs`, `bionic.rs`, `pure.rs`)
+- `tests/` (`made.rs` builds libraries byte by byte; `many.rs` several at once, `java.rs` a stand-in for ART, `mac.rs`, `registers.rs`, `calls.rs`, `bionic.rs`, `pure.rs`, `guard.rs` pages that nobody may touch, `linux.rs` and `x86_64.rs` what the x86-64 Linux host runs, with `x86_64/` the libraries the NDK built for it and `build.sh` that builds them)
 - `tests.rs` (what the tests share, such as the check that pages are given back)
 - `thread.rs` (Android's thread pointer block, thread-local variables, and a thread's end)
 - `wide.rs` (wide characters)

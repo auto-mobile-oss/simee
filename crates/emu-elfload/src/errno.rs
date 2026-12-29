@@ -1,5 +1,6 @@
 //! Android's error numbers and what it calls them. The numbers of the host's own are the `os` module's to map.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(unused_imports))]
 pub use crate::os::host::errno::androids;
 

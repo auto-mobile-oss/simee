@@ -128,7 +128,7 @@ fn a_recursive_mutex_that_bionic_initialized_is_one_here() {
 }
 
 #[test]
-fn each_thread_has_its_own_copy_of_a_librarys_variables() {
+fn each_thread_has_its_own_copy_of_the_variables_of_a_library() {
     let _one = blocks();
     let n = thread::free_block();
     thread::publish(n, Variables::new(Box::new([1, 2, 3, 4]), 16, 8).unwrap());
@@ -351,7 +351,7 @@ fn patched(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 fn refused(path: &CStr, bytes: &[u8]) -> String {
-    load(path, bytes).err().expect("the library is refused")
+    load(path, bytes).expect_err("the library is refused")
 }
 
 #[test]
@@ -361,7 +361,10 @@ fn a_library_that_reads_a_slot_that_is_glibcs_is_refused_naming_the_instruction(
     let mut app = guard;
     app[5] = 0x10;
     let why = refused(c"/libfixture.so", &patched(FIXTURE, &guard, &app));
-    assert!(why.contains("Mov") && why.contains("%fs:0x10") && why.contains("TLS_SLOT_APP") && why.contains("64, 48, 8b, 04, 25, 10"), "{why}");
+    assert!(
+        why.contains("Mov") && why.contains("%fs:0x10") && why.contains("TLS_SLOT_APP") && why.contains("64, 48, 8b, 04, 25, 10"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -419,4 +422,26 @@ fn a_library_with_the_cpp_runtime_inside_it_throws_and_catches() {
         assert_eq!(to_text(1.5, out.as_mut_ptr().cast(), 32), 8);
         assert_eq!(text(&out), "1.500000");
     }
+}
+
+/// With `NDK` set to the directory of NDK r27c, builds the libraries again and says whether they are the committed ones. The
+/// compiler is deterministic for the same sources, flags and version, so a difference is a changed source or another NDK.
+#[test]
+fn the_fixtures_are_what_build_sh_makes() {
+    let Some(ndk) = std::env::var_os("NDK") else {
+        eprintln!("NDK is not set: the fixtures are not built again");
+        return;
+    };
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/x86_64");
+    let out = std::env::temp_dir().join(format!("simee-fixtures-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let done = std::process::Command::new("bash").arg(here.join("build.sh")).env("NDK", ndk).env("OUT", &out).status().unwrap();
+    assert!(done.success(), "build.sh failed: {done}");
+    for name in ["libfixture.so", "libtls.so", "libcpp.so"] {
+        assert!(
+            std::fs::read(out.join(name)).unwrap() == std::fs::read(here.join(name)).unwrap(),
+            "{name} is not what build.sh makes: run it and commit"
+        );
+    }
+    std::fs::remove_dir_all(&out).unwrap();
 }

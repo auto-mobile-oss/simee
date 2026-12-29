@@ -83,7 +83,7 @@ fn an_x86_64_library_is_read_on_any_host() {
     let headers = Headers::read(X86_64, Machine::X86_64).unwrap();
     assert!(headers.x86);
     // Built for 4 KB pages, as an NDK before r28 does: moved up in the image.
-    assert!(headers.shift > 0 && headers.shift % 4096 == 0);
+    assert!(headers.shift > 0 && headers.shift.is_multiple_of(4096));
     let image = Layout::new(&headers.segments, X86_64.len() as u64).unwrap();
     let t = Tables::read(X86_64, &headers, image).unwrap();
     assert_eq!(t.needed.iter().filter_map(|&n| t.name(n)).collect::<Vec<_>>(), [c"libdl.so", c"libc.so"]);
