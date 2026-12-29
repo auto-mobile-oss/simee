@@ -3982,7 +3982,7 @@ These apply to the main display's gestures: a call with `display: car` ignores t
 
 One schema for both platforms (`sim_core::a11y::A11yNode`). What fills each field:
 
-| Field | iOS, `backend: stock` (AXPTranslator) | Android (`uiautomator dump`) |
+| Field | iOS, `backend: stock` (AXPTranslator) | Android, `backend: stock` (`uiautomator dump`) |
 | --- | --- | --- |
 | `role` | the AX role (`AXCheckBox` is a `switch`: UIKit has no checkbox) | the widget class; a clickable bare `View` with no children is a `button` |
 | `label` | `accessibilityLabel` | `content-desc`, else `text` (a field's text is its `value`) |
@@ -4023,4 +4023,12 @@ over it. Empty layout views are dropped. Against the translator it lists every n
 screen, plus the containers and scroll bars the translator folds away; a cell is a `list_item` where the
 translator may say `button`. `backend: stock` reads the translator (`source: "ax"`), and `auto` falls
 back to it when the helper can't be started.
+
+On Android these methods read through observe's UI server by default (`backend: native`, `source:
+"uiautomation"`), started for the call and stopped after it when none runs. `stock` is `uiautomator
+dump`, the table's column, and `auto` falls back to it when the server can't be started or read. The
+server's tree has every window on the display and `heading`, so its ids and `total` aren't the dump's
+([observe.md](observe.md#the-tree-read-through-the-reader)). Until simee 0.7.0 the default was the
+dump: ids kept from it don't fit, and an `a11y_audit` baseline may need recording again.
+
 The resident readers behind `observe` and `watch`, and their wire format: [observe.md](observe.md).
