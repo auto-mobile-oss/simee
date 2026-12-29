@@ -1,0 +1,9 @@
+# simee#5402: does Automotive of API 35 still run into its services' time limits on simee's own CPU, with main of 2026-12-29 (copied blocks, the
+# growing page table, the second jump line)? On 2026-12-26 it did in 4 of 8 boots (run 51985515261). 12 AVDs, two boots in a row each.
+# Rule, before the run. A failed boot: `TimeCheck timeout` in audioserver, `CarServiceHelper did not connect`, or the audio HAL dies.
+#   0 of 20 boots or more: docs/android.md says that it wasn't seen again, with the counts. Any failure: its rate goes there, and the images stay
+#   listed as unreliable on a slow host. Under 20 boots: no statement.
+soft 35-ext15:android-automotive 35-ext15:android-automotive 35-ext15:android-automotive
+soft 35-ext15:android-automotive 35-ext15:android-automotive 35-ext15:android-automotive
+soft 35-ext15:android-automotive 35-ext15:android-automotive 35-ext15:android-automotive
+soft 35-ext15:android-automotive 35-ext15:android-automotive 35-ext15:android-automotive
