@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
+<!-- An app that sends itself broadcasts and shows what came of each (Broadcasts.kt), one that keeps keys (Keeping.kt), a screen that loads (Loading.kt), one with a media session (Playing.kt) and one that finds a content provider (Sharing.kt). apps/simee/tests/e2e_host_app.rs packs it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="simee.fixture.broadcasts">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.BROADCAST_STICKY" />
@@ -13,6 +13,7 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <activity android:name=".Keeping" android:exported="true" />
     <activity android:name=".Loading" android:exported="true" />
     <activity android:name=".Playing" android:exported="true" />
     <activity android:name=".Sharing" android:exported="true" />

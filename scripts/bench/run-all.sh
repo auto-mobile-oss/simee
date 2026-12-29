@@ -49,6 +49,8 @@ android-steps|android|api-steps.sh --android|Software mode through emu -avd (tap
 android-farm|android|android-farm.sh|Android farm
 android-bundle|android|android-bundle.sh|Android: device bundles
 android-messages|android|android-messages.sh|Android: Google Messages off in a golden clone (#2720)
+android-disk|android|android-disk.sh|Android: what waiting for the drive costs (#3273)
+android-disk-api30|android|android-disk.sh --image system-images/android-30/google_apis/arm64-v8a|Android: what waiting for the drive costs (#3273)
 android-balloon|android|android-balloon.sh|Android: a memory balloon target per device (#2719)
 encode-linux|linux|encode-linux.sh|Video encode (H.264, OpenH264 on Linux)
 software-profile|linux|software-profile.sh|Software mode: a smaller screen and 30 Hz

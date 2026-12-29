@@ -39,7 +39,8 @@ legs, then `github-release`, attaches the rest (`gh release upload --clobber`).
 
 A `workflow_dispatch` run of release.yml (a dry run on any branch) builds all of it and uploads it
 as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also attaches it to the
-GitHub release. That dry run is the real test of these jobs: none of them runs on a pull request.
+GitHub release. That dry run is the real test of these jobs. A release pull request (`release/v*`) runs it
+too; another pull request that changes `release.yml` or `scripts/release/` runs it without the Macs (#5627).
 
 ## Container image
 

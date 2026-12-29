@@ -6,10 +6,11 @@ name: Release
 # the tag). Pushing a `vX.Y.Z` tag by hand does the same for that tag. Run it by hand
 # (workflow_dispatch) for a dry run on any branch: binaries are built and the crates are packaged
 # and verified, but nothing is uploaded. A release PR (a `release/` branch, as scripts/release.sh
-# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
+# opens) runs the same dry run, so a
 # target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
 # x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
-# tag). Other PRs that touch Cargo.toml start the run and skip at `version`.
+# tag). A PR that changes this workflow or scripts/release/ runs it without the Macs (#5627): start it by
+# hand on the branch when the change concerns them. Other PRs that touch Cargo.toml skip at `version`.
 #
 # Every step is safe to rerun: scripts/publish.sh skips crates already on crates.io, and an
 # existing GitHub release gets its assets replaced.
@@ -45,6 +46,11 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       # release: build, package and upload. dry-run: build and package only. skip: nothing to do.
       mode: ${{ steps.v.outputs.mode }}
+      # The targets each matrix builds or tries: without the Macs in a dry run of a pull request that
+      # isn't a release (#5627).
+      build: ${{ steps.v.outputs.build }}
+      install: ${{ steps.v.outputs.install }}
+      mac: ${{ steps.v.outputs.mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +97,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
+          grep -E '^(mac|build|install)=' <<<"$decision" | tee -a "$GITHUB_OUTPUT"
 
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
   # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
@@ -103,13 +110,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.build) }}
     runs-on: ${{ matrix.os }}
     # Linux x86_64: `emu` is built three times and boots twice. Its steps' own limits, all reached, are under this one.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || matrix.target == 'x86_64-unknown-linux-gnu' && 120 || 45 }}
@@ -346,12 +347,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.build) }}
     runs-on: ${{ matrix.os }}
     # macOS notarizes twice (the app, then the dmg), each submission up to 20 minutes.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 150 || 75 }}
@@ -504,7 +500,7 @@ jobs:
   # and C sources the crates embed, which a Linux build skips.
   package:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.mode != 'skip' && needs.version.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -522,7 +518,7 @@ jobs:
   # it.
   launch:
     needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.mode != 'skip' && needs.version.outputs.mac == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -562,11 +558,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-latest}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.install) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

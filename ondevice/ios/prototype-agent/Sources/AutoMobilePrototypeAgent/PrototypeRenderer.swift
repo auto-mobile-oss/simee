@@ -1075,7 +1075,11 @@
         /// Open sheets own their detent state, resetting to the first detent when reopened.
         @ViewBuilder private var sheet: some View {
             if node.openWhen.map(model.holds) ?? false, let child = node.child {
-                PrototypeBottomSheetView(node: node, child: child, model: model)
+                if platformInputs {
+                    PrototypePlatformSheetView(node: node, child: child, model: model)
+                } else {
+                    PrototypeBottomSheetView(node: node, child: child, model: model)
+                }
             }
         }
 
