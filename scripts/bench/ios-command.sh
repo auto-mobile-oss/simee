@@ -3,7 +3,7 @@
 # `simee serve`, `simee` in its own process, and `simctl io screenshot`.
 #
 #   scripts/bench/ios-command.sh [--device-type TYPE] [--runtime ID] [--calls N] [--simee BIN]
-#                                [--settle S] [--rounds N] [--quick] [--out DIR]
+#                                [--idle-calls N] [--settle S] [--rounds N] [--quick] [--out DIR]
 #
 # Creates a simulator, boots it (`simctl bootstatus -b`, headless), waits --settle s (120) for it to
 # quieten, starts its own `simee serve` on a private socket, runs one round that isn't recorded, and
@@ -20,12 +20,16 @@
 #               not changed, so the rows above don't encode one there
 #   tap         `simee tap <udid> 600 2500` forwarded and in-process (simctl has no tap); on an
 #               iPhone 17 that point is the gap between the dock's icons, so nothing changes
-# Before every call the script keeps its core busy for 50 ms (half a second after a change), the same
+#   after 1 s idle  the screenshot every way and the tap both ways again, --idle-calls times (12) at
+#               the end of each round, each after a second of sleep: how an agent calls that thinks
+#               between its steps. When one arm's calls scatter too much, the measure is given as a
+#               range for every arm (BENCH_OR_RANGE)
+# Before every other call the script keeps its core busy for 50 ms (half a second after a change), the same
 # for every arm: a call after an idle moment can take 10 to 20 ms more.
 # Then stops the server and deletes the device.
 #
-# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. About 20 minutes. --quick:
-# one round, 1 call, a 10 s wait.
+# Defaults: --device-type "iPhone 17", --runtime the newest iOS runtime. About 25 minutes. --quick:
+# one round, 1 call of each, a 10 s wait.
 # Reproduces docs/benchmarks.md "iOS: simee against simctl" (one screenshot as a command) and
 # docs/farm.md "Forwarding to simee serve".
 set -uo pipefail
@@ -33,9 +37,11 @@ set -uo pipefail
 type="iPhone 17"
 runtime=""
 calls=60
+idle_calls=12
 settle=120
 BENCH_ROUNDS=5
 BENCH_ROUND_RANGE=1
+BENCH_OR_RANGE='* after 1 s idle, *'
 while [ $# -gt 0 ]; do
   case $1 in
     --device-type)
@@ -48,6 +54,10 @@ while [ $# -gt 0 ]; do
       ;;
     --calls)
       calls=$2
+      shift 2
+      ;;
+    --idle-calls)
+      idle_calls=$2
       shift 2
       ;;
     --settle)
@@ -66,6 +76,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$BENCH_QUICK" = 1 ] && {
   calls=1
+  idle_calls=1
   settle=10
 }
 ios_env
@@ -84,9 +95,9 @@ png="$BENCH_WORK/shot.png"
 # per-device worker, the HID client), and the first round after a boot was the slowest in most runs.
 for BENCH_ROUND in 0 $(seq 1 "$BENCH_ROUNDS"); do
   [ "$BENCH_ROUND" = 0 ] && out=/dev/null || out=$BENCH_SAMPLES
-  python3 -I - "$BENCH_ROUND" "$calls" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" >>"$out" <<'EOF' || bench_die "round $BENCH_ROUND broke off: the run has no result"
+  python3 -I - "$BENCH_ROUND" "$calls" "$BENCH_SIMEE" "$SOCK_DIR/s.sock" "$udid" "$png" "$([ "$BENCH_ROUND" = 0 ] && echo 0 || echo "$idle_calls")" >>"$out" <<'EOF' || bench_die "round $BENCH_ROUND broke off: the run has no result"
 import os, subprocess, sys, time
-rnd, calls, simee, sock, udid, png = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
+rnd, calls, simee, sock, udid, png, idle_calls = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
 jpg = png[:-3] + 'jpg'
 half = [simee, 'screenshot', udid, jpg, '--scale', '0.5']
 # The rest of the environment stays as serve_start's server has it: a server answers only a client with the same one.
@@ -113,9 +124,12 @@ def busy(seconds):
         pass
 
 
+# The same commands after a second in which this script does nothing.
+IDLE = ' after 1 s idle, ms'
+idle = [(arm, metric[:-4] + IDLE, env, argv) for arm, metric, env, argv in arms if metric in ('screenshot, ms', 'tap, ms')]
 minute = 0
-for _ in range(calls):
-    for arm, metric, env, argv in arms:
+for turn in [arms] * calls + [idle] * int(idle_calls):
+    for arm, metric, env, argv in turn:
         picture = argv[3] if argv[1] == 'screenshot' else png if arm == 'simctl' else None
         if 'after a change' in metric:
             minute += 1
@@ -125,7 +139,10 @@ for _ in range(calls):
             busy(0.5)  # for the picture to change
         if picture and os.path.exists(picture):
             os.unlink(picture)
-        busy(0.05)
+        if metric.endswith(IDLE):
+            time.sleep(1)
+        else:
+            busy(0.05)
         t = time.perf_counter()
         r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         ms = (time.perf_counter() - t) * 1000
@@ -133,9 +150,9 @@ for _ in range(calls):
         if r.returncode:
             print(f'{arm} {argv[1]}: {r.stderr.decode().strip()}', file=sys.stderr)
         print(f'{rnd}\t{arm}\t{metric}\t{value}\t{os.getloadavg()[0]:.2f}')
-        if picture and os.path.exists(picture) and 'after a change' not in metric:
+        if picture and os.path.exists(picture) and ' after ' not in metric:
             print(f'{rnd}\t{arm}\t{metric[:-2]}KB\t{os.path.getsize(picture) / 1000:.0f}\t{os.getloadavg()[0]:.2f}')
 EOF
   bench_log "round $BENCH_ROUND done"
 done
-bench_finish "simee via simee serve,simee in its own process,simctl" "$type, $runtime, booted headless; ${settle} s settle and an unrecorded round first; ${calls} calls a round, each a new process, timed spawn to exit."
+bench_finish "simee via simee serve,simee in its own process,simctl" "$type, $runtime, booted headless; ${settle} s settle and an unrecorded round first; ${calls} calls a round (${idle_calls} after 1 s idle), each a new process, timed spawn to exit."

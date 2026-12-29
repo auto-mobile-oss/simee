@@ -161,7 +161,14 @@ calls instead of 12 to 18, and one after half a second of busy waiting stayed as
 the busy wait the IQR of every row was under 10% of its median, on a host that was not checked for quiet.
 
 So these rows say what a call takes on a core that is awake, as in a script that calls one command after
-the other. After an idle moment a call of simee's can take 10 to 20 ms more; the stock tool's was not tested for it.
+the other. An agent usually calls after a pause, so a second set measures that, for simee and the stock tool alike.
+
+**After an idle moment.** At the end of each round the full-size screenshot runs 12 more times, each after a second
+of `sleep`, for every arm; on iOS the tap too (`simctl` has none). These rows are published beside the main
+ones and judged by both checks. When one arm's is over the budget, the measure is no benchmark row for any arm:
+each arm's middle half and largest value are given instead, marked as a range and not a benchmark row
+(`BENCH_OR_RANGE`, `ranges` in the record). So a tool that scatters isn't compared by its median with one that
+doesn't, and the measure is never left out. The other rows are judged without it.
 
 **How many calls.** 60 a round, 5 rounds: resampling the 80 calls per row of the last trial gives all rows of
 `ios-command.sh` together a 99% chance to pass, against 96% with 40 calls and 88% with 20. That is for a host
