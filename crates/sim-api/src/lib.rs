@@ -240,6 +240,7 @@ mod scene_record;
 pub mod scene_renderer;
 mod scene_view;
 mod schema;
+mod screen_reader_nav;
 pub mod sdk_arm;
 pub mod sdk_arm_ios;
 pub mod sdk_events;

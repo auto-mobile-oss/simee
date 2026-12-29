@@ -1,0 +1,308 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+
+/// A form a reader walks: a name, a password and a switch, the last two reads apart from the move.
+struct Form {
+    reader: sr::Reader,
+    /// Where the reader's focus is: an index into the three, or none.
+    at: Option<usize>,
+    /// Where it goes `lag` reads after a gesture.
+    next: Option<(usize, u32)>,
+    lag: u32,
+    on: bool,
+    /// How far the page is scrolled, and how far it goes.
+    page: usize,
+    pages: usize,
+    /// The gestures and actions, as sent.
+    log: Vec<String>,
+    unread: Option<&'static str>,
+    /// Reads that work before one fails.
+    reads: Option<u32>,
+    refuses: bool,
+    clock: Duration,
+}
+
+fn form(reader: sr::Reader, at: Option<usize>) -> Form {
+    Form {
+        reader,
+        at,
+        next: None,
+        lag: 2,
+        on: false,
+        page: 0,
+        pages: 2,
+        log: Vec::new(),
+        unread: None,
+        reads: None,
+        refuses: false,
+        clock: Duration::ZERO,
+    }
+}
+
+impl Form {
+    fn go(&mut self, to: usize) {
+        self.next = Some((to, self.lag));
+    }
+
+    fn press(&mut self) {
+        if self.at == Some(2) {
+            self.on = !self.on;
+        }
+    }
+}
+
+impl Remote for Form {
+    fn read(&mut self) -> Result<(ObserveFrame, Option<String>), String> {
+        if let Some(n) = &mut self.reads {
+            *n = n.checked_sub(1).ok_or("the reader went away")?;
+        }
+        if let Some((to, left)) = self.next {
+            self.next = (left > 0).then(|| (to, left - 1));
+            if left == 0 {
+                self.at = Some(to);
+            }
+        }
+        let node = |i: usize, role: &str, label: &str, more: Value| {
+            let mut n = json!({"key": format!("k{i}"), "role": role, "label": label, "enabled": true, "actions": ["click", "accessibility_focus"],
+                "bounds": {"x": 0, "y": 100 * i as i64 - 50 * self.page as i64, "width": 400, "height": 80},
+                "native": {"flags": ["focusable"]}, "children": []});
+            for (k, v) in more.as_object().unwrap() {
+                n[k.as_str()] = v.clone();
+            }
+            if self.at == Some(i) && self.unread.is_none() {
+                n["native"]["flags"] = json!(["focusable", sr::FOCUS_FLAG]);
+            }
+            n
+        };
+        let nodes = [
+            node(0, "text_field", "Name", json!({"value": "Ada"})),
+            node(1, "text_field", "Password", json!({"hint": "At least 8 letters"})),
+            node(2, "switch", "Wi-Fi", json!({"checked": self.on})),
+        ];
+        let v = json!({
+            "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 0, "source": "test",
+            "read_ms": 0, "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 2.0, "rotation": 0}],
+            "windows": [{"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0,
+                "active": true, "focused": true, "pip": false, "hash": "h", "root": {"key": "root", "role": "group", "children": nodes}}]
+        });
+        Ok((ObserveFrame::from_value(&v).map_err(|e| e.to_string())?, self.unread.map(str::to_owned)))
+    }
+
+    fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
+        assert_eq!(size, (1000.0, 2000.0));
+        self.log.push(gesture.name());
+        match gesture {
+            Gesture::Swipe { fingers: 1, toward: Toward::Right } => self.go(self.at.map_or(0, |i| (i + 1).min(2))),
+            Gesture::Swipe { fingers: 1, toward: Toward::Left } => self.go(self.at.map_or(0, |i| i.saturating_sub(1))),
+            Gesture::Swipe { toward: Toward::Up, .. } => self.page = (self.page + 1).min(self.pages),
+            Gesture::Swipe { .. } => self.page = self.page.saturating_sub(1),
+            Gesture::DoubleTap => self.press(),
+            Gesture::TopTap { .. } => self.go(0),
+        }
+        Ok(None)
+    }
+
+    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<bool, String> {
+        assert_eq!(window, 1);
+        self.log.push(format!("{action} {key}"));
+        if self.refuses {
+            return Ok(false);
+        }
+        match action {
+            "accessibility_focus" => self.go(key[1..].parse().unwrap()),
+            "click" => self.press(),
+            other => panic!("unexpected {other}"),
+        }
+        Ok(true)
+    }
+
+    fn now(&mut self) -> Duration {
+        self.clock
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.clock += time;
+    }
+}
+
+fn go(f: &mut Form, p: Value) -> Result<Value, String> {
+    let platform = if f.reader == sr::Reader::TalkBack { Platform::Android } else { Platform::Ios };
+    run(f, &request(platform, &p)?)
+}
+
+#[test]
+fn next_walks_the_form_in_order_waiting_for_the_focus_to_move() {
+    for reader in [sr::Reader::TalkBack, sr::Reader::VoiceOver] {
+        let mut f = form(reader, None);
+        let v = go(&mut f, json!({"action": "next", "count": 3})).unwrap();
+        assert_eq!(f.log, ["swipe_right"; 3]);
+        let labels: Vec<&Value> = v["visited"].as_array().unwrap().iter().map(|n| &n["label"]).collect();
+        assert_eq!(labels, ["Name", "Password", "Wi-Fi"]);
+        assert_eq!((&v["moves"], &v["sent"], &v["moved"]), (&json!(3), &json!(3), &json!(true)));
+        assert_eq!((&v["reader"], &v["via"], &v["gesture"]), (&json!(reader.as_str()), &json!("gesture"), &json!("swipe_right")));
+        assert_eq!((&v["focused"]["key"], &v["focused"]["window"]), (&json!("k2"), &json!(1)));
+        assert!(v.get("note").is_none() && v.get("focus_error").is_none(), "{v}");
+        // Two reads of lag at 100 ms a poll: it waits for the move, not a fixed time.
+        assert_eq!(f.clock, POLL * 6);
+    }
+    let mut f = form(sr::Reader::TalkBack, None);
+    assert_eq!(go(&mut f, json!({"action": "next"})).unwrap()["focused"]["announcement"], "Ada, Name, Edit box");
+}
+
+#[test]
+fn the_end_of_the_screen_stops_the_walk_and_says_so() {
+    let mut f = form(sr::Reader::TalkBack, Some(1));
+    let v = go(&mut f, json!({"action": "next", "count": 5})).unwrap();
+    assert_eq!(f.log.len(), 2, "no gesture after the one that moved nothing");
+    assert_eq!((&v["moves"], &v["sent"], &v["count"], &v["moved"]), (&json!(1), &json!(2), &json!(5), &json!(false)));
+    assert_eq!(v["focused"]["label"], "Wi-Fi", "the focus it stayed on");
+    assert!(v["note"].as_str().unwrap().contains("the end of the screen"), "{v}");
+    let mut f = form(sr::Reader::VoiceOver, Some(0));
+    let v = go(&mut f, json!({"action": "previous"})).unwrap();
+    assert_eq!(f.log, ["swipe_left"]);
+    assert!(v["note"].as_str().unwrap().contains("the start of the screen"), "{v}");
+}
+
+#[test]
+fn activate_is_a_double_tap_on_android_and_an_action_on_ios_unless_asked() {
+    let mut f = form(sr::Reader::TalkBack, Some(2));
+    let v = go(&mut f, json!({"action": "activate"})).unwrap();
+    assert_eq!(f.log, ["double_tap"]);
+    assert_eq!((&v["via"], &v["changed"], &v["focused"]["state"]), (&json!("gesture"), &json!(true), &json!("On")));
+    let mut f = form(sr::Reader::VoiceOver, Some(2));
+    let v = go(&mut f, json!({"action": "activate"})).unwrap();
+    assert_eq!(f.log, ["click k2"]);
+    assert_eq!((&v["via"], &v["gesture"], &v["changed"]), (&json!("action"), &Value::Null, &json!(true)));
+    let mut f = form(sr::Reader::VoiceOver, Some(2));
+    let v = go(&mut f, json!({"action": "activate", "via": "gesture"})).unwrap();
+    assert_eq!((f.log.as_slice(), &v["via"]), (["double_tap".to_owned()].as_slice(), &json!("gesture")));
+}
+
+#[test]
+fn an_activate_that_shows_nothing_is_sent_once_and_says_so() {
+    for reader in [sr::Reader::TalkBack, sr::Reader::VoiceOver] {
+        let mut f = form(reader, Some(0));
+        let v = go(&mut f, json!({"action": "activate"})).unwrap();
+        assert_eq!(f.log.len(), 1, "never a second activation by another way: {:?}", f.log);
+        assert_eq!((&v["changed"], &v["moved"]), (&json!(false), &json!(false)));
+        assert!(v["note"].as_str().unwrap().contains("nothing on the screen changed"), "{v}");
+    }
+    let mut f = form(sr::Reader::VoiceOver, None);
+    let e = go(&mut f, json!({"action": "activate"})).unwrap_err();
+    assert!(e.contains("no element has VoiceOver's focus") && f.log.is_empty(), "{e}");
+    let mut f = Form { refuses: true, ..form(sr::Reader::VoiceOver, Some(2)) };
+    assert!(go(&mut f, json!({"action": "activate"})).unwrap_err().contains("refused"));
+}
+
+#[test]
+fn scrolls_use_the_readers_fingers_and_stop_where_nothing_moves() {
+    for (reader, name) in [(sr::Reader::TalkBack, "2_finger_swipe_up"), (sr::Reader::VoiceOver, "3_finger_swipe_up")] {
+        let mut f = form(reader, Some(0));
+        let v = go(&mut f, json!({"action": "scroll_forward", "count": 5})).unwrap();
+        assert_eq!(f.log, [name; 3], "two pages, and one that finds the end");
+        assert_eq!((&v["moves"], &v["changed"], &v["moved"]), (&json!(2), &json!(true), &json!(false)));
+        assert!(v["note"].as_str().unwrap().contains("scroll 3"), "{v}");
+    }
+}
+
+#[test]
+fn first_is_an_action_for_talkback_and_a_gesture_for_voiceover() {
+    let mut f = form(sr::Reader::TalkBack, Some(2));
+    let v = go(&mut f, json!({"action": "first"})).unwrap();
+    assert_eq!(f.log, ["accessibility_focus k0"]);
+    assert_eq!((&v["via"], &v["moved"], &v["focused"]["label"]), (&json!("action"), &json!(true), &json!("Name")));
+    f.log.clear();
+    let v = go(&mut f, json!({"action": "first"})).unwrap();
+    assert!(f.log.is_empty() && v["note"].as_str().unwrap().contains("already"), "{v}");
+    let mut f = form(sr::Reader::VoiceOver, Some(2));
+    let v = go(&mut f, json!({"action": "first"})).unwrap();
+    assert_eq!((f.log.as_slice(), &v["focused"]["label"]), (["4_finger_tap_top".to_owned()].as_slice(), &json!("Name")));
+}
+
+#[test]
+fn a_focus_that_cant_be_read_is_never_guessed() {
+    let mut f = Form { unread: Some("AX error -25205"), ..form(sr::Reader::VoiceOver, Some(0)) };
+    let e = go(&mut f, json!({"action": "next"})).unwrap_err();
+    assert!(e.contains("can't be read") && e.contains("-25205") && f.log.is_empty(), "{e}");
+    // It goes unreadable after the gesture: the answer says why, and claims no focus and no move.
+    struct Later(Form, u32);
+    impl Remote for Later {
+        fn read(&mut self) -> Result<(ObserveFrame, Option<String>), String> {
+            self.1 += 1;
+            self.0.unread = (self.1 > 1).then_some("AX error -25205");
+            self.0.read()
+        }
+        fn gesture(&mut self, g: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
+            self.0.gesture(g, size)
+        }
+        fn act(&mut self, _: i64, _: &str, _: &str) -> Result<bool, String> {
+            unreachable!()
+        }
+        fn now(&mut self) -> Duration {
+            self.0.now()
+        }
+        fn wait(&mut self, time: Duration) {
+            self.0.wait(time);
+        }
+    }
+    let mut f = Later(form(sr::Reader::VoiceOver, Some(0)), 0);
+    let v = run(&mut f, &request(Platform::Ios, &json!({"action": "next"})).unwrap()).unwrap();
+    assert_eq!((&v["focused"], &v["moved"], &v["focus_error"]), (&Value::Null, &Value::Null, &json!("AX error -25205")));
+    // A read that fails after a gesture says a gesture was sent.
+    let mut f = Form { reads: Some(1), ..form(sr::Reader::TalkBack, Some(0)) };
+    let e = go(&mut f, json!({"action": "next"})).unwrap_err();
+    assert!(e.contains("went away") && e.contains("after 1 move sent"), "{e}");
+}
+
+#[test]
+fn bad_requests_are_refused_before_the_device() {
+    let refused = |platform, p: Value, why: &str| {
+        let e = early(platform, &p).unwrap_err();
+        assert!(e.contains(why), "{p}: {e}");
+    };
+    refused(Platform::Android, json!({}), "`action` is missing");
+    refused(Platform::Android, json!({"action": "sideways"}), "unknown action `sideways`");
+    refused(Platform::Ios, json!({"action": "next", "count": 0}), "from 1 to 50");
+    refused(Platform::Ios, json!({"action": "next", "count": "two"}), "whole number");
+    refused(Platform::Ios, json!({"action": "activate", "count": 2}), "runs once");
+    refused(Platform::Ios, json!({"action": "next", "via": "action"}), "goes with activate");
+    refused(Platform::Android, json!({"action": "activate", "via": "luck"}), "gesture or action");
+    early(Platform::Android, &json!({"action": "activate", "via": "action"})).unwrap();
+}
+
+#[test]
+fn a_reader_that_is_off_is_refused_with_how_to_turn_it_on() {
+    assert!(off(sr::Reader::TalkBack).contains("TalkBack is off") && off(sr::Reader::TalkBack).contains("{talkback: true}"));
+    assert!(off(sr::Reader::VoiceOver).contains("accessibility {voiceover: true}"));
+}
+
+#[test]
+fn gestures_are_the_touch_calls_a_reader_takes() {
+    let size = (1000.0, 2000.0);
+    let of = |g| calls(g, size);
+    assert_eq!(
+        of(Gesture::Swipe { fingers: 1, toward: Toward::Right }),
+        [("swipe", json!({"x1": 300, "y1": 1000, "x2": 700, "y2": 1000, "duration_ms": 120}))]
+    );
+    assert_eq!(of(Gesture::Swipe { fingers: 1, toward: Toward::Left })[0].1["x2"], 300);
+    assert_eq!(of(Gesture::DoubleTap), vec![("tap", json!({"x": 500, "y": 1000, "hold_ms": 30})); 2]);
+    // The multi-finger ones are plans `multi_touch` takes whole on a phone, none cut short at an edge.
+    let phone = sim_core::geometry::Size::new(1179.0, 2556.0);
+    for g in [
+        Gesture::Swipe { fingers: 2, toward: Toward::Up },
+        Gesture::Swipe { fingers: 2, toward: Toward::Down },
+        Gesture::Swipe { fingers: 3, toward: Toward::Up },
+        Gesture::Swipe { fingers: 3, toward: Toward::Down },
+        Gesture::TopTap { fingers: 4 },
+    ] {
+        let sent = calls(g, (phone.width, phone.height));
+        let [(method, p)] = sent.as_slice() else { panic!("{sent:?}") };
+        assert_eq!(*method, "multi_touch");
+        let plan = sim_core::multitouch::plan_multi_touch(&crate::params::multi_touch_request(p).unwrap(), phone).unwrap();
+        assert!(plan.warning.is_none(), "{g:?}: {:?}", plan.warning);
+        assert_eq!(plan.points.len(), p["fingers"].as_u64().unwrap() as usize);
+    }
+    assert!(slow_taps(Duration::from_millis(120)).is_none());
+    assert!(slow_taps(Duration::from_millis(480)).unwrap().contains("480 ms apart"));
+}

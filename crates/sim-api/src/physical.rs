@@ -106,6 +106,8 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("clipboard_get", EMU_CHANNEL_ONLY),
     ("clipboard_set", EMU_CHANNEL_ONLY),
     ("touch_latency", EMU_CHANNEL_ONLY),
+    // Its gestures are touches on emu's display; adb's injected input isn't known to reach TalkBack.
+    ("screen_reader_nav", EMU_CHANNEL_ONLY),
     ("network_shape", SHAPER_ONLY),
 ];
 
@@ -466,6 +468,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("highlight", NEEDS_SIM_DISPLAY),
     ("pinch", NEEDS_SIM_DISPLAY),
     ("multi_touch", NEEDS_SIM_DISPLAY),
+    ("screen_reader_nav", NEEDS_SIM_DISPLAY),
     ("drag_path", NEEDS_SIM_DISPLAY),
     ("drag_and_drop", NEEDS_SIM_DISPLAY),
     ("touch", NEEDS_SIM_DISPLAY),

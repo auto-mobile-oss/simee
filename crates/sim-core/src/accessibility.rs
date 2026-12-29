@@ -518,6 +518,16 @@ fn read_field(sh: &mut impl Exec, platform: Platform, field: Field) -> Result<Va
     }
 }
 
+/// Whether the platform's screen reader (TalkBack, VoiceOver) runs now (#673): the process, not a
+/// setting it may not have acted on.
+pub fn reader_runs(sh: &mut impl Exec, platform: Platform) -> Result<bool, String> {
+    let field = match platform {
+        Platform::Android => Field::TalkBack,
+        Platform::Ios => Field::VoiceOver,
+    };
+    Ok(read_field(sh, platform, field)? == json!(true))
+}
+
 /// `field` as it reads once it is `wanted`, or as it still reads when it doesn't get there: only a
 /// screen reader, a process that starts and ends, takes time.
 fn settled(sh: &mut impl Exec, platform: Platform, field: Field, wanted: &Value) -> Result<Value, String> {
@@ -923,6 +933,22 @@ mod tests {
         assert_eq!(e, "voiceover reads false after setting true");
         let e = apply(&mut g, Platform::Android, 36, &req(json!({"voiceover": true}))).expect_err("android");
         assert!(e.contains("`talkback`"), "{e}");
+    }
+
+    #[test]
+    fn a_reader_runs_when_its_service_does_not_when_its_setting_says_so() {
+        let mut g = Fake::default();
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(false));
+        g.store.insert(format!("secure/{SERVICES_KEY}"), format!("{TALKBACK}/{TALKBACK}{TALKBACK_CLASS}"));
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(true));
+        g.store.insert("crashes".into(), String::new());
+        assert_eq!(reader_runs(&mut g, Platform::Android), Ok(false), "the setting is there, the service isn't");
+        // The preference alone isn't VoiceOver on either.
+        g.store.insert("VoiceOverTouchEnabled".into(), "1".into());
+        assert_eq!(reader_runs(&mut g, Platform::Ios), Ok(false));
+        g.store.insert("vot".into(), "true".into());
+        assert_eq!(reader_runs(&mut g, Platform::Ios), Ok(true));
+        assert!(g.log.is_empty(), "nothing is changed: {:?}", g.log);
     }
 
     #[test]

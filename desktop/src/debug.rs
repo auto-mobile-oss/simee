@@ -96,6 +96,10 @@ pub enum Tag {
     ObservePoll,
     /// `watch {stop: true}`: a feed the pane is done with, released; its answer is ignored.
     ObserveStop,
+    /// `accessibility`: whether the platform's screen reader is on, read or set (#673).
+    Reader,
+    /// `screen_reader_nav`: a move of its focus.
+    ReaderMove,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -198,6 +202,8 @@ pub enum DebugAction {
     Recordings(crate::recordings::Op),
     /// A press in the Database pane ([`crate::database::Op`]).
     Db(crate::database::Op),
+    /// A press in the Accessibility pane's screen reader controls ([`crate::reader_controls::Op`]).
+    Reader(crate::reader_controls::Op),
 }
 
 /// Everything the device panes show.
@@ -257,6 +263,8 @@ pub struct Debug {
     pub failures: crate::failures_pane::FailuresPane,
     /// The Accessibility pane ([`crate::a11y_pane`]): the stage device's tree, search and Pick.
     pub a11y: crate::a11y_pane::Inspector,
+    /// Its screen reader controls ([`crate::reader_controls`]).
+    pub reader: crate::reader_controls::ReaderControls,
     /// The Navigation page ([`crate::nav_pane`]): the app's screens and transitions.
     pub nav: crate::nav_pane::NavPane,
     /// The Failures page's feed: the device it follows and its cursor ([`crate::failures_pane::Follow`]).
@@ -376,6 +384,7 @@ impl Tag {
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::Failures | Tag::FailuresPoll => "Failures",
             Tag::Observe | Tag::ObservePoll | Tag::ObserveStop => "Accessibility",
+            Tag::Reader | Tag::ReaderMove => "Screen reader",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -414,7 +423,8 @@ impl Tag {
             | Tag::MemArtifacts
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
-            Tag::Mem | Tag::Replay(_) => Lane::Tools,
+            // Nor a screen reader's move, waited for up to 2 s after a read that may start the reader.
+            Tag::Mem | Tag::Replay(_) | Tag::ReaderMove => Lane::Tools,
             Tag::Processes
             | Tag::ProcPoll
             | Tag::Connections
@@ -436,6 +446,7 @@ impl Tag {
             // An Android read is a UiAutomation round trip; iOS's first read loads a framework.
             | Tag::Observe
             | Tag::ObservePoll
+            | Tag::Reader
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
@@ -622,6 +633,7 @@ impl Debug {
             self.mem = crate::data::Memory::default();
             self.certs.clear();
             self.a11y.clear();
+            self.reader = Default::default();
             self.net_state = Value::Null;
             self.inspect_refusal = None;
             self.retry = None;
@@ -708,6 +720,9 @@ impl Debug {
                     self.a11y.out = Some(self.seq);
                 } else {
                     self.a11y.failed(udid, "the debug worker isn't running".into());
+                }
+                if self.reader.out == 0 && self.try_submit(udid, Tag::Reader, "accessibility", json!({})) {
+                    self.reader.out = 1;
                 }
             }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
@@ -1333,6 +1348,13 @@ impl Debug {
                 self.db.perform(op);
                 self.flush_db(udid);
             }
+            DebugAction::Reader(op) => {
+                let (method, params) = crate::reader_controls::ReaderControls::call(op, self.android);
+                let tag = if matches!(op, crate::reader_controls::Op::Set(_)) { Tag::Reader } else { Tag::ReaderMove };
+                if self.try_submit(udid, tag, method, params) {
+                    self.reader.out += 1;
+                }
+            }
             DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
                 // The device's proxy is the user's to change: turn inspection on only from a
@@ -1667,6 +1689,10 @@ impl Debug {
                     self.certs.error = Some(e);
                     continue;
                 }
+                Err(e) if matches!(tag, Tag::Reader | Tag::ReaderMove) => {
+                    self.reader.failed(e);
+                    continue;
+                }
                 // The Accessibility pane says so itself; only the stage device's, like an answer.
                 Err(e) if tag == Tag::Observe => {
                     if self.for_udid.as_deref().is_none_or(|u| u == device) {
@@ -1888,6 +1914,8 @@ impl Debug {
                 Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
+                Tag::Reader => self.reader.read(&value, self.android),
+                Tag::ReaderMove => self.reader.moved(&value),
                 // Only the stage device's: a read that comes back after a switch is dropped.
                 Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => {
                     // A poll that found the screen as it was redraws nothing.
@@ -3770,6 +3798,47 @@ mod tests {
         assert_eq!(d.a11y.cursor, None);
         assert!(d.due("feed-A", 40.0).is_some(), "visible again: it joins");
         drain_until(&mut d, "rejoined", |d| d.a11y.cursor.is_some());
+    }
+
+    /// A stand-in for a phone with TalkBack on: `accessibility` reads or sets it, a move answers the
+    /// element, and Activate is refused.
+    fn reader_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        match (method, params["action"].as_str()) {
+            ("accessibility", _) => {
+                let on = params.get("talkback").and_then(Value::as_bool).unwrap_or(true);
+                Ok(json!({"fields": {"talkback": {"supported": true, "value": on}, "voiceover": {"supported": false}}}))
+            }
+            ("screen_reader_nav", Some("next")) => Ok(json!({"moved": true, "focused": {"announcement": "On, Wi-Fi, Switch"}})),
+            ("screen_reader_nav", _) => Err("TalkBack is off".into()),
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// The Accessibility pane's screen reader controls (#673): the state is read with the tree, a
+    /// move's answer is what it says, a failure stays in the pane, and a device change forgets all.
+    #[test]
+    fn the_screen_reader_controls_read_set_and_move_the_devices_reader() {
+        use crate::reader_controls::Op;
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), reader_call);
+        d.aim("pixel", true);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("pixel");
+        assert!(!d.reader.moves(), "not before it was read");
+        drain_until(&mut d, "the state lands", |d| d.reader.out == 0);
+        assert!(d.reader.on == Some(true) && d.reader.moves());
+        d.perform("pixel", DebugAction::Reader(Op::Move("next")));
+        assert!(!d.reader.moves(), "one at a time");
+        drain_until(&mut d, "the move lands", |d| d.reader.out == 0);
+        assert_eq!(d.reader.says.as_deref(), Some("On, Wi-Fi, Switch"));
+        d.perform("pixel", DebugAction::Reader(Op::Move("activate")));
+        drain_until(&mut d, "the refusal lands", |d| d.reader.out == 0);
+        assert_eq!(d.reader.error.as_deref(), Some("TalkBack is off"));
+        d.perform("pixel", DebugAction::Reader(Op::Set(false)));
+        drain_until(&mut d, "off", |d| d.reader.out == 0);
+        assert!(d.reader.on == Some(false) && d.reader.says.is_none() && d.reader.error.is_none());
+        d.aim("other", true);
+        assert_eq!(d.reader.on, None);
     }
 
     /// A device change while a poll is out (#4019): the old feed is stopped with its cursor, the
