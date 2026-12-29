@@ -18,6 +18,7 @@ on:
     paths:
       - "packaging/oci/**"
       - "scripts/ci/oci-image.sh"
+      - "scripts/ci/oci-video.sh"
       - ".github/workflows/oci-image.yml"
   workflow_call:
     inputs:
@@ -63,10 +64,14 @@ jobs:
         with:
           shared-key: software-mode
           save-if: false
+      # OpenH264's assembly, as release.yml's Linux build.
+      - if: ${{ !inputs.version && !inputs.published }}
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
       - name: Build simee and emu, packed as a release packs them
         if: ${{ !inputs.version && !inputs.published }}
         run: |
-          cargo build --locked --release -p simee-emu -p simee
+          cargo build --locked --release -p simee-emu -p simee --features simee/openh264
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           name="simee-v$version-$TARGET"
           mkdir -p "dist/$name/emulator"
@@ -114,6 +119,7 @@ jobs:
             for boot in first second; do
               if [ -s "oci-image/$boot-boot.txt" ]; then echo "- $boot boot: $(cat "oci-image/$boot-boot.txt")"; else echo "- no $boot boot"; fi
             done
+            if [ -s oci-image/video.txt ]; then sed 's/^/- /' oci-image/video.txt; else echo "- no video"; fi
             echo "- size: $(docker image ls --format '{{.Size}}' simee:test)"
           } >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}

@@ -4,7 +4,7 @@
 #
 #   export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh)             # cached under ~/.cache/simee
 #   export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh "$dir")      # or in a directory of your choice
-#   MEDIAMTX_BIN=... cargo test -p simee-rtc --features rust-crypto --test mediamtx
+#   MEDIAMTX_BIN=... cargo test -p simee-rtc --test mediamtx
 #
 # Prints the path of the verified `mediamtx` binary on stdout (everything else goes to stderr).
 # The archive is checked against the pin below every run, cached or not, and the binary is always
