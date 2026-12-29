@@ -121,6 +121,19 @@ pub struct HistoryEntry {
     pub who: String,
 }
 
+/// Appends `entry` to the history file at `path` (made with its directory when missing): what
+/// [`crate::Sdk::history`] holds, also written for an Apple runtime `xcodebuild` installed (#6021).
+pub fn append_history(path: &Path, entry: &HistoryEntry) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut line = serde_json::to_vec(entry)?;
+    line.push(b'\n');
+    // One write of one line: appends from concurrent processes don't interleave.
+    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
+}
+
 /// The result of an apply or a rollback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -757,18 +770,8 @@ impl Sdk {
     /// Appends `entry` to [`Sdk::history`]. Best effort: a switch that happened isn't undone
     /// because its record couldn't be written, but it says so.
     pub(crate) fn record(&self, entry: &HistoryEntry) {
-        use std::io::Write;
         let path = &self.history;
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let mut line = serde_json::to_vec(entry)?;
-            line.push(b'\n');
-            // One write of one line: appends from concurrent processes don't interleave.
-            std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
-        };
-        if let Err(e) = write() {
+        if let Err(e) = append_history(path, entry) {
             sim_core::serve_log::warn(
                 "emu_sdk",
                 &format!(

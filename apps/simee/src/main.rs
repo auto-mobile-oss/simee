@@ -315,6 +315,10 @@ enum Cmd {
     /// This host against the support matrix: chip, macOS, Xcode, Hypervisor.framework, the host's
     /// health, and which features are on or off and why (docs/development.md "Support matrix").
     Doctor {
+        /// Judge the host for one platform's devices only: android or ios. The other's features and
+        /// findings are left out, of `--check` and `--fix` too; the host's own (disk, drives) stay.
+        #[arg(long)]
+        platform: Option<String>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -4537,12 +4541,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             not_missing(&r, "devices")?;
         }
-        Cmd::Doctor { json, fix, yes, check } => {
-            let mut r = call("doctor", json!({}))?;
+        Cmd::Doctor { platform, json, fix, yes, check } => {
+            let params = doctor::params(platform.as_deref());
+            let mut r = call("doctor", params.clone())?;
             if fix {
                 let mut ask = |q: &str| ask_a_person(q);
                 if doctor::run_fixes(&r, yes, &mut ask, &mut call, err)? {
-                    r = call("doctor", json!({}))?;
+                    r = call("doctor", params)?;
                 }
             }
             if json {

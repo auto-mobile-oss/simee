@@ -14,6 +14,7 @@ use sim_core::support::Version;
 use super::*;
 
 const RUNTIMES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-list-xcode27.2.json");
+const TYPES: &str = include_str!("../../../sim-core/testdata/simctl-list-runtimes-types-xcode27.2.json");
 const MATCHES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-match-list-xcode27.2.json");
 const DEVICES: &str = include_str!("../../../sim-core/testdata/simctl-list-devices-xcode27.2.json");
 const WATCH: &str = "D72DC2DF-4543-499F-A00F-C678ABD873F3";
@@ -38,6 +39,7 @@ fn fixture() -> Value {
         &Inventory {
             xcodes: vec![xcode],
             runtimes: sim_core::apple_runtime::parse_runtimes(RUNTIMES),
+            device_types: at::parse_device_types(TYPES),
             sets,
             sizes: true,
             goldens: Vec::new(),
@@ -55,6 +57,24 @@ enum Download {
     Arm64Only,
     Fails,
     NoDmg,
+    /// Installs the runtime itself, then fails (#6021).
+    InstallsAndFails,
+    /// The universal download isn't offered; the arm64 one installs the runtime, then fails.
+    Arm64InstallsAndFails,
+    /// Adds the runtime itself, which simctl then can't use, and fails.
+    AddsUnusableAndFails,
+    /// Installs the runtime itself and ends well, with no image.
+    InstallsNoDmg,
+}
+
+/// What Xcode 26.6 printed after it had installed the runtime.
+const NO_STATUS: &str = "DVTDownloadableErrorDomain Code=32 \"CoreSimulator did not return status for the downloaded disk image.\"";
+
+/// Adds tvOS 27.2 `build` to an inventory, as CoreSimulator would list it.
+fn add_runtime(inv: &mut Value, build: &str) {
+    inv["items"].as_array_mut().expect("items").push(json!({
+        "kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2", "platform": "tvos",
+        "revision": build, "version": "27.2", "state": "Ready", "device_specific": false, "in_use": false, "in_use_by": []}));
 }
 
 type Runner = Box<dyn Fn(&str, &[String]) -> Exec>;
@@ -108,6 +128,24 @@ impl World {
                             return Exec::Failed { status: "exit status: 70".into(), tail: "universal: not available".into() };
                         }
                         Download::NoDmg => return Exec::Done,
+                        Download::Arm64InstallsAndFails if !arm64 => {
+                            return Exec::Failed { status: "exit status: 70".into(), tail: "not available for download".into() };
+                        }
+                        Download::InstallsAndFails | Download::Arm64InstallsAndFails => {
+                            add_runtime(&mut inv.borrow_mut(), &argv[4]);
+                            return Exec::Failed { status: "exit status: 70".into(), tail: NO_STATUS.into() };
+                        }
+                        Download::AddsUnusableAndFails => {
+                            let mut inv = inv.borrow_mut();
+                            add_runtime(&mut inv, &argv[4]);
+                            let added = inv["items"].as_array_mut().and_then(|i| i.last_mut()).expect("added");
+                            added["state"] = json!("Unusable");
+                            return Exec::Failed { status: "exit status: 70".into(), tail: NO_STATUS.into() };
+                        }
+                        Download::InstallsNoDmg => {
+                            add_runtime(&mut inv.borrow_mut(), &argv[4]);
+                            return Exec::Done;
+                        }
                         _ => {}
                     }
                     fs::write(dir.join(format!("appletvsimulator_27.2_{}.dmg", argv[4])), vec![0u8; 4096]).expect("dmg");
@@ -118,9 +156,7 @@ impl World {
                     let build = dmg.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('_').next()).unwrap_or_default().to_owned();
                     fs::remove_file(&dmg).expect("moved");
                     let mut inv = inv.borrow_mut();
-                    inv["items"].as_array_mut().expect("items").push(json!({
-                        "kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2", "platform": "tvos",
-                        "revision": build, "version": "27.2", "in_use": false, "in_use_by": []}));
+                    add_runtime(&mut inv, &build);
                     // A pairing waiting for this build now has it; one an earlier `match set` chose stays.
                     for m in inv["mismatches"].as_array_mut().into_iter().flatten() {
                         if m["sdk_build"] == build.as_str() && m["status"] == "missing" {
@@ -322,6 +358,76 @@ fn a_failed_download_retries_with_arm64_and_reports_xcodebuilds_errors() {
     w.download.set(Download::NoDmg);
     let r = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
     assert!(only(&r)["reason"].as_str().is_some_and(|s| s.contains("no .dmg")), "{r}");
+}
+
+#[test]
+fn a_failed_download_that_installed_the_runtime_is_installed_not_failed() {
+    let shared = sim_core::scratch::Scratch::new("simee-apple-self-install");
+    let cache = shared.join("runtimes");
+    for (mode, runs) in [(Download::InstallsAndFails, 1), (Download::Arm64InstallsAndFails, 2), (Download::InstallsNoDmg, 1)] {
+        let w = World::new("self-install");
+        w.download.set(mode);
+        let mut o = stage_opts(&["tvos:24K122"], true);
+        o.cache = Some(cache.display().to_string());
+        let out = stage(&w.view(), &o).expect("stage");
+        let r = only(&out);
+        assert_eq!(r["status"], "installed", "{out}");
+        assert_eq!((r["staged"].as_bool(), r["installed_by"].as_str()), (Some(false), Some("xcodebuild")));
+        assert_eq!(r["runtime"], "com.apple.CoreSimulator.SimRuntime.tvOS-27-2");
+        assert!(r["reason"].as_str().is_some_and(|s| s.contains("`tooling_apply` isn't needed")), "{r}");
+        let warning = r["warning"].as_str().expect("xcodebuild's error is kept");
+        assert!(warning.contains(if mode == Download::InstallsNoDmg { "no .dmg" } else { "did not return status" }), "{warning}");
+        assert_eq!(w.ran.borrow().len(), runs, "a runtime that is there isn't downloaded again");
+        assert_eq!((out["done"].as_u64(), &r["cache_fill"]["stored"]), (Some(1), &json!(false)), "{out}");
+        assert!(!cache.exists(), "the cache got no entry");
+        assert!(!w.state.join("apple-staged/tvos-24K122").exists());
+
+        let text = fs::read_to_string(w.state.join("tooling/history.jsonl")).expect("history");
+        let entry: HistoryEntry = serde_json::from_str(text.trim()).expect("one line");
+        assert_eq!((entry.action, entry.package.as_str(), entry.from.as_deref()), (HistoryAction::Apply, "tvos:24K122", None));
+        assert_eq!((entry.to.as_deref(), entry.who.as_str()), (Some("24K122"), "api"));
+
+        // Asked again, nothing is downloaded or recorded twice.
+        let again = stage(&w.view(), &o).expect("stage");
+        assert_eq!(only(&again)["status"], "skipped", "{again}");
+        assert_eq!(w.ran.borrow().len(), runs);
+        assert_eq!(fs::read_to_string(w.state.join("tooling/history.jsonl")).expect("history"), text);
+    }
+}
+
+#[test]
+fn a_runtime_that_was_added_but_is_unusable_is_not_installed() {
+    let w = World::new("self-install-unusable");
+    w.download.set(Download::AddsUnusableAndFails);
+    let out = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    let r = only(&out);
+    assert_eq!((r["status"].as_str(), r["state"].as_str(), out["done"].as_u64()), (Some("failed"), Some("Unusable"), Some(0)), "{out}");
+    let why = r["reason"].as_str().expect("reason");
+    assert!(why.contains("Unusable") && why.contains("did not return status"), "{why}");
+    assert!(r["hint"].as_str().is_some_and(|h| h.contains("restart the simulator service")), "{r}");
+    assert_eq!(w.ran.borrow().len(), 1, "the same image isn't downloaded again");
+    assert!(!w.state.join("tooling/history.jsonl").exists(), "nothing was installed");
+    // Asked again: still there, still said to be unusable.
+    let again = stage(&w.view(), &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    assert_eq!((only(&again)["status"].as_str(), only(&again)["state"].as_str()), (Some("skipped"), Some("Unusable")), "{again}");
+}
+
+#[test]
+fn a_failed_download_says_when_the_runtimes_cannot_be_read_again() {
+    let w = World::new("self-install-unknown");
+    w.download.set(Download::Fails);
+    let reads = Cell::new(0);
+    let mut v = w.view();
+    // The stage reads it twice before it downloads.
+    v.inventory = Box::new(|_| {
+        reads.set(reads.get() + 1);
+        if reads.get() <= 2 { Ok(fixture()) } else { Ok(json!({"items": [], "errors": ["simctl runtime list -j: no answer"]})) }
+    });
+    let out = stage(&v, &stage_opts(&["tvos:24K122"], true)).expect("stage");
+    let r = only(&out);
+    assert_eq!(r["status"], "failed", "{out}");
+    assert!(r["installed_unknown"].as_str().is_some_and(|s| s.contains("no answer") && s.contains("isn't known")), "{r}");
+    assert!(!w.state.join("tooling/history.jsonl").exists());
 }
 
 #[test]
@@ -888,4 +994,101 @@ mod native_sources {
         assert!(cache.join("tvos-24K122/manifest.json").is_file(), "{r}");
         assert!(!w.commands().iter().any(|c| c.contains("-license")), "the license is the catalog's gate only");
     }
+}
+
+/// The host of #6022: Xcode 26.6 (its SDK 26.5.1, the 26.5 runtime installed) and 27.1 (its runtime
+/// only for the iPhone Duo).
+#[test]
+fn no_items_on_a_point_release_and_a_one_device_runtime_stage_nothing() {
+    let host: Value =
+        serde_json::from_str(include_str!("../../../sim-apple-tooling/testdata/pairings-xcode26.6-27.1.json")).expect("fixture");
+    let xcodes: Vec<Xcode> = host["xcodes"]
+        .as_array()
+        .expect("xcodes")
+        .iter()
+        .map(|x| Xcode {
+            app: x["app"].as_str().expect("app").into(),
+            version: x["version"].as_str().and_then(sim_core::apple_runtime::version_of),
+            build: x["build"].as_str().map(str::to_owned),
+            bytes: None,
+            selected: false,
+            simee: false,
+            matches: at::parse_matches(&x["matches"].to_string()),
+        })
+        .collect();
+    let w = World::new("stage-pairings");
+    *w.inventory.borrow_mut() = at::inventory(
+        &Inventory {
+            xcodes,
+            runtimes: sim_core::apple_runtime::parse_runtimes(&host["runtime_list"].to_string()),
+            device_types: at::parse_device_types(&host["list_runtimes"].to_string()),
+            sets: Vec::new(),
+            sizes: false,
+            goldens: Vec::new(),
+            goldens_error: None,
+        },
+        Some("sim_runtime"),
+    );
+    let fetch = CatalogText(include_str!("../../../sim-apple-tooling/testdata/index2-pairings.plist"));
+    *w.catalog_url.borrow_mut() = "https://catalog.test/index2".into();
+    for source in ["auto", "xcodebuild"] {
+        let mut v = w.view();
+        v.native.fetch = &fetch;
+        let o = stage_options(&json!({"platform": "ios", "confirm": true, "source": source})).expect("options");
+        let r = stage(&v, &o).expect("stage");
+        assert_eq!(r["done"], 0, "{r}");
+        // 26.5's SDK has its runtime; 27.1's own build isn't published, so xcodebuild isn't asked.
+        let one = only(&r);
+        assert_eq!(
+            (one["id"].as_str(), one["status"].as_str(), one["published"].as_bool()),
+            (Some("ios:24A9275"), Some("skipped"), Some(false))
+        );
+        assert!(one["reason"].as_str().is_some_and(|s| s.contains("lists no iOS build 24A9275")), "{one}");
+        assert!(!one.to_string().contains("24A94425"), "the iPhone Duo's runtime is no answer: {one}");
+        assert_eq!(w.changes(), Vec::<String>::new());
+        assert!(!w.state.join("apple-staged/ios-24A9275").exists());
+    }
+    // A build named by hand is still asked for.
+    let mut v = w.view();
+    v.native.fetch = &fetch;
+    w.download.set(Download::Fails);
+    let r = stage(&v, &stage_opts(&["ios:23F81a"], true)).expect("stage");
+    assert_eq!(only(&r)["status"], "failed");
+    assert!(w.changes()[0].contains("-buildVersion 23F81a"), "{:?}", w.changes());
+}
+
+/// Serves one text for every URL.
+struct CatalogText(&'static str);
+
+impl sim_apple_tooling::runtime_fetch::Fetch for CatalogText {
+    fn get(&self, _: &str, dest: &Path, _: u64, _: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
+        fs::write(dest, self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn the_catalog_is_kept_for_the_next_check_and_has_a_time_limit() {
+    use super::super::apple_native::{read_catalog, saved_catalog};
+    let w = World::new("catalog-copy");
+    let (url, hour) = ("https://catalog.test/index2", Duration::from_secs(3600));
+    assert!(saved_catalog(url, &w.state, hour).is_none());
+    let fetch = CatalogText(include_str!("../../../sim-apple-tooling/testdata/index2-pairings.plist"));
+    let got = read_catalog(&fetch, url, &w.state).unwrap_or_else(|m| panic!("{}", m.reason()));
+    let kept = saved_catalog(url, &w.state, hour).expect("kept");
+    assert_eq!(kept.assets.len(), got.assets.len());
+    assert!(saved_catalog("https://mirror.test/index2", &w.state, hour).is_none(), "another catalog's copy");
+    assert!(saved_catalog(url, &w.state, Duration::ZERO).is_none(), "too old");
+
+    /// Never answers; stops only when told to.
+    struct Silent;
+    impl sim_apple_tooling::runtime_fetch::Fetch for Silent {
+        fn get(&self, _: &str, _: &Path, _: u64, canceled: &dyn Fn() -> bool, _: &dyn Fn(u64)) -> Result<(), String> {
+            while !canceled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("stopped".into())
+        }
+    }
+    let late = super::super::apple_native::read_catalog_within(&Silent, url, &w.state, Duration::from_millis(30));
+    assert!(late.err().is_some_and(|m| m.reason().contains("didn't arrive within")));
 }

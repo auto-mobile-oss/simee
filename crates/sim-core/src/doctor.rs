@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::platform::Platform;
 use crate::support::{self, Host, HostOs};
 
 /// How bad a finding is.
@@ -218,10 +219,57 @@ pub fn findings(facts: &Facts) -> Vec<Finding> {
     out
 }
 
-/// A count of findings by level, and whether the host is `ready`: no finding is a `fail`.
-pub fn summary(findings: &[Finding]) -> Value {
+/// The platform a finding is about; `None`: the host itself (its drives, volumes and free space), which
+/// counts for both. A feature's row is its feature's, though its area is `host`.
+pub fn platform(f: &Finding) -> Option<Platform> {
+    match f.area {
+        "android" | "ports" => Some(Platform::Android),
+        "xcode" => Some(Platform::Ios),
+        "host" if f.id == "audio_permission" => Some(Platform::Ios),
+        "host" => support::floor(f.id).and_then(|floor| Platform::parse(floor.platform)),
+        _ => None,
+    }
+}
+
+/// Whether the directory `doctor` lists as `name` counts for `scope`: a drive that only the other
+/// platform's devices use doesn't. simee's own directories count for both.
+pub fn directory_counts(name: &str, scope: Option<Platform>) -> bool {
+    let of = match name {
+        "avd" | "android_sdk" => Platform::Android,
+        "ios_device_set" | "xcode" => Platform::Ios,
+        _ => return true,
+    };
+    scope.is_none_or(|s| s == of)
+}
+
+/// [`directory_counts`] for what a volume is used for.
+pub fn use_counts(what: crate::volume::Use, scope: Option<Platform>) -> bool {
+    use crate::volume::Use;
+    match what {
+        Use::Avd | Use::Sdk => scope.is_none_or(|s| s == Platform::Android),
+        Use::State | Use::Cache => true,
+    }
+}
+
+/// `findings` for a host that is to run only `scope`'s devices: the other platform's are left out.
+/// Asked for iOS, a host that can't run it isn't ready: off a Mac that row is an `info` otherwise.
+pub fn scoped(findings: Vec<Finding>, scope: Platform) -> Vec<Finding> {
+    findings
+        .into_iter()
+        .filter(|f| platform(f).is_none_or(|p| p == scope))
+        .map(|f| match (f.id, f.status) {
+            ("ios", Level::Info) => Finding { status: Level::Fail, fix: doc("docs/development.md#support-matrix"), ..f },
+            _ => f,
+        })
+        .collect()
+}
+
+/// A count of findings by level, whether the host is `ready` (no finding is a `fail`), and which
+/// `platform` that judges: `android`, `ios`, or `all`.
+pub fn summary(findings: &[Finding], scope: Option<Platform>) -> Value {
     let n = |l: Level| findings.iter().filter(|f| f.status == l).count();
-    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail), "ready": n(Level::Fail) == 0})
+    json!({"ok": n(Level::Ok), "info": n(Level::Info), "warn": n(Level::Warn), "fail": n(Level::Fail), "ready": n(Level::Fail) == 0,
+        "platform": scope.map_or("all", Platform::as_str)})
 }
 
 /// The support matrix's verdict on each feature, with the fix for each that is off.
