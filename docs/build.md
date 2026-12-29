@@ -590,7 +590,7 @@ in the logs:
   those runs deleted the restored artifacts and built the whole workspace, as before the change.
 
 `mediamtx` restores `linux`'s entry but compiles the same 20-25 workspace crates as before: it
-builds `simee-rtc` with `rust-crypto` and `simee-whep-tests` with `openh264`, feature sets `linux`
+built `simee-rtc` with `rust-crypto` (a feature until #3657, now in every build) and `simee-whep-tests` with `openh264`, feature sets `linux`
 doesn't build, so the units it needs are not in the entry.
 
 Cache size: the `linux` entry is 594-619 MB with the workspace crates against 630 MB without

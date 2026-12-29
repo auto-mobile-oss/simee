@@ -50,7 +50,7 @@ boots() {
   env -u EMU_X86_BOARD -u EMU_X86_CPU EMU_TIMEOUT_MULTIPLIER=10 "${@:3}" \
     "$emu" -avd train -accel off -cores 4 -no-audio -verbose -show-kernel >"$log" 2>&1 &
   guest=$!
-  until grep -q '^emu: boot completed in' "$log"; do
+  until grep -q 'emu: boot completed in' "$log"; do
     if ! kill -0 "$guest" 2>/dev/null || [ $((SECONDS - began)) -ge "$limit" ]; then
       tail -n 40 "$log" | cut -c1-300 >&2
       die "no boot in $((SECONDS - began)) s"

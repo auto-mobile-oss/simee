@@ -594,6 +594,29 @@ AutoMobile harness (`scripts/automobile-harness.sh`: getApple, observe, pressBut
 both, and a reboot of the iOS 27.2 device with `--profile slim` settled in 20 s on all CPU (no
 spinning client, unlike sleepd).
 
+##### Why iOS 26.5 takes more than 27.2
+
+A slim device takes more memory on iOS 26.5 in fewer processes, and no single process is the reason. Smoke
+numbers (2026-12-29, M3 Max, macOS 27.3.1, 1-minute load 84 to 105, one iPhone 17 Pro per runtime, one run; second
+boot with `boot --profile slim --settle`, `footprint -j` 30 s after settling):
+
+| slim iPhone 17 Pro, dirty memory | iOS 26.5 | iOS 27.2 |
+| --- | --- | --- |
+| all processes | 760 MB in 74 | 597 MB in 81 |
+| `__DATA_CONST` (the system libraries' constant data) | 240 MB | 34 MB |
+| unused dyld shared cache area | 81 MB | 27 MB |
+| `__DATA` | 140 MB | 184 MB |
+
+On 26.5 nearly every process holds its own changed copy of the libraries' constant pages, 3 MB on average and up
+to 10; on 27.2 those pages stay shared. That is in the runtime, before any profile applies, and simee has no
+way to change it that we know of. So for the most devices on one Mac prefer iOS 27.2, and expect a job turned off on 26.5
+to save more than the table above says (`usernotificationsd` 15.6 MB against 7.6, `mobileassetd` 17.8 against 9.3).
+
+Checked and ruled out: macOS builds 26.5's dyld shared cache on the Mac, and at 2.8 GB it overflows and
+leaves out about 1,650 libraries (`update_dyld_sim_shared_cache-stderr.txt` beside the cache). Those are not where the
+memory goes: in three daemons of a default 26.5 device at most 0.4 MB of 8 to 13 MB of dirty `__DATA_CONST` was in a
+library that was left out. Why 26.5 changes the pages isn't known.
+
 ### Leftover temp and log directories
 
 CoreSimulator leaves `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/` (rotated
@@ -1122,8 +1145,8 @@ A device that must run elsewhere afterwards needs its AVD directory on a volume 
 | `emu` alone (a crash, `SIGKILL`) | Files the guest had synced are kept | The same |
 | The host (a power cut, an instance taken away) | Files the guest had synced are kept | **Anything written since the device booted can be lost or damaged**, older settings included |
 
-By default the device boots again in both cases (tested by `scripts/ci/hard-kill.sh`). With `unsafe`, a device can be too damaged to
-boot after the host went: 1 of 15 cuts did that in one test. A device whose first boot hadn't finished when the host went starts it over.
+By default the device boots again in both cases (tested by `scripts/ci/hard-kill.sh` on Linux and `scripts/mac-power-cut.sh` on a Mac).
+With `unsafe`, a device can be too damaged to boot after the host went: 1 of 15 cuts did that in a test on Linux, 20 of 24 on a Mac. A device whose first boot hadn't finished when the host went starts it over.
 With `unsafe` a guest's `fsync` ends in the host's memory and the disks reach the drive when the device stops, which suits devices
 you throw away on a host with a slow disk: start `emu` with `-disk-cache unsafe`, or set `SIMEE_DISK_CACHE=unsafe` for the devices
 simee boots.

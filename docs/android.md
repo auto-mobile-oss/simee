@@ -2699,7 +2699,9 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
 - **A flush on macOS is `F_BARRIERFSYNC`.** Plain `fsync` leaves the drive free to write in any order,
   and `F_FULLFSYNC` (`std`'s `sync_all`) empties the drive's cache each time, which made a first boot
   take minutes. A barrier keeps the order, which is what a guest's journal needs. What was synced in
-  the last moments can still be in the drive's cache when the power goes. The power cuts were tested on Linux, none on a Mac.
+  the last moments can still be in the drive's cache when the power goes. Power cuts were tested on
+  Linux (`scripts/ci/hard-kill.sh`) and on a Mac (`scripts/mac-power-cut.sh`): there the device goes on from a clone of its disk's image made in
+  one moment, without what macOS held in memory. That can't show what a drive's own cache loses, so no test covers it.
 - **What `-disk-cache auto` costs.** Boots take about as long as with `unsafe`. Large
   writes on Linux wait for the drive: an install, push or copy of a gigabyte can take a few times as long on a slow one, and hardly
   longer on a fast one. Making a device from its image's golden doesn't wait for the drive on Linux: its next start

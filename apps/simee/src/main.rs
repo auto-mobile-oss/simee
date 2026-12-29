@@ -2684,9 +2684,11 @@ enum Cmd {
         #[command(subcommand)]
         command: DemoCmd,
     },
-    /// Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host, with no
-    /// emulator, does the steps given and prints what the screen says after each. Lists what only got a stand-in's
-    /// answer; exits non-zero unless every step was done. The app's code runs in a sandbox, without a network.
+    /// Experimental: starts an app with no emulator and no simulator, does the steps given and prints what the screen
+    /// says after each. An APK runs on host ART, Android's runtime as a process on this host; an iOS `.app` built for the
+    /// simulator runs on the installed iOS runtime's libraries (Apple silicon Macs, only your own apps). Lists what only got
+    /// a stand-in's answer; exits non-zero unless every step was done. The app runs in a sandbox, without a network unless
+    /// `--network` gives an iOS app one (docs/host-app.md).
     HostApp(host_app_cli::HostAppArgs),
     /// An Android module's JUnit tests with no emulator and no KVM: on host ART, Android's runtime as a
     /// process on this host (`--tests` the dex files, Linux x86_64), or through the project's Gradle
