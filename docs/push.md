@@ -42,13 +42,19 @@ failing check says what to do about it. The call only reads: it needs no root, c
 | Check | Passes when | If it fails |
 | --- | --- | --- |
 | `play_services` | Google Play services is installed and enabled; the value has its version | Use a `google_apis*` image, or `pm enable com.google.android.gms` |
-| `push_connection` | Play services says it is connected to Google's push service | Give the device network access and wait: it connects by itself |
+| `push_connection` | Play services says it is connected to Google's push service. The value says how long it has been, and when its next heartbeat is due (it doesn't print the last one's time) | Give the device network access and wait: it connects by itself |
 | `app_installed` | The app is installed | Install it |
 | `fcm_receiver` | The app has a receiver for `com.google.android.c2dm.intent.RECEIVE`, which the Firebase SDK adds | Add the Firebase Messaging SDK |
-| `fcm_registration` | Play services lists a registration of the app | Launch the app so that it asks for a token |
+| `fcm_registration` | The Firebase SDK stored a token in the app's own files (below) | Launch the app so that it asks for a token |
 | `notification_permission` | `POST_NOTIFICATIONS` is granted, or the device is older than API 33 | Allow the app's request, or `notification_policy` with `enabled: true` |
 | `notifications_enabled` | The app's notifications are on | As above |
 | `notification_channels` | None of the app's channels is blocked; the value lists each with its importance | Turn the channel on in the app's notification settings |
+
+Play services lists no registered apps in its dumps (25.26.35, API 36), so `fcm_registration` counts the tokens in the Firebase SDK's store
+in the app
+([`Store.java`](https://github.com/firebase/firebase-android-sdk/blob/main/firebase-messaging/src/main/java/com/google/firebase/messaging/Store.java)).
+It counts on the device, so no token leaves it. Without root only a debuggable build's files can be read (`run-as`): for a release build the
+check is unknown and `ready` is false. There, check that your backend got the app's token, and that `fcm_registration` is all that `unknown` names.
 
 To look at Play services' connection by hand:
 

@@ -24,7 +24,7 @@ fn app(receiver: bool, granted: Option<bool>) -> String {
         "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n        1a2b3c4 com.example.app/.Main filter 5d6e7f8\n          Action: \"android.intent.action.MAIN\"\n\n",
     );
     if receiver {
-        s.push_str("Receiver Resolver Table:\n  Non-Data Actions:\n      com.google.android.c2dm.intent.RECEIVE:\n        9a8b7c6 com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver filter 5d4e3f2 permission com.google.android.c2dm.permission.SEND\n          Action: \"com.google.android.c2dm.intent.RECEIVE\"\n\n");
+        s.push_str("Receiver Resolver Table:\n  Non-Data Actions:\n      com.google.android.c2dm.intent.RECEIVE:\n        9a8b7c6 com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver filter 5d4e3f2\n          Action: \"com.google.android.c2dm.intent.RECEIVE\"\n\n");
     }
     s.push_str("Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    requested permissions:\n      android.permission.POST_NOTIFICATIONS\n    User 0: ceDataInode=1 installed=true hidden=false enabled=0 instant=false\n");
     if let Some(g) = granted {
@@ -49,6 +49,7 @@ fn read<'a>() -> Android<'a> {
         api: Ok(36),
         play_services: no_package(),
         gcm: Ok(String::new()),
+        tokens: Ok("tokens 1\n".to_owned()),
         app: Ok(app(true, Some(true))),
         posting: Ok(true),
         channels: Ok(vec![channel("alerts", Some(4))]),
@@ -62,8 +63,31 @@ fn an_image_without_play_services_fails_with_what_to_use() {
     assert_eq!((play.ok, &play.value["installed"]), (Some(false), &json!(false)));
     assert!(play.hint.as_deref().is_some_and(|h| h.contains("google_apis_playstore")), "{play:?}");
     assert_eq!(check(&checks, "push_connection").ok, Some(false));
-    assert_eq!(check(&checks, "fcm_registration").ok, None);
     assert_eq!(answer("android", APP, &checks)["ready"], false);
+}
+
+#[test]
+fn a_connected_device_with_a_registered_app_is_ready_until_play_services_goes_offline() {
+    // The lines read of `dumpsys package com.google.android.gms` (25.26.35, API 36 google_apis, 2026-12-29).
+    let play = |enabled: u8| {
+        Ok(format!(
+            "Packages:\n  Package [com.google.android.gms] (1c2d3e4):\n    versionName=25.26.35 (260400-783060121)\n    User 0: ceDataInode=133085 deDataInode=132010 installed=true hidden=false suspended=false enabled={enabled} instant=false\n"
+        ))
+    };
+    let connected = || Android { play_services: play(0), gcm: Ok(include_str!("fixtures/gcm-connected.txt").to_owned()), ..read() };
+    let checks = android(&connected());
+    assert_eq!(answer("android", APP, &checks)["ready"], true, "{checks:?}");
+    assert!(check(&checks, "play_services").value["version"].as_str().is_some_and(|v| v.starts_with("25.26.35")));
+
+    let offline = android(&Android { gcm: Ok(include_str!("fixtures/gcm-offline.txt").to_owned()), ..connected() });
+    assert_eq!(answer("android", APP, &offline)["failing"], json!(["push_connection"]));
+    // `pm disable-user` stops the service too.
+    let disabled =
+        android(&Android { play_services: play(3), gcm: Ok(include_str!("fixtures/gcm-no-play-services.txt").to_owned()), ..connected() });
+    assert_eq!(answer("android", APP, &disabled)["failing"], json!(["play_services", "push_connection"]));
+    let release = android(&Android { tokens: Ok("run-as: package not debuggable: com.example.app\n".into()), ..connected() });
+    let release = answer("android", APP, &release);
+    assert_eq!((&release["ready"], &release["unknown"]), (&json!(false), &json!(["fcm_registration"])));
 }
 
 #[test]
@@ -102,6 +126,7 @@ fn a_read_that_fails_is_unknown_with_its_reason_and_costs_no_other_check() {
         api: Err("no answer".into()),
         play_services: Err("timed out".into()),
         gcm: Err("timed out".into()),
+        tokens: Err("timed out".into()),
         posting: Err("no op".into()),
         channels: Err("no dump".into()),
         ..read()

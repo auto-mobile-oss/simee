@@ -271,7 +271,7 @@
 - `private_file.rs` (`write`: a file only its owner can read, replaced whole or not at all)
 - `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for, and the folder in the app's container a media file is left in, #4053)
 - `prototype_template.rs` (the template apps a prototype is stamped from, #4050 and #4684: the table of names, the capabilities a spec takes one for, APK names and stamp points; which one a spec needs; where its APK is looked for)
-- `push_readiness.rs` (`push_readiness`, #5631: whether a real push can reach an app, as checks that pass, fail with what to do, or are unknown with the reason, from an Android device's dumps or an iOS simulator's host, entitlements and log; `gcm.rs` reads Play services' push connection and registrations, never a token)
+- `push_readiness.rs` (`push_readiness`, #5631: whether a real push can reach an app, as checks that pass, fail with what to do, or are unknown with the reason, from an Android device's dumps or an iOS simulator's host, entitlements and log; `gcm.rs` reads Play services' push connection and counts the tokens the Firebase SDK stored, never reading one out)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
 - `redir.rs` (the stock console's `redir add|del|list`, #3149: stock's parsing (C `strtol` ports), port checks, replies and list lines)

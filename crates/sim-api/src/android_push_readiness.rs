@@ -1,8 +1,11 @@
 //! `push_readiness` on Android (#5631): what `sim_core::push_readiness` judges, read by
-//! `dumpsys` and `appops` as the shell user, never root. Two backends, as `app_ops` has them: the
+//! `dumpsys` and `appops` as the shell user, and in a debuggable app's own files by `run-as` (the
+//! agent can't be the app, so the native path runs that line over simee's own adb client), never root. Two backends, as `app_ops` has them: the
 //! same commands over the `adb` binary (stock) or through simee's guest agent (native, API 30+).
 //! Every read stands alone: one that fails is an unknown check. Nothing is changed and nothing is
 //! sent.
+
+use std::time::Duration;
 
 use serde_json::Value;
 use sim_android::apps::Adb;
@@ -15,6 +18,8 @@ use sim_core::push_readiness as push;
 use crate::android_app_ops::{Guest, POST_OP, api_level, dump_notification, native_check, read_ops, run, run_native};
 use crate::android_ime::DeviceAgent;
 use crate::params::app_param;
+
+const TOKENS_LIMIT: Duration = Duration::from_secs(15);
 
 /// The app asked about.
 pub(crate) fn request(p: &Value) -> Result<String, String> {
@@ -35,18 +40,26 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
             |_: &mut ()| native_check(d, android, request(p)),
             |_: &mut (), (package, agent): (String, DeviceAgent)| {
                 run_native(&agent, |g| {
-                    let read = probe(g, &package, api);
+                    let read = probe(g, &package, api, || token_count(d.adb_native()?, &package));
                     // A read the agent was refused may work over adb: `auto` asks there instead of leaving it unknown.
                     if g.refused() && !asked_native { Err("the agent was refused a read".to_owned()) } else { read }
                 })
             },
         ),
-        (|_: &mut ()| Ok((request(p)?, d.adb_stock(android)?)), |_: &mut (), (package, adb): (String, Adb)| probe(&adb, &package, api)),
+        (
+            |_: &mut ()| Ok((request(p)?, d.adb_stock(android)?)),
+            |_: &mut (), (package, adb): (String, Adb)| probe(&adb, &package, api, || token_count(adb.clone(), &package)),
+        ),
     )
 }
 
+/// How many FCM tokens the app stored, as the guest printed it. `run-as`'s refusal is an answer too.
+fn token_count(adb: Adb, package: &str) -> Result<String, String> {
+    adb.shell_output(&push::token_count_command(package), TOKENS_LIMIT).map(|(_, out)| out)
+}
+
 /// The checks on either path. An error only when the device answered none of the reads.
-fn probe(g: &impl Guest, package: &str, api: Option<u32>) -> Result<Value, String> {
+fn probe(g: &impl Guest, package: &str, api: Option<u32>, tokens: impl FnOnce() -> Result<String, String>) -> Result<Value, String> {
     let dump = |package: &str| run(g, &Command::DumpPackage { package: package.to_owned() }, |_| None);
     let api = api_level(g, api);
     let play_services = dump(push::PLAY_SERVICES);
@@ -64,6 +77,7 @@ fn probe(g: &impl Guest, package: &str, api: Option<u32>) -> Result<Value, Strin
         api,
         play_services,
         gcm,
+        tokens: tokens(),
         channels: notifications.as_ref().map(|dump| np::parse_channels(dump, package)).map_err(Clone::clone),
         app,
         posting,

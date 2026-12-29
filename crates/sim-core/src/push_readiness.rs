@@ -10,7 +10,7 @@ use crate::support::Version;
 
 mod gcm;
 
-pub use gcm::{Connection, Gcm, parse as parse_gcm};
+pub use gcm::{Connection, parse as parse_gcm, token_count_command};
 
 /// Google Play services' package.
 pub const PLAY_SERVICES: &str = "com.google.android.gms";
@@ -77,6 +77,8 @@ pub struct Android<'a> {
     pub play_services: Result<String, String>,
     /// `dumpsys activity service` of [`GCM_SERVICE`].
     pub gcm: Result<String, String>,
+    /// What [`token_count_command`] printed.
+    pub tokens: Result<String, String>,
     /// `dumpsys package <package>`.
     pub app: Result<String, String>,
     /// Whether the app may post: the op, the permission and the app's importance together.
@@ -165,10 +167,7 @@ pub fn android(r: &Android) -> Vec<Check> {
         json!(receivers),
         format!("the app has no receiver for {RECEIVE}, which Play services delivers every FCM message to: add the Firebase Messaging SDK"),
     ));
-    checks.push(match &gcm {
-        Err(e) => Check::unknown("fcm_registration", e),
-        Ok(g) => gcm::registration_check(g, r.package),
-    });
+    checks.push(gcm::registration_check(&r.tokens));
     checks.push(permission(&r.api, dump, r.package));
     checks.push(match &r.posting {
         Ok(on) => Check::of(
