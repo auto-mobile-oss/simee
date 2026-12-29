@@ -3317,10 +3317,11 @@ impl Device {
     }
 
     /// Turns the rotary input (Wear OS crown or bezel) by `ticks` clicks, which the emulator
-    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`). Watches only.
+    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`); positive turns forward,
+    /// down a list. Watches only.
     pub fn rotary(&self, ticks: i32) -> Result<(), String> {
         self.require(InputMethod::Rotary, "rotary input")?;
-        self.with_display(self.avd()?, |d| d.send(&Input::Wheel(ticks)))
+        self.with_display(self.avd()?, |d| d.send(&Input::crown(ticks)))
     }
 
     /// An XR control (head pose, environment, input mode, pointer) through simee's `xr` console

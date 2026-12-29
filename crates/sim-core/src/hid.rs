@@ -417,7 +417,7 @@ pub const CROWN_MAX_STEP: f64 = 200.0;
 pub const CROWN_UNITS_PER_TICK: f64 = 10.0;
 
 /// Splits a Digital Crown turn into per-message deltas of at most [`CROWN_MAX_STEP`], keeping the
-/// sign (positive turns scroll content up, like turning the crown away from you).
+/// sign (positive goes forward, down a list: measured on watchOS 26.5, #5972).
 pub fn crown_steps(delta: f64) -> Vec<f64> {
     if !delta.is_finite() || delta == 0.0 {
         return Vec::new();

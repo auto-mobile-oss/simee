@@ -60,16 +60,21 @@ ci=$root/.github/workflows/ci.yml
 block() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
 checks_job=$(block checks)
 script_job=$(block script-tests)
-check "ci.yml's checks job runs the lint, repo, fmt and locks lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh lint repo fmt locks$' <<<"$checks_job")" = 1 ] && echo ok)"
-check "ci.yml's script-tests job runs the script lane once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh script$' <<<"$script_job")" = 1 ] && echo ok)"
+check "ci.yml's checks job runs the lint, repo, clients, fmt and locks lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh lint repo clients fmt locks$' <<<"$checks_job")" = 1 ] && echo ok)"
+check "ci.yml's script-tests job runs the script and dex lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh script dex$' <<<"$script_job")" = 1 ] && echo ok)"
 lanes=$(bash "$script" --list | cut -f1 | sort -u | tr '\n' ' ')
 named=$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | sort -u | tr '\n' ' ')
 check "the two jobs together run every lane ($lanes), none twice" "$([ "$lanes" = "$named" ] && [ "$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | wc -l)" -eq "$(wc -w <<<"$lanes")" ] && echo ok)"
 leftover=$(grep -E '^ +- run: (python3|scripts/|cargo fmt|rustfmt|cargo metadata)|scripts/lint.sh --require|script-tests.sh' <<<"$checks_job$script_job" | grep -v '^ *#' || true)
 check "neither job has a check step of its own${leftover:+: $leftover}" "$([ -z "$leftover" ] && echo ok)"
 check "both jobs install the same tools (the lint-tools action)" "$([ "$(grep -c 'uses: ./.github/actions/lint-tools' <<<"$checks_job$script_job")" = 2 ] && echo ok)"
+host_job=$(block checks-host)
+check "checks-host runs the lanes mek has no function for, and the links" "$(grep -q 'run: bash scripts/ci/checks.sh repo dex$' <<<"$host_job" && grep -q 'uses: lycheeverse/lychee-action@' <<<"$host_job" && echo ok)"
+# A new step in a lane mek answers must be one mek runs too: these are what the `checks-*` reports and `script-tests` cover.
+mek_steps=$(bash "$script" --list | awk -F'\t' '$1 != "repo" && $1 != "dex" { print $2 }' | sort | paste -sd, -)
+check "the lanes checks-host leaves out hold only what mek runs ($mek_steps)" "$([ "$mek_steps" = "cargo fmt,desktop lockfile,go client,lint.sh,python client lint,python client tests,rustfmt desktop,rustfmt tear,script tests,tear lockfile,website lockfile" ] && echo ok)"
 okneeds=$(sed -n '/^  ci-ok:/,$p' "$ci" | grep -m1 '^    needs:')
-check "ci-ok waits for both jobs" "$([[ $okneeds == *'checks, script-tests'* ]] && echo ok)"
+check "ci-ok waits for both jobs" "$([[ $okneeds == *'checks-host, checks, script-tests'* ]] && echo ok)"
 
 # 2. A fixture: two lanes that wait for each other, so they pass only if they run at the same time.
 cat >"$work/steps.txt" <<STEPS

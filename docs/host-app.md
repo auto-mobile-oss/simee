@@ -108,7 +108,9 @@ glibc: `emu-elfload`, one crate for both, and `docs/research/elfload-x86-64.md` 
   lists them as `library`; on a Mac it is refused.
 - **On Linux a library has windows, input queues, loopers, the app's assets, bitmaps and the phone's configuration, as on a
   Mac, but no OpenGL yet** ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)): a library that asks for it
-  ends the run with the function's name. A library that opens the phone's fonts by their paths finds none there.
+  ends the run with the function's name. A library that opens the phone's fonts by their paths (`open`, `openat`, `fopen`,
+  `stat` and the rest of the file functions, with their 64-bit names) finds the files of the folder `Natives.systemFonts` names, as on a Mac;
+  only a name directly below `/system/fonts/` (and the list, `/system/etc/fonts.xml`) is answered that way, any other path is glibc's.
 - **A library is read whole into memory, and its code is looked through for what it reads of the thread pointer** before it
   runs; the cost is in `docs/research/elfload-x86-64.md`.
 
