@@ -910,6 +910,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("push", "null"),
+    (
+        "push_readiness",
+        r#"{platform: "android"|"ios", bundle_id: string, ready: boolean, failing: [string], unknown: [string], checks: [{name: string, ok: boolean|null, value: any, hint: string|null}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",
@@ -1586,6 +1590,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{id: any, format: "compose"|"swiftui"|"embed"|"web", name?: string, package?: string, warnings: [string], requires?: [string], icons_missing?: [string],
             frame?: string, images_missing?: [string], device?: string, revision?: number, revisions?: [number], device_revision?: number,
             bytes: number, sha256: string, source?: string, path?: string}"#,
+    ),
+    (
+        "prototype_run",
+        r#"{id: string, status: "done"|"step_failed", ok: boolean, steps: [{step: string, ok: boolean, clock_ms: number, event?: object, screen?: object, error?: string}],
+            screen: {shown: boolean, clock_ms: number, state: object, data: any, stacks: object, pages: object,
+            nodes: [{type: string, id?: string, testTag?: string, text?: string, conditional?: boolean}]}, error?: string}"#,
     ),
     (
         "prototype_stamp",

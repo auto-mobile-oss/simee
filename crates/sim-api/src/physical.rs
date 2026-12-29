@@ -43,6 +43,7 @@ const NEEDS_SIM_DISPLAY: &str = "it needs the simulator's framebuffer and HID po
 const NEEDS_SHAPER: &str = "it injects simee's shaper and proxy settings into the simulator's processes, which a physical iPhone can't run";
 const NEEDS_SIM_PROCESS: &str =
     "it reads the simulator's processes, sockets, audio or cameras from the host, which a physical iPhone doesn't expose to it";
+const NEEDS_SIM_FILES: &str = "it reads the app's entitlements, the device's log and its notification settings from the simulator's files on the host, and none of them can be read on a physical iPhone";
 const NEEDS_SIMCTL_OVERRIDE: &str = "it is a `simctl` override of the simulator's own services, which a physical iPhone doesn't have";
 
 /// The methods that can't run on a physical device, with the reason.
@@ -231,6 +232,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
     "prototype_stamp",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
@@ -272,6 +274,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "startup_time",
     "apps",
     "app_info",
+    "push_readiness",
     "appearance",
     "screen_awake",
     "privacy",
@@ -525,6 +528,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("location_route", NEEDS_SIMCTL_OVERRIDE),
     ("privacy", NEEDS_SIMCTL_OVERRIDE),
     ("push", NEEDS_SIMCTL_OVERRIDE),
+    ("push_readiness", NEEDS_SIM_FILES),
     ("notification_post", NEEDS_SIMCTL_OVERRIDE),
     ("status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("clear_status_bar", NEEDS_SIMCTL_OVERRIDE),
@@ -648,6 +652,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "host_app",

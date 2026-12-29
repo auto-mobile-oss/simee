@@ -59,6 +59,7 @@ mod paste;
 mod photo_library;
 mod privacy;
 mod prototype;
+mod push_readiness;
 mod ready;
 pub(crate) mod relocate;
 mod resources;
@@ -2669,13 +2670,18 @@ fn stock_app_records(d: &Device) -> Result<Vec<Value>, String> {
 
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
+    crate::app_info::ios_bundle(&app_container_stock(d, id)?, id)
+}
+
+/// The installed app's bundle, as `simctl get_app_container` names it.
+fn app_container_stock(d: &Device, id: &str) -> Result<std::path::PathBuf, String> {
     let mut cmd = simctl_for(d);
     cmd.args(["get_app_container", &d.info().udid, id, "app"]);
     let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
     if out.code != Some(0) {
         return Err(format!("simctl get_app_container: {}", out.stderr.trim()));
     }
-    crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
+    Ok(out.stdout.trim().into())
 }
 
 /// The associated domains `bundle_id`'s entitlement declares, read from its installed bundle.
@@ -4599,9 +4605,8 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     if !matches!(input.pointer.get(boot), Held::Nothing) {
         return Ok(None);
     }
-    let scale = match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll().map(|()| hid.scale())))? {
-        Ok(scale) if scale > 0.0 => scale,
-        Ok(_) => 1.0,
+    match input.run(udid, false, |hid, _| Ok(hid.can_pointer_scroll()))? {
+        Ok(()) => {}
         Err(sim_coresim::Error::Unavailable(_) | sim_coresim::Error::Invalid(_)) => return Ok(None),
         Err(other) => return Err(err(other)),
     };
@@ -4615,7 +4620,9 @@ fn wheel_on(input: &mut Input, udid: &str, panel: bool, at: Point, dx: f64, dy: 
     } else {
         (at, dx, dy)
     };
-    let plan = sim_core::scroll::wheel(dx / scale, dy / scale);
+    let per_point = PerPoint::read(input, udid)?;
+    let (across, down) = input.run(udid, true, |hid, screen| Ok(per_point.scale(hid, screen.ok_or("no screen size")?.size())))?;
+    let plan = sim_core::scroll::wheel(dx / across, dy / down);
     if plan.is_empty() {
         return Ok(Some(json!({"strokes": 0, "via": "wheel"})));
     }
@@ -4900,6 +4907,25 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     result
 }
 
+/// What turns an iPad's pixels into the points its pointer moves in: the screen as the device says it
+/// is now (#6017), since Display Zoom changes its size in points ("More Space" makes 820 by 1180
+/// 954 by 1373), else the device type's scale.
+struct PerPoint(Option<sim_a11y::ios_ax::LiveScreen>);
+
+impl PerPoint {
+    /// Only an iPad is asked: nothing else has a pointer.
+    fn read(input: &mut Input, udid: &str) -> Result<Self, String> {
+        let ipad = input.run(udid, false, |hid, _| Ok(hid.form_factor() == Some(FormFactor::Tablet)))?;
+        Ok(Self(if ipad { crate::observe_ios::live_screen(input.set.clone(), udid) } else { None }))
+    }
+
+    /// Pixels per point across and down `screen`, the upright one in pixels.
+    fn scale(&self, hid: &Hid, screen: Size) -> (f64, f64) {
+        let plain = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
+        self.0.and_then(|s| s.pixels_per_point(screen.width as u32, screen.height as u32)).unwrap_or((plain, plain))
+    }
+}
+
 /// [`pointer_on`] holding the device's pointer mark, in the boot the mark was taken in
 /// ([`PointerMark::boot`]): it moves on from where this process left the
 /// pointer only while the mark is still the one this process wrote ([`HeldPointer::start`]), and
@@ -4910,6 +4936,7 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
     let boot = mark.boot();
     let held = input.pointer.get(boot);
     pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
+    let per_point = PerPoint::read(input, udid)?;
     let turns = TURNS.load(Ordering::Acquire);
     let kept = input.pointer;
     let last = mark.last();
@@ -4930,9 +4957,9 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         if pressing {
             sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
         }
-        let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
-        let points = Size::new(screen.width / scale, screen.height / scale);
-        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
+        let (across, down) = per_point.scale(hid, screen);
+        let points = Size::new(screen.width / across, screen.height / down);
+        let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / across, p.y.clamp(0.0, screen.height) / down);
         let to = in_points(at);
         let mut buttons = match held {
             Held::Down { buttons, .. } => buttons,
@@ -6905,6 +6932,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         "push" => stock_settings::push(s, p),
+        "push_readiness" => push_readiness::call(s, p),
         "notification_post" => stock_settings::notification_post(s, p),
         // The device's own store (#5632), read on the host.
         "notifications" => crate::backend::run(
@@ -9609,7 +9637,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 90);
+        assert_eq!(slim.disabled.len(), 93);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -9874,7 +9902,8 @@ mod tests {
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
         com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd \
-        com.apple.askpermissiond com.apple.ind com.apple.cdpd";
+        com.apple.askpermissiond com.apple.ind com.apple.cdpd com.apple.appleaccountd com.apple.featureaccessd \
+        com.apple.ManagedSettingsAgent";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -9886,7 +9915,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 90);
+        assert_eq!(jobs.len(), 93);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -9991,29 +10020,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 90, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (90, 90, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 90);
+        assert_eq!(r, Applied { changed: 93, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (93, 93, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 93);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (90, 90, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (93, 93, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 90, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (90, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 93, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (93, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (89, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (92, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -10022,7 +10051,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 90 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
+        // 93 labels: 12 batches of disables and 12 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

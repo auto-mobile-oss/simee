@@ -239,7 +239,7 @@ and whether each can still be cloned. Delete a golden's device to drop it; the n
 ### The `slim` profile
 
 `boot --profile slim` (or `simee profile <device> slim` on a booted one) disables (in the
-device's own launchd database) and stops 90 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
+device's own launchd database) and stops 93 daemons no AutoMobile tool and no simee method needs: PosterBoard and the
 16-17 poster extensions it keeps alive (233-345 MB together, below), widgets (chronod), Siri and
 suggestions, photo and media analysis, Health, Home, fitness, the Store, iCloud sync, Mail, News,
 Weather, Wallet, Game Center, Screen Time, watch and Find My companions, experiments and ML hosts,
@@ -248,7 +248,9 @@ indexers, accessibility asset downloads (with the speech units they start), Appl
 Now Playing and media remote control (mediaremoted), alarms and timers (mobiletimerd), Biome's
 activity streams (biomed), Apple Intelligence's maintenance tasks (intelligencetasksd,
 [below](#what-a-slim-clone-still-spent-its-boot-on)), Ask to Buy (askpermissiond), iCloud notices (ind) and
-iCloud Keychain (cdpd; the device's own keychain stays) ([below](#three-account-daemons-and-why-dmd-stays-on)). Biome, Now Playing and alarms were checked by
+iCloud Keychain (cdpd; the device's own keychain stays), the Apple Account's own services (appleaccountd), iCloud
+subscription features (featureaccessd) and Screen Time's restrictions (ManagedSettingsAgent)
+([below](#three-account-daemons-and-why-dmd-stays-on)). Biome, Now Playing and alarms were checked by
 booting, settling and the AutoMobile harness on iOS 27.2, 26.5 and 18.6, launching Settings and Maps on 27.2, and playing a video with sound in
 Photos on 26.5 and 18.6 ([below](#what-a-slim-clone-still-holds-in-memory-2735)). The Now Playing controls
 (Control Center, the lock screen) and alarms and timers were not exercised: the simulator has no Clock
@@ -636,6 +638,19 @@ Max, 1-minute load 11 to 204, one iPhone 17 Pro per runtime): askpermissiond, in
 Boot and settle together took 19 to 24 s against 16 to 23 s on 26.5 and 23 to 34 s against 23 to 26 s on 27.2, on a host too busy to
 tell those apart. The AutoMobile harness passed on both (12 tools), and Settings, Safari, Maps, Photos and Contacts opened
 with all four off. iOS 18.6 wasn't tried. An app that tests Ask to Buy or iCloud Keychain should boot without `slim`.
+
+Five more were tried the same day, each off alone for 3 boots on iOS 26.5; all 15 boots finished, in 16 to 30 s. Three are
+in `slim` now (93 jobs): appleaccountd (the Apple Account's services), featureaccessd (iCloud subscription features) and
+ManagedSettingsAgent (Screen Time's restrictions). Medians of 3 interleaved warm reboots each (1-minute load 35 to 158):
+
+| | before | with these three off too |
+| --- | --- | --- |
+| iOS 26.5 | 746 MB, 73 processes | 705 MB, 69 processes |
+| iOS 27.2 | 587 MB, 79 processes | 561 MB, 75 processes |
+
+The harness passed on both (12 tools), and the five apps showed the same screens before and after. Signing in to an Apple
+Account wasn't tried; do that, or test the ManagedSettings framework, on a device booted without `slim`. The other two stay
+on: appprotectiond guards locked and hidden apps, so app launches may ask it, and what needs managedassetsd isn't known.
 
 ### Leftover temp and log directories
 

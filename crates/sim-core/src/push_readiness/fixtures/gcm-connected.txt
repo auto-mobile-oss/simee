@@ -1,0 +1,51 @@
+SERVICE com.google.android.gms/.gcm.GcmService 793aa82 pid=1444 user=0
+  Client:
+    DeviceID: 1234567890123456789
+    connected=mtalk.google.com/192.0.2.1,port=5228
+    streamId=2/1,connects=1,failedLogins=0,lastConnectionDurationS=0
+    connectTime=02:26/00:00
+    Heartbeat: alarm(26:43 initial: 1750s)
+    Adaptive Heartbeat type 0: false
+    connectionsLimit: 5
+
+    All stored connections:
+
+
+
+    Reconnect Scheduler Alarm: OFF
+    Global backoff: PT10S
+    Next backoff interval per network:
+      GcmNetwork{100 Cell(0)}, PT20S
+
+    Fallback mode: FALLBACK_NONE
+    Supports restricted networks: true
+    Is client connected: true
+    Network Status:
+      Active:           GcmNetwork{100 Cell(0)}
+      Preferred:        GcmNetwork{100 Cell(0)}
+      In-use by client: GcmNetwork{100 Cell(0)}
+
+    ConnectivityManagerVariantImplAsync
+     active: GcmNetwork{100 Cell(0)}
+     available:
+      GcmNetwork{100 Cell(0)}
+
+    12-29 09:14:59.851 net=-1: Skipping connect attempt since there is no active network.
+    12-29 09:15:00.884 net=-1: Active network is now GcmNetwork{100 Cell(0)}
+    12-29 09:15:00.915 net=0: Connecting using McsConnection{GcmNetwork{100 Cell(0)}, type=0}
+    12-29 09:15:00.953 net=0: Failed connection err:31
+    12-29 09:15:04.870 net=0: Connecting using McsConnection{GcmNetwork{100 Cell(0)}, type=0}
+    12-29 09:15:04.890 net=0: Failed connection err:31
+    12-29 09:15:09.879 net=0: Connecting using McsConnection{GcmNetwork{100 Cell(0)}, type=0}
+    12-29 09:15:10.111 net=0: Sent LoginRequest; HB interval sent: 1680000
+    12-29 09:15:10.227 net=0: Connected
+    12-29 09:15:10.228 net=0: Received IqStanza 1
+
+    Apps supporting client queue:
+
+    Affinity Scores:
+
+    High priority quota usage:
+
+    Queued messages:
+    For scheduler stats see SchedulerService dump.

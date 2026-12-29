@@ -1,0 +1,23 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-emu-x86soft",
+    crate_name = "emu_x86soft",
+    deps = [
+        "//crates/emu-hvf:simee-emu-hvf",
+        "//crates/emu-lapic:simee-emu-lapic",
+        "//crates/emu-x86cache:simee-emu-x86cache",
+        "//crates/emu-x86cpu:simee-emu-x86cpu",
+        "//crates/emu-x86dec:simee-emu-x86dec",
+        "//crates/emu-x86gen:simee-emu-x86gen",
+        "//crates/emu-x86interp:simee-emu-x86interp",
+        "//crates/emu-x86run:simee-emu-x86run",
+        "//crates/emu-x86walk:simee-emu-x86walk",
+    ],
+    dev_deps = [
+        "//crates/emu-vmm:simee-emu-vmm",
+    ],
+)

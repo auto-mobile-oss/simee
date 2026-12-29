@@ -84,6 +84,23 @@ pub fn ping_request() -> Vec<u8> {
     br#"{"op":"ping"}"#.to_vec()
 }
 
+/// The `screen` request (#6017): the main display as it is now, for the pointer.
+pub fn screen_request() -> Vec<u8> {
+    br#"{"op":"screen"}"#.to_vec()
+}
+
+/// The answer to [`screen_request`]; `None` where the device doesn't say.
+pub fn parse_screen(body: &[u8]) -> Result<Option<LiveScreen>, String> {
+    #[derive(Deserialize)]
+    struct ScreenAnswer {
+        t: String,
+        #[serde(default)]
+        screen: Option<LiveScreen>,
+    }
+    let a: ScreenAnswer = serde_json::from_slice(body).map_err(|e| format!("the helper's answer isn't its JSON: {e}"))?;
+    if a.t == "screen" { Ok(a.screen) } else { Err(format!("the helper answered `{}` to screen", a.t)) }
+}
+
 /// The `defaults` request (#2744): what the device's `defaults` would do with `args` (its arguments,
 /// `read <domain> <key>` and the like), answered by the helper through CFPreferences.
 pub fn defaults_request(args: &[String]) -> Vec<u8> {
@@ -333,13 +350,20 @@ pub struct Screen {
 /// scale it is drawn at. Under Display Zoom that isn't the device type's: a zoomed iPhone 17 draws
 /// 320x693 points at 3x and stretches them over 1206x2622 pixels (iOS 27.2).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-struct LiveScreen {
+pub struct LiveScreen {
     px: [f64; 2],
     pt: [f64; 2],
     scale: f64,
 }
 
 impl LiveScreen {
+    /// The pixels per point across and down the main screen shown `width` by `height` pixels, either
+    /// way up. `None` where this isn't that screen.
+    pub fn pixels_per_point(self, width: u32, height: u32) -> Option<(f64, f64)> {
+        let s = self.on(Screen { scale: self.scale, width_px: width, height_px: height })?;
+        Some(if width > height { (s.along, s.across) } else { (s.across, s.along) })
+    }
+
     /// How the points of `screen` become its pixels. `None` for another screen (an iPhone Duo's
     /// inner one, which its panel converts) and for numbers no screen has.
     fn on(self, screen: Screen) -> Option<Stretch> {

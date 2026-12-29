@@ -311,7 +311,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
         // Android notifications (#2471): `notifications` only reads; a post adds one.
-        "notifications" | "notifications_watch" => Read,
+        "notifications" | "notifications_watch" | "push_readiness" => Read,
         "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
@@ -342,6 +342,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "prototype" => Act,
         // Writes a file only at `path`; changes nothing on a device (#2533).
         "prototype_export" => Act,
+        // Runs a spec in this process and keeps nothing (#4061).
+        "prototype_run" => Read,
         // Writes an APK at `path`, and once a key in simee's state; changes nothing on a device (#4050).
         "prototype_stamp" => Act,
         "keyboard_profiles" => Set,
@@ -856,7 +858,8 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
-        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push"
+        | "push_readiness" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // AutoMobile's prototype agent inserted at launch (#2528).
@@ -915,7 +918,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" | "prototype_export" | "prototype_stamp" => Debug,
+        "prototype" | "prototype_export" | "prototype_run" | "prototype_stamp" => Debug,
         "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,

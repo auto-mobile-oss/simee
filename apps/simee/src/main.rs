@@ -2350,6 +2350,16 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Whether a real push (FCM or APNs) can reach an app on this device, and what is in the way:
+    /// `push-readiness <device> com.example.app`. Reads only (docs/push.md).
+    PushReadiness {
+        device: String,
+        /// The app (its bundle id or package name).
+        bundle_id: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: an app's app ops: `app-ops <device> com.example.app` lists them, `--op
     /// POST_NOTIFICATION` reads one, and `--mode deny` sets it and reads it back.
     AppOps {
@@ -2902,6 +2912,17 @@ enum Cmd {
         /// web: an image the spec names, as id=path (repeat for more).
         #[arg(long = "asset", value_name = "ID=PATH")]
         assets: Vec<String>,
+    },
+    /// A prototype spec run on this computer with no device: steps in order, then its last screen as JSON. Exits nonzero when a step fails
+    PrototypeRun {
+        /// The spec, as a file path or JSON text.
+        spec: String,
+        /// A step as JSON, such as '{"tap": "add"}' (repeat for more): tap, type, patch, advance_ms, await_event or inspect.
+        #[arg(long = "step", value_name = "JSON", conflicts_with = "steps")]
+        step: Vec<String>,
+        /// A file with the steps, a JSON list.
+        #[arg(long, value_name = "FILE")]
+        steps: Option<std::path::PathBuf>,
     },
     /// A prototype spec as an app of its own, to install: writes a signed Android APK or an iOS simulator .app, and prints what is in it
     PrototypeStamp {
@@ -6170,6 +6191,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("app_compat", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
+        Cmd::PushReadiness { device, bundle_id, backend } => {
+            let r = call("push_readiness", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::AppOps { device, bundle_id, op, mode, backend } => {
             let r = call("app_ops", json!({"device": device, "bundle_id": bundle_id, "op": op, "mode": mode, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -6430,6 +6455,19 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: left out: {w}")?;
             }
             writeln!(out, "{}", r["source"].as_str().or(r["path"].as_str()).unwrap_or_default())?;
+        }
+        Cmd::PrototypeRun { spec, step, steps } => {
+            let steps = match steps {
+                Some(path) => {
+                    serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?)
+                        .with_context(|| format!("{} isn't JSON", path.display()))?
+                }
+                None => step
+                    .iter()
+                    .map(|s| serde_json::from_str::<Value>(s).with_context(|| format!("--step isn't JSON: {s}")))
+                    .collect::<Result<Value, _>>()?,
+            };
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("prototype_run", json!({"spec": spec, "steps": steps}))?)?)?;
         }
         Cmd::PrototypeStamp { spec, output, platform, template, label, icon, icon_background, assets, overwrite } => {
             let template = template.map(std::path::absolute).transpose()?;
@@ -9256,6 +9294,7 @@ mod tests {
             "ime",
             "app_compat",
             "app_ops",
+            "push_readiness",
             "notification_policy",
             "notifications",
             "notification",

@@ -9,7 +9,8 @@ name: Bench Linux KVM
 # verdict (a run without the quiet gate is not publishable under the quiet-host protocol).
 #
 # A manual run picks a suite: `nightly`, the same as the schedule; `one-device`, which adds a Compose
-# list's scroll, taps to the first changed frame, and disk and network throughput; or `four-devices`,
+# list's scroll, taps to the first changed frame, and disk and network throughput; `one-device-swiftshader`,
+# where both emulators draw with SwiftShader; or `four-devices`,
 # four devices at once: boots, memory, idle CPU. `runners` repeats the suite on that many runners at once,
 # whose CPUs GitHub picks; scripts/bench/paired.py puts their results together, as docs/benchmarks.md "Shared
 # hosted machines" needs (6 runners with 3 rounds each).
@@ -35,7 +36,7 @@ on:
         description: What to measure
         default: nightly
         type: choice
-        options: [nightly, one-device, one-device-lavapipe, two-devices, four-devices]
+        options: [nightly, one-device, one-device-lavapipe, one-device-swiftshader, two-devices, four-devices]
       runners:
         description: Runners to repeat it on, each with its own result
         default: "1"
@@ -187,6 +188,8 @@ jobs:
           case "$SUITE" in
             one-device) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk" --taps 60 --io) ;;
             one-device-lavapipe) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk") ;;
+            # Both emulators draw with SwiftShader, so what differs is the emulator (#3286).
+            one-device-swiftshader) suite=(--scroll-apk "$RUNNER_TEMP/scroll.apk" --gpu swiftshader_indirect) ;;
             two-devices) suite=(--devices 2) ;;
             four-devices) suite=(--devices 4) ;;
             *) ;;

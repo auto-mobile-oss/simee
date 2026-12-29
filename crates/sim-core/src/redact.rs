@@ -140,6 +140,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("prototype", "pin", "a boolean: whether to ask for a home-screen shortcut"),
     ("ble_peripheral", "value", "a simulated characteristic's bytes in hex: a test fixture, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
+    ("prototype_run", "spec", "a prototype's design document, not typed text"),
     ("prototype_export", "spec", "a prototype's design document, not typed text"),
     ("prototype_stamp", "spec", "a prototype's design document, not typed text"),
     ("prototype_stamp", "label", "the name the caller gives the app, shown under its icon"),
@@ -257,6 +258,14 @@ fn mask_content(tool: &str, args: &mut Value) {
             && v.as_str().is_some_and(|s| s.contains('\n'))
         {
             *v = format!("{REDACTED} ({} bytes)", v.as_str().map_or(0, str::len)).into();
+        }
+        // `prototype_run`'s `type` steps hold typed text; the other steps say what was done.
+        if tool == "prototype_run" {
+            for step in fields.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(text) = step.pointer_mut("/type/text") {
+                    *text = REDACTED.into();
+                }
+            }
         }
         for name in content_fields(tool) {
             if let Some(v) = fields.get_mut(*name) {
