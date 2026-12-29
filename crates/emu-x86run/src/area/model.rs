@@ -234,16 +234,27 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 ("insert", nothing())
             }
             10..=14 => {
-                let page = page(&mut r, va, globals);
                 let user = r.one_in(2);
+                // Often a page with the same slot as another, or the very one that is aside there.
+                let va = if r.one_in(2) { va ^ r.next(4) << 24 } else { va };
+                let slot = (user.then_some(view), area::page_offset(va) / 4);
+                let back = then.aside.get(&slot).copied().filter(|_| r.one_in(2));
+                let va = back.map_or(va, |(page, _)| page & PAGE_MASK | va & !PAGE_MASK);
+                let mut page = page(&mut r, va, globals);
+                if let Some((flags, _)) = back {
+                    page.size = crate::held::page_size(flags);
+                    page.global = flags & flag::GLOBAL != 0;
+                    page.user = flags & flag::USER != 0;
+                    page.frame &= !offset_mask(page.size);
+                }
                 let key = Key { pc: va, frame: physical(page, va) & PAGE_MASK, mode: CodeMode(if user { 12 } else { 0 }) };
                 assert_eq!(key.mode.cpl() == 3, user);
-                let id = 1 + r.next(3) as u32;
+                let id = back.map_or(1 + r.next(3) as u32, |(_, number)| number);
                 let table = area.table_for(key.mode);
                 let entry = Entry { base: va & !offset_mask(page.size), pcid: current, page };
                 area.set_page(&key, entry, PageId(id));
                 let new = (va & PAGE_MASK | flags_of(entry), id);
-                let slot = (table, area::page_offset(va) / 4);
+                assert_eq!(slot, (table, area::page_offset(va) / 4));
                 let old = then.pages.insert(slot, new).filter(|old| *old != new);
                 // Another page goes aside with its jumps, and what was there comes back or goes.
                 let gone = match old {
