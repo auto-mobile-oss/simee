@@ -136,7 +136,7 @@ jobs:
           WINDOWS_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/rust.diff" >> "$GITHUB_OUTPUT"
       # Whether a pull request waits for the Mac (scripts/ci/mac-pr-scope.sh, #4220): only for the
-      # `ci:mac` label or a change to macOS-only code. Every push to main runs `lint-test` in
+      # `ci:mac` label or a change to macOS-only code. Main has an hourly `lint-test` in
       # post-merge-mac.yml; the merge queue and the nightly run keep running it here.
       - id: mac-pr
         env:
@@ -1636,11 +1636,11 @@ jobs:
           name: whep-macos
           path: ${{ runner.temp }}/whep
           if-no-files-found: warn
-      # The native lints (the `macos-lint` action), about a minute: they run even when a test above
-      # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
-      # pull request's runs in `mac-cross-lint` on Linux. On the owner's Macs they are in `apps`, the
+      # The native lints (the `macos-lint` action), in the nightly run and a manual one only (#5627):
+      # `mac-cross-lint` lints the macOS code on Linux for every pull request. They run even when a
+      # test above failed, so one run shows both. On the owner's Macs they are in `apps`, the
       # shorter half; hosted they stay in `crates`, whose `macos` cache entry holds their builds.
-      - if: ${{ !cancelled() && matrix.part == (runner.environment == 'self-hosted' && 'apps' || 'crates') && needs.runner-scope.outputs.lint == 'true' }}
+      - if: ${{ !cancelled() && contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event_name) && matrix.part == (runner.environment == 'self-hosted' && 'apps' || 'crates') && needs.runner-scope.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
