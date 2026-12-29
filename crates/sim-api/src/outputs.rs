@@ -1353,7 +1353,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "crash_reports",
-        "[string] | {reports: [string], pending: boolean|null, pending_unknown?: string, unreported: [{pid: number, process: string, reason: string}]}",
+        "[string] | [{at: string|null, kind: \"crash\"|\"watchdog\", tag: string|null, process: string|null, pid: number|null, package: string|null,
+            summary: string|null, path: string}] | {reports: [string], details?: [object], pending: boolean|null, pending_unknown?: string,
+            unreported: [{pid: number, process: string, reason: string}]}",
     ),
     (
         "stand_ins",

@@ -137,7 +137,7 @@ const IOS: &[(&str, Early)] = &[
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
     ("clone", |p| clone_name(p).map(drop)),
     ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
-    ("crash_reports", |p| sim_core::crash_drain::wait_ms(p).map(drop)),
+    ("crash_reports", |p| crate::ios_failures::reports_request(p).map(drop)),
     ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
@@ -698,6 +698,8 @@ mod tests {
         assert!(refused("crash_reports", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("crash_reports", json!({"wait_ms": -1})).contains("`wait_ms` must be a whole number"));
         assert_eq!(android("crash_reports", json!({"bundle_id": "com.example.app", "wait_ms": 500})), Ok(()));
+        assert!(refused("crash_reports", json!({"details": true})).contains("only for iOS"));
+        assert_eq!(android("crash_reports", json!({"details": false})), Ok(()));
         // `failures_watch`: the app's name, the cursor, the wait.
         assert!(refused("failures_watch", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("failures_watch", json!({"cursor": "nope"})).contains("`cursor`"));
@@ -884,6 +886,8 @@ mod tests {
         assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
         assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
         assert!(refused("crash_reports", json!({"wait_ms": "soon"})).contains("`wait_ms` must be a whole number"));
+        assert!(refused("crash_reports", json!({"bundle_id": 3})).contains("`bundle_id` must be a string"));
+        assert!(refused("crash_reports", json!({"details": "yes"})).contains("`details` must be true or false"));
         assert!(refused("failures_watch", json!({"cursor": "f2||"})).contains("iOS `failures_watch`"));
         assert!(refused("read", json!({})).contains("`path`"));
         assert!(refused("rm", json!({})).contains("`path`"));

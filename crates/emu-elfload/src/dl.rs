@@ -48,23 +48,18 @@ pub extern "C" fn error() -> *const c_char {
     answer.ok().flatten().unwrap_or(std::ptr::null())
 }
 
-/// `dlopen`: who asks is told by where it returns to, as on Android.
-#[unsafe(naked)]
-pub extern "C" fn open() {
-    std::arch::naked_asm!("mov x2, x30", "b {f}", f = sym open_from)
-}
-
-/// `dlsym`, in the same way.
-#[unsafe(naked)]
-pub extern "C" fn symbol() {
-    std::arch::naked_asm!("mov x2, x30", "b {f}", f = sym symbol_from)
-}
-
-/// `android_dlopen_ext`, in the same way.
-#[unsafe(naked)]
-pub extern "C" fn open_more() {
-    std::arch::naked_asm!("mov x3, x30", "b {f}", f = sym open_more_from)
-}
+crate::arch::caller_address!(
+    /// `dlopen`: who asks is told by where it returns to, as on Android.
+    pub open, open_from, 2
+);
+crate::arch::caller_address!(
+    /// `dlsym`, in the same way.
+    pub symbol, symbol_from, 2
+);
+crate::arch::caller_address!(
+    /// `android_dlopen_ext`, in the same way.
+    pub open_more, open_more_from, 3
+);
 
 /// `android_dlextinfo`.
 #[repr(C)]

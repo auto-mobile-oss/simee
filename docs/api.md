@@ -345,10 +345,10 @@ screenshot says to use native. Other methods refuse the key.
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
-| `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
+| `key` (`android_keycode`) | emu's console keyboard (API 34+); refused under a stock emulator | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
 | `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` and `return` | n/a | n/a |
-| `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
+| `button` | emu's console keyboard; refused under a stock emulator | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | simee's guest agent (API 30+): the activity service's own dump of `activities`, with no shell | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
 | `wear` | missing (the guest agent) | `adb shell input keyevent KEYCODE_SLEEP`/`KEYCODE_WAKEUP` read back from `dumpsys power`; `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE` for tiles, complications and watch faces | n/a | n/a |
@@ -736,6 +736,14 @@ simee wait-for booted '{"elementId": "total"}' --for text_equals --text '$12'
 simee wait-for booted --for stable
 ```
 
+## Keys under a stock emulator
+
+A stock emulator's console answers `OK` to `event send EV_KEY` and passes no key on to Android (seen on emulator 37.2.13 with
+API 30 and 36 images, whose keyboard is a virtio device; #5656). So there `key` and `button` refuse `backend: native`, `auto`
+presses with `adb shell input` and says so in `fallback_reason`, and `type`, `clear`, `select` and `key {usage}` use
+`input text`, `keyevent` and `keycombination` over adb. `clear` and `select` need API 33: before it `input keycombination`
+is missing (API 30) or types the letter of Ctrl+A (API 31), so they are refused there.
+
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
@@ -761,7 +769,9 @@ keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does not
 - Android types one key stroke every 5 ms: a burst with no gap lost stretches of text in Gboard on API 34 to 36.
 - Android's `clear: true` empties the focused field first (Ctrl+A, then Delete). `select` extends a selection with
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
-  replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
+  replaces it. The Shift of a typed capital or symbol can stay in the text view's state on API 36, and the next Shift then
+  selects nothing (#5853), so `select` first presses Shift+Left and Right, which leave the caret where it was: only where
+  adb says there is a caret with text before it (`sim_core::textedit::DROP_SHIFT`). The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
   `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `all` is Alt+Right, Alt+Down, Shift+Alt+Up, Shift+Alt+Left with Alt and Shift each pressed once
   and held (a modifier released and pressed again can lock instead, and then nothing is selected, #2213), `clear` is that then
@@ -1172,10 +1182,16 @@ says what an agent needs to choose and call it. The rest is here.
   16 MiB; a tag whose dump reached that (DropBox prints oldest first, so its newest reports are missing) puts one line
   starting `incomplete:` first in the list, naming the tag. An ANR's summary is its `Subject:` (else `Reason:`) line found in the
   first 4 KiB of the entry, because Android 16 starts an entry with the `/proc/pressure/*` dumps, before the subject.
+- `crash_reports {bundle_id}` keeps one app's reports, on both platforms. On iOS the list is of report files' paths, and
+  `details: true` (#5588) lists `failures_watch`'s entries without the report's text instead, so a caller can tell which process
+  each is for: `{at, kind, tag, process, pid, package, summary, path}`, `package` being the bundle id and `tag` the report's
+  `bug_type`. What a report doesn't say is null. A report that names no app stays in the whole list and is never `bundle_id`'s.
+  With `wait_ms`, `reports` stays the paths and the entries are under `details`. Android refuses `details: true`; each
+  report's first line says as much there.
 - `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
   instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
   captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the
-  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process by its pid. A crash after the call began isn't
+  reports again (every 0.5 s on iOS, 2 s on Android) until one written in that time names each process (`bundle_id`'s alone, if given) by its pid. A crash after the call began isn't
   waited for. `pending: true` names in `unreported` what still has no report at the end; `pending: null`, with the reason in
   `pending_unknown`, is a log that couldn't be read, and then nothing is waited for.
   On iOS a crash is a line of `launchd_sim` that says a process `exited due to` SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP or

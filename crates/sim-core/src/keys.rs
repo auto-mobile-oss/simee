@@ -543,6 +543,16 @@ pub fn scancode(code: u16) -> Option<u16> {
     QWERTY2_KL.iter().find(|(_, n)| *n == bare).map(|(scan, _)| *scan)
 }
 
+/// The Android keycode the guest's keyboard layout gives Linux scan code `scan`.
+pub fn scancode_keycode(scan: u16) -> Option<u16> {
+    QWERTY2_KL.iter().find(|(s, _)| *s == scan).and_then(|(_, n)| lookup(n))
+}
+
+/// `input keyevent` for single presses, one after the other.
+pub fn keyevents_command(keys: &[u16]) -> String {
+    format!("input keyevent {}", keys.iter().map(u16::to_string).collect::<Vec<_>>().join(" "))
+}
+
 /// Every key's scan code for the native path, or the first key the keyboard lacks.
 pub fn scancodes(keys: &[u16]) -> Result<Vec<u16>, String> {
     keys.iter()

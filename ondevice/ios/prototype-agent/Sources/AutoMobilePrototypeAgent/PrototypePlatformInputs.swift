@@ -103,14 +103,83 @@
         }
     }
 
+    /// The system's switch at the end of a list row. It shows the row's state and leaves every touch to
+    /// the row, which is one button: a switch that took its own would toggle beside it.
+    @MainActor
+    struct PrototypePlatformSwitchMark: View {
+        @Environment(\.prototypePalette) private var palette
+        let isOn: Bool
+
+        var body: some View {
+            PrototypeSystemSwitch(
+                isOn: isOn,
+                tint: palette.themed ? UIColor(ComponentColors(palette: palette).switchOn) : nil,
+                toggle: { isOn }
+            )
+            .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: Icon button
+
+    /// SwiftUI's round button in the style nearest to the variant; iOS has no outlined one, so that is
+    /// the gray one.
+    @MainActor
+    struct PrototypePlatformIconButtonView: View {
+        @Environment(\.prototypePalette) private var palette
+        @Environment(\.isEnabled) private var isEnabled
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let style: Style?
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            let color = colors.authored(style?.color)
+            Group {
+                switch node.variant {
+                case "filled": button(color ?? colors.onPrimary).buttonStyle(.borderedProminent)
+                case "tonal": button(color ?? colors.primary).buttonStyle(.bordered)
+                case "outlined": button(color ?? colors.content).buttonStyle(.bordered).tint(.gray)
+                default: button(color ?? colors.primary).buttonStyle(.borderless)
+                }
+            }
+            .buttonBorderShape(.circle)
+            .tint(colors.primary)
+            .frame(minWidth: 44, minHeight: 44)
+        }
+
+        private func button(_ color: Color) -> some View {
+            Button { model.activate(.node(node)) } label: {
+                ZStack {
+                    if let symbol = prototypeSymbol(node.icon) { PrototypeGlyph(symbol: symbol) }
+                }
+                .font(.title3)
+                .foregroundColor(isEnabled ? color : Color(UIColor.tertiaryLabel))
+                .frame(minWidth: 24, minHeight: 24)
+            }
+        }
+    }
+
     // MARK: Checkbox, radio group
+
+    /// The circle that fills with a checkmark, alone or at the end of a list row.
+    @MainActor
+    struct PrototypePlatformCheckMark: View {
+        @Environment(\.prototypePalette) private var palette
+        let isOn: Bool
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            PrototypeGlyph(symbol: isOn ? "checkmark.circle.fill" : "circle")
+                .font(.title2)
+                .foregroundColor(isOn ? colors.primary : colors.contentVariant)
+        }
+    }
 
     /// iOS has no checkbox: the circle that fills with a checkmark, as when choosing several rows of
     /// a system list.
     @MainActor
     struct PrototypePlatformCheckboxView: View {
-        @Environment(\.prototypePalette) private var palette
-        private var colors: ComponentColors { ComponentColors(palette: palette) }
         let node: PrototypeNode
         let model: PrototypeModel
 
@@ -121,9 +190,7 @@
                 model.toggle(key, then: node.onTap ?? [])
             } label: {
                 HStack(spacing: 12) {
-                    PrototypeGlyph(symbol: isOn ? "checkmark.circle.fill" : "circle")
-                        .font(.title2)
-                        .foregroundColor(isOn ? colors.primary : colors.contentVariant)
+                    PrototypePlatformCheckMark(isOn: isOn)
                     if let label = node.label { Text(label) }
                 }
                 .frame(minHeight: 44)

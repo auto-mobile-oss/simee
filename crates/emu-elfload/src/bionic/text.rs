@@ -397,6 +397,28 @@ pub unsafe extern "C" fn wcstold(s: *const u32, end: *mut *const u32) -> uint64x
     parsed(&text, s, end)
 }
 
+/// The next number after `x` on the way to a `long double`.
+#[allow(improper_ctypes_definitions, reason = "Android passes a long double in a q register, as this type is")]
+pub extern "C" fn nexttoward(x: f64, y: uint64x2_t) -> f64 {
+    // SAFETY: two types of 16 bytes, each of which may hold any.
+    match quad::order(quad::of(x), unsafe { std::mem::transmute::<uint64x2_t, u128>(y) }) {
+        None => f64::NAN,
+        Some(std::cmp::Ordering::Equal) => x,
+        Some(std::cmp::Ordering::Less) => x.next_up(),
+        Some(std::cmp::Ordering::Greater) => x.next_down(),
+    }
+}
+#[allow(improper_ctypes_definitions, reason = "as above")]
+pub extern "C" fn nexttowardf(x: f32, y: uint64x2_t) -> f32 {
+    // SAFETY: as above.
+    match quad::order(quad::of(f64::from(x)), unsafe { std::mem::transmute::<uint64x2_t, u128>(y) }) {
+        None => f32::NAN,
+        Some(std::cmp::Ordering::Equal) => x,
+        Some(std::cmp::Ordering::Less) => x.next_up(),
+        Some(std::cmp::Ordering::Greater) => x.next_down(),
+    }
+}
+
 /// A string for a message, or what stands for none.
 pub unsafe fn shown(s: *const c_char) -> String {
     if s.is_null() { "?".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }

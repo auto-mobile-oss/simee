@@ -54,6 +54,8 @@ val FEATURES =
     PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND, PackageManager.FEATURE_FAKETOUCH, PackageManager.FEATURE_SCREEN_PORTRAIT,
     PackageManager.FEATURE_SCREEN_LANDSCAPE, PackageManager.FEATURE_WIFI, PackageManager.FEATURE_WIFI_DIRECT, PackageManager.FEATURE_AUDIO_OUTPUT,
     PackageManager.FEATURE_RAM_NORMAL, PackageManager.FEATURE_INPUT_METHODS,
+    // An empty one, which says of itself that it stands in (WebView.kt).
+    PackageManager.FEATURE_WEBVIEW,
   )
 
 /** Who signed it, for the caller whose [flags] ask. */

@@ -30,12 +30,13 @@ def Alone (n : Nat) (s : Segment) : Prop :=
   0 < s.memsz.val ∧ s.filesz.val ≤ s.memsz.val ∧ s.offset.val + s.filesz.val ≤ n ∧
     s.vaddr.val + s.memsz.val ≤ 2 ^ 32
 
-/-- `b` comes after `a`, and on later pages unless both are of one kind. -/
+/-- `b` comes after `a`, and on later pages unless both are written or neither is. -/
 def After (a b : Segment) : Prop :=
   a.vaddr.val + a.memsz.val ≤ b.vaddr.val ∧
-    (a.kind = b.kind ∨ (a.vaddr.val + a.memsz.val - 1) / 16384 < b.vaddr.val / 16384)
+    ((a.kind = .Variable ↔ b.kind = .Variable) ∨ (a.vaddr.val + a.memsz.val - 1) / 16384 < b.vaddr.val / 16384)
 
-/-- The segments make an image: some, each mappable, in order, no page of two kinds. -/
+/-- The segments make an image: some, each mappable, in order, no page with
+bytes that are written beside ones that are not. -/
 def Image (n : Nat) (l : List Segment) : Prop :=
   l ≠ [] ∧ (∀ s ∈ l, Alone n s) ∧ l.Pairwise After
 
@@ -82,8 +83,9 @@ theorem segment_ok_spec (s : Segment) (n : U64) :
   step*
 
 @[step]
-theorem same_kind_spec (a b : SegmentKind) : same_kind a b ⦃ r => r = true ↔ a = b ⦄ := by
-  unfold same_kind
+theorem may_share_spec (a b : SegmentKind) :
+    may_share a b ⦃ r => r = true ↔ (a = .Variable ↔ b = .Variable) ⦄ := by
+  unfold may_share
   cases a <;> cases b <;> simp
 
 @[step]
@@ -100,7 +102,7 @@ theorem follows_spec (n : Nat) (a b : Segment) (ha : Alone n a) :
     constructor
     · intro h; exact ⟨by scalar_tac, Or.inl this⟩
     · rintro ⟨h, -⟩; scalar_tac
-  · have hne : a.kind ≠ b.kind := fun h => by simp_all
+  · have hne : ¬(a.kind = .Variable ↔ b.kind = .Variable) := fun h => by simp_all
     step as ⟨u, hu1, hu2, hu3⟩
     step as ⟨d, hd⟩
     obtain ⟨-, -, hu⟩ := hu3 (by omega)
@@ -229,10 +231,11 @@ theorem plan_spec (segments : Slice Segment) (n : U64) :
         exact hz' (hs3.mpr (by rw [hie, h]; rfl))
   · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp⟩
 
-/-- In an image, two bytes on one page are of one kind: no page has to be both written and run. -/
+/-- In an image, of two bytes on one page both are written or neither is: no page has to be both
+written and run. -/
 theorem Image.one_kind_a_page {n : Nat} {l : List Segment} (h : Image n l) {s t : Segment}
     (hs : s ∈ l) (ht : t ∈ l) {x y : Nat} (hx : Holds s x 1) (hy : Holds t y 1)
-    (hp : x / 16384 = y / 16384) : s.kind = t.kind := by
+    (hp : x / 16384 = y / 16384) : s.kind = .Variable ↔ t.kind = .Variable := by
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hs
   obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht
   obtain ⟨-, -, hpair⟩ := h

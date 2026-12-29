@@ -347,9 +347,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         }
         "timeout_s" if method == "build_app" => Int,
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
-        "apk" | "runtime" | "activity" | "system_image" if method == "host_app" => Str,
-        "steps" if method == "host_app" => Strings,
-        "strict" | "install" | "sandbox" | "network" if method == "host_app" => Bool,
+        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "steps" | "grant" if method == "host_app" => Strings,
+        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
+        "runtime" if method == "host_app" => Str,
+        "network" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
@@ -656,6 +658,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "album" => Str,
         // add_files (#3047): downloads or documents.
         "location" if method == "add_files" => Str,
+        // add_files on iOS (#5589): photos, videos and other files too.
+        "any_type" => Bool,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
@@ -1711,6 +1715,7 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (Platform::Ios, "crash_reports") => text(crate::ios_failures::reports_request(p)),
             (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();

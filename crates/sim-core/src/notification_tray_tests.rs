@@ -267,8 +267,15 @@ fn the_buttons_of_the_lists_headers_are_no_notifications_own() {
         button("list/0/button#clear-button", "clear-button", "Clear"),
         button("list/1/button#clear-button", "clear-button", "Clear"),
     ];
-    assert!(own_buttons(&frame("ios", "", true, headers.clone())).is_empty());
+    assert!(own_buttons(&frame("ios", "com.apple.springboard", true, headers.clone())).is_empty());
     let all = [headers, vec![button("opened/button", "", "Reply")]].concat();
-    let own: Vec<_> = own_buttons(&frame("ios", "", true, all)).iter().map(|(_, n)| n.label.clone()).collect();
+    let own: Vec<_> = own_buttons(&frame("ios", "com.apple.springboard", true, all)).iter().map(|(_, n)| n.label.clone()).collect();
     assert_eq!(own, [Some("Reply".to_owned())]);
+    // An app under Notification Center has a Reply button, a field and a Send button too.
+    let field = json!({"key": "field", "role": "text_field", "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}, "actions": ["set_text"], "children": []});
+    let answer = vec![field, button("app/reply", "", "Reply"), button("app/send", "", "Send")];
+    for (app, theirs) in [("com.apple.springboard", true), ("a.chat", false)] {
+        let f = frame("ios", app, true, answer.clone());
+        assert_eq!((!own_buttons(&f).is_empty(), reply_field(&f).is_some()), (theirs, theirs), "{app}");
+    }
 }

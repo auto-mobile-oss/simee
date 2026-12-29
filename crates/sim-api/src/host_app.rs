@@ -40,6 +40,8 @@ struct Request {
     /// As given, for the answer.
     lines: Vec<String>,
     steps: Vec<Step>,
+    /// Permissions the app starts with, as if the user had given them before.
+    grant: Vec<String>,
     strict: bool,
     /// Whether the app's code is confined to the run's folder, with no network.
     sandbox: bool,
@@ -60,11 +62,17 @@ impl Request {
             return Err(format!("`{name}` is for an iOS app (`app`), not for an APK"));
         }
         let (lines, steps) = steps_of(p)?;
+        let grant: Vec<String> = match p.get("grant") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.iter().map(permission).collect::<Result<_, _>>()?,
+            Some(v) => return Err(format!("`grant` is a list of permissions such as android.permission.CAMERA, not {v}")),
+        };
         Ok(Request {
             apk,
             activity,
             steps,
             lines,
+            grant,
             strict: opt_bool(p, "strict")?.unwrap_or(false),
             sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
             timeout: timeout_of(p)?,
@@ -101,6 +109,13 @@ pub(crate) fn timeout_of(p: &Value) -> Result<Duration, String> {
             .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
     };
     Ok(Duration::from_secs(secs))
+}
+
+/// A permission's name: one line, with a dot in it.
+fn permission(v: &Value) -> Result<String, String> {
+    let known = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
+    let name = v.as_str().filter(|n| n.contains('.') && n.chars().all(known));
+    name.map(str::to_owned).ok_or_else(|| format!("`grant` holds permissions such as android.permission.CAMERA, not {v}"))
 }
 
 /// The deadline a call's defaults decide, in seconds: what `schema.rs` checks the advertised default against.
@@ -247,6 +262,7 @@ impl Staying {
             apk: &self.ready.apk,
             activity: None,
             steps: &[],
+            grant: &[],
             strict: None,
             live: Some(live),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
@@ -299,6 +315,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         apk: &with.apk,
         activity: req.activity.as_deref(),
         steps: &req.steps,
+        grant: &req.grant,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },

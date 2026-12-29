@@ -23,6 +23,7 @@ fn what_an_ios_app_has_not_got_is_refused_by_name() {
         (json!({"app": "/x.app", "apk": "/x.apk"}), "give one of them"),
         (json!({"app": "/x.app", "strict": true}), "`strict` is for Android"),
         (json!({"app": "/x.app", "activity": "a.B"}), "`activity` is for Android"),
+        (json!({"app": "/x.app", "grant": ["android.permission.CAMERA"]}), "`grant` is for Android"),
         (json!({"app": "/x.app", "install": true}), "`install` is for Android"),
         (json!({"app": "/x.app", "system_image": "/s"}), "`system_image` is for Android"),
         (json!({"app": "/x.app", "steps": ["back"]}), "back"),

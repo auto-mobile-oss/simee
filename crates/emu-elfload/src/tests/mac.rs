@@ -43,7 +43,7 @@ fn load(m: &Made) -> Result<Library, String> {
 
 fn word(l: &Library, at: u64) -> u64 {
     // SAFETY: the callers ask for words of a segment that may be read.
-    unsafe { ((l.image.address() + at) as *const u64).read() }
+    unsafe { ((l.exports.base + at) as *const u64).read() }
 }
 
 /// Calls JNI_OnLoad with nothing.
@@ -255,6 +255,49 @@ fn relocations_only_into_data() {
     assert_eq!(load(&m).unwrap_err(), refused, "a bitmap past the end");
 }
 
+/// A branch reaches 128 MB: the library may be larger, but not what lies between its first changed instruction and its end.
+#[test]
+fn a_library_may_be_larger_than_a_branch_reaches() {
+    let made = || {
+        let mut m = Made::new();
+        // mrs x3, TPIDR_EL0, and JNI_OnLoad as it was.
+        m.code(&[0xd53b_d043, 0x5280_0020, 0x72a0_0020, 0xd65f_03c0]);
+        m
+    };
+    let mut m = made();
+    m.behind(300 << 20);
+    let l = load(&m).unwrap();
+    assert_eq!((l.reads, on_load(&l)), (1, 0x1_0001));
+    let mut m = made();
+    // The writable segment's size in memory.
+    m.put(m.header(1) + 40, 130 << 20);
+    assert_eq!(load(&m).unwrap_err(), "its code is too far from what replaces 1 instructions");
+}
+
+#[test]
+fn a_library_may_be_built_for_smaller_pages() {
+    for by in [0x1000, 0x2000, 0x3000, 0x4000] {
+        let mut m = Made::new();
+        m.behind(by);
+        m.put(m.header(0) + 48, 0x1000);
+        m.put(m.header(1) + 48, 0x1000);
+        // PT_GNU_RELRO, the first 4 KB of what is written.
+        let seal = [4 << 32 | 0x6474_e552, DYNAMIC, DYNAMIC + by, 0, 0x1000, 0x1000, 1];
+        (0..).zip(seal).for_each(|(i, v)| m.put(m.header(3) + 8 * i, v));
+        m.put(52, 56 << 16 | 4 << 32);
+        m.relocation(0, DATA + by, 1027, CODE + by);
+        m.tag(7, RELAS + by);
+        m.tag(8, 24);
+        let l = load(&m).unwrap();
+        assert_eq!((l.exports.base % 0x1000, on_load(&l)), (0, 0x1_0001), "{by:#x}");
+        assert_eq!(word(&l, DATA + by), l.exports.base + CODE + by, "{by:#x}");
+        // What is written later is on a page with the end of what isn't.
+        // SAFETY: the made library's own variable, which nothing else reads or writes.
+        unsafe { ((l.exports.base + DATA + by) as *mut u64).write_volatile(7) };
+        assert_eq!(word(&l, DATA + by), 7);
+    }
+}
+
 #[test]
 fn a_refusal_gives_memory_back() {
     let mut m = Made::new();
@@ -296,4 +339,31 @@ fn the_fixture_apps_library_is_the_one_made_here() {
     }
     assert!(std::fs::read(path).unwrap() == made.bytes, "src/tests/libfixture.so is stale");
     assert_eq!(on_load(&load(&made).unwrap()), 0x1_0006);
+}
+
+/// What Kotlin's `Natives` packs is read as it was written, and nothing shorter is.
+#[test]
+fn what_java_packs_for_a_window_is_read_whole_or_not_at_all() {
+    use crate::window::{Rect, Shape, within, words};
+    let ints = |all: &[i32]| all.iter().flat_map(|n| n.to_ne_bytes()).collect::<Vec<u8>>();
+    let whole = |bytes: &[u8], read: &dyn Fn(&[u8]) -> bool| (0..bytes.len()).all(|n| !read(&bytes[..n])) && read(bytes);
+
+    // A key: its kind, source, device, action, flags and meta, two times, and its code, repeats and scan code.
+    let key = [ints(&[1, 0x101, 4, 0, 8, 0]), 5i64.to_ne_bytes().to_vec(), 6i64.to_ne_bytes().to_vec(), ints(&[29, 0, 30])].concat();
+    assert!(whole(&key, &|b| crate::input::read(b).is_some()));
+    let numbers: Vec<i32> = (0..crate::configuration::NUMBERS as i32).collect();
+    let configuration = [b"enUS".to_vec(), ints(&numbers)].concat();
+    assert!(whole(&configuration, &|b| crate::configuration::read(b).is_some()));
+
+    let shape = |width, height, format| words(Shape { width, height, format });
+    assert_eq!((shape(3, 1, 4), shape(1080, 2400, 1), shape(16384, 16384, 1)), (Some(1), Some(1_296_000), Some(134_217_728)));
+    for (w, h, f) in [(0, 1, 1), (1, -1, 1), (16385, 1, 1), (i32::MAX, i32::MAX, 1), (1, 1, 0), (1, 1, 22)] {
+        assert_eq!(shape(w, h, f), None, "{w}x{h} format {f}");
+    }
+
+    let all = Rect { left: 0, top: 0, right: 100, bottom: 50 };
+    let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
+    let part = |left, top, right, bottom| sides(within(Rect { left, top, right, bottom }, all));
+    assert_eq!((part(10, 20, 30, 40), part(-5, -5, 500, 10)), ([10, 20, 30, 40], [0, 0, 100, 10]));
+    assert_eq!((part(5, 5, 5, 9), part(200, 0, 300, 50)), (sides(all), sides(all)), "a part that is empty is all of it");
 }

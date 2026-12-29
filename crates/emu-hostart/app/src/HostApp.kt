@@ -127,6 +127,7 @@ object HostApp {
     val platform = Platform(File(resources), signers("platform-signers"), permissions)
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
+    permissions.give(File(work, "grants.txt").takeIf { it.isFile }?.readLines().orEmpty())
     Fonts.dir = File(File(work, "fonts.txt").readText())
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")
@@ -186,6 +187,8 @@ object HostApp {
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
     Natives.pixels()
+    Surfaces.install()
+    EmptyWebView.install()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {
       check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }

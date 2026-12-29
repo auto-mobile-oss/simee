@@ -101,19 +101,7 @@ macro_rules! same_but_errno {
 }
 pub(crate) use same_but_errno;
 
-/// A function with variable arguments: `$with` gets them all.
-macro_rules! variadic {
-    ($($name:ident, $with:ident;)*) => { $(
-        #[unsafe(naked)]
-        pub extern "C" fn $name() {
-            std::arch::naked_asm!(
-                "adrp x16, {with}@PAGE", "add x16, x16, {with}@PAGEOFF", "b {all}",
-                with = sym $with, all = sym $crate::calls::variable,
-            )
-        }
-    )* };
-}
-pub(crate) use variadic;
+pub(crate) use crate::arch::variadic;
 
 /// The host's function for a name of Android's C library, or the place of its variable.
 #[rustfmt::skip]
@@ -128,7 +116,7 @@ pub fn find(name: &CStr) -> Option<u64> {
     if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)) {
         return Some(at);
     }
-    use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
+    use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, crate::activity as aa, crate::configuration as ac, crate::input as ai, crate::window as aw, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
         b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => o::getenv,
@@ -256,6 +244,13 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"getnameinfo" => k::getnameinfo, b"nice" => o::nice, b"readdir_r" => f::readdir_r, b"strlcat" => sys::strlcat,
         b"strtoumax" => t::strtoull, b"strtoimax" => t::strtoll, b"__strncat_chk" => c::strncat, b"__strlcat_chk" => c::strlcat,
         b"sysinfo" => o::sysinfo, b"pthread_rwlockattr_init" => p::rwlockattr_init, b"pthread_rwlockattr_destroy" => p::rwlockattr_init,
+        b"pthread_getcpuclockid" => p::getcpuclockid, b"fscanf" => s::fscanf, b"vfscanf" => s::vfscanf, b"vprintf" => s::vprintf,
+        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv,
+        b"mallinfo" => o::mallinfo, b"sched_getcpu" => o::getcpu, b"ASharedMemory_setProt" => o::shared_set_protection,
+        b"imaxdiv" => sys::ldiv, b"lldiv" => sys::ldiv, b"nexttoward" => t::nexttoward, b"nexttowardf" => t::nexttowardf,
+        b"inet_ntoa" => sys::inet_ntoa, b"gethostbyname" => k::gethostbyname, b"gethostbyname2" => k::gethostbyname2,
+        b"gethostbyaddr" => k::gethostbyaddr, b"__get_h_errno" => k::host_error, b"getprotobyname" => k::no_protocol,
+        b"getprotobynumber" => k::no_protocol,
         b"nextafter" => sys::nextafter, b"modf" => sys::modf, b"modff" => sys::modff, b"remainder" => sys::remainder,
         b"remainderf" => sys::remainderf, b"cbrtf" => sys::cbrtf, b"asinhf" => sys::asinhf, b"acoshf" => sys::acoshf,
         b"atanhf" => sys::atanhf, b"sinhf" => sys::sinhf, b"coshf" => sys::coshf, b"erfcf" => sys::erfcf,
@@ -288,6 +283,17 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pthread_gettid_np" => p::gettid_of, b"pthread_attr_getguardsize" => p::attr_getguardsize,
         b"pthread_mutexattr_setprotocol" => p::mutexattr_setprotocol, b"__android_log_assert" => s::log_assert,
         b"__android_log_buf_write" => s::log_buf_write,
+        // The phone's fonts.
+        b"ASystemFontIterator_open" => fonts::iterator_open, b"ASystemFontIterator_next" => fonts::iterator_next,
+        b"ASystemFontIterator_close" => fonts::iterator_close, b"AFont_close" => fonts::close, b"AFont_getFontFilePath" => fonts::path,
+        b"AFont_getWeight" => fonts::weight, b"AFont_isItalic" => fonts::is_italic, b"AFont_getLocale" => fonts::locale,
+        b"AFont_getCollectionIndex" => fonts::collection, b"AFont_getAxisCount" => fonts::axis_count,
+        b"AFont_getAxisTag" => fonts::axis_tag, b"AFont_getAxisValue" => fonts::axis_value,
+        // How long a frame may take, which a phone's kernel plans by and this one doesn't.
+        b"APerformanceHint_getManager" => o::hints, b"APerformanceHint_createSession" => o::hint_session,
+        b"APerformanceHint_getPreferredUpdateRateNanos" => o::hint_rate, b"APerformanceHint_updateTargetWorkDuration" => o::hinted,
+        b"APerformanceHint_reportActualWorkDuration" => o::hinted, b"APerformanceHint_closeSession" => o::hint_over,
+        b"android_res_nquery" => k::name_query, b"android_res_nresult" => k::name_result,
         // Floating point's flags have the same numbers, rounding hasn't.
         b"feclearexcept" => sys::feclearexcept, b"fetestexcept" => sys::fetestexcept, b"feraiseexcept" => sys::feraiseexcept,
         b"fegetround" => o::fegetround, b"fesetround" => o::fesetround,
@@ -309,6 +315,57 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"recvmmsg" => k::recvmmsg, b"recvmsg" => k::recvmsg, b"send" => k::send, b"sendmmsg" => k::sendmmsg,
         b"sendmsg" => k::sendmsg, b"sendto" => k::sendto, b"setsockopt" => k::setsockopt, b"shutdown" => k::shutdown,
         b"socket" => k::socket, b"socketpair" => k::socketpair,
+        // What a library that draws its own screen uses: its window, its input, its activity and the phone's configuration.
+        b"AConfiguration_copy" => ac::copy, b"AConfiguration_delete" => ac::delete,
+        b"AConfiguration_fromAssetManager" => ac::from_assets, b"AConfiguration_getCountry" => ac::country,
+        b"AConfiguration_getDensity" => ac::number::<4>, b"AConfiguration_getKeyboard" => ac::number::<5>,
+        b"AConfiguration_getKeysHidden" => ac::number::<7>, b"AConfiguration_getLanguage" => ac::language,
+        b"AConfiguration_getLayoutDirection" => ac::number::<18>, b"AConfiguration_getMcc" => ac::number::<0>,
+        b"AConfiguration_getMnc" => ac::number::<1>, b"AConfiguration_getNavHidden" => ac::number::<8>,
+        b"AConfiguration_getNavigation" => ac::number::<6>, b"AConfiguration_getOrientation" => ac::number::<2>,
+        b"AConfiguration_getScreenHeightDp" => ac::number::<16>, b"AConfiguration_getScreenLong" => ac::number::<11>,
+        b"AConfiguration_getScreenRound" => ac::number::<12>, b"AConfiguration_getScreenSize" => ac::number::<10>,
+        b"AConfiguration_getScreenWidthDp" => ac::number::<15>, b"AConfiguration_getSdkVersion" => ac::number::<9>,
+        b"AConfiguration_getSmallestScreenWidthDp" => ac::number::<17>, b"AConfiguration_getTouchscreen" => ac::number::<3>,
+        b"AConfiguration_getUiModeNight" => ac::number::<14>, b"AConfiguration_getUiModeType" => ac::number::<13>,
+        b"AConfiguration_new" => ac::new, b"AInputEvent_getDeviceId" => ai::device, b"AInputEvent_getSource" => ai::source,
+        b"AInputEvent_getType" => ai::kind, b"AInputQueue_attachLooper" => ai::attach,
+        b"AInputQueue_detachLooper" => ai::detach, b"AInputQueue_finishEvent" => ai::finish,
+        b"AInputQueue_getEvent" => ai::next, b"AInputQueue_hasEvents" => ai::has_events,
+        b"AInputQueue_preDispatchEvent" => ai::before, b"AKeyEvent_getAction" => ai::action,
+        b"AKeyEvent_getDownTime" => ai::down, b"AKeyEvent_getEventTime" => ai::time, b"AKeyEvent_getFlags" => ai::flags,
+        b"AKeyEvent_getKeyCode" => ai::first, b"AKeyEvent_getMetaState" => ai::meta, b"AKeyEvent_getRepeatCount" => ai::repeats,
+        b"AKeyEvent_getScanCode" => ai::second, b"AMotionEvent_getAction" => ai::action,
+        b"AMotionEvent_getAxisValue" => ai::axis, b"AMotionEvent_getButtonState" => ai::first,
+        b"AMotionEvent_getDownTime" => ai::down, b"AMotionEvent_getEdgeFlags" => ai::second,
+        b"AMotionEvent_getEventTime" => ai::time, b"AMotionEvent_getFlags" => ai::flags,
+        b"AMotionEvent_getHistoricalAxisValue" => ai::past_axis, b"AMotionEvent_getHistoricalEventTime" => ai::history_time,
+        b"AMotionEvent_getHistoricalOrientation" => ai::past::<8>, b"AMotionEvent_getHistoricalPressure" => ai::past::<2>,
+        b"AMotionEvent_getHistoricalRawX" => ai::past::<11>, b"AMotionEvent_getHistoricalRawY" => ai::past::<12>,
+        b"AMotionEvent_getHistoricalSize" => ai::past::<3>, b"AMotionEvent_getHistoricalToolMajor" => ai::past::<6>,
+        b"AMotionEvent_getHistoricalToolMinor" => ai::past::<7>, b"AMotionEvent_getHistoricalTouchMajor" => ai::past::<4>,
+        b"AMotionEvent_getHistoricalTouchMinor" => ai::past::<5>, b"AMotionEvent_getHistoricalX" => ai::past::<0>,
+        b"AMotionEvent_getHistoricalY" => ai::past::<1>, b"AMotionEvent_getHistorySize" => ai::history,
+        b"AMotionEvent_getMetaState" => ai::meta, b"AMotionEvent_getOrientation" => ai::now::<8>,
+        b"AMotionEvent_getPointerCount" => ai::pointers, b"AMotionEvent_getPointerId" => ai::pointer_id,
+        b"AMotionEvent_getPressure" => ai::now::<2>, b"AMotionEvent_getRawX" => ai::now::<11>,
+        b"AMotionEvent_getRawY" => ai::now::<12>, b"AMotionEvent_getSize" => ai::now::<3>,
+        b"AMotionEvent_getToolMajor" => ai::now::<6>, b"AMotionEvent_getToolMinor" => ai::now::<7>,
+        b"AMotionEvent_getToolType" => ai::tool, b"AMotionEvent_getTouchMajor" => ai::now::<4>,
+        b"AMotionEvent_getTouchMinor" => ai::now::<5>, b"AMotionEvent_getX" => ai::now::<0>,
+        b"AMotionEvent_getXOffset" => ai::offset_x, b"AMotionEvent_getXPrecision" => ai::precision_x,
+        b"AMotionEvent_getY" => ai::now::<1>, b"AMotionEvent_getYOffset" => ai::offset_y,
+        b"AMotionEvent_getYPrecision" => ai::precision_y, b"ANativeActivity_finish" => aa::finish,
+        b"ANativeActivity_hideSoftInput" => aa::hide_keyboard, b"ANativeActivity_setWindowFlags" => aa::set_window_flags,
+        b"ANativeActivity_setWindowFormat" => aa::set_window_format, b"ANativeActivity_showSoftInput" => aa::show_keyboard,
+        b"ANativeWindow_acquire" => aw::acquire, b"ANativeWindow_fromSurface" => aw::from_surface,
+        b"ANativeWindow_getBuffersDataSpace" => aw::colors, b"ANativeWindow_getFormat" => aw::format,
+        b"ANativeWindow_getHeight" => aw::height, b"ANativeWindow_getWidth" => aw::width, b"ANativeWindow_lock" => aw::lock,
+        b"ANativeWindow_release" => aw::release, b"ANativeWindow_setBuffersDataSpace" => aw::set_colors,
+        b"ANativeWindow_setBuffersGeometry" => aw::set_geometry, b"ANativeWindow_setBuffersTransform" => aw::set_transform,
+        b"ANativeWindow_setFrameRate" => aw::set_rate, b"ANativeWindow_setFrameRateWithChangeStrategy" => aw::set_rate_when,
+        b"ANativeWindow_toSurface" => aw::to_surface, b"ANativeWindow_tryAllocateBuffers" => aw::nothing_to_do,
+        b"ANativeWindow_unlockAndPost" => aw::post,
         // The app's assets.
         b"AAssetManager_fromJava" => a::from_java, b"AAssetManager_open" => a::open, b"AAsset_close" => a::close,
         b"AAsset_getBuffer" => a::buffer, b"AAsset_getLength" => a::length, b"AAsset_getLength64" => a::length,

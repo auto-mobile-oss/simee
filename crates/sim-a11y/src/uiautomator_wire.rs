@@ -578,7 +578,7 @@ pub fn text_chunks(text: &str) -> Vec<String> {
 }
 
 /// `s` as one word for the guest's shell.
-fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 

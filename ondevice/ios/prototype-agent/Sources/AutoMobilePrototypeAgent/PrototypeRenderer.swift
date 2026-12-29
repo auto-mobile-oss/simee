@@ -499,7 +499,11 @@
             case "listItem":
                 PrototypeListItemView(node: node, model: model, style: style)
             case "iconButton":
-                PrototypeIconButtonView(node: node, model: model, style: style)
+                if platformInputs {
+                    PrototypePlatformIconButtonView(node: node, model: model, style: style)
+                } else {
+                    PrototypeIconButtonView(node: node, model: model, style: style)
+                }
             case "fab":
                 PrototypeFabView(
                     node: node,
