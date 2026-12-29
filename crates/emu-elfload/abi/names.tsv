@@ -902,3 +902,16 @@ APerformanceHint_reportActualWorkDuration	ours	no	-	read	Android-only functions;
 APerformanceHint_closeSession	ours	no	-	read	Android-only functions; process.rs
 android_res_nquery	ours	no	-	read	Android-only functions; sockets.rs
 android_res_nresult	ours	no	-	read	Android-only functions; sockets.rs
+wcsncmp	shim	yes	-	read	wchar_t has a sign in glibc and none on Android
+wcscasecmp	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsncasecmp	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+wcsncpy	same	yes	-	read	
+wcslcpy	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+wcslcat	shim	no	-	read	glibc has them from 2.38; the host may have 2.35: own code
+wcsstr	same	yes	-	read	
+iswalnum	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+iswalnum_l	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+mbstowcs	shim	yes	-	read	Android's C locale is UTF-8 and glibc's is ASCII: ask with a C.UTF-8 locale_t, as text.rs does
+setitimer	same	yes	-	read	
+tmpfile	shim	yes	-	read	in TMPDIR, the app's cache folder; glibc uses /tmp
+pthread_exit	shim	yes	-	read	bionic's cleanup blocks run first, while the caller's stack is there (threads.rs)
