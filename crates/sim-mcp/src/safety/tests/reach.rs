@@ -45,6 +45,7 @@ impl Backend for Host {
                 json!({"device": {"udid": udid, "name": name, "state": "Booted"}})
             }
             "devices" => json!([{"udid": MINE, "name": "ci-1", "state": "Booted"}, {"udid": OTHER, "name": "desk", "state": "Booted"}]),
+            "devices_partial" => json!({"devices": [{"udid": MINE, "name": "ci-1"}, {"udid": OTHER, "name": "desk"}], "missing": []}),
             "devices_usage" => json!({"devices": [{"id": MINE, "name": "ci-1"}, {"id": OTHER, "name": "desk"}]}),
             "farm_status" => {
                 json!({"devices": [{"id": MINE, "name": "ci-1"}, {"id": OTHER, "name": "desk"}], "queue": [{"devices": [OTHER]}], "within": params[sim_api::WITHIN]})

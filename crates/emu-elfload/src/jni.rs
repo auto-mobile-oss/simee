@@ -1,4 +1,4 @@
-//! JNI. A library gets its own environment, whose functions swap x0 for ART's and jump to ART's function: only what
+//! JNI. A library gets its own environment, whose functions swap the first argument for ART's and jump to ART's function: only what
 //! has to know which library asks is written here. The functions with variable arguments (`...` and `va_list`) differ
 //! between Android's calls and Apple's, and end the process by name.
 
@@ -46,6 +46,10 @@ macro_rules! call {
 
 pub(crate) use call;
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "the Mac's windows, loopers, assets, bitmaps and OpenGL call the rest of JNI")
+)]
 impl Env {
     /// The address of JNI's function `n`.
     ///
@@ -64,6 +68,10 @@ impl Env {
     ///
     /// # Safety
     /// It is that, and the method hasn't returned.
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        allow(dead_code, reason = "the Mac's activity and input natives take their environment so")
+    )]
     pub unsafe fn of(argument: u64) -> Env {
         Env(argument as *const *const usize)
     }
@@ -219,6 +227,10 @@ impl Env {
 }
 
 /// Runs `f` with this thread's environment, which a thread that has none gets for that long.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "the Mac's loopers call Java from their own threads")
+)]
 pub fn here<T>(vm: *const c_void, f: impl FnOnce(Env) -> T) -> Option<T> {
     // SAFETY: ART's JavaVM, whose table has these three at 5, 6 and 7 with these arguments.
     unsafe {
@@ -323,7 +335,7 @@ impl State {
                 (113, _) => calls::get_static_method_id as *const () as usize,
                 (215, _) => register_natives as *const () as usize,
                 (219, _) => get_vm as *const () as usize,
-                (_, 2) => code.push(&thunk::narrow(n as u32).unwrap_or_else(|| thunk::forward(n as u32).into()))? as usize,
+                (_, 2) => code.push(&thunk::forwarding(n as u32))? as usize,
                 _ => code.push(&calls::variable_call(n))? as usize,
             };
         }
@@ -455,13 +467,11 @@ unsafe extern "C" fn register_natives(g: &Guest, class: Object, methods: *const 
 }
 
 /// What ART calls in place of `function`: nothing else (no code) for a critical one with every argument in a register.
-fn entry(library: &'static Loaded, name: &CStr, signature: &CStr, critical: bool, function: *const c_void) -> Vec<u32> {
+fn entry(library: &'static Loaded, name: &CStr, signature: &CStr, critical: bool, function: *const c_void) -> Vec<thunk::Unit> {
     let (f, l) = (function as u64, std::ptr::from_ref(library) as u64);
     let next = if critical { f } else { enter as *const () as u64 };
-    match calls::on_stack(signature.to_bytes(), critical) {
-        Some(moved) if !moved.is_empty() => thunk::stacked(&moved, f, l, next),
-        Some(_) if critical => Vec::new(),
-        Some(_) => thunk::native(f, l, next),
+    match calls::native_piece(signature.to_bytes(), critical, f, l, next) {
+        Some(piece) => piece,
         // ART knows the method, so its signature is a good one: this is a mistake of simee's.
         // SAFETY: a call that doesn't return, of three strings.
         None => unsafe {
@@ -475,7 +485,7 @@ fn entry(library: &'static Loaded, name: &CStr, signature: &CStr, critical: bool
 }
 
 /// Puts each method's code, where it has some, in the place of its function.
-fn place(pieces: &[Vec<u32>], methods: &mut [Method]) -> Option<()> {
+fn place(pieces: &[Vec<thunk::Unit>], methods: &mut [Method]) -> Option<()> {
     let mut code = Thunks::for_all(pieces)?;
     for (piece, m) in pieces.iter().zip(methods).filter(|(p, _)| !p.is_empty()) {
         m.function = code.push(piece)? as *const c_void;

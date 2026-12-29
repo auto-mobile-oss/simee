@@ -935,6 +935,7 @@ def cmd_check():
     errors += build_cfg_errors(crates)
     profile_errors, local = desktop_profile_errors(crates)
     errors += profile_errors
+    errors += desktop_smoke_errors(crates, local, read(DESKTOP_SMOKE))
     # `changes` runs every job when a name a job uses points at no file (or an include can't be
     # read); every pull request ran everything that way from late November to 2026-12-08, so
     # it fails here.
@@ -1195,6 +1196,20 @@ def desktop_profile_errors(crates):
     for n in sorted(k for k, zero in named.items() if not zero and k in local):
         errors.append("%s: [profile.ci.package.%s] should set opt-level = 0" % (DESKTOP, n))
     return errors, local
+
+
+DESKTOP_SMOKE = ".github/workflows/windows-desktop-smoke.yml"
+
+
+def desktop_smoke_errors(crates, local, text):
+    """The desktop's Windows smoke run starts for a push that changes any workspace crate the desktop builds: each
+    of `local` (desktop_deps) is in its push paths. A path of a crate that is gone fails too."""
+    push = text.split("\n  pull_request:", 1)[0]
+    listed = set(re.findall(r'^ +- "crates/([A-Za-z0-9_-]+)/\*\*"$', push, re.M))
+    needed = {os.path.basename(crates[n].dir) for n in local}
+    errors = ["%s: the desktop builds crates/%s; add it to the push paths" % (DESKTOP_SMOKE, d) for d in sorted(needed - listed)]
+    dirs = {os.path.basename(c.dir) for c in crates.values()}
+    return errors + ["%s: the push paths name crates/%s, which doesn't exist" % (DESKTOP_SMOKE, d) for d in sorted(listed - dirs)]
 
 
 REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')

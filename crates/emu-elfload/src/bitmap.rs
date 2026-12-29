@@ -123,6 +123,10 @@ fn read(e: Env, bitmap: Object) -> Option<(Info, Vec<u64>, Object)> {
 }
 
 /// A Bitmap's size and a copy of its pixels.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "OpenGL's Java classes copy a Bitmap, on the Mac")
+)]
 pub fn copied(e: Env, bitmap: Object) -> Option<(Info, Vec<u64>)> {
     let (info, pixels, buffer) = read(e, bitmap)?;
     e.drop_local(buffer);

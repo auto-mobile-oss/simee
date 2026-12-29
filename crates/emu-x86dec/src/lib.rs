@@ -21,6 +21,11 @@ mod model;
 #[cfg(test)]
 mod tests;
 
+/// This crate's files, by name in `src/`.
+#[cfg(feature = "source")]
+pub const SOURCES: [(&str, &str); 3] =
+    [("lib.rs", include_str!("lib.rs")), ("insn.rs", include_str!("insn.rs")), ("model.rs", include_str!("model.rs"))];
+
 pub use iced_x86::{Code as Form, CpuidFeature as Feature, FlowControl as Flow, Mnemonic as Op, Register as Reg};
 pub use insn::{Flags, Insn, Mem, Operand, Operands, Uses};
 pub use model::Model;
