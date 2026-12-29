@@ -345,10 +345,10 @@ screenshot says to use native. Other methods refuse the key.
 | Method | Android native | Android stock | iOS native | iOS stock |
 | --- | --- | --- | --- | --- |
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
-| `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
+| `key` (`android_keycode`) | emu's console keyboard (API 34+); refused under a stock emulator | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
 | `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` and `return` | n/a | n/a |
-| `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
+| `button` | emu's console keyboard; refused under a stock emulator | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | simee's guest agent (API 30+): the activity service's own dump of `activities`, with no shell | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
 | `wear` | missing (the guest agent) | `adb shell input keyevent KEYCODE_SLEEP`/`KEYCODE_WAKEUP` read back from `dumpsys power`; `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE` for tiles, complications and watch faces | n/a | n/a |
@@ -726,6 +726,14 @@ simee wait-for booted "Loading" --for disappear --timeout-ms 20000
 simee wait-for booted '{"elementId": "total"}' --for text_equals --text '$12'
 simee wait-for booted --for stable
 ```
+
+## Keys under a stock emulator
+
+A stock emulator's console answers `OK` to `event send EV_KEY` and passes no key on to Android (seen on emulator 37.2.13 with
+API 30 and 36 images, whose keyboard is a virtio device; #5656). So there `key` and `button` refuse `backend: native`, `auto`
+presses with `adb shell input` and says so in `fallback_reason`, and `type`, `clear`, `select` and `key {usage}` use
+`input text`, `keyevent` and `keycombination` over adb. `clear` and `select` need `keycombination`, which API 30's `input`
+doesn't have: they fail there with its error.
 
 ## Typing text (`type`)
 

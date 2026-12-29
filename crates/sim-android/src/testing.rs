@@ -1274,7 +1274,9 @@ impl FakeAdb {
 /// The fake adb: logs the call, then hands it to the script for its command (and, for `shell`, for the
 /// first word of what it runs). Each part holds only the arms and helpers its calls need, as `sh`
 /// parses a whole script before running any of it. See [`FAKE_ADB_PARTS`].
-const FAKE_ADB: &str = r#"echo "$*" >> "${0%/*}/adb.log"
+const FAKE_ADB: &str = r#"# A line on its input (`shell_unlisted`) runs, and is logged, as if it were an argument.
+case "$*" in "-s "*" shell -T") set -- -s "$2" shell "$(cat)";; esac
+echo "$*" >> "${0%/*}/adb.log"
 d="${0%/*}"
 # The command word and, for `shell`, the first word of what it runs: each part holds only the
 # arms its calls need: sh parses a script whole, and one script for every call was 78 KB. The
@@ -2513,6 +2515,8 @@ case "$2" in
     *"mAppUidStatsMap"*) net_traffic;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `type` under the stock emulator (#5656).
+    "input text "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
     # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
