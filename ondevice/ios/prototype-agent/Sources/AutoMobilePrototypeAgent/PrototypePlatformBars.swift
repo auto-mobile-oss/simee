@@ -39,10 +39,26 @@
         }
 
         var body: some View {
+            VStack(spacing: 0) {
+                if let accessory = node.child {
+                    PrototypeBottomAccessoryView(node: accessory, model: model)
+                        .padding(.leading, insets.left)
+                        .padding(.trailing, insets.right)
+                }
+                tabs
+            }
+            .task(id: files) {
+                for (id, file) in files {
+                    if let image = await PrototypeMediaPictures.load(file) { pictures[id] = image }
+                }
+            }
+        }
+
+        private var tabs: some View {
             let items = (node.items ?? []).map {
                 PrototypeSystemTabBar.Item(label: $0.label, image: image($0), showsLabel: showsLabels)
             }
-            Group {
+            return Group {
                 if #available(iOS 26, *), let search = node.searchTab {
                     // Both start at the top of the bar's frame, as UIKit's glass does.
                     HStack(alignment: .top, spacing: 0) {
@@ -64,11 +80,6 @@
             .padding(.trailing, insets.right)
             .padding(.top, insets.top)
             .padding(.bottom, insets.bottom)
-            .task(id: files) {
-                for (id, file) in files {
-                    if let image = await PrototypeMediaPictures.load(file) { pictures[id] = image }
-                }
-            }
         }
 
         private func choose(_ index: Int) {
@@ -104,6 +115,27 @@
             UIColor.gray.withAlphaComponent(0.3).setFill()
             $0.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
         }.withRenderingMode(.alwaysOriginal)
+    }
+
+    /// The node above the tabs (`ios.bottomAccessory`), on glass of its own since iOS 26 and on the bar's
+    /// material before. UIKit draws one only for a `UITabBarController`, which would own the whole screen.
+    @MainActor
+    private struct PrototypeBottomAccessoryView: View {
+        let node: PrototypeNode
+        let model: PrototypeModel
+
+        var body: some View {
+            let content = NodeView(node: node, model: model).frame(maxWidth: .infinity, minHeight: 48)
+            if #available(iOS 26, *) {
+                content
+                    .clipShape(Capsule())
+                    .glassEffect(.regular, in: Capsule())
+                    .padding(.horizontal, 21)
+                    .padding(.bottom, 8)
+            } else {
+                content.background(.bar)
+            }
+        }
     }
 
     /// The search tab, which iOS 26 sets apart from the others in a circle of its own. UIKit does that
