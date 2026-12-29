@@ -39,6 +39,7 @@ class PrototypeNotificationsModuleTest {
     var permission = PrototypePermissionState.GRANTED
     var blocked = emptySet<String>()
     var posted = listOf<Pair<String, PrototypeNotificationEntry>>()
+    var pending = listOf<Pair<String, PrototypeNotificationPending>>()
     var now = 1_000L
     var closed = false
 
@@ -55,7 +56,21 @@ class PrototypeNotificationsModuleTest {
         permission,
         blocked,
         posted.filter { it.first == prototypeId }.map { it.second },
+        pending.filter { it.first == prototypeId }.map { it.second },
       )
+
+    override fun schedule(
+      request: PrototypeNotificationRequest,
+      images: Map<String, ByteArray>,
+      delayMs: Long,
+    ) {
+      requests += request
+      this.images = images
+      pending = pending.filterNot { it.second.id == request.id }
+      pending +=
+        request.prototypeId to
+          PrototypeNotificationPending(request.id, request.group, now + delayMs)
+    }
 
     override fun post(request: PrototypeNotificationRequest, images: Map<String, ByteArray>) {
       requests += request
@@ -79,6 +94,7 @@ class PrototypeNotificationsModuleTest {
 
     override fun cancel(prototypeId: String, ids: Set<String>) {
       posted = posted.filterNot { it.first == prototypeId && it.second.id in ids }
+      pending = pending.filterNot { it.first == prototypeId && it.second.id in ids }
     }
 
     override fun close() {
@@ -249,6 +265,43 @@ class PrototypeNotificationsModuleTest {
     assertEquals(success, module.run("cancel", """{"id":"missing"}"""))
     assertEquals(success, module.run("cancel", """{"all":true}"""))
     assertTrue(source.posted.isEmpty())
+  }
+
+  @Test
+  fun `a scheduled notification is pending until it is due or canceled`() = runTest {
+    val module = module()
+    module.useAssets(Assets("photo"))
+    assertEquals(
+      success,
+      module.run("schedule", post("a", ""","delaySeconds":90,"group":"g","largeImage":"photo"""")),
+    )
+    assertEquals(success, module.run("schedule", post("b", ""","delaySeconds":5""")))
+    assertEquals(setOf("photo"), source.requests.first().images)
+    assertEquals(
+      args("""{"pending":[{"id":"a","fireAt":91000},{"id":"b","fireAt":6000}]}""")
+        .getValue("pending")
+        .jsonArray
+        .toSet(),
+      checkNotNull(module.platformReport).getValue("pending").jsonArray.toSet(),
+    )
+    assertEquals(JsonPrimitive(2), module.state.value["pending"])
+    assertEquals(JsonPrimitive(0), module.state.value["active"])
+
+    assertEquals(success, module.run("cancel", """{"group":"g"}"""))
+    assertEquals(listOf("b"), source.pending.map { it.second.id })
+    assertEquals(PlatformErrorCode.INVALID_ARGS, code(module.run("schedule", post("c"))))
+  }
+
+  @Test
+  fun `scheduled notifications count toward the limit`() = runTest {
+    val module = module()
+    repeat(PrototypeNotificationLimits.maxActive - 1) {
+      assertEquals(success, module.run("schedule", post("s$it", ""","delaySeconds":60""")))
+    }
+    assertEquals(success, module.run("post", post("now")))
+    assertEquals(PlatformErrorCode.TOO_MANY_IN_FLIGHT, code(module.run("post", post("more"))))
+    // One that is scheduled already may be posted or moved.
+    assertEquals(success, module.run("schedule", post("s0", ""","delaySeconds":70""")))
   }
 
   @Test

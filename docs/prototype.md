@@ -447,6 +447,21 @@ CtrlProxy, the stamped app shell and the agent of `prototype_launch` advertise `
 Android those two are the only ones that link `ondevice/android/prototype-recorder`, where the recorder is.
 ProtoViewer, the iOS Viewer and saved prototypes don't record.
 
+## Scheduled notifications
+
+`notifications.schedule` takes what `notifications.post` takes and `delaySeconds`, 1 to 604800. Until it is due the
+notification is under `pending` in `inspect`'s report, with its `fireAt`, and counts toward the limit of active ones.
+`notifications.cancel` removes it, and a `post` with its id replaces it. When it comes, `notifications.scheduledFired`
+runs; if the prototype is closed by then, it runs when the prototype is next shown.
+
+On Android (#4092):
+
+- It comes on time while the app is on screen. In the background Android may deliver it late, by up to three quarters
+  of the delay and at most an hour: an exact alarm there needs a permission that these apps don't ask for.
+- It comes even if Android has ended the app's process. After a restart of the device, or after "Force stop", it comes
+  when the prototype is next shown.
+- Its text and pictures wait in the app's private files, outside backups, and are deleted when it comes or is canceled.
+
 ## Bluetooth Low Energy
 
 A spec with `ble` in `requires.platform` and the `bluetooth` permission can scan, connect, read, write

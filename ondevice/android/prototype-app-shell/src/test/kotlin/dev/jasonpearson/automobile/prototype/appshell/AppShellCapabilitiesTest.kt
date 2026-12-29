@@ -45,7 +45,6 @@ class AppShellCapabilitiesTest {
   fun `the template never promises an SDK-gated, unregistered or unwired capability`() {
     val advertised = appShellTemplateCapabilities(platform)
     assertFalse("prototype_custom_shaders_v1" in advertised)
-    assertFalse("prototype_platform_notifications_scheduled_v1" in advertised)
     assertFalse("prototype_platform_test_v1" in advertised)
     // A stamped app gets no files from a host, and has no picker or camera behind these yet.
     listOf("camera", "mediaLibrary", "media_items").forEach {
