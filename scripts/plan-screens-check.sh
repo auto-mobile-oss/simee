@@ -14,10 +14,10 @@ server=
 app=
 # shellcheck disable=SC2329 # called by the trap
 clean() {
-  [ -z "$app" ] || "$simee" uninstall "$device" "$app" > /dev/null 2>&1 || true
+  [ -z "$app" ] || "$simee" uninstall "$device" "$app" >/dev/null 2>&1 || true
   if [ -n "$server" ]; then
-    kill -TERM "$server" 2> /dev/null || true
-    wait "$server" 2> /dev/null || true
+    kill -TERM "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
   fi
   if [ "${KEEP:-}" = 1 ]; then echo "kept $work"; else rm -rf "$work"; fi
 }
@@ -25,7 +25,7 @@ trap clean EXIT
 
 # spec TEXT: two screens, a counter that ticks on the first, TEXT on the second.
 spec() {
-  cat << JSON
+  cat <<JSON
 {"id": "plan-screens-check", "window": {"placement": {"type": "fullscreen"}}, "state": {"open": false, "runs": 0},
  "root": {"type": "column", "style": {"padding": {"top": 80, "start": 24}}, "children": [
    {"type": "text", "id": "title", "text": "Orders"},
@@ -34,18 +34,18 @@ spec() {
 JSON
 }
 stamp() { # NAME TEXT
-  spec "$2" > "$work/$1.json"
+  spec "$2" >"$work/$1.json"
   local out=$work/$1.apk extra=()
   if [ "$platform" = ios ]; then out=$work/$1.app extra=(--platform ios); fi
   if [ -n "$template" ]; then extra+=(--template "$template"); fi
-  "$simee" prototype-stamp "$work/$1.json" -o "$out" --label "Plan screens" ${extra[@]+"${extra[@]}"} --in-process > "$work/$1.out"
+  "$simee" prototype-stamp "$work/$1.json" -o "$out" --label "Plan screens" ${extra[@]+"${extra[@]}"} --in-process >"$work/$1.out"
   echo "$out"
 }
 old=$(stamp old 'Total: 12.00')
 new=$(stamp new 'Total: 13.00')
 app=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("package") or d.get("bundle_id"))' "$work/old.out")
 
-"$simee" serve > "$work/serve.log" 2>&1 &
+"$simee" serve >"$work/serve.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do
   [ ! -S "$SIMEE_STATE_DIR/simee.sock" ] || break
@@ -54,25 +54,25 @@ done
 export SIMEE_REQUIRE_SERVER=1
 
 "$simee" install "$device" "$old"
-"$simee" record-calls "$device" begin --name orders --screens "$work/orders.screens" > /dev/null
+"$simee" record-calls "$device" begin --name orders --screens "$work/orders.screens" >/dev/null
 "$simee" launch "$device" "$app"
 "$simee" tap "$device" --on "Show details"
 "$simee" record-calls "$device" end -o "$work/orders.yaml"
 cat "$work/orders.yaml"
 
 for i in $(seq "$runs"); do
-  "$simee" plan-run "$device" "$work/orders.yaml" --screens "$work/orders.screens" > "$work/run.json"
+  "$simee" plan-run "$device" "$work/orders.yaml" --screens "$work/orders.screens" >"$work/run.json"
   python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["screens"]["compared"] == 2, d["screens"]; print("playback", sys.argv[2], d["status"], d["duration_ms"], "ms")' "$work/run.json" "$i"
 done
 
 "$simee" install "$device" "$new"
 rc=0
-"$simee" plan-run "$device" "$work/orders.yaml" --screens "$work/orders.screens" > "$work/changed.json" 2> "$work/changed.err" || rc=$?
+"$simee" plan-run "$device" "$work/orders.yaml" --screens "$work/orders.screens" >"$work/changed.json" 2>"$work/changed.err" || rc=$?
 cat "$work/changed.err"
 [ "$rc" = 4 ] || {
   echo "the changed build ended with $rc, not 4"; exit 1
 }
-python3 -I - "$work/changed.json" << 'PY'
+python3 -I - "$work/changed.json" <<'PY'
 import json, os, sys
 d = json.load(open(sys.argv[1]))
 step = d["steps"][-1]
