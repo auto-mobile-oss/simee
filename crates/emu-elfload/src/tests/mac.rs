@@ -340,3 +340,30 @@ fn the_fixture_apps_library_is_the_one_made_here() {
     assert!(std::fs::read(path).unwrap() == made.bytes, "src/tests/libfixture.so is stale");
     assert_eq!(on_load(&load(&made).unwrap()), 0x1_0006);
 }
+
+/// What Kotlin's `Natives` packs is read as it was written, and nothing shorter is.
+#[test]
+fn what_java_packs_for_a_window_is_read_whole_or_not_at_all() {
+    use crate::window::{Rect, Shape, within, words};
+    let ints = |all: &[i32]| all.iter().flat_map(|n| n.to_ne_bytes()).collect::<Vec<u8>>();
+    let whole = |bytes: &[u8], read: &dyn Fn(&[u8]) -> bool| (0..bytes.len()).all(|n| !read(&bytes[..n])) && read(bytes);
+
+    // A key: its kind, source, device, action, flags and meta, two times, and its code, repeats and scan code.
+    let key = [ints(&[1, 0x101, 4, 0, 8, 0]), 5i64.to_ne_bytes().to_vec(), 6i64.to_ne_bytes().to_vec(), ints(&[29, 0, 30])].concat();
+    assert!(whole(&key, &|b| crate::input::read(b).is_some()));
+    let numbers: Vec<i32> = (0..crate::configuration::NUMBERS as i32).collect();
+    let configuration = [b"enUS".to_vec(), ints(&numbers)].concat();
+    assert!(whole(&configuration, &|b| crate::configuration::read(b).is_some()));
+
+    let shape = |width, height, format| words(Shape { width, height, format });
+    assert_eq!((shape(3, 1, 4), shape(1080, 2400, 1), shape(16384, 16384, 1)), (Some(1), Some(1_296_000), Some(134_217_728)));
+    for (w, h, f) in [(0, 1, 1), (1, -1, 1), (16385, 1, 1), (i32::MAX, i32::MAX, 1), (1, 1, 0), (1, 1, 22)] {
+        assert_eq!(shape(w, h, f), None, "{w}x{h} format {f}");
+    }
+
+    let all = Rect { left: 0, top: 0, right: 100, bottom: 50 };
+    let sides = |r: Rect| [r.left, r.top, r.right, r.bottom];
+    let part = |left, top, right, bottom| sides(within(Rect { left, top, right, bottom }, all));
+    assert_eq!((part(10, 20, 30, 40), part(-5, -5, 500, 10)), ([10, 20, 30, 40], [0, 0, 100, 10]));
+    assert_eq!((part(5, 5, 5, 9), part(200, 0, 300, 50)), (sides(all), sides(all)), "a part that is empty is all of it");
+}

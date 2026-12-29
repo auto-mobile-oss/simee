@@ -335,6 +335,99 @@ EXPORT uint8_t Java_simee_host_Natives_redFirst(env e, object c, object bitmaps,
   return answer(e, bitmaps, m, 2);
 }
 
+// The Surfaces an app draws into (app/src/Surfaces.kt): each has a number there where Android's has a pointer, and any
+// other goes to what answered before.
+#define OURS(h) ((h) > 0 && (h) < 1 << 20)
+enum { VALID, LOCK, POST, RELEASE, WIDTH, HEIGHT, FRAME, QUEUE, RESIZE, FROM_QUEUE, SURFACE_ANSWERS };
+static object keeper, ask[SURFACE_ANSWERS];
+// Surface's others, which have nothing to do for one of these.
+enum { BEHIND = QUEUE, ALLOCATE, SCALING, DISCONNECT, SHARED, REFRESH, RATE, DESTROY, SURFACE_NATIVES };
+static int64_t surface_was[SURFACE_NATIVES];
+#define ASK(e, slot, result, which, ...) (((result(*)(env, object, object, ...))(*(e))[slot])(e, keeper, ask[which], ##__VA_ARGS__))
+#define WAS(which, result, ...) ((result(*)(__VA_ARGS__))surface_was[which])
+
+static uint8_t surface_valid(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 117, uint8_t, VALID, h) : WAS(VALID, uint8_t, env, object, int64_t)(e, c, h);
+}
+static int64_t surface_lock(env e, object c, int64_t h, object canvas, object dirty) {
+  return OURS(h) ? ASK(e, 132, int64_t, LOCK, h, canvas, dirty) : WAS(LOCK, int64_t, env, object, int64_t, object, object)(e, c, h, canvas, dirty);
+}
+static void surface_post(env e, object c, int64_t h, object canvas) {
+  if (OURS(h)) ASK(e, 141, void, POST, h, canvas);
+  else WAS(POST, void, env, object, int64_t, object)(e, c, h, canvas);
+}
+static void surface_release(env e, object c, int64_t h) {
+  if (OURS(h)) ASK(e, 141, void, RELEASE, h);
+  else WAS(RELEASE, void, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_width(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 129, int32_t, WIDTH, h) : WAS(WIDTH, int32_t, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_height(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 129, int32_t, HEIGHT, h) : WAS(HEIGHT, int32_t, env, object, int64_t)(e, c, h);
+}
+static int64_t surface_frame(env e, object c, int64_t h) {
+  return OURS(h) ? ASK(e, 132, int64_t, FRAME, h) : WAS(FRAME, int64_t, env, object, int64_t)(e, c, h);
+}
+static uint8_t surface_behind(env e, object c, int64_t h) { return OURS(h) ? 0 : WAS(BEHIND, uint8_t, env, object, int64_t)(e, c, h); }
+static void surface_allocate(env e, object c, int64_t h) {
+  if (!OURS(h)) WAS(ALLOCATE, void, env, object, int64_t)(e, c, h);
+}
+static int32_t surface_scaling(env e, object c, int64_t h, int32_t mode) {
+  return OURS(h) ? 0 : WAS(SCALING, int32_t, env, object, int64_t, int32_t)(e, c, h, mode);
+}
+static int32_t surface_disconnect(env e, object c, int64_t h) { return OURS(h) ? 0 : WAS(DISCONNECT, int32_t, env, object, int64_t)(e, c, h); }
+static int32_t surface_shared(env e, object c, int64_t h, uint8_t on) {
+  return OURS(h) ? 0 : WAS(SHARED, int32_t, env, object, int64_t, uint8_t)(e, c, h, on);
+}
+static int32_t surface_refresh(env e, object c, int64_t h, uint8_t on) {
+  return OURS(h) ? 0 : WAS(REFRESH, int32_t, env, object, int64_t, uint8_t)(e, c, h, on);
+}
+static int32_t surface_rate(env e, object c, int64_t h, float rate, int32_t compatibility, int32_t strategy) {
+  return OURS(h) ? 0 : WAS(RATE, int32_t, env, object, int64_t, float, int32_t, int32_t)(e, c, h, rate, compatibility, strategy);
+}
+static void surface_destroy(env e, object c, int64_t h) {
+  if (!OURS(h)) WAS(DESTROY, void, env, object, int64_t)(e, c, h);
+}
+static int64_t queue_make(env e, object c, object name, uint8_t updates) { return ASK(e, 132, int64_t, QUEUE); }
+static void queue_resize(env e, object c, int64_t h, int64_t control, int64_t w, int64_t height, int32_t format) {
+  ASK(e, 141, void, RESIZE, h, w, height, format);
+}
+static void queue_destroy(env e, object c, int64_t h) { ASK(e, 141, void, RELEASE, h); }
+static int64_t surface_from_queue(env e, object c, int64_t had, int64_t queue) { return ASK(e, 132, int64_t, FROM_QUEUE, had, queue); }
+
+EXPORT uint8_t Java_simee_host_Natives_surfaces(env e, object c, object surface, object queue, object answers, object was) {
+  static const char *const asked[][2] = {
+    {"valid", "(J)Z"}, {"lock", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J"}, {"post", "(JLandroid/graphics/Canvas;)V"},
+    {"release", "(J)V"}, {"width", "(J)I"}, {"height", "(J)I"}, {"frame", "(J)J"}, {"queue", "()J"}, {"resize", "(JJJI)V"},
+    {"fromQueue", "(JJ)J"},
+  };
+  keeper = JNI(e, 21, object, object)(e, answers);
+  for (int i = 0; i < SURFACE_ANSWERS; i++)
+    if (!(ask[i] = JNI(e, 113, object, object, const char *, const char *)(e, answers, asked[i][0], asked[i][1]))) return 0;
+  JNI(e, 204, void, object, int32_t, int32_t, int64_t *)(e, was, 0, SURFACE_NATIVES, surface_was);
+  method s[] = {{"nativeIsValid", "(J)Z", (void *)surface_valid},
+                {"nativeLockCanvas", "(JLandroid/graphics/Canvas;Landroid/graphics/Rect;)J", (void *)surface_lock},
+                {"nativeUnlockCanvasAndPost", "(JLandroid/graphics/Canvas;)V", (void *)surface_post},
+                {"nativeRelease", "(J)V", (void *)surface_release},
+                {"nativeGetWidth", "(J)I", (void *)surface_width},
+                {"nativeGetHeight", "(J)I", (void *)surface_height},
+                {"nativeGetNextFrameNumber", "(J)J", (void *)surface_frame},
+                {"nativeIsConsumerRunningBehind", "(J)Z", (void *)surface_behind},
+                {"nativeAllocateBuffers", "(J)V", (void *)surface_allocate},
+                {"nativeSetScalingMode", "(JI)I", (void *)surface_scaling},
+                {"nativeForceScopedDisconnect", "(J)I", (void *)surface_disconnect},
+                {"nativeSetSharedBufferModeEnabled", "(JZ)I", (void *)surface_shared},
+                {"nativeSetAutoRefreshEnabled", "(JZ)I", (void *)surface_refresh},
+                {"nativeSetFrameRate", "(JFII)I", (void *)surface_rate},
+                {"nativeDestroy", "(J)V", (void *)surface_destroy},
+                {"nativeGetFromBlastBufferQueue", "(JJ)J", (void *)surface_from_queue}};
+  method q[] = {{"nativeCreate", "(Ljava/lang/String;Z)J", (void *)queue_make},
+                {"nativeUpdate", "(JJJJI)V", (void *)queue_resize},
+                {"nativeDestroy", "(J)V", (void *)queue_destroy}};
+  return answer(e, surface, s, sizeof s / sizeof *s) && answer(e, queue, q, 3);
+}
+
 // Where a start's time goes (app/src/Spans.kt): each section's begin and end as it happens, matched when they are
 // written. Taken from the first call of spans(), so a run nobody measures has none of this.
 struct event {
