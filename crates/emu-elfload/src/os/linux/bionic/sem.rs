@@ -225,12 +225,10 @@ pub unsafe extern "C" fn sem_timedwait(s: *mut u32, until: *const TimeSpec) -> c
         if decrement(count, false) > 0 {
             return 0;
         }
-        match sleep(count, shared, shared | MINUS_ONE, Some((until, true))) {
-            error @ (ETIMEDOUT | EINTR) => {
-                set_errno(error);
-                return -1;
-            }
-            _ => {}
+        let result = sleep(count, shared, shared | MINUS_ONE, Some((until, true)));
+        if matches!(result, ETIMEDOUT | EINTR) {
+            set_errno(result);
+            return -1;
         }
     }
 }

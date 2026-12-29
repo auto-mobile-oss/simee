@@ -149,7 +149,7 @@ pub extern "C" fn sysconf(name: c_int) -> c_long {
             unsafe { glibc_sysconf(n) }
         }
         Some(Answer::Limit(resource)) => limit(resource),
-        Some(Answer::Arguments) => (limit(RLIMIT_STACK) / 4).min(3 * 8 * 1024 * 1024 / 4).max(131_072),
+        Some(Answer::Arguments) => (limit(RLIMIT_STACK) / 4).clamp(131_072, 3 * 8 * 1024 * 1024 / 4),
         None => {
             // SAFETY: this thread's `errno`.
             unsafe { *__errno_location() = 22 };

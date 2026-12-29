@@ -250,7 +250,7 @@ mod tests {
         let bit = |n: c_int| 1u64 << (n - 1);
         // 32 is always blocked when a set blocks; 33 to 41 are never; others are as they were.
         assert_eq!(filtered(0, BLOCK), bit(32));
-        assert_eq!(filtered(u64::MAX, SETMASK), u64::MAX & !(0x1ff << 32));
+        assert_eq!(filtered(u64::MAX, SETMASK), !(0x1ff << 32));
         assert_eq!(filtered(bit(10) | bit(35), BLOCK), bit(10) | bit(32));
         // Unblocking: 32 stays blocked (it is not in the set to unblock), and 33 to 41 are unblocked.
         assert_eq!(filtered(bit(32) | bit(10), UNBLOCK), bit(10) | (0x1ff << 32));

@@ -197,7 +197,7 @@ fn sysconf_takes_bionics_numbers() {
         assert_eq!(sc(0x0b), limit(7), "open files: RLIMIT_NOFILE");
         assert_eq!(sc(0x05), limit(6), "processes: RLIMIT_NPROC");
         // The most of a megabyte-sized stack's quarter and 128 KB, and at most 6 MB.
-        assert_eq!(sc(0x00), (limit(3) / 4).min(6 << 20).max(131_072));
+        assert_eq!(sc(0x00), (limit(3) / 4).clamp(131_072, 6 << 20));
         // Constants of bionic's headers, where glibc's numbers 0x09, 0x26 and the rest mean other things.
         assert_eq!(
             [sc(0x09), sc(0x26), sc(0x47), sc(0x48), sc(0x4c), sc(0x64), sc(0x19)],
@@ -533,4 +533,224 @@ fn a_signal_glibc_keeps_for_itself_ends_the_run_naming_it() {
     // SAFETY: as above.
     unsafe { f!(c"sigaction", Sigaction)(32, &new, std::ptr::null_mut()) };
     unreachable!("the run ends");
+}
+
+// The `_FORTIFY_SOURCE` entries of bionic (`fortify.cpp`): the plain function when the buffer is large enough, and the
+// end of the run, naming what was prevented, when it is not.
+
+fn cstr(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]).into_owned()
+}
+
+#[test]
+fn the_checked_string_functions_answer_what_the_plain_ones_do_when_the_buffer_is_large_enough() {
+    // SAFETY: the library's functions, on buffers of the sizes they are told.
+    unsafe {
+        let strlen = f!(c"__strlen_chk", unsafe extern "C" fn(*const u8, usize) -> usize);
+        assert_eq!(strlen(c"abc".as_ptr().cast(), 4), 3);
+        let strchr = f!(c"__strchr_chk", unsafe extern "C" fn(*const u8, c_int, usize) -> *const u8);
+        let strrchr = f!(c"__strrchr_chk", unsafe extern "C" fn(*const u8, c_int, usize) -> *const u8);
+        let s = b"abca\0";
+        assert_eq!(strchr(s.as_ptr(), c_int::from(b'c'), 5), s.as_ptr().add(2));
+        assert_eq!(strrchr(s.as_ptr(), c_int::from(b'a'), 5), s.as_ptr().add(3));
+        assert!(strchr(s.as_ptr(), c_int::from(b'z'), 5).is_null() && strrchr(s.as_ptr(), c_int::from(b'z'), 5).is_null());
+        // The search ends at the end of the text, so a length that is only the text and its end is enough.
+        assert!(strchr(s.as_ptr(), c_int::from(b'z'), 5).is_null());
+        // The end of the text is found by `strchr`, as the plain one does.
+        assert_eq!(strchr(s.as_ptr(), 0, 5), s.as_ptr().add(4));
+        let memchr = f!(c"__memchr_chk", unsafe extern "C" fn(*const u8, c_int, usize, usize) -> *const u8);
+        assert_eq!(memchr(s.as_ptr(), c_int::from(b'c'), 4, 5), s.as_ptr().add(2));
+        assert!(memchr(s.as_ptr(), c_int::from(b'z'), 0, 0).is_null());
+    }
+}
+
+#[test]
+fn the_checked_copies_keep_to_the_buffer() {
+    let mut to = Between::new([b'#'; 8]);
+    // SAFETY: as above.
+    unsafe {
+        let lcpy = f!(c"__strlcpy_chk", unsafe extern "C" fn(*mut u8, *const u8, usize, usize) -> usize);
+        let lcat = f!(c"__strlcat_chk", unsafe extern "C" fn(*mut u8, *const u8, usize, usize) -> usize);
+        // The length of the source, and as much as fits with its end.
+        assert_eq!(lcpy(to.value.as_mut_ptr(), c"hello".as_ptr().cast(), 3, 8), 5);
+        assert_eq!(cstr(&to.value), "he");
+        assert_eq!(to.value[3..], [b'#'; 5], "nothing after the end of the copy");
+        assert_eq!(lcpy(to.value.as_mut_ptr(), c"hi".as_ptr().cast(), 8, 8), 2);
+        assert_eq!(lcat(to.value.as_mut_ptr(), c"1234567".as_ptr().cast(), 8, 8), 9);
+        assert_eq!(cstr(&to.value), "hi12345");
+        // Nothing is written for a size of 0.
+        assert_eq!(lcpy(to.value.as_mut_ptr(), c"x".as_ptr().cast(), 0, 8), 1);
+        assert_eq!(cstr(&to.value), "hi12345");
+        let ncpy2 = f!(c"__strncpy_chk2", unsafe extern "C" fn(*mut u8, *const u8, usize, usize, usize) -> *mut u8);
+        let mut padded = Between::new([b'#'; 8]);
+        assert_eq!(ncpy2(padded.value.as_mut_ptr(), c"ab".as_ptr().cast(), 5, 8, 3), padded.value.as_mut_ptr());
+        assert_eq!(padded.value, *b"ab\0\0\0###", "the rest of `n` is zeros and no more");
+        padded.intact();
+    }
+    to.intact();
+}
+
+#[test]
+fn the_checked_writes_and_the_other_functions_are_the_plain_ones() {
+    let mut files = [0 as c_int; 2];
+    // SAFETY: as above, with a pipe and a socket pair of this process.
+    unsafe {
+        unsafe extern "C" {
+            fn pipe(files: *mut c_int) -> c_int;
+            fn socketpair(domain: c_int, kind: c_int, protocol: c_int, to: *mut c_int) -> c_int;
+            fn read(file: c_int, to: *mut std::ffi::c_void, n: usize) -> isize;
+            fn close(file: c_int) -> c_int;
+            fn pread(file: c_int, to: *mut u8, n: usize, offset: i64) -> isize;
+            fn tmpfile() -> *mut c_void;
+            fn rewind(f: *mut c_void);
+            fn umask(mode: u32) -> u32;
+        }
+        use std::ffi::c_void;
+        assert_eq!(pipe(files.as_mut_ptr()), 0);
+        let write = f!(c"__write_chk", unsafe extern "C" fn(c_int, *const u8, usize, usize) -> isize);
+        assert_eq!(write(files[1], b"hello".as_ptr(), 5, 8), 5);
+        let mut got = [0u8; 8];
+        assert_eq!(read(files[0], got.as_mut_ptr().cast(), 8), 5);
+        assert_eq!(&got[..5], b"hello");
+        // Not a pipe: the error of the plain call, with its `errno`.
+        assert_eq!((write(-1, b"x".as_ptr(), 1, 1), errno()), (-1, 9));
+        close(files[0]);
+        close(files[1]);
+        let mut pair = [0 as c_int; 2];
+        assert_eq!(socketpair(1, 1, 0, pair.as_mut_ptr()), 0);
+        let sendto = f!(c"__sendto_chk", unsafe extern "C" fn(c_int, *const u8, usize, usize, c_int, *const u8, u32) -> isize);
+        assert_eq!(sendto(pair[0], b"abc".as_ptr(), 3, 3, 0, std::ptr::null(), 0), 3);
+        assert_eq!(read(pair[1], got.as_mut_ptr().cast(), 8), 3);
+        // A file, written at an offset and read back through a stream.
+        let file = tmpfile();
+        assert!(!file.is_null());
+        let fwrite = f!(c"__fwrite_chk", unsafe extern "C" fn(*const u8, usize, usize, *mut c_void, usize) -> usize);
+        let fread = f!(c"__fread_chk", unsafe extern "C" fn(*mut u8, usize, usize, *mut c_void, usize) -> usize);
+        assert_eq!(fwrite(b"abcdef".as_ptr(), 2, 3, file, 6), 3);
+        rewind(file);
+        let mut back = [0u8; 8];
+        assert_eq!(fread(back.as_mut_ptr(), 3, 2, file, 8), 2);
+        assert_eq!(&back[..6], b"abcdef");
+        let pwrite = f!(c"__pwrite_chk", unsafe extern "C" fn(c_int, *const u8, usize, i64, usize) -> isize);
+        let pwrite64 = f!(c"__pwrite64_chk", unsafe extern "C" fn(c_int, *const u8, usize, i64, usize) -> isize);
+        let fileno = f!(c"fileno", unsafe extern "C" fn(*mut c_void) -> c_int);
+        let fd = fileno(file);
+        assert_eq!([pwrite(fd, b"XY".as_ptr(), 2, 1, 2), pwrite64(fd, b"Z".as_ptr(), 1, 5, 4)], [2, 1]);
+        assert_eq!(pread(fd, back.as_mut_ptr(), 6, 0), 6);
+        assert_eq!(&back[..6], b"aXYdeZ");
+        // `umask` answers the mask before.
+        let umask_chk = f!(c"__umask_chk", unsafe extern "C" fn(u32) -> u32);
+        let before = umask(0o022);
+        assert_eq!(umask_chk(0o077), 0o022);
+        assert_eq!(umask_chk(before), 0o077);
+        // A bit of an `fd_set` of 128 bytes.
+        let mut set = Between::new([0u8; 128]);
+        let (add, del, is) = (
+            f!(c"__FD_SET_chk", unsafe extern "C" fn(c_int, *mut u8, usize)),
+            f!(c"__FD_CLR_chk", unsafe extern "C" fn(c_int, *mut u8, usize)),
+            f!(c"__FD_ISSET_chk", unsafe extern "C" fn(c_int, *const u8, usize) -> c_int),
+        );
+        add(3, set.value.as_mut_ptr(), 128);
+        add(1023, set.value.as_mut_ptr(), 128);
+        assert_eq!((set.value[0], set.value[127]), (8, 0x80));
+        assert_eq!([is(3, set.value.as_ptr(), 128), is(4, set.value.as_ptr(), 128), is(1023, set.value.as_ptr(), 128)], [1, 0, 1]);
+        del(3, set.value.as_mut_ptr(), 128);
+        assert_eq!(set.value[0], 0);
+        set.intact();
+    }
+}
+
+/// Runs the test in a process of its own for each case, which must end with 97 and say `what`.
+fn each_ends(test: &str, cases: &[(&str, &str)]) -> Option<usize> {
+    if let Ok(case) = std::env::var("SIMEE_CASE") {
+        return case.parse().ok();
+    }
+    for (n, (case, what)) in cases.iter().enumerate() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::c_functions::{test}"), "--nocapture"])
+            .env("SIMEE_CASE", n.to_string())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(97) && said.contains(what), "{case}: {:?}: {said}", out.status);
+    }
+    None
+}
+
+#[test]
+fn a_call_that_would_go_past_its_buffer_ends_the_run_naming_what_it_prevented() {
+    const CASES: [(&str, &str); 13] = [
+        ("strlen", "FORTIFY: strlen: detected read past end of buffer"),
+        ("strchr", "FORTIFY: strchr: prevented read past end of buffer"),
+        ("strrchr", "FORTIFY: strrchr: prevented read past end of buffer"),
+        ("strlcpy", "FORTIFY: strlcpy: prevented 9-byte write into 8-byte buffer"),
+        ("strncpy2", "FORTIFY: strncpy: detected read past end of 3-byte buffer"),
+        ("memchr", "FORTIFY: memchr: prevented 5-byte read from 4-byte buffer"),
+        ("write", "FORTIFY: write: prevented 9-byte read from 8-byte buffer"),
+        ("fd_set", "FORTIFY: FD_SET: file descriptor 1024 >= FD_SETSIZE 1024"),
+        ("fd_clr", "FORTIFY: FD_CLR: file descriptor -1 < 0"),
+        ("fd_isset", "FORTIFY: FD_ISSET: set size 64 is too small to be an fd_set"),
+        ("umask", "FORTIFY: umask: called with invalid mask 1000"),
+        ("fwrite", "FORTIFY: fwrite: prevented 12-byte read from 8-byte buffer"),
+        ("pwrite", "FORTIFY: pwrite: count 18446744073709551615 > SSIZE_MAX"),
+    ];
+    let Some(case) = each_ends("a_call_that_would_go_past_its_buffer_ends_the_run_naming_what_it_prevented", &CASES) else { return };
+    let mut room = [0u8; 16];
+    let p = room.as_mut_ptr();
+    // SAFETY: the library's functions, called with sizes that are too small: the call ends the process before it reads or writes.
+    unsafe {
+        match case {
+            0 => drop(f!(c"__strlen_chk", unsafe extern "C" fn(*const u8, usize) -> usize)(c"abc".as_ptr().cast(), 3)),
+            1 => drop(f!(c"__strchr_chk", unsafe extern "C" fn(*const u8, c_int, usize) -> *const u8)(c"abc".as_ptr().cast(), 122, 3)),
+            2 => drop(f!(c"__strrchr_chk", unsafe extern "C" fn(*const u8, c_int, usize) -> *const u8)(c"abc".as_ptr().cast(), 122, 3)),
+            3 => drop(f!(c"__strlcpy_chk", unsafe extern "C" fn(*mut u8, *const u8, usize, usize) -> usize)(p, c"x".as_ptr().cast(), 9, 8)),
+            4 => drop(f!(c"__strncpy_chk2", unsafe extern "C" fn(*mut u8, *const u8, usize, usize, usize) -> *mut u8)(
+                p,
+                b"abcdef".as_ptr(),
+                6,
+                8,
+                3,
+            )),
+            5 => drop(f!(c"__memchr_chk", unsafe extern "C" fn(*const u8, c_int, usize, usize) -> *const u8)(p, 1, 5, 4)),
+            6 => drop(f!(c"__write_chk", unsafe extern "C" fn(c_int, *const u8, usize, usize) -> isize)(1, p, 9, 8)),
+            7 => f!(c"__FD_SET_chk", unsafe extern "C" fn(c_int, *mut u8, usize))(1024, p, 128),
+            8 => f!(c"__FD_CLR_chk", unsafe extern "C" fn(c_int, *mut u8, usize))(-1, p, 128),
+            9 => drop(f!(c"__FD_ISSET_chk", unsafe extern "C" fn(c_int, *const u8, usize) -> c_int)(1, p, 64)),
+            10 => drop(f!(c"__umask_chk", unsafe extern "C" fn(u32) -> u32)(0o1000)),
+            11 => drop(f!(c"__fwrite_chk", unsafe extern "C" fn(*const u8, usize, usize, *mut u8, usize) -> usize)(
+                p,
+                4,
+                3,
+                std::ptr::null_mut(),
+                8,
+            )),
+            _ => drop(f!(c"__pwrite_chk", unsafe extern "C" fn(c_int, *const u8, usize, i64, usize) -> isize)(1, p, usize::MAX, 0, 8)),
+        }
+    }
+    unreachable!("the run ends");
+}
+
+#[test]
+fn strtold_l_and_wcstold_read_binary128_as_strtold_does() {
+    use std::arch::x86_64::__m128i;
+    // SAFETY: strings that end, and places for where they ended.
+    unsafe {
+        let strtold_l = f!(c"strtold_l", unsafe extern "C" fn(*const u8, *mut *const u8, *mut u8) -> __m128i);
+        let mut end = std::ptr::null();
+        let s = c"-2.5e0xyz";
+        let bits: [u64; 2] = std::mem::transmute(strtold_l(s.as_ptr().cast(), &mut end, std::ptr::null_mut()));
+        assert_eq!(bits, [0, 0xc000_4000_0000_0000]);
+        assert_eq!(end.offset_from(s.as_ptr().cast()), 6);
+        let wcstold = f!(c"wcstold", unsafe extern "C" fn(*const u32, *mut *const u32) -> __m128i);
+        // Leading space, a number, and a character that no number has.
+        let w: Vec<u32> = " 1.5\u{e9}".chars().map(|c| c as u32).chain([0]).collect();
+        let mut wend = std::ptr::null();
+        let bits: [u64; 2] = std::mem::transmute(wcstold(w.as_ptr(), &mut wend));
+        assert_eq!(bits, [0, 0x3fff_8000_0000_0000]);
+        assert_eq!(wend.offset_from(w.as_ptr()), 4, "in characters, not bytes");
+        // Not a number: zero, and the end is the start.
+        let w: Vec<u32> = "abc".chars().map(|c| c as u32).chain([0]).collect();
+        let bits: [u64; 2] = std::mem::transmute(wcstold(w.as_ptr(), &mut wend));
+        assert_eq!((bits, wend), ([0, 0], w.as_ptr()));
+    }
 }

@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::sys;
 
+mod checked;
 pub(crate) mod events;
 mod files;
 pub(crate) mod java;
@@ -98,7 +99,7 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {crate::dl as d, files as o, log as l, printf as f, sem as m, signal as g, stdio as s, sysconf as c, threads as p};
+    use {checked as k, crate::dl as d, files as o, log as l, printf as f, sem as m, signal as g, stdio as s, sysconf as c, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
@@ -118,7 +119,7 @@ fn written(name: &[u8]) -> Option<u64> {
         b"asprintf" => f::asprintf, b"fprintf" => f::fprintf, b"printf" => f::printf, b"snprintf" => f::snprintf, b"sprintf" => f::sprintf,
         b"vasprintf" => f::vasprintf, b"vfprintf" => f::vfprintf, b"vsnprintf" => f::vsnprintf, b"vsprintf" => f::vsprintf,
         b"__vsnprintf_chk" => f::vsnprintf_chk, b"__vsprintf_chk" => f::vsprintf_chk,
-        b"strtold" => f::strtold,
+        b"strtold" => f::strtold, b"strtold_l" => f::strtold_l, b"wcstold" => f::wcstold,
         b"dl_iterate_phdr" => d::iterate, b"dladdr" => d::address, b"dlclose" => d::close, b"dlerror" => d::error,
         b"android_dlopen_ext" => d::open_more, b"dlopen" => d::open, b"dlsym" => d::symbol,
         // The dynamic linker's, which Android's libdl calls with who asks.
@@ -147,6 +148,11 @@ fn written(name: &[u8]) -> Option<u64> {
         b"pthread_rwlock_tryrdlock" => p::rwlock_tryrdlock, b"pthread_rwlock_trywrlock" => p::rwlock_trywrlock,
         b"pthread_rwlock_unlock" => p::rwlock_unlock, b"pthread_rwlock_wrlock" => p::rwlock_wrlock,
         b"sysconf" => c::sysconf,
+        b"__strlen_chk" => k::strlen_chk, b"__strchr_chk" => k::strchr_chk, b"__strrchr_chk" => k::strrchr_chk, b"__memchr_chk" => k::memchr_chk,
+        b"__strlcpy_chk" => k::strlcpy_chk, b"__strlcat_chk" => k::strlcat_chk, b"__strncpy_chk2" => k::strncpy_chk2,
+        b"__write_chk" => k::write_chk, b"__pwrite_chk" => k::pwrite_chk, b"__pwrite64_chk" => k::pwrite64_chk, b"__sendto_chk" => k::sendto_chk,
+        b"__fread_chk" => k::fread_chk, b"__fwrite_chk" => k::fwrite_chk, b"__umask_chk" => k::umask_chk,
+        b"__FD_SET_chk" => k::fd_set_chk, b"__FD_CLR_chk" => k::fd_clr_chk, b"__FD_ISSET_chk" => k::fd_isset_chk,
         b"sigaction" => g::sigaction, b"signal" => g::signal, b"sigprocmask" => g::sigprocmask, b"pthread_sigmask" => g::pthread_sigmask,
         b"sigaddset" => g::sigaddset, b"sigdelset" => g::sigdelset, b"sigemptyset" => g::sigemptyset, b"sigfillset" => g::sigfillset,
         b"sigismember" => g::sigismember, b"sigwait" => g::sigwait,
@@ -239,7 +245,7 @@ mod tests {
     fn a_missing_name_stays_missing() {
         assert_eq!(find(c"no_such_function"), None, "the table doesn't have it");
         // A `shim` that nothing here writes yet is missing too, and does not answer 0.
-        assert_eq!(find(c"strtold_l"), None);
+        assert_eq!(find(c"swprintf"), None);
     }
 
     #[test]
