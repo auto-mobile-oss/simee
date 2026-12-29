@@ -109,6 +109,8 @@ pub struct Host<'a> {
     /// The image's `framework-res.apk`, with what [`crate::framework::beside`] names next to it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
+    /// The folder with ANGLE's libraries and a renderer in software ([`OPENGL`]), for the app's own OpenGL.
+    pub opengl: Option<&'a Path>,
     /// What confines the app's code to the run's folder; without one it runs as this user.
     pub sandbox: Option<&'a Sandbox>,
     pub canceled: &'a (dyn Fn() -> bool + Sync),
@@ -247,6 +249,9 @@ pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+/// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+pub const OPENGL: [&str; 3] = ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftshader.dylib"];
+
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_SCREENSHOT: u64 = 32 << 20;
 
@@ -262,6 +267,7 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.push(host.resources.to_owned());
     paths.extend(crate::framework::beside(host.resources));
     paths.extend(shared_libraries(host.resources));
+    paths.extend(host.opengl.map(Path::to_owned));
     paths
 }
 
@@ -297,6 +303,9 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
+    if let Some(folder) = req.host.opengl {
+        put("opengl.txt", text(folder).as_bytes())?;
+    }
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {

@@ -10,7 +10,11 @@ import android.content.res.CompatibilityInfo
 import android.os.Binder
 import android.os.IBinder
 
-/** The app's own services, as an ActivityManager runs them, all in the app's one process. */
+/**
+ * The app's own services, as an ActivityManager runs them, all in the app's one process: also one that its manifest puts
+ * in another, unless that throws as it is made there, as a browser's do. Then it is as if that process had died: whoever
+ * binds to it is never connected.
+ */
 class Running(private val app: App, private val stack: Stack, private val permissions: Permissions) {
   private class Service(val info: android.content.pm.ServiceInfo) {
     val token = Binder()
@@ -30,7 +34,24 @@ class Running(private val app: App, private val stack: Stack, private val permis
 
   private fun created(intent: Intent): Service? {
     val info = app.service(intent) ?: return null
-    return services.getOrPut(info.name) { Service(info).also { process.scheduleCreateService(it.token, info, asIs, state) } }
+    return services.getOrPut(info.name) {
+      Service(info).also { if (info.processName == app.info.processName) process.scheduleCreateService(it.token, info, asIs, state) else apart(it) }
+    }
+  }
+
+  /** What scheduleCreateService does, for a service of another process. */
+  private fun apart(s: Service) {
+    val data = Class.forName("android.app.ActivityThread\$CreateServiceData").getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+    data.set("token", s.token)
+    data.set("info", s.info)
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      try {
+        method(ActivityThread::class.java, "handleCreateService", 1).on(stack.thread, data)
+      } catch (t: Throwable) {
+        val why = generateSequence(t) { it.cause }.last()
+        StoodIn.add(StoodIn.OUTSIDE, "the app's process ${s.info.processName}: ${s.info.name} doesn't start in this one ($why)")
+      }
+    }
   }
 
   private fun name(s: Service) = ComponentName(app.name, s.info.name)

@@ -110,7 +110,7 @@ object Natives {
   @JvmStatic external fun threadId(): Int
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File, gl: File?) {
     dir.mkdirs()
     for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
@@ -127,7 +127,14 @@ object Natives {
     check(activities(android.app.NativeActivity::class.java, android.view.InputQueue::class.java)) { "NativeActivity's natives were not replaced" }
     hasLoader = true
     systemFonts(fonts.path)
+    if (gl != null) openGl(gl.path).also { hasGl = true }
   }
+
+  /** Whether an app's libraries have OpenGL ES, from the renderer simee keeps for its emulator (crates/emu-elfload/src/gl.rs). */
+  var hasGl = false
+    private set
+
+  @JvmStatic private external fun openGl(dir: String)
 
   /** Has the loader answer NativeActivity's and InputQueue's natives (crates/emu-elfload/src/activity.rs, input.rs). */
   @JvmStatic private external fun activities(activity: Class<*>, queue: Class<*>): Boolean

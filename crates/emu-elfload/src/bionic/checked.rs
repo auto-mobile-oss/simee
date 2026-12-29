@@ -106,6 +106,10 @@ pub unsafe extern "C" fn pread(file: c_int, to: *mut c_void, n: usize, offset: i
     fits("pread", n, size);
     unsafe { super::maps::pread(file, to, n, offset) }
 }
+pub unsafe extern "C" fn poll(files: *mut super::maps::Poll, n: u32, milliseconds: c_int, size: usize) -> c_int {
+    fits("poll", (n as usize).saturating_mul(size_of::<super::maps::Poll>()), size);
+    unsafe { super::maps::poll(files, n, milliseconds) }
+}
 pub unsafe extern "C" fn write(file: c_int, from: *const c_void, n: usize, size: usize) -> isize {
     fits("write", n, size);
     unsafe { files::write(file, from, n) }

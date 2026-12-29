@@ -478,3 +478,15 @@ static KINDS: [u8; 257] = {
 };
 /// `_ctype_`: where it is.
 pub static CTYPE: &[u8; 257] = &KINDS;
+
+/// Android's answers for what has no exponent are others: for 0, and for infinity and what is no number.
+pub extern "C" fn ilogb(a: f64) -> c_int {
+    if a == 0.0 {
+        return -c_int::MAX;
+    }
+    // SAFETY: a number.
+    if a.is_finite() { unsafe { crate::sys::ilogb(a) } } else { c_int::MAX }
+}
+pub extern "C" fn ilogbf(a: f32) -> c_int {
+    ilogb(a.into())
+}

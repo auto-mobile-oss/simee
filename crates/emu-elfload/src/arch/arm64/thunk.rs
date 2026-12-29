@@ -78,6 +78,12 @@ pub fn narrow(n: u32) -> Option<Vec<u32>> {
     Some([extend].into_iter().chain(forward(n)).collect())
 }
 
+/// Jumps to `to` with the bytes in these registers extended, as Apple's code has its callers do.
+pub fn extended(registers: &[u32], to: u64) -> Vec<u32> {
+    // and wN, wN, #0xff
+    registers.iter().map(|r| 0x1200_1c00 | r << 5 | r).chain(address(16, to)).chain([BR_X16]).collect()
+}
+
 /// A JNI function for a library: the real environment, 8 bytes into the library's own, takes its place in x0, and its
 /// function `n` is jumped to.
 pub fn forward(n: u32) -> [u32; 4] {

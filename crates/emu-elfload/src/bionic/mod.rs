@@ -113,7 +113,7 @@ pub fn find(name: &CStr) -> Option<u64> {
     }
     let bytes = name.to_bytes();
     let of = |start: &[u8], table: fn(&[u8]) -> Option<u64>| bytes.strip_prefix(start).and_then(table);
-    if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)) {
+    if let Some(at) = of(b"AMEDIAFORMAT_KEY_", data::media).or_else(|| of(b"SL_IID_", data::sound)).or_else(|| zlib::find(bytes)).or_else(|| crate::gl::find(name)) {
         return Some(at);
     }
     use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, crate::activity as aa, crate::configuration as ac, crate::input as ai, crate::window as aw, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
@@ -153,7 +153,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"bsearch" => sys::bsearch, b"qsort" => sys::qsort, b"lfind" => sys::lfind,
         b"tsearch" => sys::tsearch, b"tfind" => sys::tfind, b"tdelete" => sys::tdelete, b"twalk" => sys::twalk,
         b"strtok" => sys::strtok, b"stpcpy" => sys::stpcpy, b"wcschr" => sys::wcschr, b"scalbn" => sys::scalbn,
-        b"scalbnf" => sys::scalbnf, b"sleep" => sys::sleep,
+        b"scalbnf" => sys::scalbnf, b"ilogb" => t::ilogb, b"ilogbf" => t::ilogbf, b"ffs" => sys::ffs, b"sleep" => sys::sleep,
         b"strcasecmp" => sys::strcasecmp, b"strcat" => sys::strcat,
         b"strchr" => sys::strchr, b"strcpy" => sys::strcpy, b"strcspn" => sys::strcspn, b"strncasecmp" => sys::strncasecmp,
         b"strncat" => sys::strncat, b"strncpy" => sys::strncpy, b"strnlen" => sys::strnlen, b"strpbrk" => sys::strpbrk,
@@ -168,7 +168,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"isxdigit" => t::isxdigit, b"isdigit_l" => t::isdigit, b"islower_l" => t::islower, b"isupper_l" => t::isupper, b"isxdigit_l" => t::isxdigit,
         b"tolower" => t::lower, b"toupper" => t::upper,
         // The same, told how large a buffer is.
-        b"__memcpy_chk" => c::memcpy, b"__memmove_chk" => c::memmove, b"__memset_chk" => c::memset, b"__read_chk" => c::read,
+        b"__memcpy_chk" => c::memcpy, b"__poll_chk" => c::poll, b"__memmove_chk" => c::memmove, b"__memset_chk" => c::memset, b"__read_chk" => c::read,
         b"__readlink_chk" => c::readlink, b"__strcat_chk" => c::strcat, b"__strchr_chk" => c::strchr,
         b"__strcpy_chk" => c::strcpy, b"__strlcpy_chk" => c::strlcpy, b"__strlen_chk" => c::strlen,
         b"__strncpy_chk" => c::strncpy, b"__strrchr_chk" => c::strrchr, b"__vsnprintf_chk" => c::vsnprintf,
@@ -245,7 +245,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"strtoumax" => t::strtoull, b"strtoimax" => t::strtoll, b"__strncat_chk" => c::strncat, b"__strlcat_chk" => c::strlcat,
         b"sysinfo" => o::sysinfo, b"pthread_rwlockattr_init" => p::rwlockattr_init, b"pthread_rwlockattr_destroy" => p::rwlockattr_init,
         b"pthread_getcpuclockid" => p::getcpuclockid, b"fscanf" => s::fscanf, b"vfscanf" => s::vfscanf, b"vprintf" => s::vprintf,
-        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv,
+        b"freopen" => s::freopen, b"vsyslog" => s::vsyslog, b"lutimes" => f::lutimes, b"execve" => o::execve, b"execv" => o::execv, b"execvp" => o::execv,
         b"mallinfo" => o::mallinfo, b"sched_getcpu" => o::getcpu, b"ASharedMemory_setProt" => o::shared_set_protection,
         b"imaxdiv" => sys::ldiv, b"lldiv" => sys::ldiv, b"nexttoward" => t::nexttoward, b"nexttowardf" => t::nexttowardf,
         b"inet_ntoa" => sys::inet_ntoa, b"gethostbyname" => k::gethostbyname, b"gethostbyname2" => k::gethostbyname2,
@@ -311,7 +311,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"getaddrinfo" => k::getaddrinfo, b"getifaddrs" => k::getifaddrs, b"freeifaddrs" => k::freeifaddrs, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
         b"getsockname" => k::getsockname, b"getsockopt" => k::getsockopt, b"if_indextoname" => k::if_indextoname,
         b"if_nametoindex" => k::if_nametoindex, b"inet_addr" => k::inet_addr, b"inet_ntop" => k::inet_ntop,
-        b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,
+        b"inet_aton" => k::inet_aton, b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,
         b"recvmmsg" => k::recvmmsg, b"recvmsg" => k::recvmsg, b"send" => k::send, b"sendmmsg" => k::sendmmsg,
         b"sendmsg" => k::sendmsg, b"sendto" => k::sendto, b"setsockopt" => k::setsockopt, b"shutdown" => k::shutdown,
         b"socket" => k::socket, b"socketpair" => k::socketpair,
@@ -381,7 +381,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"pipe2" => f::pipe2, b"read" => f::read, b"readdir" => f::readdir, b"readlink" => f::readlink, b"realpath" => f::realpath,
         b"remove" => f::remove, b"rename" => f::rename, b"rmdir" => f::rmdir, b"sendfile" => f::sendfile, b"stat" => f::stat,
         b"statvfs" => f::statvfs, b"statvfs64" => f::statvfs, b"symlink" => f::symlink, b"truncate" => f::truncate, b"umask" => f::umask,
-        b"access" => f::access, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
+        b"access" => f::access, b"faccessat" => f::faccessat, b"fchdir" => f::fchdir, b"fstatat64" => f::fstatat, b"sendfile64" => f::sendfile, b"symlinkat" => f::symlinkat, b"fchown" => f::fchown, b"fstat64" => f::fstat, b"ftruncate64" => f::ftruncate,
         b"gettimeofday" => f::gettimeofday, b"lseek64" => f::lseek, b"lstat64" => f::lstat, b"open64" => f::open,
         b"openat64" => f::openat, b"pipe" => f::pipe, b"readdir64" => f::readdir, b"stat64" => f::stat, b"unlink" => f::unlink,
         b"utimes" => f::utimes, b"utime" => f::utime, b"linkat" => f::linkat, b"mkdirat" => f::mkdirat, b"mkfifo" => f::mkfifo, b"renameat" => f::renameat,
@@ -397,7 +397,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"__sF" => &raw const s::FIRST, b"stderr" => &raw const s::STDERR, b"stdin" => &raw const s::STDIN, b"_ctype_" => &raw const t::CTYPE,
         b"environ" => o::environ(), b"__progname" => o::name(), b"stdout" => &raw const s::STDOUT,
         b"fclose" => s::fclose, b"fdopen" => s::fdopen, b"feof" => s::feof, b"ferror" => s::ferror, b"fflush" => s::fflush,
-        b"fgets" => s::fgets, b"fileno" => s::fileno, b"fopen" => s::fopen, b"fputc" => s::fputc, b"fputs" => s::fputs,
+        b"fgets" => s::fgets, b"fileno" => s::fileno, b"fopen" => s::fopen, b"fputc" => s::fputc, b"putc" => s::fputc, b"fputs" => s::fputs,
         b"fputwc" => s::fputwc, b"fread" => s::fread, b"fseek" => s::fseeko, b"fseeko" => s::fseeko, b"ftell" => s::ftello,
         b"ftello" => s::ftello, b"fwrite" => s::fwrite, b"getc" => s::getc, b"getwc" => s::getwc, b"puts" => s::puts,
         b"funopen" => s::funopen, b"setbuf" => s::setbuf, b"setvbuf" => s::setvbuf, b"ungetc" => s::ungetc, b"ungetwc" => s::ungetwc,

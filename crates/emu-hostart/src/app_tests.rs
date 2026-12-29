@@ -70,7 +70,7 @@ fn every_native_the_program_declares_is_in_the_c_file() {
         // The two that stay unregistered show what an unregistered native looks like.
         let here = NATIVE.contains(&format!("Java_simee_host_Natives_{name}("));
         // These are `emu-elfload`'s.
-        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts"].contains(&name), "{name}");
+        assert_eq!(here, !name.starts_with("missing") && !["loader", "ready", "proc", "threadId", "systemFonts", "activities", "openGl"].contains(&name), "{name}");
     }
 }
 
@@ -185,6 +185,7 @@ echo '{"event":"done"}' >> "$R"
                 framework: &framework(),
                 resources: &resources,
                 native: &native,
+                opengl: None,
                 sandbox: None,
                 canceled: &|| false,
             },
@@ -264,6 +265,7 @@ cat > /dev/null
                 framework: &framework(),
                 resources: &resources,
                 native: &native,
+                opengl: None,
                 sandbox: None,
                 canceled: &|| false,
             },

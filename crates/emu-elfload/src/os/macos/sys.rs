@@ -348,6 +348,10 @@ unsafe extern "C" {
     pub fn write(file: c_int, from: *const c_void, size: usize) -> isize;
     pub fn lseek(file: c_int, offset: i64, whence: c_int) -> i64;
     pub fn access(path: S, mode: c_int) -> c_int;
+    pub fn faccessat(directory: c_int, path: S, mode: c_int, flags: c_int) -> c_int;
+    pub fn symlinkat(to: S, directory: c_int, path: S) -> c_int;
+    pub fn ilogb(a: f64) -> c_int;
+    pub fn ffs(a: c_int) -> c_int;
     pub fn pathconf(path: S, name: c_int) -> c_long;
     pub fn pipe(files: *mut c_int) -> c_int;
     pub fn realpath(path: S, to: *mut c_char) -> *mut c_char;

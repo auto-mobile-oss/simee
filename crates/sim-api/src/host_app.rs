@@ -168,6 +168,12 @@ fn act(host: &Host, compiler: Compiler<'_>, req: &Request, mut found: Found) -> 
     launch(host, req, build, libraries, &ready)
 }
 
+/// The OpenGL an app's own renderer gets: what the emulator's renderer comes with. None is fetched for this.
+fn opengl(sdk_root: &Path) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(emu_sdk::renderer::find_lib64(sdk_root)?.join("gles_angle")).ok()?;
+    app::OPENGL.iter().all(|f| folder.join(f).is_file()).then_some(folder)
+}
+
 fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, String> {
     let text = |e: emu_hostart::Error| e.to_string();
     let canceled = &crate::progress::call_canceled;
@@ -179,7 +185,7 @@ fn ready(host: &Host, compiler: Compiler<'_>, found: Found) -> Result<Ready, Str
         Ok::<_, String>((framework, resources))
     })?;
     let native = span("start.native", || app::native(&cache(host), compiler, canceled)).map_err(text)?;
-    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: found.apk };
+    let mut ready = Ready { runtime, framework, resources, native, sandbox: found.sandbox, stubs: PathBuf::new(), apk: found.apk, opengl: opengl(&host.sdk_root) };
     let work = WorkDir::new(&host.work_root)?;
     let dir = std::fs::canonicalize(&work.0).map_err(|e| format!("{}: {e}", work.0.display()))?;
     ready.stubs = span("start.stubs", || app::stubs(&ready.host(), &dir, compiler)).map_err(text)?;
@@ -255,6 +261,7 @@ struct Ready {
     /// What answers the framework's missing natives.
     stubs: PathBuf,
     apk: PathBuf,
+    opengl: Option<PathBuf>,
 }
 
 impl Ready {
@@ -264,6 +271,7 @@ impl Ready {
             framework: &self.framework,
             resources: &self.resources,
             native: &self.native,
+            opengl: self.opengl.as_deref(),
             sandbox: self.sandbox.as_ref(),
             canceled: &crate::progress::call_canceled,
         }
