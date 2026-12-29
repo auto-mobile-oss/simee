@@ -106,7 +106,9 @@ fn what_is_missing_is_said_with_how_to_get_it() {
 #[test]
 fn a_strict_run_refuses_an_unreviewed_library_up_front() {
     let root = dir("strict");
-    let app = apk(&root, &["classes.dex", "lib/x86_64/libmine.so"]);
+    // A library for the other host's ABI, which this one doesn't load.
+    let other = if cfg!(target_os = "macos") { "lib/x86_64/libmine.so" } else { "lib/arm64-v8a/libmine.so" };
+    let app = apk(&root, &["classes.dex", other]);
     let cc: Compiler<'_> = &|| panic!("nothing is built");
     let e = run_with(&host(&root, ""), cc, &here(&root), &json!({"apk": app, "strict": true})).expect_err("refused");
     assert!(e.contains("libmine.so") && e.contains("5573"), "{e}");

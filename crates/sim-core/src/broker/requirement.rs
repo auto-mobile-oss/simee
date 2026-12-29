@@ -26,7 +26,7 @@ use sha2::Digest as _;
 pub use automobile::from_automobile_v1;
 pub use catalog::{AvdProfile, Catalog, DeviceType, Runtime, SystemImage};
 pub use family::{families, find_family};
-pub use provision::{Provision, api_of, find_type, provision, release, runtime_satisfies};
+pub use provision::{Provision, api_of, find_type, provision, release, runtime_satisfies, runtimes_for};
 pub use resolve::{Compatibility, HardwareBy, OsBy, Resolved, resolve};
 pub use version::{Precision, Version, compare};
 

@@ -75,6 +75,7 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         | "storage_mark"
         | "golden_ensure" => Reach::Resolved,
         "devices"
+        | "devices_partial"
         | "devices_usage"
         | "memory_sample"
         | "farm_status"
@@ -98,12 +99,11 @@ pub(super) fn reach(method: &str) -> Option<Reach> {
         "storage" | "reclaim" | "tooling_cleanup" | "tooling_images" | "tooling_inventory" | "errors" | "devtools" | "doctor" | "ready" => {
             Reach::Inventory
         }
-        "help" | "identity" | "host" | "form_factors" | "runtimes" | "device_types" | "admission_check" | "tooling_check"
-        | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_setup_plan"
-        | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_stamp" | "demo_list"
-        | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize" | "camera_sources" => {
-            Reach::Nothing
-        }
+        "help" | "identity" | "host" | "form_factors" | "runtimes" | "runtimes_partial" | "device_types" | "admission_check"
+        | "tooling_check" | "tooling_sdk" | "tooling_install" | "tooling_stage" | "tooling_apply" | "tooling_rollback"
+        | "tooling_setup_plan" | "tooling_xcode" | "tooling_setup" | "tooling_policy" | "tooling_pin" | "plan_list" | "prototype_stamp"
+        | "demo_list" | "demo_render" | "build_app" | "host_app" | "host_test" | "audio_transcribe" | "audio_synthesize"
+        | "camera_sources" => Reach::Nothing,
         VIEW_TOOL => Reach::Named,
         m if device_param(m) == Some(true) => Reach::Named,
         _ => return None,

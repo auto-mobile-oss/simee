@@ -3,8 +3,31 @@
 `emu-elfload` loads an Android library into the process it runs in. On a Mac that is arm64 code; this is the x86-64 half
 for an x86-64 Linux host, with the same design: the loader maps, relocates and calls, and the library's C functions are
 the host's own where they mean the same (`abi/names.tsv`, [elfload-abi.md](elfload-abi.md)). What it covers so far is
-the library itself: `File::read`, `map`, `link`, constructors, `JNI_OnLoad`, exported functions. `loads`, `jni`, `dl`,
-assets, the looper and bitmaps (the ART side) are not built on Linux yet.
+the library itself (`File::read`, `map`, `link`, constructors, exported functions) and, since the second stage, the ART side:
+`loads` (`System.loadLibrary`, `emu-libset`'s order), `jni`, `dl` (including `dl_iterate_phdr`, which C++'s unwinder asks), the
+looper, windows, input, assets, bitmaps and the configuration. These are the same code as on a Mac: only the calling
+convention (`arch/x86_64/calls.rs`, the entries and the code written at run time), the host's calls (`os/linux/`) and the
+names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL is a later stage (#5841).
+
+## The second stage: the library ART's process loads
+
+- **One library, two builds.** `build.rs` compiles this crate a second time as the library that ART's process loads
+  (`libsimee_loader.so`, as a dylib on a Mac), and `simee` embeds its bytes. It does so with the compiler Cargo names, on
+  sources that `emu-elfmath`, `emu-libset` and `emu-x86dec` give out as text. `emu-x86dec` decodes with `iced-x86`, a crate of
+  the registry (and that one with `lazy_static`) which gives out no text: the build script looks in Cargo's registry for their
+  sources (`registry/src`, the highest version) and compiles them too, and asks `cargo metadata --offline` only where they aren't
+  there (that fails in a workspace with a crate that isn't downloaded, as the desktop's build was, which is why it isn't first). The other choices were an `include_str!` of paths relative to the workspace (which a
+  published package has no copy of), the decoder compiled by Cargo as a build dependency and found among `target/`'s files
+  (a hash in each name), and a second Cargo for the whole library (it writes a lock file where a published package can't, and
+  needs the network a build may not have). It costs about 15 s on the first build of an `OUT_DIR`.
+- **One `dl_iterate_phdr`.** The first stage kept a list of its own for C++'s unwinder; now `dl::iterate` walks what `loads` has
+  loaded, as on a Mac, and hands out the library's own name and headers, never a copy.
+- **Callbacks into Java with `...`.** `Call<Type>Method` with variable arguments is `calls.rs` (shared) over each CPU's `Registers`
+  and `Arguments` (`arch/*/calls.rs`); the entry for each of JNI's 235 functions is a few bytes written at run time
+  (`thunk::forwarding`, `thunk::variable`). A registered native with `r10` and `r11` set goes through `native_entry!`, which
+  swaps the first argument for the library's own environment and jumps to the library's function.
+- **What a library gets of `/proc`, fonts and its thread's number** is the host's own on Linux: `Natives.proc` answers "none",
+  `threadId` is `gettid`, and `systemFonts` keeps nothing (a library that opens the phone's fonts by path finds none).
 
 ## Choices, and why
 

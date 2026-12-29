@@ -548,7 +548,7 @@ impl Blocked {
 /// window is (SpringBoard's status bar, Dynamic Island, and banners). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
-/// the content), draw nothing of their own and cover nothing.
+/// the content), and a view that passes touches on, draw nothing of their own and cover nothing.
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     press_point_at(o, window, target, None, screen, rotation)
 }
@@ -757,6 +757,11 @@ fn dims(n: &A11yNode) -> bool {
         || n.identifier.as_deref() == Some("PopoverDismissRegion")
 }
 
+/// Whether `n` is a view of the UIKit class `class` or, where the helper says so, of a subclass.
+fn is(n: &A11yNode, class: &str) -> bool {
+    ["class", "base_class"].iter().any(|k| n.native.get(*k).and_then(Value::as_str) == Some(class))
+}
+
 /// Whether `n` is a view UIKit gives no touches (`user_interaction_enabled` is false). A dimming view
 /// always counts as touched: the presentation around it takes the touch.
 fn untouched(n: &A11yNode) -> bool {
@@ -764,11 +769,16 @@ fn untouched(n: &A11yNode) -> bool {
 }
 
 /// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
-/// `node`: it spans the window (and isn't a dimming view, [`dims`]), or it is an unlabeled group
-/// with no actions holding the node's box.
+/// `node`: it spans the window (and isn't a dimming view, [`dims`]), it is an unlabeled group
+/// with no actions holding the node's box, or it is of a class that passes touches on
+/// ([`super::hit::PASS_THROUGH`]: on an iPad each column has a floating bar's container of its own,
+/// as large as the column and labeled `Toolbar`).
 fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
     if dims(n) {
         return false;
+    }
+    if n.native.get("class").and_then(Value::as_str).is_some_and(|c| super::hit::PASS_THROUGH.contains(&c)) {
+        return true;
     }
     let holds = n
         .bounds
@@ -794,7 +804,9 @@ fn beside_keyboard(n: &A11yNode, x: i32, y: i32) -> bool {
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
 /// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
 /// under a group of no size). An element scrolled out of sight (`visible: false`) claims nothing.
-/// Neither does one `dead` names, with all that is inside it.
+/// Neither does one `dead` names, with all that is inside it. What is on a navigation bar is above the
+/// page beside it, though the bar comes first; the bar's empty parts stay below, so a row that shows
+/// through them can be pressed.
 fn top<'a>(
     n: &'a A11yNode,
     x: i32,
@@ -807,8 +819,20 @@ fn top<'a>(
         return false;
     }
     path.push(n);
-    if n.children.iter().rev().any(|c| top(c, x, y, dead, passes, path)) {
-        return true;
+    for c in n.children.iter().rev() {
+        // A navigation controller draws its bar over its page, but lists the bar first.
+        if is(c, "UINavigationTransitionView") {
+            for bar in n.children.iter().filter(|b| is(b, "UINavigationBar") && !dead(b)) {
+                path.push(bar);
+                if bar.children.iter().rev().any(|c| top(c, x, y, dead, passes, path)) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        if top(c, x, y, dead, passes, path) {
+            return true;
+        }
     }
     // A row scrolled out of its list (`visible: false`) draws nothing where its box says (#4190).
     if !n.visible || n.bounds.is_none_or(|b| !b.contains(x, y)) || passes(n) {

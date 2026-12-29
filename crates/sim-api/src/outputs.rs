@@ -291,6 +291,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
+    // `missing`: the platforms that could not be listed (#5902).
+    (
+        "devices_partial",
+        "{devices: [{...@device_fields, lease?: @lease|null, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
+            remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}], missing: [{platform: \"ios\"|\"android\", error: string}]}",
+    ),
+    ("runtimes_partial", "{runtimes: [{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}], missing: [{platform: \"ios\"|\"android\", error: string}]}"),
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null,
@@ -427,7 +434,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "boot_many",
-        "{concurrency: number, all_s: number, failed: number, unsettled: number, canceled?: boolean,
+        "{concurrency: number, concurrency_why?: string, all_s: number, failed: number, unsettled: number, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: number,
             serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
             parked?: number, cloned?: [{device: string, name: string, clone_s: number}], admission?: @admission, pacing?: @pacing}",
@@ -1640,6 +1647,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "requirement_resolve",
         r#"{requirement?: object, matches: [{device: string, booted: boolean, held: boolean, hardware?: string, form_factor?: string, runtime?: string, api_level?: number}],
             device?: string, create?: {hardware?: string, form_factor?: string, runtime?: string, api_level?: number, clone_of?: string},
+            runtimes?: [{runtime: string, release?: string, api_level?: number}],
             refusal?: {code: string, message: string, retryable: boolean, retry_after_ms?: number}}"#,
     ),
     (

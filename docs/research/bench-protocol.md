@@ -141,6 +141,45 @@ not quiet), and are meant to be tightened with the quiet-host re-runs of
 `BENCH_NOISE_BUDGET=0.2` replaces every budget, for a run where the host cannot be made quieter; the
 record still says what the gate did.
 
+### Many calls in one round
+
+`ios-command.sh` and `android-command.sh` time a command of 10 to 500 ms many times in each round
+(`BENCH_ROUND_RANGE=1`, `summarize.py finish --round-range 1`). The check above holds for them as it is: the
+IQR over all calls. Added to it:
+
+- the medians of the rounds must lie within the same budget, largest minus smallest over the median:
+  one slow round of five stays outside the IQR,
+- the run needs 5 rounds, and one call that failed makes it not publishable,
+- the table shows each round's median and the middle half of the calls; every call is in the result.
+
+**No idle moment before a call.** The scripts keep their core busy for 50 ms before every call, and for the
+half second after a change of the picture, the same for every arm. A run on a quiet M3 Max on 2026-12-28
+was not publishable: 6 of 11 timings were over the budget. More calls could not have helped, since the IQR of
+single calls doesn't shrink with their number. A test of the pause itself (35 calls each, in turn, on one
+simulator): for its last five turns a screenshot after half a second of `sleep` took 20 to 36 ms in 8 of 10
+calls instead of 12 to 18, and one after half a second of busy waiting stayed as before in all 10. With
+the busy wait the IQR of every row was under 10% of its median, on a host that was not checked for quiet.
+
+So these rows say what a call takes on a core that is awake, as in a script that calls one command after
+the other. An agent usually calls after a pause, so a second set measures that, for simee and the stock tool alike.
+
+**After an idle moment.** At the end of each round the full-size screenshot runs 12 more times, each after a second
+of `sleep`, for every arm; on iOS the tap too (`simctl` has none). These rows are published beside the main
+ones and judged by both checks. When one arm's is over the budget, the measure is no benchmark row for any arm:
+each arm's middle half and largest value are given instead, marked as a range and not a benchmark row
+(`BENCH_OR_RANGE`, `ranges` in the record). So a tool that scatters isn't compared by its median with one that
+doesn't, and the measure is never left out. The other rows are judged without it.
+
+**How many calls.** 60 a round, 5 rounds: resampling the 80 calls per row of the last trial gives all rows of
+`ios-command.sh` together a 99% chance to pass, against 96% with 40 calls and 88% with 20. That is for a host
+that behaves as it did then. `android-command.sh` takes the same number, not yet tested.
+
+**After a boot** the first round was the slowest in most runs, so the scripts wait longer (120 s on iOS, 60 s on
+Android). iOS then runs a whole round that isn't recorded, Android 20 uncounted calls of each command.
+
+The calls, the rounds and the waits are the scripts' defaults, set before a run. Don't change them after
+seeing a run's numbers to get it published.
+
 ## What is publishable
 
 A result is publishable when it passed the gate (not `--no-quiet-gate` or `--load`), ran three or more rounds

@@ -1,6 +1,8 @@
 // The library of the fixture's NativeActivity: it says what it is told, a line each in the log, and draws in its window by
 // itself. The same on a phone. Built with the NDK's clang, and checked in as libdrawing.so:
 //   clang --target=aarch64-linux-android26 -O1 -fvisibility=hidden -shared -s -Wl,--build-id=none -o libdrawing.so drawing.c -landroid -llog
+// and again for x86-64 Linux, as libdrawing.x86_64.so:
+//   clang --target=x86_64-linux-android26 -O1 -fvisibility=hidden -shared -s -Wl,--build-id=none -o libdrawing.x86_64.so drawing.c -landroid -llog
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/log.h>

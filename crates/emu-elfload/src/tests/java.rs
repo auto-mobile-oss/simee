@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::guard;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::made::*;
 use crate::jni::{Env, FUNCTIONS, Method, Object, Vm};
 use crate::loads::{Java_simee_host_Natives_loader, native_load};
@@ -29,6 +31,10 @@ static JAVA: Mutex<Option<Java>> = Mutex::new(None);
 static METHOD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 /// `Natives.declared`, which is found as itself.
 static DECLARED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// `Natives.exported`, which answers none: no class has a native by the name of a library's symbol.
+static EXPORTED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// `Natives.looper`, which answers none: no thread has a Java Looper here.
+static LOOPER: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 fn java<T>(f: impl FnOnce(&mut Java) -> T) -> T {
     f(JAVA.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
@@ -71,10 +77,19 @@ extern "C" fn method(_: Env, _: Object, name: *const c_char, _: *const c_char) -
     if name == "declared" {
         return DECLARED.as_ptr();
     }
+    if name == "exported" {
+        return EXPORTED.as_ptr();
+    }
+    if name == "looper" {
+        return LOOPER.as_ptr();
+    }
     java(|j| j.started.push(name));
     METHOD.as_ptr()
 }
 extern "C" fn for_name(_: Env, _: Object, method: *const c_void, arguments: *const i64) -> Object {
+    if method == EXPORTED.as_ptr().cast() || method == LOOPER.as_ptr().cast() {
+        return at(0);
+    }
     if method == DECLARED.as_ptr().cast() {
         // SAFETY: its two arguments, the second a string of `string`.
         let wanted = unsafe { text(*arguments.add(1) as *const c_char) };
@@ -120,6 +135,7 @@ extern "C" fn arts_load(_: Env, _: Object, _: Object, _: Object, _: Object) -> O
     at(0xa87)
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn java_opens_what_a_mac_has_none_of() {
     use crate::bionic::proc::Java_simee_host_Natives_proc as proc;
@@ -212,10 +228,26 @@ pub fn env() -> Env {
     Env::new(std::ptr::from_ref(Table::make(&ENV, FUNCTIONS, &entries.map(|(n, f)| (n, f as usize)))).cast())
 }
 
+/// The entry of the method that was registered by this name.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn registered(name: &str) -> usize {
+    java(|j| j.registered.iter().find(|r| r.0 == name).unwrap_or_else(|| panic!("{name} was not registered")).1)
+}
+
+/// What the last exception that a library threw said, and whether one is pending.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn thrown() -> (bool, String) {
+    java(|j| (j.pending, j.thrown.clone()))
+}
+
 /// The entry of the first method that was registered.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's tests"))]
 pub fn first_registered() -> usize {
     java(|j| j.registered[0].1)
 }
+
+/// One test at a time has the Java of this process, and the next block of thread-local variables.
+pub static ONE: Mutex<()> = Mutex::new(());
 
 /// A file for a library, one test at a time: they share the Java of this process.
 pub struct Case {
@@ -225,25 +257,36 @@ pub struct Case {
 
 impl Case {
     pub fn new() -> Case {
-        static ONE: Mutex<()> = Mutex::new(());
         static FILES: AtomicUsize = AtomicUsize::new(0);
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         METHOD[1].store(0x108, Ordering::Relaxed);
+        // What the last test left pending would fail the loader's own registering.
+        java(|j| *j = Java::default());
         assert_eq!(Java_simee_host_Natives_loader(env(), at(0), at(0), at(0), arts_load as *const () as i64), 1);
         java(|j| *j = Java::default());
         let n = FILES.fetch_add(1, Ordering::Relaxed);
         Case { path: std::env::temp_dir().join(format!("simee-elfload-{}-{n}.so", std::process::id())), _one: one }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn write(&self, m: &Made) {
         std::fs::write(&self.path, &m.bytes).unwrap();
     }
 
+    /// The file the next load reads, with these bytes.
+    #[cfg(target_os = "linux")]
+    pub fn file(&self, bytes: &[u8]) -> &std::path::Path {
+        std::fs::write(&self.path, bytes).unwrap();
+        &self.path
+    }
+
     /// What `Runtime.nativeLoad` answers: `None` when the library is loaded.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     fn load(&self, class_loader: usize) -> Option<String> {
         load(&self.path, class_loader)
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     /// Loads a library whose JNI_OnLoad is `f`.
     pub fn on_load(&self, f: extern "C" fn(&Vm, *const c_void) -> i32) -> Option<String> {
         self.write(&with_on_load(f));
@@ -264,6 +307,7 @@ pub fn load(path: &std::path::Path, class_loader: usize) -> Option<String> {
     (!said.is_null()).then(|| if said == at(0xa87) { "ART's".into() } else { text(said.cast()) })
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn with_on_load(f: extern "C" fn(&Vm, *const c_void) -> i32) -> Made {
     let mut m = Made::new();
     m.code(&[0x5800_0050, 0xd61f_0200]); // ldr x16, .+8; br x16
@@ -272,6 +316,7 @@ fn with_on_load(f: extern "C" fn(&Vm, *const c_void) -> i32) -> Made {
 }
 
 /// The environment a library gets from its JavaVM, and its table.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's tests"))]
 pub fn guest(vm: &Vm) -> (*const usize, &'static [usize]) {
     let mut g: *const usize = std::ptr::null();
     // SAFETY: a library's JavaVM and environment start with their tables, of 8 and `FUNCTIONS` functions, and GetEnv is
@@ -284,6 +329,7 @@ pub fn guest(vm: &Vm) -> (*const usize, &'static [usize]) {
     }
 }
 
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's tests"))]
 fn find_from(g: *const usize, name: &CStr) -> usize {
     // SAFETY: `g` is a library's environment, and FindClass is its function 6.
     unsafe {
@@ -292,6 +338,7 @@ fn find_from(g: *const usize, name: &CStr) -> usize {
     }
 }
 
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "the Mac's tests"))]
 pub fn register_from(vm: &Vm, methods: &[Method]) -> i32 {
     let (g, table) = guest(vm);
     // SAFETY: RegisterNatives, of these methods.
@@ -299,6 +346,7 @@ pub fn register_from(vm: &Vm, methods: &[Method]) -> i32 {
     f(g, at(0), methods.as_ptr(), methods.len() as i32)
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn a_library_is_loaded_once() {
     let c = Case::new();
@@ -318,6 +366,7 @@ fn a_library_is_loaded_once() {
     assert!(c.load(0x2000).unwrap().contains("another class loader"));
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn what_is_no_elf_file_is_arts() {
     let c = Case::new();
@@ -326,6 +375,7 @@ fn what_is_no_elf_file_is_arts() {
     assert_eq!(c.load(0x1000).as_deref(), Some("ART's"), "a Mach-O one");
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn while_it_loads_a_library_finds_classes_with_its_class_loader() {
     extern "C" fn finds(vm: &Vm, _: *const c_void) -> i32 {
@@ -344,6 +394,7 @@ fn while_it_loads_a_library_finds_classes_with_its_class_loader() {
 }
 
 /// ART knows which Java method called a native one, and so which class loader is asked.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn a_native_method_finds_classes_as_art_does() {
     extern "C" fn native(g: *const usize, class: usize) -> i64 {
@@ -363,6 +414,7 @@ fn a_native_method_finds_classes_as_art_does() {
 }
 
 /// A class that calls its own natives as it starts has to have them by then.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn natives_are_registered_before_their_class_starts() {
     extern "C" fn native() {}
@@ -380,6 +432,7 @@ fn natives_are_registered_before_their_class_starts() {
 }
 
 /// Nothing may come before a critical native: its first argument is the method's own.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn a_critical_native_is_called_directly() {
     extern "C" fn native(n: i64) -> i64 {
@@ -398,6 +451,7 @@ fn a_critical_native_is_called_directly() {
     assert_eq!(direct, [false, false, true]);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn what_on_load_throws_goes_on() {
     extern "C" fn throws(_: &Vm, _: *const c_void) -> i32 {
@@ -408,6 +462,7 @@ fn what_on_load_throws_goes_on() {
     assert!(java(|j| j.pending));
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn eight_threads_load_it_once() {
     static STARTS: AtomicUsize = AtomicUsize::new(0);
