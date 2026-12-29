@@ -63,6 +63,18 @@ pub struct FakeEmulator {
     adb_listener: Mutex<Option<std::net::TcpListener>>,
     /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
     _stand_in: StandIn,
+    _short_socket: ShortSocket,
+}
+
+/// The display socket when it isn't in the AVD's directory (`emu_avd::display_link::endpoint`), so nothing else removes it.
+struct ShortSocket(Option<std::path::PathBuf>);
+
+impl Drop for ShortSocket {
+    fn drop(&mut self) {
+        if let Some(socket) = &self.0 {
+            let _ = std::fs::remove_file(socket);
+        }
+    }
 }
 
 impl FakeEmulator {
@@ -508,7 +520,13 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let display = Arc::new(Mutex::new(Vec::new()));
     let dir = android.env.avd_home.join(format!("{avd}.avd/simee"));
     std::fs::create_dir_all(&dir).expect("simee dir");
-    let socket = std::os::unix::net::UnixListener::bind(dir.join("display.sock")).expect("display");
+    // Where emu serves it, which under a deep temporary directory isn't in the AVD's.
+    let avd_dir = dir.parent().expect("avd dir");
+    emu_avd::display_link::prepare(avd_dir).expect("socket dir");
+    let endpoint = emu_avd::display_link::endpoint(avd_dir);
+    let socket = std::os::unix::net::UnixListener::bind(&endpoint).expect("display");
+    let own = std::fs::canonicalize(&dir).expect("simee dir");
+    let short_socket = ShortSocket((!endpoint.starts_with(&own)).then_some(endpoint));
     let lines = display.clone();
     std::thread::spawn(move || {
         for conn in socket.incoming().flatten() {
@@ -565,6 +583,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
         clock,
         adb_listener: Mutex::new(Some(adb_listener)),
         _stand_in: StandIn(exiting),
+        _short_socket: short_socket,
     }
 }
 
@@ -4134,6 +4153,23 @@ impl FakeSettingsAgent {
 mod tests {
     use super::*;
     use crate::listing::Host as _;
+
+    /// Under a temporary directory as deep as `scripts/check.sh`'s, or deeper, a client finds the fake as it finds emu.
+    #[test]
+    fn a_fake_emulator_under_a_deep_avd_home_serves_its_display() {
+        let root = sim_core::scratch::Scratch::short("sim-android-deep");
+        let env = emu_avd::Env { sdk_root: None, avd_home: root.join("a-deep-directory-name".repeat(5)) };
+        let mut android = Android::new(env);
+        android.running_dir = Some(root.join("running"));
+        std::fs::create_dir_all(root.join("running")).expect("running");
+        let avd_dir = android.env.avd_home.join("deep.avd");
+        let fake = fake_emulator(&android, "deep");
+        let socket = crate::display::socket(&avd_dir);
+        assert!(socket.exists() && emu_avd::display_link::fits(&socket), "{socket:?}");
+        crate::display::Display::connect(&avd_dir).expect("the fake answers");
+        drop(fake);
+        assert!(!socket.exists(), "the short socket goes with the fake");
+    }
 
     /// #284: a reader thread starved for longer than the old 5 s limit still delivers; a line
     /// that never comes ends the wait at its limit with what there is.

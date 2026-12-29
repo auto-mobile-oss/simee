@@ -3,7 +3,7 @@
 //! binary128 where glibc's is the x87's 80 bits, so a `%Lf` can't go to glibc; `quad` writes it and reads it. The format
 //! is looked through for those conversions alone, and every part of it before one goes to glibc with the same arguments.
 //! A `va_list` of the System V convention is the same structure on both sides, so it is handed over as it is. Android's
-//! `wchar_t` is 32 bits as glibc's is, so the wide formats go to glibc's `vswprintf` the same way.
+//! `wchar_t` is 32 bits as glibc's is, so the wide formats go to glibc's `vfwprintf`, written into an `open_wmemstream`, the same way.
 //!
 //! What is read: bionic's `stdio.cpp` (`vsnprintf`, `swprintf`), `upstream-openbsd/lib/libc/stdio/vswprintf.c` and
 //! `vfwprintf.cpp` (Android 16): `vswprintf` writes the whole text and cuts it to the room, which is `EOVERFLOW` and -1

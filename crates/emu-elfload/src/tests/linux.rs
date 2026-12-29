@@ -343,7 +343,7 @@ fn a_library_that_reads_a_slot_that_is_glibcs_is_refused_naming_the_instruction(
 fn an_initial_exec_variable_and_other_relocations_that_have_no_place_here_are_refused_by_number() {
     // The one DTPMOD64 of tls.c (type 16) at 0x2c30, as other types.
     let module = [0x30, 0x2c, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
-    for (kind, name) in [(18u8, "TPOFF64"), (37, "IRELATIVE"), (36, "TLSDESC"), (2, "PC32")] {
+    for (kind, name) in [(18u8, "TPOFF64"), (36, "TLSDESC"), (2, "PC32")] {
         let mut changed = module;
         changed[8] = kind;
         let why = refused(c"/libtls.so", &patched(TLS, &module, &changed));

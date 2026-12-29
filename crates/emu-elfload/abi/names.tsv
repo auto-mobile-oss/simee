@@ -745,13 +745,13 @@ printf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is
 snprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 sprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 sscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
-swprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vswprintf; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
+swprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vfwprintf into an open_wmemstream; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 vasprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vfprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsnprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
 vsscanf	shim	yes	-	read	scan.rs is bionic's vfscanf.cpp, parsefloat.c and vsscanf.c (Android 16): `%Lf` is binary128 (quad.rs), `%b`, `%m` and `%w8d` are bionic's; glibc's va_list is the same structure
-vswprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vswprintf; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
+vswprintf	shim	yes	-	read	printf.rs: the format is read here for `%Lf` and `%Lg` (a 128-bit long double), the rest goes to glibc's vfwprintf into an open_wmemstream; bionic's vswprintf.c (Android 16): EOVERFLOW and -1 when the text does not fit
 strtod_l	same	yes	-	read	
 strtof_l	same	yes	-	read	
 strtod	same	yes	-	read	
