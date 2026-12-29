@@ -704,7 +704,7 @@ fn sps(width: u32, height: u32) -> Vec<u8> {
 fn a_picture_of_another_shape_is_fitted_in_the_first_ones_size() {
     let dir = Temp::new();
     let init = |name: &str, w: u16, h: u16| {
-        let bytes = fmp4::Fmp4Muxer::new(w * 16, h * 16, 90_000).init(&sps(w.into(), h.into()), &[0x68, 0xce]).unwrap();
+        let bytes = sim_recording::fmp4::Fmp4Muxer::new(w * 16, h * 16, 90_000).init(&sps(w.into(), h.into()), &[0x68, 0xce]).unwrap();
         fs::write(dir.0.join(name), bytes).unwrap();
     };
     init("init.mp4", 55, 80);
