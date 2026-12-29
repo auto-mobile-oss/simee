@@ -71,6 +71,12 @@ filter = 'package(simee) & (binary(e2e) | binary(e2e_android) | binary(parity_ba
 test-group = 'device'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
+# The walk through the Playground starts an app for each of 26 screens, on two iOS versions, beside a simulator that does the same.
+[[profile.default.overrides]]
+filter = 'package(simee) & binary(e2e_host_app_ios)'
+test-group = 'device'
+slow-timeout = { period = "60s", terminate-after = 40 }
+
 # sim-core's tests compute (meshes, rasterizers, contrast sweeps), where most of the others wait on
 # a socket, a timer or a child process. CI's `linux` job runs two tests per CPU (`--test-threads`
 # in ci.yml): that nearly halves the time the waiting kind takes and stretches these, whose

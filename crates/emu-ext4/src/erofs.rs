@@ -128,6 +128,8 @@ pub struct Editor<'a> {
     /// The next block a new file or directory takes, and the end of the free range.
     next: u64,
     end: u64,
+    /// Where the free range began.
+    first_new: u64,
     staged: BTreeMap<u64, Vec<u8>>,
     /// The superblock's incompatible features (`LZ4_0PADDING` changes how compressed files read).
     incompat: u32,
@@ -173,9 +175,28 @@ impl<'a> Editor<'a> {
             xattr_area: lay.xattr_area,
             next: lay.next,
             end: lay.end,
+            first_new: lay.next,
             staged: BTreeMap::new(),
             incompat,
         })
+    }
+
+    /// Has the filesystem hold `writes` (byte offset in it, bytes), an earlier edit's: reads see them, and new blocks come after
+    /// theirs. Every new block of an earlier edit has to be among them whole ([`Editor::is_new`]).
+    pub fn lay(&mut self, writes: impl IntoIterator<Item = (u64, Vec<u8>)>) -> io::Result<()> {
+        for (off, data) in writes {
+            self.write_at(off, &data)?;
+            let after = (off + data.len() as u64).div_ceil(self.block);
+            if (self.first_new..self.end).contains(&(after.saturating_sub(1))) {
+                self.next = self.next.max(after);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the block at byte `off` is one the filesystem as it came doesn't use.
+    pub fn is_new(&self, off: u64) -> bool {
+        (self.first_new..self.end).contains(&(off / self.block))
     }
 
     /// The writes that make the image hold the edits: (byte offset in the filesystem, whole

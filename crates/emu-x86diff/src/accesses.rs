@@ -251,6 +251,13 @@ impl Access {
         case.mode != Mode::Bits64 && self.offset + self.size > 1 << 32 && segment(case, now, selector(now, self.seg)).limit == u32::MAX
     }
 
+    /// Whether it begins in a segment that grows down from 4 GiB, and goes past that.
+    pub fn leaves_the_top(&self, case: &Case, now: &Outcome) -> bool {
+        // Data, not code; it grows down; and B, for a top of 4 GiB.
+        let grows_down = segment(case, now, selector(now, self.seg)).attrs & (1 << 3 | 1 << 2 | 1 << 14) == 1 << 2 | 1 << 14;
+        case.mode != Mode::Bits64 && grows_down && self.offset < 1 << 32 && self.offset + self.size > 1 << 32
+    }
+
     /// Whether the segment lets it through (SDM 3A 6.3 to 6.5): the limit, and what the type allows.
     fn is_allowed(&self, case: &Case, now: &Outcome) -> bool {
         if case.mode == Mode::Bits64 {

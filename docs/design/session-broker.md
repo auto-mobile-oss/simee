@@ -573,10 +573,15 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **Created**: when no device matches at all, or when others hold every match and the host has room for one
   more (#5918), under the host's verdict, the farm's ceiling and its caps. Every match held stays `device_cap` on a host
   that doesn't admit another, for a client that may not make one, for a requirement that names an app by id or a
-  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Two opens at the same moment don't pass a limit
-  together: each takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
+  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Of two opens for the last place, the refused one says
+  `host_hold` when it looked before the other was let in and `device_cap` afterwards. Two callers at the same moment don't pass a limit
+  together: each open takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
   devices of earlier tickets that don't run yet, for each limit in what it counts (an AVD that is off counts as 4 vCPUs, as in
-  `farm_status`). Boots outside a session (`boot`, `boot_many`, a pool's pass) take none and can still race an open. With `admission: wait`, the first of
+  `farm_status`). While a ceiling or a cap is set, boots outside a session (`boot`, `boot_many`, a pool's pass) take a ticket in
+  the same book and count the others' (#5922, [farm.md](../farm.md) "Places"). A device named by two tickets counts once, so
+  the `boot` a session makes for its own device isn't held by the session's ticket. An open's ticket names its device
+  before it is made, by the session's id, and a device that an open's ticket names is held to every other open, as a leased one
+  is (#5960); a ticket that a boot outside a session took holds no device. With `admission: wait`, the first of
   the opens waiting for the same devices gets the one made. A device that is made and fails is deleted, and the
   open waits for the held ones as before, without making a second. `sim_core::broker::requirement::provision` picks the device type and runtime from
   what is installed. Without a defaults source an omitted `os` is the newest installed release that
@@ -654,7 +659,8 @@ As built (#5455): `admission: wait` and `state`.
   open's one deadline, passes. The refusal then has the code it waited on (`device_cap`, `host_hold`,
   `host_backoff`) and its `retry_after_ms`. No lease is held meanwhile. The ticket names the devices waited
   for, and a later open leaves them alone, so opens are served in arrival order without one that waits for a
-  held device stopping the host's boots. A device that was tried and couldn't be made ready isn't tried
+  held device stopping the host's boots. One that would also take a device made for it writes when it last looked:
+  a queued boot behind it that finds room lets it look once more first, for 10 s at most (#5922). A device that was tried and couldn't be made ready isn't tried
   again. An open that doesn't wait doesn't queue: it can take a freed device before a waiting one looks, as a
   `boot` with `refuse` can start before a queued one.
 - **`state`** names a `device_snapshot` of a matching device, restored after the boot and before `apps`, or on

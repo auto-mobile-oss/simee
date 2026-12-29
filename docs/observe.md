@@ -267,7 +267,7 @@ the node's accessibility activation point when the app gives one other than its 
 window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
 no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
 node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
-a banner), and Control Center, while it is open, blocks the whole screen as an alert does. Elements whose box spans their whole window are UIKit's containers and
+a banner), and Control Center, Notification Center and the lock screen, while they are open, block the whole screen as an alert does. Elements whose box spans their whole window are UIKit's containers and
 cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
 where a touch dismisses the sheet. The same element read twice covers nothing either: with
 automation mode off, iOS 27.2's Settings lists each row both in its list's scroll view and again in
@@ -983,9 +983,9 @@ On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window sho
 SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
-The helper doesn't read window levels yet, so windows are ordered by kind (alerts, Control Center, which
-SpringBoard has a window for only while it is open, the keyboard, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
-`focused` are both the window that holds the focus (open Control Center with no alert up, else the edited field's, else an alert, else the
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, a notification banner, Control Center, which
+SpringBoard has a window for only while it is open, the keyboard, the cover sheet while it shows Notification Center or the lock screen, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
+`focused` are both the window that holds the focus (open Control Center or cover sheet with no alert up and no field edited in it, else the edited field's, else an alert, else the
 first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
 
 ## Nodes
@@ -1714,6 +1714,8 @@ AutoMobile leaves it out: `act` there answers `stale`. Limits:
   window context is drawn at a few points of each. A window that can't be told (three of one size, two of
   them covered) is left out and `errors` says so.
 - A window of an app that isn't drawn (closed to the switcher) is left out, on every iOS device.
+- An app whose windows are parked at the screen's edges, as Home does in Windowed Apps, is left out without an error (#5929):
+  the home screen is in front. The parked window's card stays an element of SpringBoard's window.
 - What one background window covers of another stays in the frame.
 - An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
   window.

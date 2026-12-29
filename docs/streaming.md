@@ -82,11 +82,10 @@ The counts include the root package.
 ### DTLS backends
 
 str0m needs a crypto backend for DTLS. sim-rtc uses CryptoKit (`str0m-apple-crypto`) on Apple
-targets, which builds no C. On Linux the pure-Rust backend (`--features rust-crypto`) still
-generates its certificate with `rcgen`, which builds aws-lc's C; that would break
-`cargo clippy --target x86_64-unknown-linux-gnu` from macOS (no C cross toolchain), so it's
-opt-in. Without it, `Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end
-tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
+targets, which builds no C. Elsewhere it uses str0m's RustCrypto backend, in every build: behind a feature, it was missing from the
+release builds, which couldn't stream (#3657). It still generates its certificate with `rcgen`, which builds aws-lc's C, so
+the cross-lints from a host with no C compiler for the target (`--cfg simee_no_cross_c`) leave it out. There
+`Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
 
 ### Tests
 
@@ -129,15 +128,14 @@ MediaMTX's `MTX_*` environment overrides instead.
   the log path; `stop` kills the recorded PID; `status` reports it. `MEDIAMTX_STATE` moves its
   state dir. Like the Rust tests, the script exits 3 with a message when there is no binary.
 
-Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx` (on Linux add
-`--features rust-crypto`, or the publisher tests skip for lack of DTLS; the harness test still runs).
+Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx`.
 
 #### In CI
 
-CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
-`--features rust-crypto` against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
-the fake server, the input channel, MediaMTX) run on Linux; the `linux` job builds without a DTLS
-backend, where they skip. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
+CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests
+against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
+the fake server, the input channel, MediaMTX) run on Linux; the `linux` job has no MediaMTX, so the tests
+that need it skip there. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
 and the SHA-256 of each release archive, taken from the release's `checksums.sha256`.
 
 | Archive | SHA-256 |
@@ -158,7 +156,7 @@ The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome
 
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
-(`rust-crypto` compiles aws-lc) is cached by `rust-cache` like the others, saved from `main`.
+is cached by `rust-cache` like the others, saved from `main`.
 The macOS `lint-test` job fetches the darwin arm64 pin the same way and runs the same MediaMTX tests (simee-rtc is one of the crates it tests; on a pull request, when the change can reach it), with `SIMEE_REQUIRE_MEDIAMTX` set; no extra macOS job. The `mediamtx` job's Rust build restores the `linux` job's cache and saves none of its own (the Actions cache is over its limit).
 
 What the first real run (v1.19.2, Linux amd64) settled:
@@ -249,7 +247,7 @@ nothing stuck. `text` reaches the sink raw: a sink must never pass it to a shell
 **Coordinates.** A point is normalized to the stream frame and carries the size the viewer saw, so
 the encoder's downscale (the longest side capped, e.g. at 1280: an iPhone's 1179x2556 is streamed
 as 590x1280) and the size the page shows the video at don't matter. `DisplayMap::new(w, h)` (the
-device's framebuffer size) maps it: `to_device(&point)` is the device pixel, clamped inside the
+device's screen size, upright) maps it: `to_device(&point)` is the device pixel, clamped inside the
 display, and refuses a point from a frame of another shape (`StaleFrame`: the device rotated while
 the input was in flight) rather than stretching it, allowing the encoder's rounding (even sides,
 16-pixel minimum: 4000x20 streams as 100x16). A square display looks the same rotated, so its
@@ -285,7 +283,7 @@ whenever one is due or asked for. On macOS the encoder is VideoToolbox; on Linux
 
 ```rust
 let context = Context::new()?;
-let mut source = IosSource::new(context.device(udid)?.display()?)?; // or AndroidSource::connect(avd_dir, 0)?
+let mut source = IosSource::new(context.device(udid)?)?; // or AndroidSource::connect(avd_dir, 0)?
 let mut encoder = VtEncoder::new(EncoderConfig { fps: 30, max_size: Some(1280), ..Default::default() })?;
 let controls = Arc::new(Controls::default()); // request_keyframe(), set_bitrate(), stop() from any thread
 stream::run(&mut source, &mut encoder, Pacing::new(30, Some(Duration::from_millis(500))), &controls, |unit| {
@@ -315,7 +313,10 @@ makes a new session, which starts with an IDR.
 
 **Inputs, with no color conversion on the CPU.** iOS: the framebuffer `IOSurface` itself,
 wrapped as a `CVPixelBuffer` (`CVPixelBufferCreateWithIOSurface`, rewrapped only when the surface
-changes); VideoToolbox converts BGRA to YUV on the GPU/media engine. Android: emu's frames come
+changes); VideoToolbox converts BGRA to YUV on the GPU/media engine. The picture is upright, as
+`screenshot`'s is (#3055): where the interface is turned (a device in landscape, an iPhone Duo's inner
+screen in portrait), a `VTPixelRotationSession` (macOS 13; a copy on the CPU before) first turns the
+surface into a buffer of its own, and a turn starts a new session with an IDR, as a new size does. Android: emu's frames come
 through the shared ring (`shm`), a reader thread keeps only the newest, and the encoder takes it
 with one copy into an IOSurface-backed `CVPixelBufferPool`. CoreVideo allocates no IOSurface
 `RGBA` (or `ARGB`) buffers on this host (`kCVReturnInvalidPixelFormat`), so that copy swaps red
@@ -511,7 +512,7 @@ unless a build asks for it. Whether to ship an encoder built from source, or to 
 *Why a feature, off by default.* The OpenH264 build needs a C++ compiler for the target, and
 `scripts/check.sh` lints the Linux target from macOS with no C++ cross toolchain: with the
 feature on, `cargo clippy --target x86_64-unknown-linux-gnu` from a Mac stops in `openh264-sys2`'s
-build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked here by linting
+build script. Checked here by linting
 `aarch64-unknown-linux-gnu` from an x86_64 host: it passes without the feature and fails with
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
 Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
@@ -756,7 +757,9 @@ it through the method table (so the publisher's thread never waits on a device):
 | `fold` | `fold {posture}` (`half_open` → `half-opened`, `open` → `opened`) |
 | `wheel` | a `scroll` at the point by the deltas scaled to device pixels: on an iPad's main screen a trackpad scroll through the pointer service (the pointer moves to the point first; `via: wheel`), elsewhere drags held still before each lift; either way nothing flings; wheel events behind a scroll still waiting add to it, so a trackpad never fills the input queue; a merged wheel event keeps the first event's (x, y), and the sum stops at what one scroll plans (`scroll::max_delta`: half of `MAX_STROKES` strokes of a quarter side each, per axis), the excess dropped |
 
-A point from a frame of another shape (the device rotated while it was in flight) is refused
+The frames, and so the points, are upright on iOS and Android alike. When the device is turned or
+folded by anyone else, the first keyframe of the new shape has the screen size read again. A point
+from a frame of another shape (the device rotated while it was in flight) is refused
 with a `sink` error, except a lift, which lifts where the finger was. One touch at a time: a
 second pointer is refused (the device methods are single-pointer). Android refuses `rotate` to an
 orientation (its `rotate` turns 90° per call) and the assistant button. A device call that fails
@@ -946,12 +949,12 @@ time (a process-wide lock for `cargo test`, a test group of one in `.config/next
 
 ```bash
 export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh) CHROME_BIN=$(scripts/chrome-fetch.sh)
-cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264 and the DTLS backend
+cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264
 cargo test -p simee-whep-tests                       # macOS: VideoToolbox and CryptoKit
 ```
 
-On Linux the `openh264` feature turns on `simee-encode`'s OpenH264 and `simee-rtc`'s `rust-crypto`
-(both C builds, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
+On Linux the `openh264` feature turns on `simee-encode`'s OpenH264
+(a C++ build, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
 skip and the crate's unit tests (the DevTools message routing, the fake display's frames, stage
 percentiles, freeze detection) still run.
 
@@ -1007,8 +1010,8 @@ observations and not [benchmarks](benchmarks.md) rows):
   endpoint from, or `local_ip`); no server-reflexive or relay candidates, and the `Link` headers
   of RFC 9725 §4.6 (ICE servers) are not read. Trickle ICE is in the client but the publisher
   doesn't need it with host candidates gathered up front.
-- **Linux in CI.** The `linux` job tests without `rust-crypto`, so the publisher's end-to-end
-  tests skip there; the `mediamtx` job runs them with it, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
+- **Linux in CI.** The `linux` job runs the publisher's end-to-end tests but those that need MediaMTX;
+  the `mediamtx` job runs them all, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
 - **Reconnects.** A publisher reports `Disconnected`; publishing again is a new publisher with a
   new WHIP resource. A stream whose peer disconnects ends (`state: "ended"`); starting it again is
   the client's `stream_start`.

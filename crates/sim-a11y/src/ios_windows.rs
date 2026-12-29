@@ -24,7 +24,9 @@
 //!
 //! An app as large as the screen (every iPhone app) is already in screen space and stays as read. An
 //! app Stage Manager keeps in its strip isn't running, so it has no window here; its card is a labeled
-//! element of SpringBoard's window.
+//! element of SpringBoard's window. Home parks the windows at the screen's edges, and their apps still
+//! answer for some seconds: those windows, and why one couldn't be read, are dropped, so the home
+//! screen is in front (#5929). Their cards too stay in SpringBoard's window.
 
 use serde_json::{Value, json};
 
@@ -104,8 +106,9 @@ impl Placement {
 }
 
 /// Puts `o`'s app windows where SpringBoard shows them and answers how the apps rank (module doc).
-/// `o` is as the helper gave it, not arranged before.
-pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
+/// `o` is as the helper gave it, not arranged before. `shown` is the size of the screen in use where
+/// the device has two (an iPhone Duo's inner one, #5917): the dark one's switcher doesn't count.
+pub(crate) fn arrange(o: &mut Observation, rotation: u8, shown: Option<(i32, i32)>) -> Ranks {
     for w in o.windows.iter_mut().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)) {
         upright(w, rotation);
     }
@@ -113,7 +116,9 @@ pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
     let mut cards = Vec::new();
     let mut menu = None;
     let mut screen = None;
-    for w in o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)) {
+    let near = |a: i32, b: i32| (a - b).abs() <= 1;
+    let in_use = |w: &&Window| shown.is_none_or(|(sw, sh)| w.bounds.is_some_and(|b| near(b.width, sw) && near(b.height, sh)));
+    for w in o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)).filter(in_use) {
         let known = cards.len();
         collect(&w.root, &mut cards, &mut menu);
         if cards.len() > known {
@@ -121,6 +126,7 @@ pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
         }
     }
     let Some(screen) = screen else { return Ranks::default() };
+    drop_parked(o, &cards, screen);
     let front = focused(&cards, menu.as_deref());
     let on = place(o, &cards, screen, front);
     let Some(front) = front else { return Ranks::default() };
@@ -243,6 +249,23 @@ fn context(w: &Window) -> Option<u64> {
 fn drop_undrawn(o: &mut Observation) {
     let drawn: Vec<i32> = o.windows.iter().filter(|w| of_app(w) && context(w).is_some()).map(|w| w.pid).collect();
     o.windows.retain(|w| !of_app(w) || context(w).is_some() || !drawn.contains(&w.pid));
+}
+
+/// Drops the windows of the apps whose every card is parked at an edge of `screen`: most of it is off
+/// the screen and it hosts nothing live. It is drawn smaller than the window and not to its shape, so
+/// nothing of the app could be placed; and an app that is parked isn't one whose failed read hides
+/// what is in front.
+fn drop_parked(o: &mut Observation, cards: &[Card], screen: Bounds) {
+    let parked = |bundle: Option<&str>| {
+        let off = |b: Bounds| {
+            let (x, y) = b.center();
+            !screen.contains(x, y)
+        };
+        let mut own = cards.iter().filter(|c| Some(c.bundle.as_str()) == bundle).peekable();
+        own.peek().is_some() && own.all(|c| !c.live && !c.controls && off(c.bounds))
+    };
+    o.windows.retain(|w| !of_app(w) || !parked(w.bundle_id.as_deref()));
+    o.errors.retain(|e| !parked(e.bundle_id.as_deref()));
 }
 
 /// The card each window context is drawn in, an index into `cards`, by what showed at points of them:

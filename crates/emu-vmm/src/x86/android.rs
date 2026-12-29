@@ -24,6 +24,7 @@ use crate::devices::goldfish_battery::GoldfishBattery;
 use crate::devices::goldfish_pipe::GoldfishPipe;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
+use crate::guest_kernel::Release;
 use crate::hv::QueueNotify;
 use crate::hv::x86::{Cpu, Hypervisor};
 use crate::layout::x86::virtio_slot;
@@ -55,6 +56,7 @@ fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Resu
     }
     crate::launch::mark("machine setup started");
     let kernel = std::fs::read(&cfg.kernel).with_context(|| format!("reading {}", cfg.kernel.display()))?;
+    let release = super::boot::release(&kernel);
     crate::launch::mark("kernel loaded");
     let graphics = cfg.gpu.is_some();
     let board = X86Config {
@@ -80,7 +82,7 @@ fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Resu
         }
         crate::guest_ram::register(host.ram);
         host.hv.use_profiler(&cfg.profiler, cfg.cpus, host.ram);
-        drawn = attach(&cfg, board, host)?;
+        drawn = attach(&cfg, release, board, host)?;
         Ok(())
     })?;
     let Drawn { area, renderers } = drawn;
@@ -156,7 +158,7 @@ struct Drawn {
 }
 
 /// Every device of the guest, on the board.
-fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> {
+fn attach(cfg: &MachineConfig, release: Option<Release>, board: &mut Board, host: &Host) -> Result<Drawn> {
     let area = host.high.map(|w| address_space(board, host, w)).transpose()?;
     let mut slots = guest_devices::empty();
     guest_devices::virtio(cfg, &mut slots)?;
@@ -171,7 +173,7 @@ fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> 
     guest_devices::input(cfg, &mut slots);
     let on_last_ref = cfg.gpu.is_some().then(graphics::release_on_last_ref);
     // Without graphics nothing opens the goldfish pipe: the services, adb among them, are on vsock.
-    if let Some(registry) = guest_devices::pipes(cfg, &mut slots, area.as_ref(), on_last_ref, None)
+    if let Some(registry) = guest_devices::pipes(cfg, release, &mut slots, area.as_ref(), on_last_ref, None)
         && cfg.gpu.is_some()
     {
         let pipe = GoldfishPipe::new(host.ram.clone(), registry, board.ioapic.gsi(GOLDFISH_PIPE_GSI));

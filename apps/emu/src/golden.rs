@@ -213,7 +213,8 @@ enum Line {
 }
 
 fn classify(line: &str) -> Line {
-    if line.starts_with("emu: boot completed") {
+    // Anywhere in the line: the renderer writes to the same stdout, and half a line of its own can come first.
+    if line.contains("emu: boot completed in ") {
         return Line::Booted;
     }
     line.strip_prefix("emu: ")
@@ -703,6 +704,8 @@ mod tests {
         assert_eq!(classify("emu: golden on emulator-5554 (adb port 5555)"), Line::Port(5554));
         assert_eq!(classify("emu: Pixel_9-API.36 on emulator-5560 (adb port 5561)"), Line::Port(5560));
         assert_eq!(classify("emu: boot completed in 361.9s"), Line::Booted);
+        assert_eq!(classify("gfxstream: emu: boot completed in 15.5s"), Line::Booted);
+        assert_eq!(classify("emu: at boot completed:  vcpu0: hvc=5"), Line::Other);
         assert_eq!(classify("emu: stopped after 12.0s: Stop"), Line::Other);
         assert_eq!(classify("hello"), Line::Other);
     }

@@ -284,7 +284,8 @@ impl LogTail {
         self.partial.extend_from_slice(&new);
         let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return false };
         let done: Vec<u8> = self.partial.drain(..=end).collect();
-        String::from_utf8_lossy(&done).lines().any(|l| l.starts_with("emu: boot completed"))
+        // Anywhere in a line: the renderer writes to the same log, and half a line of its own can come first.
+        String::from_utf8_lossy(&done).contains("emu: boot completed in ")
     }
 }
 
@@ -1272,7 +1273,8 @@ fn create_blocker(os: &str, arch: &str, system_image: &str) -> Option<String> {
 }
 
 /// The `emu` binary: `$SIMEE_EMU` (or `$EMU_BIN`) if set, else the release build: an `emu` beside
-/// this executable unless that is a debug build's, else this checkout's `target/release/emu`;
+/// this executable unless that is a debug build's, else the one this app's package installed
+/// (`packaged_emu`), else this checkout's `target/release/emu`;
 /// a debug `emu` only when there is no release one (a debug guest boots several times slower, so
 /// a debug simee or desktop must not pick it up just because it sits beside them), else the PATH.
 /// A release `emu` in this checkout older than the sources is used, with a note on stderr that
@@ -1325,14 +1327,23 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 }
 
 /// Which `emu` to start (see [`emu_binary`]): `explicit` wins as given; else, in order, an `emu`
-/// beside `exe` that is not a debug build's, `target/release/emu`, an `emu` beside `exe`, then
+/// beside `exe` that is not a debug build's, `packaged_emu`, `target/release/emu`, an `emu` beside `exe`, then
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
     choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
 }
 
+/// The `emu` a package installs for its desktop app: `<prefix>/libexec/<name>` when `exe` runs from
+/// `<prefix>/<name>.app/Contents/MacOS/`, as Homebrew's does (#5953). The app holds no `emu`, and
+/// the one on the `PATH` is a script there, or missing when the app is opened from Finder.
+fn packaged_emu(exe: &Path, name: &str) -> Option<PathBuf> {
+    let app = exe.parent().filter(|d| d.ends_with("Contents/MacOS"))?.parent()?.parent()?;
+    app.extension().filter(|e| *e == "app")?;
+    Some(app.with_file_name("libexec").join(name))
+}
+
 /// The files [`choose_emu_for`] considers, in its order, labeled: beside `exe` unless that is a
-/// debug build's, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
+/// debug build's, `packaged_emu`, `target/release`, beside a debug `exe`, `target/debug` (then the PATH). The
 /// "looked in" list of [`check_emu`] comes from here.
 pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) -> Vec<(String, PathBuf)> {
     let name = sim_core::exe::file_name("emu", os);
@@ -1343,6 +1354,7 @@ pub fn emu_candidates(os: sim_core::exe::Os, exe: Option<&Path>, target: &Path) 
     if !beside_is_debug {
         out.extend(beside_entry.clone());
     }
+    out.extend(exe.and_then(|e| packaged_emu(e, &name)).map(|p| ("this app's package".to_owned(), p)));
     out.push(("a checkout's release build".to_owned(), target.join("release").join(&name)));
     if beside_is_debug {
         out.extend(beside_entry);
@@ -1372,6 +1384,9 @@ pub fn choose_emu_for(
     if let Some(b) = beside.clone().filter(|_| !beside_is_debug) {
         return b;
     }
+    if let Some(p) = exe.and_then(|e| packaged_emu(e, &name)).filter(|p| is_file(p)) {
+        return p;
+    }
     if is_file(&release) {
         return release;
     }
@@ -1399,9 +1414,21 @@ pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Pat
 }
 
 /// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
-/// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
+/// PATH as `Command` does), then [`launch_target`] for a path with a directory, then the program behind
+/// it when that is a script (`behind_script`). `None` when it isn't a file.
 pub fn emu_launch_preview() -> Option<PathBuf> {
-    preview_launch(emu_binary())
+    preview_launch(emu_binary()).map(behind_script)
+}
+
+/// The program a script at `emu` starts, else `emu`: Homebrew's `bin/emu` is a script, and a script
+/// has no signature for doctor to read (#5953).
+fn behind_script(emu: PathBuf) -> PathBuf {
+    use std::io::Read;
+    let mut head = Vec::new();
+    // A real emu is tens of megabytes: read only what a short script can hold.
+    let read = std::fs::File::open(&emu).and_then(|f| f.take(4096).read_to_end(&mut head));
+    let target = read.ok().and_then(|_| sim_core::emu_help::exec_target(std::str::from_utf8(&head).ok()?));
+    target.filter(|p| p.is_file()).unwrap_or(emu)
 }
 
 fn preview_launch(bin: PathBuf) -> Option<PathBuf> {
@@ -3290,10 +3317,11 @@ impl Device {
     }
 
     /// Turns the rotary input (Wear OS crown or bezel) by `ticks` clicks, which the emulator
-    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`). Watches only.
+    /// scales to stock's 15 units per click (`sim_core::stream::wheel_units`); positive turns forward,
+    /// down a list. Watches only.
     pub fn rotary(&self, ticks: i32) -> Result<(), String> {
         self.require(InputMethod::Rotary, "rotary input")?;
-        self.with_display(self.avd()?, |d| d.send(&Input::Wheel(ticks)))
+        self.with_display(self.avd()?, |d| d.send(&Input::crown(ticks)))
     }
 
     /// An XR control (head pose, environment, input mode, pointer) through simee's `xr` console
@@ -3956,13 +3984,31 @@ mod tests {
         let (rel, dbg) = (PathBuf::from("/src/target/release/emu"), PathBuf::from("/src/target/debug/emu"));
         assert_eq!(paths("/opt/bin/simee"), [PathBuf::from("/opt/bin/emu"), rel.clone(), dbg.clone()]);
         assert_eq!(paths("/x/target/debug/simee"), [rel.clone(), PathBuf::from("/x/target/debug/emu"), dbg.clone()]);
+        let app = "/opt/homebrew/Cellar/simee/0.7.0/simee.app/Contents/MacOS/simee-desktop";
+        let packaged = PathBuf::from("/opt/homebrew/Cellar/simee/0.7.0/libexec/emu");
+        assert_eq!(paths(app), [Path::new(app).with_file_name("emu"), packaged, rel.clone(), dbg.clone()]);
         // Whichever the resolver picks when only one file exists is that candidate.
-        for exe in ["/opt/bin/simee", "/x/target/debug/simee"] {
+        for exe in ["/opt/bin/simee", "/x/target/debug/simee", app] {
             for have in paths(exe) {
                 let pick = choose_emu_for(Os::Unix, None, Some(Path::new(exe)), t, |p| p == have);
                 assert_eq!(pick, have);
             }
         }
+    }
+
+    /// #5953: Homebrew's `bin/emu` is a script that starts the signed program.
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reads_the_program_behind_homebrews_script() {
+        let dir = std::env::temp_dir().join(format!("sa-behind-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the folder");
+        let (script, program) = (dir.join("emu"), dir.join("libexec-emu"));
+        std::fs::write(&script, format!("#!/bin/bash\nexec \"{}\" \"$@\"\n", program.display())).expect("write the script");
+        assert_eq!(behind_script(script.clone()), script, "nothing there to start");
+        std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe]).expect("write the program");
+        assert_eq!(behind_script(script), program);
+        assert_eq!(behind_script(program.clone()), program, "a program is itself");
+        std::fs::remove_dir_all(dir).expect("remove the folder");
     }
 
     /// #1141: which hosts can boot which guests, and the old-API floor.
@@ -6437,6 +6483,8 @@ esac
         file.write_all(b"leted in 9.1s\nmore\n").expect("write");
         assert!(tail.saw_boot());
         assert!(!tail.saw_boot(), "seen lines aren't read again");
+        std::fs::write(&path, "gfxstream: emu: boot completed in 15.5s\n").expect("log");
+        assert!(LogTail::new(&path).saw_boot(), "half a line of the renderer's came first");
         std::fs::remove_dir_all(dir).ok();
     }
 

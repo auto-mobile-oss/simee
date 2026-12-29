@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use crate::vendor_fix::{Patch, rewrite};
+use crate::vendor_fix::{Patch, Write, rewrite};
 
 /// The port's number: the modem's (1), then a `1`.
 pub const PORT: u32 = 11;
@@ -42,10 +42,10 @@ pub fn wanted(var: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// The writes over `system_img`, a `production` image or not, that send the log through the port. Empty when the image has no such
+/// The writes over `system_img`, a `production` image or not, and what is `laid` over it already, that send the log through the port. Empty when the image has no such
 /// service.
-pub fn patch(system_img: &Path, production: bool) -> Result<Patch, String> {
-    rewrite(system_img, crate::RANCHU_RC, "the log goes through a port of its own", |rc| through_port(rc, production))
+pub fn patch(system_img: &Path, laid: &[Write], production: bool) -> Result<Patch, String> {
+    rewrite(system_img, laid, crate::RANCHU_RC, "the log goes through a port of its own", |rc| through_port(rc, production))
 }
 
 /// `rc`, a `production` image's or not, with the log service writing to the port, as long as it was. None when it has no such
@@ -194,7 +194,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("scratch");
         let img = vendor_image(&dir, crate::RANCHU_RC, RC.as_bytes());
         let before = std::fs::read(&img).expect("image");
-        let p = patch(&img, false).expect("patch");
+        let p = patch(&img, &[], false).expect("patch");
         assert_eq!(p.fixed.len(), 1);
         assert_eq!(std::fs::read(&img).expect("image"), before, "the image itself is never written");
         let f = std::fs::File::options().read(true).write(true).open(&img).expect("open");
@@ -203,13 +203,13 @@ mod tests {
         }
         let text = crate::vendor_fix::vendor_text(&img, crate::RANCHU_RC).expect("the script");
         assert_eq!(text.as_bytes(), through_port(RC.as_bytes(), false).expect("the service"));
-        assert!(patch(&img, false).expect("again").is_empty());
+        assert!(patch(&img, &[], false).expect("again").is_empty());
 
         let other = dir.join("other");
         std::fs::create_dir_all(&other).expect("scratch");
         let other = vendor_image(&other, "/bin/hw/allocator", b"no script");
-        assert_eq!(patch(&other, false), Ok(Patch::default()));
-        assert!(patch(&dir.join("none.img"), false).is_err());
+        assert_eq!(patch(&other, &[], false), Ok(Patch::default()));
+        assert!(patch(&dir.join("none.img"), &[], false).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -220,18 +220,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
         let img = crate::testing::vendor_image_erofs(&dir, crate::RANCHU_RC, RC.as_bytes());
-        let p = patch(&img, true).expect("patch");
+        let p = patch(&img, &[], true).expect("patch");
         assert_eq!(p.fixed.len(), 1);
         let f = std::fs::File::options().read(true).write(true).open(&img).expect("open");
         for (off, b) in &p.writes {
             let mut old = vec![0; b.len()];
             f.read_exact_at(&mut old, *off).expect("the old bytes");
-            assert!(b.iter().zip(&old).all(|(new, old)| new != old), "only bytes that change, so that another patch's stay");
+            let unused = b.len() == 4096 && old.iter().all(|o| *o == 0);
+            let changes = b.iter().zip(&old).all(|(new, old)| new != old);
+            assert!(unused || changes, "in a block in use only bytes that change, so that another patch's stay");
             f.write_all_at(b, *off).expect("apply");
         }
         let text = crate::vendor_fix::vendor_text(&img, crate::RANCHU_RC).expect("the script");
         assert_eq!(text.as_bytes(), through_port(RC.as_bytes(), true).expect("the service"));
-        assert!(patch(&img, true).expect("again").is_empty());
+        assert!(patch(&img, &[], true).expect("again").is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -800,14 +800,42 @@ pub fn app_depth(bundle_id: &str) -> u8 {
 }
 
 /// Whether SpringBoard shows `w` over the apps, taking every touch: Control Center, whose window is
-/// there only while it is open (iOS 27.2, #4856). Notification Center needs no rule: under it the
-/// app is off the screen.
+/// there only while it is open (iOS 27.2, #4856), or the cover sheet (`cover_sheet`).
 pub fn covers_apps(w: &Window) -> bool {
+    control_center(w) || cover_sheet(w)
+}
+
+/// Control Center, which is over the keyboard too.
+pub(crate) fn control_center(w: &Window) -> bool {
     w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
 }
 
-/// The focus: Control Center over the apps, with no alert up; an element being edited (and its
-/// window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
+/// The window of notification banners, while it shows one. It is there without one too, and draws nothing then.
+pub(crate) fn banner(w: &Window) -> bool {
+    fn labeled(n: &A11yNode) -> bool {
+        n.label.as_deref().is_some_and(|l| !l.trim().is_empty()) || n.children.iter().any(labeled)
+    }
+    w.kind == WindowKind::System && w.class.as_deref() == Some("SBBannerWindow") && labeled(&w.root)
+}
+
+/// SpringBoard's window for Notification Center and the lock screen.
+pub const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
+/// What an open cover sheet holds: the tray's clock (what an empty tray shows), its list, or one of
+/// the list's cells (iOS 26.5 gives the list no name, and drops the clock once it is scrolled).
+pub const COVER_SHEET_MARKERS: [&str; 3] = ["combined-list-view", "lockscreen-date-view", "ListCell"];
+
+/// The open cover sheet: Notification Center or the lock screen. iOS 27.2 takes the app under it off
+/// the screen; iOS 26.5 still lists that app (#5850). The keyboard is above it: a notification is
+/// replied to there.
+pub(crate) fn cover_sheet(w: &Window) -> bool {
+    fn marked(n: &A11yNode) -> bool {
+        n.identifier.as_deref().is_some_and(|i| COVER_SHEET_MARKERS.contains(&i)) || n.children.iter().any(marked)
+    }
+    w.kind == WindowKind::System && w.class.as_deref() == Some(COVER_SHEET_WINDOW) && marked(&w.root)
+}
+
+/// The focus: Control Center or the cover sheet over the apps, with no alert up and nothing edited in
+/// it; an element being edited (and its window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
@@ -818,8 +846,14 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
             .position(|w| w.kind == WindowKind::Application && w.bundle_id.as_deref().map_or(0, app_depth) == depth)
             .map(|i| (i, None))
     };
-    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) { None } else { windows.iter().position(covers_apps) };
+    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) {
+        None
+    } else {
+        windows.iter().position(control_center).or_else(|| windows.iter().position(cover_sheet))
+    };
     let found = covering
+        // A reply to a notification is edited in the cover sheet itself.
+        .filter(|i| edited.as_ref().is_none_or(|(e, _)| e != i))
         .map(|i| (i, None))
         .or(edited)
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
@@ -855,6 +889,22 @@ impl AppOrder {
         self.launched = Some(pid);
     }
 
+    /// [`AppOrder::apply`] for a read whose interface is turned `rotation`, or, on an iPhone Duo's
+    /// inner screen, shown on `panel`. The panel's windows are turned upright first
+    /// ([`upright_on`]): SpringBoard gives the app's card in the panel's stored space, which no
+    /// window of the app, laid out upright, fits (#5917).
+    pub fn apply_on(&mut self, o: &mut Observation, rotation: u8, panel: Option<Panel>) {
+        match panel {
+            Some(panel) => {
+                upright_on(o, panel);
+                let (w, h) = if panel.turn % 2 == 1 { (panel.raw.1, panel.raw.0) } else { panel.raw };
+                let shown = i32::try_from(w).ok().zip(i32::try_from(h).ok());
+                self.apply_in(o, 0, shown);
+            }
+            None => self.apply(o, rotation),
+        }
+    }
+
     /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
     /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
     /// then the others as they were. SpringBoard's windows keep their places. The focus is found
@@ -862,8 +912,13 @@ impl AppOrder {
     /// windows are first put where they are on screen (`ios_windows::arrange`, for an interface turned
     /// `rotation` clockwise quarter turns from portrait), so `o` is as the helper gave it.
     pub fn apply(&mut self, o: &mut Observation, rotation: u8) {
+        self.apply_in(o, rotation, None);
+    }
+
+    /// [`AppOrder::apply`] with the size of the screen in use, where the device has two.
+    fn apply_in(&mut self, o: &mut Observation, rotation: u8, screen: Option<(i32, i32)>) {
         let read = o.windows.len();
-        let ranks = ios_windows::arrange(o, rotation);
+        let ranks = ios_windows::arrange(o, rotation, screen);
         let mut apps: Vec<i32> = Vec::new();
         for w in &o.windows {
             if w.kind == WindowKind::Application && !apps.contains(&w.pid) {

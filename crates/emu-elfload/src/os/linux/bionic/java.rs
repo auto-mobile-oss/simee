@@ -21,8 +21,12 @@ pub extern "C" fn Java_simee_host_Natives_proc(_e: Env, _class: Object, _path: O
     -1
 }
 
-/// `Natives.systemFonts(folder)`: where the phone's fonts are, for a library that opens one by its path on a phone.
-/// Nothing opens by those paths yet on this host (docs/host-app.md).
+/// `Natives.systemFonts(folder)`: where the phone's fonts are, for a library that opens one by its path on a phone
+/// (`files.rs`).
 #[cfg_attr(in_process, unsafe(no_mangle))]
 #[allow(non_snake_case)]
-pub extern "C" fn Java_simee_host_Natives_systemFonts(_e: Env, _class: Object, _folder: Object) {}
+pub extern "C" fn Java_simee_host_Natives_systemFonts(e: Env, _class: Object, folder: Object) {
+    if let Some(folder) = e.text(folder) {
+        crate::phone_fonts::set_folder(folder);
+    }
+}

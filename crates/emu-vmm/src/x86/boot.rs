@@ -8,6 +8,7 @@
 //! interrupts off, `rsi` pointing at the zero page and `__BOOT_CS` (0x10) and `__BOOT_DS` (0x18)
 //! loaded. Nothing here touches a hypervisor: [`LongModeState`] is plain data each backend writes
 //! into its vCPU (WHPX register values, a VMX guest-state area, KVM's `kvm_sregs`).
+use crate::guest_kernel::Release;
 use crate::x86::layout::{GDT_ADDR, HIGH_RAM_START, KERNEL_MIN_ADDR, LARGE_PAGE, MIN_RAM, PAGE, PAGE_TABLES_ADDR, STACK_ADDR};
 
 /// The zero page's size.
@@ -133,6 +134,15 @@ pub fn parse_bzimage(image: &[u8]) -> Result<KernelHeader, BootError> {
         image_size: (image.len() - kernel_offset) as u64,
         setup_header: image[SETUP_HEADER_START..end].to_vec(),
     })
+}
+
+/// The release a bzImage's header points to (`kernel_version`: a text at that offset past the first sector).
+pub fn release(image: &[u8]) -> Option<Release> {
+    let field = image.get(0x20e..0x210)?;
+    match u16::from_le_bytes([field[0], field[1]]) {
+        0 => None,
+        at => Release::parse(image.get(0x200 + usize::from(at)..)?),
+    }
 }
 
 /// A range of guest RAM: where the hypervisor maps host memory, and what the e820 map calls RAM.
@@ -415,6 +425,19 @@ mod tests {
         assert_eq!((h.kernel_alignment, h.pref_address, h.init_size), (0x20_0000, 0x100_0000, 0x180_0000));
         assert_eq!((h.cmdline_size, h.initrd_addr_max), (4096, 0x7fff_ffff));
         assert_eq!(h.setup_header.len(), 0x202 + 0x6a - 0x1f1);
+    }
+
+    #[test]
+    fn the_release_is_read_where_the_header_says() {
+        let mut b = fake_bzimage();
+        assert_eq!(release(&b), None, "no offset");
+        b[0x20e..0x210].copy_from_slice(&0x3000u16.to_le_bytes());
+        assert_eq!(release(&b), None, "no text there");
+        b[0x3200..0x3210].copy_from_slice(b"6.6.50-android15");
+        assert_eq!(release(&b), Some(Release(6, 6, 50)));
+        b[0x20e..0x210].copy_from_slice(&0xffffu16.to_le_bytes());
+        assert_eq!(release(&b), None, "past the end");
+        assert_eq!(release(&b[..0x20f]), None);
     }
 
     #[test]

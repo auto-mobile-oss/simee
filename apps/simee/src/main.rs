@@ -2061,7 +2061,7 @@ enum Cmd {
         backend: Option<String>,
     },
     /// Grant, revoke, deny, reset or read a privacy permission for an app (photos, camera, contacts,
-    /// all, ...); read prints each service's state as JSON.
+    /// notifications, all, ...); read prints each service's state as JSON.
     Privacy {
         device: String,
         action: String,
@@ -2595,7 +2595,7 @@ enum Cmd {
         duration_ms: u64,
     },
     /// Turn a watch's crown (Wear OS rotary input, Apple Watch Digital Crown) by some ticks
-    /// (negative turns back), or an Android Automotive device's rotary controller, or --press it.
+    /// (positive goes forward, down a list; negative back), or an Android Automotive device's rotary controller, or --press it.
     #[command(allow_negative_numbers = true)]
     Rotary {
         device: String,
@@ -2684,9 +2684,11 @@ enum Cmd {
         #[command(subcommand)]
         command: DemoCmd,
     },
-    /// Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host, with no
-    /// emulator, does the steps given and prints what the screen says after each. Lists what only got a stand-in's
-    /// answer; exits non-zero unless every step was done. The app's code runs in a sandbox, without a network.
+    /// Experimental: starts an app with no emulator and no simulator, does the steps given and prints what the screen
+    /// says after each. An APK runs on host ART, Android's runtime as a process on this host; an iOS `.app` built for the
+    /// simulator runs on the installed iOS runtime's libraries (Apple silicon Macs, only your own apps). Lists what only got
+    /// a stand-in's answer; exits non-zero unless every step was done. The app runs in a sandbox, without a network unless
+    /// `--network` gives an iOS app one (docs/host-app.md).
     HostApp(host_app_cli::HostAppArgs),
     /// An Android module's JUnit tests with no emulator and no KVM: on host ART, Android's runtime as a
     /// process on this host (`--tests` the dex files, Linux x86_64), or through the project's Gradle

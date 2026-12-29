@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -84,6 +85,9 @@ pub struct Queued {
     /// It waits for one of `devices`, which others hold, or for nothing: it holds back no boot.
     #[serde(skip)]
     pub for_devices: bool,
+    /// When its last look at the host's room began ([`Ticket::looked`]).
+    #[serde(skip)]
+    pub looked_ms: Option<u64>,
     /// Seconds since it joined the queue.
     pub waited_s: f64,
     /// Seconds since it started booting, while it boots.
@@ -107,6 +111,9 @@ pub struct Ticket {
     /// The boots in progress this is for ([`Farm::start`]); `None` for a place in the queue.
     boots: Option<(Platform, usize)>,
     for_devices: bool,
+    looked_ms: Option<u64>,
+    /// Since when this caller sees room for its boot; 0 while there is none.
+    room_ms: AtomicU64,
     /// Already removed (a failed `join`): `Drop` must not take `queue.lock`, which is held.
     cleaned: bool,
 }
@@ -208,9 +215,22 @@ impl Farm {
     /// `over`, which takes one place past the cap. Counted and taken under one lock, so no two
     /// callers take the same place.
     pub fn start(&self, entry: Entry, platform: Platform, want: usize, cap: usize, over: bool) -> io::Result<Option<Ticket>> {
+        self.start_beside(entry, platform, want, cap, over, &[])
+    }
+
+    /// [`Farm::start`] that leaves room for the `pending` boots too.
+    pub fn start_beside(
+        &self,
+        entry: Entry,
+        platform: Platform,
+        want: usize,
+        cap: usize,
+        over: bool,
+        pending: &[Pending],
+    ) -> io::Result<Option<Ticket>> {
         let _held = self.lock()?;
         let (live, last) = self.scan_all()?;
-        let room = cap.saturating_sub(Booting::of(&live).get(platform)).max(usize::from(over));
+        let room = cap.saturating_sub(Booting::of(&live, pending).get(platform)).max(usize::from(over));
         match want.min(room) {
             0 => Ok(None),
             n => self.add(entry, Some((platform, n)), last).map(Some),
@@ -219,11 +239,25 @@ impl Farm {
 
     /// The boots in progress, of the platforms that had a cap on them when they started.
     pub fn booting(&self) -> io::Result<Booting> {
+        self.booting_beside(&[])
+    }
+
+    /// [`Farm::booting`] with the `pending` boots, each counted once.
+    pub fn booting_beside(&self, pending: &[Pending]) -> io::Result<Booting> {
         if !self.dir.exists() {
-            return Ok(Booting::default());
+            return Ok(Booting::of(&[], pending));
         }
         let _held = self.lock()?;
-        Ok(Booting::of(&self.scan_all()?.0))
+        Ok(Booting::of(&self.scan_all()?.0, pending))
+    }
+
+    /// The devices of the boots [`Farm::booting`] counts.
+    pub fn booting_devices(&self) -> io::Result<Vec<String>> {
+        if !self.dir.exists() {
+            return Ok(Vec::new());
+        }
+        let _held = self.lock()?;
+        Ok(self.scan_all()?.0.into_iter().filter(|(_, t)| t.boots.is_some()).flat_map(|(_, t)| t.entry.devices).collect())
     }
 
     /// A ticket numbered after `last`. Called under `queue.lock`.
@@ -248,6 +282,8 @@ impl Farm {
             booting_ms: None,
             boots,
             for_devices: false,
+            looked_ms: None,
+            room_ms: AtomicU64::new(0),
             cleaned: false,
         };
         if let Err(e) = t.write() {
@@ -401,6 +437,42 @@ impl Ticket {
         self.wait_for(devices, false)
     }
 
+    /// Says that beside its devices this waits for the host's room, and when its last look for it began;
+    /// `None`: it would take none. The boots behind let it look before they take room (#5922).
+    pub fn looked(&mut self, at_ms: Option<u64>) -> io::Result<()> {
+        if self.looked_ms == at_ms {
+            return Ok(());
+        }
+        let _held = self.farm.lock()?;
+        self.looked_ms = at_ms;
+        self.write()
+    }
+
+    /// Holds `a`, this ticket's boot judged by the host, while one `ahead` that would take the room too
+    /// hasn't looked since this one first saw it: for one look of theirs, `LOOK_FIRST_MS` at most. One
+    /// that can't use the room so holds back no boot for longer.
+    pub fn let_look(&self, a: &mut Admission, ahead: &[Queued], now_ms: u64) {
+        if a.predicted.devices == 0 {
+            return;
+        }
+        if a.predicted.admissible == 0 {
+            self.room_ms.store(0, Ordering::Relaxed);
+            return;
+        }
+        let since = match self.room_ms.load(Ordering::Relaxed) {
+            // None yet, or the clock was set back.
+            seen if seen == 0 || seen > now_ms => now_ms,
+            seen => seen,
+        };
+        self.room_ms.store(since, Ordering::Relaxed);
+        let to_look = |q: &&Queued| q.for_devices && q.looked_ms.is_some_and(|at| at < since);
+        if now_ms - since < LOOK_FIRST_MS
+            && let Some(q) = ahead.iter().find(to_look)
+        {
+            hold(a, format!("queue: pid {}'s {} ahead of this one looks first whether it takes the room", q.pid, q.method), 0);
+        }
+    }
+
     /// Changes what the ticket says it is for.
     pub fn is_for(&mut self, subject: &str) -> io::Result<()> {
         if self.entry.subject == subject {
@@ -408,6 +480,14 @@ impl Ticket {
         }
         let _held = self.farm.lock()?;
         self.entry.subject = subject.to_owned();
+        self.write()
+    }
+
+    /// Changes what the ticket says it is for and the devices it names, together.
+    pub fn hold_for(&mut self, subject: &str, devices: Vec<String>) -> io::Result<()> {
+        let _held = self.farm.lock()?;
+        self.entry.subject = subject.to_owned();
+        self.entry.devices = devices;
         self.write()
     }
 
@@ -453,6 +533,9 @@ impl Ticket {
         }
         if self.for_devices {
             text.push_str("for_devices=1\n");
+        }
+        if let Some(at) = self.looked_ms {
+            text.push_str(&format!("looked_ms={at}\n"));
         }
         for d in &self.entry.devices {
             text.push_str(&format!("device={}\n", one_line(d)));
@@ -526,6 +609,7 @@ struct TicketText {
     booting_ms: Option<u64>,
     boots: Option<(Platform, usize)>,
     for_devices: bool,
+    looked_ms: Option<u64>,
 }
 
 impl TicketText {
@@ -542,6 +626,7 @@ impl TicketText {
                 ANDROID_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Android, n)),
                 IOS_BOOTS => t.boots = v.parse().ok().map(|n| (Platform::Ios, n)),
                 "for_devices" => t.for_devices = v == "1",
+                "looked_ms" => t.looked_ms = v.parse().ok(),
                 "device" => t.entry.devices.push(v.to_owned()),
                 _ => {}
             }
@@ -560,6 +645,7 @@ impl TicketText {
             devices: self.entry.devices,
             state: if self.booting_ms.is_some() { "booting" } else { "waiting" },
             for_devices: self.for_devices,
+            looked_ms: self.looked_ms,
             waited_s: secs(self.enqueued_ms),
             booting_s: self.booting_ms.map(secs),
         }
@@ -595,6 +681,10 @@ impl From<&Item> for Running {
     }
 }
 
+/// A boot on its way that may not have started: its platform, and its device once that is known. One
+/// whose device a boot in progress names is that boot.
+pub type Pending = (Platform, Option<String>);
+
 /// Devices booting now, per platform ([`Farm::booting`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Booting {
@@ -603,9 +693,11 @@ pub struct Booting {
 }
 
 impl Booting {
-    fn of(live: &[(u64, TicketText)]) -> Booting {
+    fn of(live: &[(u64, TicketText)], pending: &[Pending]) -> Booting {
         let mut b = Booting::default();
-        for (platform, n) in live.iter().filter_map(|(_, t)| t.boots) {
+        let started = |id: &str| live.iter().any(|(_, t)| t.boots.is_some() && t.entry.devices.iter().any(|d| d.eq_ignore_ascii_case(id)));
+        let pending = pending.iter().filter(|(_, id)| !id.as_deref().is_some_and(started)).map(|(platform, _)| (*platform, 1));
+        for (platform, n) in live.iter().filter_map(|(_, t)| t.boots).chain(pending) {
             match platform {
                 Platform::Android => b.android += n,
                 Platform::Ios => b.ios += n,
@@ -704,7 +796,7 @@ impl Caps {
 
     /// What `d` counts against the cap `scope`: one device or its vCPUs, 0 when the cap isn't about it
     /// (a boots cap never is: a device running isn't a boot).
-    fn weight(scope: &str, d: &Running) -> usize {
+    pub fn weight(scope: &str, d: &Running) -> usize {
         match scope {
             "android" => usize::from(d.platform == Platform::Android),
             "ios" => usize::from(d.platform == Platform::Ios),
@@ -813,6 +905,9 @@ pub fn apply_ceiling(a: &mut Admission, running: usize, ceiling: usize) {
     };
     hold(a, reason, room);
 }
+
+/// How long a boot lets the callers ahead look first ([`Ticket::let_look`]): several looks of a waiting session.
+const LOOK_FIRST_MS: u64 = 10_000;
 
 /// Holds `a` while other boots are queued before it (`ahead`, in order): only the head may start.
 /// A caller that waits for a device another holds isn't a boot, and holds nothing back.
@@ -1329,6 +1424,35 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_with_room_lets_a_session_ahead_look_once() {
+        let dir = sim_core::scratch::Scratch::short("sim-host-look");
+        let farm = Farm::at(dir.join("farm"));
+        let mut session = farm.join(Entry { method: "session_open".into(), ..Default::default() }).expect("joins");
+        session.wait_for_devices(vec!["a".into()]).expect("waits");
+        let boot = farm.join(Entry { method: "boot".into(), ..Default::default() }).expect("joins");
+        let held = |room: usize, now: u64| {
+            let mut a = admission(1);
+            a.predicted.admissible = room;
+            boot.let_look(&mut a, &boot.ahead().expect("reads"), now);
+            a.reasons.iter().any(|r| r.contains("looks first"))
+        };
+        assert!(!held(1, 1_000), "it takes no room: a held device is all it waits for");
+        session.looked(Some(900)).expect("looks");
+        assert_eq!([held(0, 1_500), held(1, 2_000), held(1, 3_900)], [false, true, true]);
+        session.looked(Some(1_999)).expect("looks");
+        assert!(held(1, 4_000), "that look began before the room was there");
+        session.looked(Some(4_000)).expect("looks");
+        assert!(!held(1, 4_100), "it had its look and left the room");
+        // Room that is gone and comes back is new room.
+        assert_eq!([held(0, 5_000), held(1, 6_000)], [false, true]);
+        // One that looks no more holds back nothing for long.
+        assert_eq!([held(1, 15_999), held(1, 16_000)], [true, false]);
+        assert!(held(1, 5_000), "a clock set back starts the wait again");
+        session.wait_for_host(vec![]).expect("waits");
+        assert!(!held(1, 5_100), "as a boot ahead it holds this one through `hold_for_queue`");
+    }
+
+    #[test]
     fn a_boot_behind_others_is_held_with_who_is_first() {
         let q = |pos, booting_s| Queued {
             position: pos,
@@ -1339,6 +1463,7 @@ mod tests {
             devices: vec!["a".into(), "b".into()],
             state: "booting",
             for_devices: false,
+            looked_ms: None,
             waited_s: 12.0,
             booting_s,
         };

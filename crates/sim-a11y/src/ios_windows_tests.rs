@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::super::ios_act::press_point;
-use super::super::ios_ax::{AppOrder, Observation, Reply, Screen, WindowKind, parse};
+use super::super::ios_ax::{AppOrder, Observation, Panel, ProcessError, Reply, Screen, WindowKind, parse};
 use super::super::{A11yNode, Bounds, ios_wire};
 
 const SCREEN: Screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
@@ -205,6 +205,47 @@ fn a_window_of_two_as_large_is_left_out_and_said() {
     AppOrder::default().apply(&mut o, 0);
     assert!(app_pids(&o).is_empty());
     assert_eq!(o.errors.iter().map(|e| (e.pid, e.error.contains("left out"))).collect::<Vec<_>>(), [(11, true)]);
+}
+
+/// Home with Settings floating, as an iPad Air 11-inch (M4) on iOS 27.2 gave it (#5929): the window parked
+/// at the right edge as a smaller card of another shape, the app still answering, the menu bar naming it.
+fn parked() -> Observation {
+    read("Settings", vec![card(SETTINGS.1, "Settings", [778.0, 341.5, 279.0, 378.0], false)], vec![settings()])
+}
+
+#[test]
+fn an_app_home_parked_at_the_edge_is_not_in_front() {
+    let mut o = parked();
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).is_empty() && o.errors.is_empty(), "{:?}", o.errors);
+    let front = o.focus.as_ref().map(|f| o.windows[f.window].bundle_id.as_deref());
+    assert_eq!(front, Some(Some("com.apple.springboard")));
+    assert!(find(&o, "Settings").is_some(), "its card is still there to tap");
+
+    // Nor is one whose tree couldn't be read.
+    let mut o = parked();
+    o.windows.retain(|w| w.pid != SETTINGS.0);
+    o.errors.push(ProcessError { pid: SETTINGS.0, bundle_id: Some(SETTINGS.1.into()), error: "AX 5".into() });
+    AppOrder::default().apply(&mut o, 0);
+    assert!(o.errors.is_empty());
+}
+
+#[test]
+fn a_parked_app_leaves_the_one_that_floats_in_front() {
+    let cards =
+        vec![card(SETTINGS.1, "Settings", [778.0, 341.5, 279.0, 378.0], false), card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true)];
+    let mut o = read("Clip", cards, vec![settings(), clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(!app_pids(&o).contains(&SETTINGS.0) && app_pids(&o).contains(&CLIP.0));
+    // Pushed mostly off the screen but live: it is still the one in front.
+    let mut o = read("Clip", vec![card(CLIP.1, "Clip", [700.0, 640.0, 375.0, 486.0], true)], vec![clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).contains(&CLIP.0));
+    // One window parked, another of the app's on screen: the app stays.
+    let two = vec![card(CLIP.1, "Clip", [778.0, 341.5, 279.0, 378.0], false), card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true)];
+    let mut o = read("Clip", two, vec![clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).contains(&CLIP.0));
 }
 
 /// Clip's two windows of one size, as Safari's came on an iPad Air 11-inch (M3), iOS 27.2: each with
@@ -417,4 +458,114 @@ fn springboards_elements_turn_and_a_widgets_content_moves() {
     let before = find(&o, "Contacts").expect("icon").1.bounds;
     AppOrder::default().apply(&mut o, 0);
     assert_eq!(find(&o, "Contacts").expect("icon").1.bounds, before);
+}
+
+const INNER: [f64; 2] = [669.0, 951.0];
+const OUTER: [f64; 2] = [466.0, 678.0];
+
+/// An iPhone Duo in the sizes issue #5917 and the read of #2998 give, not a recorded read:
+/// SpringBoard's switcher on each screen, in that screen's stored space, `last` the one it gives
+/// last, both with the cards `cards` makes for its size; then an app of `windows`, each its class and
+/// frame in points and a row labeled by its number.
+fn duo(last: [f64; 2], cards: &dyn Fn([f64; 2]) -> Vec<Value>, windows: &[(&str, [f64; 4])]) -> Observation {
+    let first = if last == INNER { OUTER } else { INNER };
+    let switcher = |s: [f64; 2]| json!({"class": "SBMainSwitcherWindow", "type": 2, "frame": [0, 0, s[0], s[1]], "children": cards(s)});
+    let sb = json!({"pid": 1, "bundle": "com.apple.springboard", "role": "springboard",
+                    "tree": {"class": "App", "type": 1, "children": [switcher(first), switcher(last)]}});
+    let own: Vec<Value> = windows
+        .iter()
+        .enumerate()
+        .map(|(i, (class, f))| {
+            let row = el("Row", &format!("row {i}"), [f[0] + 16.0, f[1] + 20.0, 200.0, 52.0], vec![]);
+            json!({"class": class, "type": 2, "frame": f, "children": [row]})
+        })
+        .collect();
+    let app = json!({"pid": SETTINGS.0, "bundle": SETTINGS.1, "role": "app", "tree": {"class": "App", "type": 1, "children": own}});
+    let body = json!({"t": "observe", "v": 1, "ms": 1, "processes": [sb, app]}).to_string();
+    match parse(body.as_bytes(), Screen { scale: 3.0, width_px: 1398, height_px: 2034 }).expect("read") {
+        Reply::Observation(o) => o,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// One card as large as its screen: an app that fills it.
+fn full(s: [f64; 2]) -> Vec<Value> {
+    vec![card(SETTINGS.1, "Settings", [0.0, 0.0, s[0], s[1]], false)]
+}
+
+/// Two windows of one app side by side on the upright inner screen, the left one `left` points wide:
+/// their cards in the space of the panel as stored, a quarter turn from upright.
+fn beside(left: f64) -> impl Fn([f64; 2]) -> Vec<Value> {
+    move |s| {
+        if s == OUTER {
+            return Vec::new();
+        }
+        let mut cards = vec![
+            card(SETTINGS.1, "Settings", [0.0, s[1] - left, s[0], left], false),
+            card(SETTINGS.1, "Settings", [0.0, 0.0, s[0], s[1] - left], false),
+        ];
+        for (i, c) in cards.iter_mut().enumerate() {
+            c["identifier"] = json!(format!("card:{}:sceneID:{i}", SETTINGS.1));
+        }
+        cards
+    }
+}
+
+fn inner(turn: u8) -> Option<Panel> {
+    Some(Panel { raw: (2007, 2853), scale: 3.0, turn })
+}
+
+/// The app's windows after the read is arranged, as (bounds, its row's bounds).
+fn app_windows(o: &Observation) -> Vec<(Bounds, Bounds)> {
+    let row = |w| all(w).into_iter().find(|n| n.label.is_some()).and_then(|n| n.bounds).expect("a row");
+    o.windows.iter().filter(|w| w.pid == SETTINGS.0).map(|w| (w.bounds.expect("bounds"), row(&w.root))).collect()
+}
+
+fn px(x: i32, y: i32, width: i32, height: i32) -> Bounds {
+    Bounds { x, y, width, height }
+}
+
+#[test]
+fn the_front_app_of_a_duo_stays_where_it_is_in_each_posture_and_orientation() {
+    // Unfolded, turned either way (the app upright, 951 x 669) or as the panel is stored.
+    let unfolded = [(1, [951.0, 669.0]), (3, [951.0, 669.0]), (0, INNER), (2, INNER)].map(|(turn, s)| (turn, inner(turn), s));
+    // Folded: portrait, and turned (its app upright, SpringBoard's windows not).
+    let folded = [(0, None, OUTER), (1, None, [678.0, 466.0]), (3, None, [678.0, 466.0])];
+    for (rotation, panel, [w, h]) in unfolded.into_iter().chain(folded) {
+        for last in [INNER, OUTER] {
+            let mut o = duo(last, &full, &[("UIWindow", [0.0, 0.0, w, h])]);
+            AppOrder::default().apply_on(&mut o, rotation, panel);
+            let at = format!("rotation {rotation}, {panel:?}, {last:?} last");
+            assert!(o.errors.is_empty(), "{at}: {:?}", o.errors);
+            let whole = px(0, 0, (w * 3.0) as i32, (h * 3.0) as i32);
+            assert_eq!(app_windows(&o), [(whole, px(48, 60, 600, 156))], "{at}");
+            assert!(o.focus.is_some(), "{at}: the app has the focus");
+        }
+    }
+}
+
+#[test]
+fn a_sheet_over_the_front_app_of_an_unfolded_duo_stays_where_it_is() {
+    let windows = [("UIWindow", [0.0, 0.0, 951.0, 669.0]), ("SheetWindow", [200.0, 100.0, 540.0, 500.0])];
+    let mut o = duo(OUTER, &full, &windows);
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let expected = [(px(0, 0, 2853, 2007), px(48, 60, 600, 156)), (px(600, 300, 1620, 1500), px(648, 360, 600, 156))];
+    assert_eq!(app_windows(&o), expected);
+}
+
+#[test]
+fn two_windows_side_by_side_on_an_unfolded_duo_go_to_their_cards_or_are_left_out() {
+    let windows = |left: f64| [("UIWindow", [0.0, 0.0, left, 669.0]), ("UIWindow", [0.0, 0.0, 951.0 - left, 669.0])];
+    let mut o = duo(OUTER, &beside(300.0), &windows(300.0));
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let expected = [(px(0, 0, 900, 2007), px(48, 60, 600, 156)), (px(900, 0, 1953, 2007), px(948, 60, 600, 156))];
+    assert_eq!(app_windows(&o), expected);
+
+    // Of one size, with nothing else to tell them apart: neither is guessed.
+    let mut o = duo(OUTER, &beside(475.5), &windows(475.5));
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert_eq!(app_windows(&o), []);
+    assert!(o.errors.iter().any(|e| e.pid == SETTINGS.0 && e.error.contains("left out")), "{:?}", o.errors);
 }

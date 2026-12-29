@@ -36,6 +36,10 @@ pub(crate) struct Fake {
     pub(crate) fail: Option<String>,
     /// How long the first read takes: a reader being started.
     pub(crate) first_read_ms: u64,
+    /// How long the second does: a busy app.
+    pub(crate) second_read_ms: u64,
+    /// An app was just launched here.
+    pub(crate) launched: bool,
 }
 
 impl Fake {
@@ -54,6 +58,9 @@ impl Io for Fake {
         self.reads += 1;
         if self.reads == 1 {
             self.now += self.first_read_ms;
+        }
+        if self.reads == 2 {
+            self.now += self.second_read_ms;
         }
         if let Some(e) = &self.fail {
             return Err(e.clone());
@@ -77,6 +84,109 @@ impl Io for Fake {
     fn canceled(&mut self) -> bool {
         self.cancel_at.is_some_and(|n| self.reads >= n)
     }
+    fn just_launched(&mut self) -> bool {
+        std::mem::take(&mut self.launched)
+    }
+}
+
+fn after_launch(screens: Vec<Value>) -> Fake {
+    Fake { launched: true, ..Fake::showing(screens) }
+}
+
+#[test]
+fn the_first_tap_after_a_launch_waits_until_its_target_holds_still_and_later_ones_dont() {
+    let at = |y| screen(vec![button("Save", y)]);
+    let ask = || json!({"device": "d", "selector": {"text": "Save"}});
+    // The app adds a row above it 200 ms after it can first be read.
+    let mut f = after_launch(vec![at(500), at(500), at(500), at(624)]);
+    let r = f.call("tap", ask()).expect("tap");
+    assert_eq!((&f.sent[0].1["y"], &r["target"]["y"]), (&json!(674), &json!(674)), "where it came to rest");
+    assert_eq!(r["after_launch"], json!({"held_still": true, "waited_ms": 800, "reads": 8}));
+    let (reads, now) = (f.reads, f.now);
+    let r = f.call("tap", ask()).expect("again");
+    assert_eq!((f.reads - reads, f.now - now, r.get("after_launch")), (1, 0, None), "one look, no wait");
+}
+
+#[test]
+fn a_read_an_app_was_too_busy_to_answer_is_no_proof_that_its_target_held_still() {
+    let at = |y| screen(vec![button("Save", y)]);
+    let mut f = Fake { second_read_ms: 900, ..after_launch(vec![at(500), at(500), at(624)]) };
+    let r = f.call("tap", json!({"device": "d", "selector": {"text": "Save"}})).expect("tap");
+    assert_eq!((&f.sent[0].1["y"], &r["after_launch"]["held_still"]), (&json!(674), &json!(true)));
+}
+
+#[test]
+fn a_target_that_never_holds_still_is_tapped_at_the_limit_and_the_answer_says_so() {
+    let mut f = after_launch((0..100).map(|i| screen(vec![button("Save", 100 + 10 * i)])).collect());
+    let r = f.call("tap", json!({"device": "d", "selector": {"text": "Save"}})).expect("tap");
+    assert_eq!(r["after_launch"], json!({"held_still": false, "waited_ms": 4000, "reads": 40}));
+    assert_eq!(f.sent[0].1["y"], json!(100 + 400 + 50), "where it was last seen");
+}
+
+#[test]
+fn a_held_tap_waits_for_a_target_that_is_away_a_moment_and_misses_one_that_is_gone() {
+    let (there, away) = (screen(vec![button("Save", 500)]), screen(vec![button("Loading", 100)]));
+    let ask = || json!({"device": "d", "selector": {"text": "Save"}});
+    let mut f = after_launch(vec![there.clone(), away.clone(), there.clone()]);
+    let r = f.call("tap", ask()).expect("back");
+    assert_eq!((f.sent.len(), &r["after_launch"]["waited_ms"]), (1, &json!(700)));
+    let mut f = after_launch(vec![there.clone(), away]);
+    let e = f.call("tap", ask()).expect_err("gone");
+    assert!(e.contains("no element matches") && e.contains("nothing was sent"), "{e}");
+    let mut f = Fake { cancel_at: Some(3), ..after_launch(vec![there]) };
+    let e = f.call("tap", ask()).expect_err("canceled");
+    assert!(e.contains("canceled"), "{e}");
+    assert!(f.sent.is_empty());
+}
+
+#[test]
+fn a_target_the_home_screen_still_covers_right_after_a_launch_is_waited_for() {
+    let ios = |home: Vec<Value>| {
+        let mut s = screen(vec![button("Save", 500)]);
+        s["platform"] = json!("ios");
+        let mut over = s["windows"][0].clone();
+        (over["id"], over["kind"], over["app"], over["focused"]) =
+            (json!(9), json!("system"), json!("com.apple.springboard"), json!(false));
+        over["root"]["children"] = json!(home);
+        s["windows"].as_array_mut().expect("windows").push(over);
+        s
+    };
+    let opening = ios(vec![node("icons", "group", "Home screen icons", [50, 100, 900, 1800], json!({}))]);
+    let ask = || json!({"device": "d", "selector": {"text": "Save"}});
+    let mut f = after_launch(vec![opening.clone(), opening.clone(), ios(vec![])]);
+    let r = f.call("tap", ask()).expect("tap");
+    assert_eq!((&f.sent[0].1["y"], &r["after_launch"]["held_still"]), (&json!(550), &json!(true)));
+    // With no launch, or when it stays covered, the answer names what is on top.
+    let mut f = Fake::showing([opening.clone()]);
+    let e = f.call("tap", ask()).expect_err("covered");
+    assert!(e.contains("is covered") && f.reads == 1, "{e}");
+    let mut f = after_launch(vec![opening]);
+    let e = f.call("tap", ask()).expect_err("still covered");
+    assert!(e.contains("Home screen icons") && f.sent.is_empty() && f.now >= HOLD_LIMIT_MS, "{e}");
+}
+
+#[test]
+fn typing_into_a_field_right_after_a_launch_holds_its_tap_too() {
+    let field = |y, focused: bool| screen(vec![node("f", "text_field", "Name", [100, y, 200, 100], json!({"focused": focused}))]);
+    let mut screens = vec![field(300, false)];
+    screens.extend(std::iter::repeat_n(field(424, false), 6));
+    screens.push(field(424, true));
+    let mut f = after_launch(screens);
+    let r = f.call("type", json!({"device": "d", "selector": {"text": "Name"}, "text": "Ada"})).expect("type");
+    assert_eq!((f.sent[0].0.as_str(), &f.sent[0].1["y"]), ("tap", &json!(474)));
+    assert_eq!(r["after_launch"]["held_still"], json!(true));
+}
+
+#[test]
+fn a_launch_holds_one_tap_and_not_long_after() {
+    let udid = "a-launch-holds-one-tap";
+    let now = Instant::now();
+    assert!(!take_launch(udid, now), "nothing launched");
+    launched("A-Launch-Holds-One-Tap");
+    assert!(take_launch(udid, Instant::now()), "a UDID in either case");
+    assert!(!take_launch(udid, Instant::now()), "once");
+    launched(udid);
+    assert!(!take_launch(udid, Instant::now() + LAUNCH_FRESH), "long up");
 }
 
 #[test]

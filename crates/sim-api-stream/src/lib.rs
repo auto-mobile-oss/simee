@@ -36,7 +36,7 @@ use sim_encode::EncoderConfig;
 use sim_encode::hub::{Hubs, RecvError, Runner, SubscriberConfig, SubscriberControls, Subscription, Want};
 use sim_encode::pacing::Pacing;
 use sim_encode::stream::{AccessUnit, Controls, Flow};
-use sim_rtc::datachannel::{Button, ButtonPhase, InputEvent, KeyPhase, Orientation, Posture, TouchPhase};
+use sim_rtc::datachannel::{Button, ButtonPhase, FrameSize, InputEvent, KeyPhase, Orientation, Posture, TouchPhase};
 use sim_rtc::{DisplayMap, InputConfig, InputSession, InputSink, KeyframeKind, ProfileLevelId, PublisherConfig, PublisherEvent, Sent};
 
 use sim_api_core::Methods;
@@ -257,8 +257,8 @@ impl Media for HostMedia {
             Platform::Ios => {
                 // The context, the display and the source stay on this thread.
                 let context = sim_coresim::Context::open(target.set.as_deref()).map_err(|e| e.to_string())?;
-                let display = context.device(&target.udid).and_then(|d| d.display()).map_err(|e| e.to_string())?;
-                let mut source = sim_encode::IosSource::new(display).map_err(text)?;
+                let device = context.device(&target.udid).map_err(|e| e.to_string())?;
+                let mut source = sim_encode::IosSource::new(device).map_err(text)?;
                 sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(text)
             }
             Platform::Android => {
@@ -350,8 +350,7 @@ pub fn lookup<C: Ctx + ?Sized>(s: &mut C, p: &Value, screen: bool) -> Result<Tar
     let screen = match screen && device.state == DeviceState::Booted {
         true => {
             let in_set = json!(set.clone().unwrap_or_default());
-            let mut query = json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set});
-            panel_points(device.platform, &mut query);
+            let query = json!({"device": device.udid, "platform": device.platform.as_str(), "set": in_set});
             let size = s.call("screen", &query)?;
             let side = |k: &str| size[k].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("screen has no {k}: {size}"));
             Some((side("width")?, side("height")?))
@@ -1081,11 +1080,13 @@ impl Worker {
     fn run(self, ready: SyncSender<Result<String, String>>) {
         let shared = self.shared.clone();
         let config = self.config.clone();
+        let mut shape = None;
         let (mut input, input_thread, queue) = match (self.options.settings.input, self.screen) {
             (true, Some((w, h))) => {
                 let map = Arc::new(Mutex::new(DisplayMap::new(w, h)));
                 let queue = Arc::new(InputQueue::new(INPUT_QUEUE));
                 let thread = spawn_input(queue.clone(), self.make_input.clone(), map.clone(), shared.clone(), &self.target);
+                shape = Some(ShapeWatch { map: map.clone(), queue: queue.clone(), asked: None });
                 let sink = DeviceSink::new(self.target.platform, map, queue.clone(), shared.clock.clone());
                 (Some(InputSession::new(sink, InputConfig::default())), thread, Some(queue))
             }
@@ -1096,6 +1097,9 @@ impl Worker {
         let url = self.options.whip_url.clone();
         let mut on_unit = |unit: &AccessUnit| -> sim_encode::Result<Flow> {
             shared.encoded(unit);
+            if let Some(shape) = &mut shape {
+                shape.see(unit);
+            }
             if publication.is_none() {
                 let (p, input_note) = match connect(&self.whip, &self.options, &config, unit, input.take(), &shared) {
                     Ok(c) => (c.publication, c.input_note),
@@ -1350,11 +1354,8 @@ fn spawn_input(
     shared: Arc<Shared>,
     target: &Target,
 ) -> Option<InputThread> {
-    let mut device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
-    // The size read after a turn ([`reread_size`]) is the stream's own frames' too.
-    panel_points(target.platform, &mut device);
+    let device = json!({"device": target.udid, "platform": target.platform.as_str(), "set": target.set.clone().unwrap_or_default()});
     let (done_tx, done_rx) = sync_channel(1);
-    let target_platform = target.platform;
     let handle = std::thread::Builder::new()
         .name("simee-stream-input".into())
         .spawn(move || {
@@ -1370,8 +1371,10 @@ fn spawn_input(
                 if method == "scroll" && is_zero_scroll(&params) {
                     continue;
                 }
-                if matches!(method, "touch" | "swipe" | "scroll") {
-                    panel_points(target_platform, &mut params);
+                // The frames changed shape: nothing to do on the device but read its size.
+                if method == "screen" {
+                    reread_size(input.as_mut(), &device, &map);
+                    continue;
                 }
                 if matches!(method, "rotate" | "fold") {
                     let spawn = || spawn_turns(make.clone(), map.clone(), shared.clone(), queue.clone(), device.clone());
@@ -1542,14 +1545,38 @@ fn spawn_turns(
     Some((tx, handle))
 }
 
-/// Asks an iOS device for points in its framebuffer's pixels as stored (`panel`): the stream
-/// sends that framebuffer unturned, so a viewer's touches land on its pixels, not the upright
-/// screen's that `screen` and `touch` take by default (#943). Android's points are already its
-/// stream's.
-fn panel_points(platform: Platform, params: &mut Value) {
-    if platform == Platform::Ios {
-        params["panel"] = json!(true);
+/// Follows the shape of the frames a stream sends, so that touches on them keep landing after the
+/// device was turned or folded by anyone (its own app, the desktop, another client): a viewer's
+/// point is only taken from a frame of the shape the map has ([`DisplayMap::to_device`]).
+struct ShapeWatch {
+    map: Arc<Mutex<DisplayMap>>,
+    queue: Arc<InputQueue>,
+    /// The shape a read was last asked for: a frame that never matches the size `screen` gives is
+    /// asked about once.
+    asked: Option<FrameSize>,
+}
+
+impl ShapeWatch {
+    /// Looks at a unit on its way out; a keyframe says its size (a new size starts with one). A
+    /// shape the map doesn't have has the input thread read the screen's size again.
+    fn see(&mut self, unit: &AccessUnit) {
+        let Some((width, height)) = unit.keyframe.then(|| frame_size(&unit.data)).flatten() else { return };
+        let seen = FrameSize::new(width, height);
+        if self.map.lock().unwrap_or_else(|p| p.into_inner()).matches(seen) {
+            self.asked = None;
+        } else if self.asked != Some(seen)
+            && self.queue.push(vec![Queued { call: ("screen", json!({})), release: false, scroll_max: None }]).is_ok()
+        {
+            self.asked = Some(seen);
+        }
     }
+}
+
+/// The picture size an Annex B access unit's SPS gives.
+fn frame_size(unit: &[u8]) -> Option<(u32, u32)> {
+    let units = sim_encode::annexb::annex_b_units(unit);
+    let sps = units.iter().find(|n| sim_encode::annexb::nal_type(n) == sim_encode::annexb::NAL_SPS)?;
+    sim_recording::fmp4::sps_size(sps)
 }
 
 /// Reads the device's screen size into the map, after a rotation or a fold changed its shape.
@@ -1719,7 +1746,7 @@ fn posture_name(p: Posture) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_rtc::datachannel::{ErrorCode, FrameSize, Point, Reply};
+    use sim_rtc::datachannel::{ErrorCode, Point, Reply};
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -2076,10 +2103,8 @@ mod tests {
                 let o = params.as_object_mut().expect("object");
                 assert_eq!((o.remove("device"), o.remove("platform")), (Some(json!("iphone")), Some(json!("ios"))), "{method}");
                 assert_eq!(o.remove("set"), Some(json!("")), "{method}: the default set, said so");
-                // The stream's frames are the framebuffer unturned: its size and its touches are
-                // the panel's, never the upright screen's (#943).
-                let points = matches!(method.as_str(), "screen" | "touch" | "swipe" | "scroll");
-                assert_eq!(o.remove("panel"), points.then_some(json!(true)), "{method}: panel pixels");
+                // The stream's frames are upright, as the points `screen` and `touch` take (#3055).
+                assert_eq!(o.remove("panel"), None, "{method}: the upright screen's pixels");
                 if method != "screen" {
                     got.push((method, params));
                 }
@@ -2507,6 +2532,53 @@ mod tests {
         // Stopping lifts the finger still down.
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
         assert_eq!(f.device_calls(1), [("touch".to_owned(), json!({"x": 1278.0, "y": 589.5, "phase": "up"}))]);
+    }
+
+    /// An SPS of a `width` by `height` macroblock picture, constrained baseline.
+    fn sps(width: u32, height: u32) -> Vec<u8> {
+        fn golomb(bits: &mut Vec<bool>, v: u32) {
+            let len = (v + 1).ilog2();
+            bits.extend((0..len).map(|_| false));
+            bits.extend((0..=len).rev().map(|i| (v + 1) >> i & 1 == 1));
+        }
+        let mut bits = Vec::new();
+        // sps id, log2_max_frame_num, poc type 2, one reference frame, no gaps.
+        [0, 0, 2, 1].into_iter().for_each(|v| golomb(&mut bits, v));
+        bits.push(false);
+        [width - 1, height - 1].into_iter().for_each(|v| golomb(&mut bits, v));
+        // Frames only, direct 8x8, no cropping, no VUI, then the stop bit.
+        bits.extend([true, true, false, false, true]);
+        let mut out = vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e];
+        out.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
+        out
+    }
+
+    /// The device turned with no word from the viewer (its own app, another client): the first
+    /// keyframe of the new shape has the size read again, once.
+    #[test]
+    fn frames_of_a_new_shape_have_the_screen_read_again() {
+        let map = Arc::new(Mutex::new(DisplayMap::new(1200, 2560)));
+        let queue = Arc::new(InputQueue::new(4));
+        let mut shape = ShapeWatch { map: map.clone(), queue: queue.clone(), asked: None };
+        let unit = |(w, h): (u32, u32), keyframe| AccessUnit {
+            data: sps(w, h),
+            pts: Duration::ZERO,
+            keyframe,
+            heartbeat: false,
+            encode_time: Duration::ZERO,
+        };
+        assert_eq!(frame_size(&sps(75, 160)), Some((1200, 2560)));
+        let mut asked = |size, keyframe| {
+            shape.see(&unit(size, keyframe));
+            queue.lock().calls.drain(..).map(|q| q.call.0).collect::<Vec<_>>()
+        };
+        assert!(asked((75, 160), true).is_empty(), "the shape the map has");
+        assert!(asked((160, 75), false).is_empty(), "only a keyframe says a size");
+        assert_eq!(asked((160, 75), true), ["screen"]);
+        assert!(asked((160, 75), true).is_empty(), "asked about once");
+        *map.lock().expect("map") = DisplayMap::new(2560, 1200);
+        assert!(asked((160, 75), true).is_empty(), "read");
+        assert_eq!(asked((75, 160), true), ["screen"], "and back");
     }
 
     #[test]
