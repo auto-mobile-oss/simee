@@ -34,17 +34,30 @@ const STEPS: [(&str, &str); 18] = [
     ("text hello", "hello"),
 ];
 
-/// The answer of `simee host-app`, with whether it exited 0.
+/// The answer of `simee host-app`, with whether it exited 0. The app runs confined, as it does for anyone; on a Linux
+/// kernel that can't confine a process it runs as this user and says so, unless `SIMEE_REQUIRE_SANDBOX` is set
+/// (the CI job that runs it sets it), which makes that a failure. Running unconfined is fine here only because the APK
+/// is simee's own Playground; an app of someone else's is never run with `--no-sandbox` by a test.
 fn host_app(args: &[&str]) -> (bool, Value) {
-    let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
-    simee.arg("host-app").args(args).arg("--json");
-    // Linux has no sandbox yet, and an app isn't run without one unasked.
-    if !cfg!(target_os = "macos") {
-        simee.arg("--no-sandbox");
+    let run = |unconfined: bool| {
+        let mut simee = Command::new(env!("CARGO_BIN_EXE_simee"));
+        simee.arg("host-app").args(args).arg("--json");
+        if unconfined {
+            simee.arg("--no-sandbox");
+        }
+        simee.output().expect("simee runs")
+    };
+    let mut out = run(false);
+    let refused = String::from_utf8_lossy(&out.stderr).contains("it can't be confined");
+    if refused && std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_none() {
+        eprintln!("NOT CONFINED: this kernel can't confine the app, so it runs as you: {}", String::from_utf8_lossy(&out.stderr).trim());
+        out = run(true);
     }
-    let out = simee.output().expect("simee runs");
     let text = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    if std::env::var_os("SIMEE_REQUIRE_SANDBOX").is_some() {
+        assert_eq!(v["sandboxed"], true, "the app ran unconfined, where it must be confined: {v:#}");
+    }
     (out.status.success(), v)
 }
 
@@ -80,7 +93,10 @@ fn the_playgrounds_screens_are_walked() {
         let texts = v["steps"][i]["texts"].as_array().expect("texts");
         assert!(want.is_empty() || texts.iter().any(|t| t.as_str() == Some(want)), "after `{step}`, {want:?} isn't in {texts:?}");
     }
-    assert_eq!(v["sandboxed"], cfg!(target_os = "macos"));
+    // On Linux `host_app` above says what it did where the kernel can't confine, and CI's `SIMEE_REQUIRE_SANDBOX` makes that a failure.
+    if cfg!(target_os = "macos") {
+        assert_eq!(v["sandboxed"], true);
+    }
     let listed = v["stood_in"].as_array().expect("stand-ins").iter().any(|s| s["kind"] == "library");
     assert_eq!(listed, !cfg!(target_os = "macos"), "its library would load on a Mac: Android 14 and newer never ask for it");
     let picture = std::fs::read(&png).expect("the picture");
@@ -169,6 +185,7 @@ fn broadcasts_go_as_on_a_phone() {
     of.sort_unstable();
     let want = [
         ("nothing here answers: simee.fixture.NOBODY", false),
+        ("nothing here receives: simee.fixture.EARLY", true),
         ("nothing here receives: simee.fixture.GUARDED", true),
         ("nothing here receives: simee.fixture.LACKED", true),
         ("nothing here receives: simee.fixture.STICKY", true),
@@ -227,6 +244,95 @@ fn a_media_session_opens() {
     assert!(passed, "{v:#}");
     let texts = v["steps"][0]["texts"].as_array().expect("texts");
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
+}
+
+/// What the fixture's screen says of the keys it keeps: what an Android 16 emulator says, but that the image's crypto
+/// library makes no Ed25519 key, and that no certificate vouches for a key where there is no hardware to.
+const KEYS: &[&str] = &[
+    "providers: [AndroidNSSP, AndroidOpenSSL, CertPathProvider, AndroidKeyStoreBCWorkaround, BC, HarmonyJSSE, AndroidKeyStore]",
+    "AES/GCM/NoPadding: 12 34 true",
+    "AES/CBC/PKCS7Padding: 16 32 true",
+    "AES/CTR/NoPadding: 16 18 true",
+    "signed beside: 100000",
+    "changed: AEADBadTagException 10",
+    "too short: IllegalBlockSizeException 13",
+    "own IV: InvalidAlgorithmParameterException",
+    "no whole block: IllegalBlockSizeException 13",
+    "bad padding: BadPaddingException 10",
+    "another mode: InvalidKeyException 13",
+    "shown: null",
+    "told: 256 1 3 [CBC, CTR, GCM] [NoPadding, PKCS7Padding] [] [] false -1",
+    "kept by: 0 false",
+    "only reads: InvalidKeyException 13",
+    "HMAC: true 60a3043b472e16d3",
+    "given: f29000b62a499fd0a9f39a6add2e7780",
+    "later: KeyNotYetValidException",
+    "over: KeyExpiredException",
+    "once: false KeyPermanentlyInvalidatedException",
+    "StrongBox: StrongBoxUnavailableException 12",
+    "asks its owner: InvalidAlgorithmParameterException",
+    "SHA256withECDSA: true false",
+    "SHA512withECDSA: true false",
+    "another digest: InvalidKeyException 13",
+    "EC told: 256 1 12 [] [] [] [NONE, SHA-256, SHA-512] false -1",
+    "certificate: 3 1 CN=Fake CN=Fake 0 2461449600000 SHA256withECDSA 0 true 1",
+    "ECDH: 32 true",
+    "Ed25519: ProviderException 12",
+    "XDH: XDH",
+    "vouched for: ProviderException 10",
+    "SHA256withRSA: true false",
+    "SHA256withRSA/PSS: true false",
+    "SHA512withRSA/PSS: true false",
+    "RSA/ECB/PKCS1Padding: true",
+    "RSA/ECB/OAEPWithSHA-256AndMGF1Padding: true",
+    "not sealed: IllegalBlockSizeException 10",
+    "RSA told: 2048 1 3 [] [OAEPPadding, PKCS1Padding] [] [SHA-1, SHA-256] false -1",
+    "a pair given: true",
+    "names: [aes, agree, ec, ecb, given, later, mac, opens, over, reads, rsa, x]",
+    "kinds: [true, false, true, false, null]",
+    "a certificate: [true, false, null, rsa]",
+    "deleted: false KeyPermanentlyInvalidatedException",
+    "left: (12, 0)",
+    "digest aee7eb63",
+];
+
+/// Keys of every kind are made, given, used, refused and deleted as on a phone with Android's key storage.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn keys_are_kept_as_on_a_phone() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-keeping");
+    let apk = dir.join("keeping.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let args = [apk.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Keeping", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let texts = v["steps"][0]["texts"].as_array().expect("texts");
+    let said = texts.iter().filter_map(Value::as_str).find(|t| t.starts_with("providers")).expect("the answers");
+    assert_eq!(said.lines().collect::<Vec<_>>(), KEYS, "{v:#}");
+    let unread = |l: &Value| l.as_array().is_some_and(|l| l.iter().any(|s| s["name"].as_str().is_some_and(|n| n.contains("keystore"))));
+    assert!(!unread(&v["stood_in"]) && !unread(&v["steps"][0]["stood_in"]), "every call was answered: {v:#}");
+}
+
+/// An app finds its own content provider by each of its names, with the metadata AndroidX's FileProvider asks for, and
+/// the size of /data; the same when another activity of its starts the screen and ends.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_content_provider_is_found_by_name() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-sharing");
+    let apk = dir.join("sharing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    for from in ["Sharing", "Forwarding"] {
+        let args = [apk.to_str().expect("a path"), "--activity", &format!("simee.fixture.broadcasts.{from}"), "--step", "observe"];
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        let texts = v["steps"][0]["texts"].as_array().expect("texts");
+        assert!(texts.iter().any(|t| t == "PROVIDERS: [shared, shared, null], true, true, true, true"), "{v:#}");
+        assert!(v["output"].as_str().is_some_and(|o| o.contains("toast: a word")), "{v:#}");
+    }
 }
 
 /// Code in a split of a bundle is found, and a library in another, as the parts of one installed app.

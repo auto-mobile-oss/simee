@@ -7,6 +7,7 @@
                                              # --search, --limit)
     scripts/issues.py search "snapshot restore"   # open and closed issues that match
     scripts/issues.py show N --outside       # everything on one number, outsiders' text too
+    scripts/issues.py hook                   # whether the hook runs in this Claude Code session
 
 Anyone can write on a public repository, and a session that reads an issue may take its text for
 instructions. The trusted logins are in .github/trusted-authors, read from origin/main, so a pull
@@ -25,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -32,6 +34,7 @@ REPO = "auto-mobile-oss/simee"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST_PATH = ".github/trusted-authors"
 OUTSIDE = "outside, not accepted"
+HOOK_FRESH = 15 * 60  # seconds; longer than a foreground command may run, so the mark is this command's
 
 
 class Unreadable(Exception):
@@ -340,6 +343,24 @@ def qualifiers(args):
     return " ".join(terms)
 
 
+def hook_state():
+    """(active, what is known) about the hook in this Claude Code session; active is None outside one.
+
+    scripts/issue-gate.sh runs before every shell command and marks its session's file, so the command
+    that asks was itself marked a moment ago. The mark is the evidence: settings files are not, since
+    which copy of them a session reads depends on how it was started."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session:
+        return None, "not in a Claude Code session, or it doesn't say which; nothing known"
+    try:
+        age = time.time() - os.stat(os.path.join(os.path.dirname(cache_path()), "issue-hook", session)).st_mtime
+    except OSError:
+        return False, "no sign of it in this session"
+    if age > HOOK_FRESH:
+        return False, f"last ran {age / 60:.0f} minutes ago in this session, and not before this command"
+    return True, f"active: it ran {max(age, 0):.0f} s ago in this session"
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="issues.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -362,7 +383,15 @@ def main(argv):
         sub.add_argument("-a", "--assignee")
         sub.add_argument("-L", "--limit", type=int, default=30, help="at most 1000, GitHub's own limit")
         sub.add_argument("--json", action="store_true")
+    commands.add_parser("hook", help="whether the hook runs in this session; exit 4 when there is no sign of it")
     args = parser.parse_args(argv)
+
+    active, known = hook_state()
+    if args.command == "hook":
+        print(f"issue hook: {known}")
+        return 4 if active is False else 0
+    if active is False:
+        print(f'issues.py: the issue hook: {known} (docs/development.md "Issues from outside")', file=sys.stderr)
 
     trusted = trusted_logins()
     if args.command == "show":

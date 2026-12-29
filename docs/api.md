@@ -372,8 +372,8 @@ screenshot says to use native. Other methods refuse the key.
 | `shutdown` | n/a | n/a | CoreSimulator's `shutdownWithError:`; `force` | `simctl shutdown`; no `force` |
 | `erase` | n/a | n/a | CoreSimulator's `eraseContentsAndSettingsWithError:` | `simctl erase` |
 | `delete` | n/a | n/a | CoreSimulator's `deleteDevice:` | `simctl delete` |
-| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | Notification Center, opened with simee's input and read by `observe`'s helper | missing (simctl lists no notifications) |
-| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
+| `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | the simulator's store of delivered notifications, read on the host; without it, the rows Notification Center draws | missing (simctl lists no notifications) |
+| `notification` | the list as `notifications`; the shade through `observe`'s UI reader (`global_action`, `act`) | the list as `notifications`; the shade opened with `cmd statusbar`, read by `uiautomator dump` and driven by `input` | the list as `notifications`; Notification Center through `observe`'s helper and simee's HID | missing (simctl has no input) |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag; with a `channel` or `actions` the agent posts through `INotificationManager` itself; a `picture` is pushed over adb first | `adb shell cmd notification post [-S bigpicture --picture file://…] [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure); no `channel` or `actions` | a push with the title and text, as `push` | `simctl push`, as `push` |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
@@ -627,10 +627,19 @@ simee notification booted clear_all
 ```
 
 - `key`, `bundle_id`, `title`, `text` and `contains` narrow the match together. `title` and `text` ignore case and match whole first, then in part.
-- Android's list is the notification service's, so `find` opens nothing. Every other action goes through the shade, since the shell can't act on another
+- `find`, `wait`, `notifications` and `notifications_watch` open nothing on the screen. Android's list is the notification service's. Every action goes through the shade, since the shell can't act on another
   app's notification. A closed group is opened for its child. A dismissal is read back from the service.
-- iOS has no list but Notification Center: `bundle_id` is matched by the name the device shows for the app, a stack is opened for what is under
-  its top, and a dismissal is read back from the rows. A locked device is an error.
+- iOS's list is what the simulator keeps of its delivered notifications (`Library/UserNotifications` in its data directory), read on the host, so a
+  locked device is listed too. An action opens Notification Center, scrolls to the notification's row and opens its stack. Rows carry no
+  identifier: simee lines them up with the list, so of two that read the same the one whose `key` you gave is acted on. It is an error when nothing
+  tells them apart. A dismissal is read back from the list.
+- On a locked iOS device an action needs `unlock: true` (`--unlock`), which unlocks it first; the answer then has `locked: true`.
+- A `key` names one notification until it is dismissed or opened, its app takes it back, or the app is removed. It survives a reboot of a simulator. One
+  posted again under its Android id or iOS identifier keeps its key and gets a new `updated_ms`, which `wait` counts as an arrival.
+- `source` in an iOS answer says where it came from: `store`, or `screen` for the rows Notification Center draws, without keys. `notifications {source: "screen"}`
+  asks for those, with `time` and `stacked`. The store is a private format: if it is missing or reads another way than simee knows,
+  `fallback_reason` says why, `notifications` and the actions go by the drawn rows, and
+  `key`, `wait` and `notifications_watch` are errors.
 - `clear_all` leaves what an app keeps there (Android's ongoing notifications, counted in `kept`).
 - `notification_post` on Android takes a `channel` with its `importance` and up to three `actions`, each a label and the intent it sends (`intent`'s
   fields): `--channel alerts --importance high --action '{"label": "Open", "intent": {"data": "https://example.com"}}'`. simee's guest agent posts

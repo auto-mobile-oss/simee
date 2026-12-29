@@ -33,6 +33,12 @@ pub mod run;
 pub mod runner;
 pub mod runtime;
 pub mod sandbox;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_filter;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_linux;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_plan;
 pub mod stubs;
 
 use std::path::PathBuf;

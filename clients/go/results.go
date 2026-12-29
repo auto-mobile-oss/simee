@@ -178,7 +178,7 @@ type AddFilesResultAddedItem struct {
 	Name       string  `json:"name"`
 	Path       string  `json:"path"`
 	Scan       *string `json:"scan,omitzero"`
-	Uri        *string `json:"uri"`
+	URI        *string `json:"uri"`
 }
 
 // AddMediaResult is part of a result.
@@ -198,7 +198,7 @@ type AddMediaResultAddedItem struct {
 	Name       *string `json:"name,omitzero"`
 	Path       string  `json:"path"`
 	Scan       *string `json:"scan,omitzero"`
-	Uri        *string `json:"uri,omitzero"`
+	URI        *string `json:"uri,omitzero"`
 }
 
 // Admission is part of a result.
@@ -213,12 +213,12 @@ type Admission struct {
 // AdmissionPredicted is part of a result.
 type AdmissionPredicted struct {
 	Admissible           *float64         `json:"admissible,omitzero"`
-	BootCpuPct           *float64         `json:"boot_cpu_pct,omitzero"`
+	BootCPUPct           *float64         `json:"boot_cpu_pct,omitzero"`
 	BootMemoryBytes      *float64         `json:"boot_memory_bytes,omitzero"`
 	Costs                []map[string]any `json:"costs,omitzero"`
-	CpuIdlePct           map[string]any   `json:"cpu_idle_pct,omitzero"`
+	CPUIdlePct           map[string]any   `json:"cpu_idle_pct,omitzero"`
 	Devices              *float64         `json:"devices,omitzero"`
-	IdleCpuPct           *float64         `json:"idle_cpu_pct,omitzero"`
+	IdleCPUPct           *float64         `json:"idle_cpu_pct,omitzero"`
 	IdleMemoryBytes      *float64         `json:"idle_memory_bytes,omitzero"`
 	Load                 map[string]any   `json:"load,omitzero"`
 	MemoryAvailableBytes map[string]any   `json:"memory_available_bytes,omitzero"`
@@ -263,8 +263,8 @@ type ApkCheckResult struct {
 
 // ApkCheckResultDevice is part of a result.
 type ApkCheckResultDevice struct {
-	Abis      []string `json:"abis"`
-	Api       *float64 `json:"api"`
+	ABIs      []string `json:"abis"`
+	API       *float64 `json:"api"`
 	Installed *bool    `json:"installed"`
 	PageSize  *float64 `json:"page_size"`
 }
@@ -289,7 +289,7 @@ type ApkCheckResultNotCheckedItem struct {
 
 // AppCompatResult is part of a result.
 type AppCompatResult struct {
-	BundleId *string                      `json:"bundle_id"`
+	BundleID *string                      `json:"bundle_id"`
 	Changes  []AppCompatResultChangesItem `json:"changes"`
 	Count    float64                      `json:"count"`
 }
@@ -298,7 +298,7 @@ type AppCompatResult struct {
 type AppCompatResult2 struct {
 	Action    string                        `json:"action"`
 	AppKilled bool                          `json:"app_killed"`
-	BundleId  string                        `json:"bundle_id"`
+	BundleID  string                        `json:"bundle_id"`
 	Changes   []AppCompatResult2ChangesItem `json:"changes"`
 }
 
@@ -313,8 +313,8 @@ type AppCompatResult2ChangesItem struct {
 // AppCompatResultChangesItem is part of a result.
 type AppCompatResultChangesItem struct {
 	Disabled             bool     `json:"disabled"`
-	EnableSinceTargetSdk *float64 `json:"enable_since_target_sdk"`
-	Id                   float64  `json:"id"`
+	EnableSinceTargetSDK *float64 `json:"enable_since_target_sdk"`
+	ID                   float64  `json:"id"`
 	LoggingOnly          bool     `json:"logging_only"`
 	Name                 *string  `json:"name"`
 	Overridable          bool     `json:"overridable"`
@@ -325,7 +325,7 @@ type AppCompatResultChangesItem struct {
 type AppExportResult struct {
 	Access   string                     `json:"access"`
 	Build    *string                    `json:"build,omitzero"`
-	BundleId string                     `json:"bundle_id"`
+	BundleID string                     `json:"bundle_id"`
 	Device   string                     `json:"device"`
 	Dropped  []string                   `json:"dropped"`
 	Identity map[string]any             `json:"identity"`
@@ -351,13 +351,13 @@ type AppExportResultPartsItem struct {
 type AppImportResult struct {
 	Applied      []string `json:"applied"`
 	Build        *string  `json:"build,omitzero"`
-	BundleId     string   `json:"bundle_id"`
+	BundleID     string   `json:"bundle_id"`
 	Device       string   `json:"device"`
 	ExportedFrom string   `json:"exported_from"`
 	From         string   `json:"from"`
 	Installed    bool     `json:"installed"`
 	Skipped      []string `json:"skipped"`
-	Uid          *float64 `json:"uid,omitzero"`
+	UID          *float64 `json:"uid,omitzero"`
 	Version      *string  `json:"version,omitzero"`
 }
 
@@ -368,7 +368,7 @@ type AppInfoResult struct {
 	// One of "native", "stock".
 	BackendUsed        string                           `json:"backend_used"`
 	Build              *string                          `json:"build"`
-	BundleId           string                           `json:"bundle_id"`
+	BundleID           string                           `json:"bundle_id"`
 	Debuggable         bool                             `json:"debuggable"`
 	DeepLinks          []string                         `json:"deep_links"`
 	Entitlements       map[string]any                   `json:"entitlements,omitzero"`
@@ -377,16 +377,16 @@ type AppInfoResult struct {
 	InstallTime        *string                          `json:"install_time"`
 	IntentFilters      []AppInfoResultIntentFiltersItem `json:"intent_filters,omitzero"`
 	LauncherActivities []string                         `json:"launcher_activities,omitzero"`
-	MinSdk             *float64                         `json:"min_sdk,omitzero"`
-	MinimumOs          *string                          `json:"minimum_os,omitzero"`
+	MinSDK             *float64                         `json:"min_sdk,omitzero"`
+	MinimumOS          *string                          `json:"minimum_os,omitzero"`
 	Name               *string                          `json:"name,omitzero"`
 	// One of "android", "ios".
 	Platform   string               `json:"platform"`
-	Sdk        *string              `json:"sdk,omitzero"`
+	SDK        *string              `json:"sdk,omitzero"`
 	Signing    AppInfoResultSigning `json:"signing"`
-	TargetSdk  *float64             `json:"target_sdk,omitzero"`
+	TargetSDK  *float64             `json:"target_sdk,omitzero"`
 	UpdateTime *string              `json:"update_time,omitzero"`
-	UrlSchemes []string             `json:"url_schemes,omitzero"`
+	URLSchemes []string             `json:"url_schemes,omitzero"`
 	Version    *string              `json:"version"`
 }
 
@@ -410,7 +410,7 @@ type AppInfoResultSigning struct {
 	// One of "adhoc", "certificate", "unsigned".
 	Kind   *string `json:"kind,omitzero"`
 	Scheme *string `json:"scheme,omitzero"`
-	TeamId *string `json:"team_id,omitzero"`
+	TeamID *string `json:"team_id,omitzero"`
 }
 
 // AppInfoResultSigningCertificatesItem is part of a result.
@@ -429,7 +429,7 @@ type AppLinksResult struct {
 // AppLinksResultLinks is part of a result.
 type AppLinksResultLinks struct {
 	Domains    []AppLinksResultLinksDomainsItem `json:"domains"`
-	Id         *string                          `json:"id"`
+	ID         *string                          `json:"id"`
 	Package    string                           `json:"package"`
 	Signatures []string                         `json:"signatures"`
 	Users      []AppLinksResultLinksUsersItem   `json:"users"`
@@ -461,7 +461,7 @@ type AppLinksResultLinksUsersItem struct {
 type AppOpsResult struct {
 	// One of "native", "stock".
 	BackendUsed    string                `json:"backend_used"`
-	BundleId       string                `json:"bundle_id"`
+	BundleID       string                `json:"bundle_id"`
 	Changed        *bool                 `json:"changed,omitzero"`
 	FallbackReason *string               `json:"fallback_reason,omitzero"`
 	Mode           *string               `json:"mode,omitzero"`
@@ -485,9 +485,9 @@ type AppOpsResultOpsItem struct {
 type AppStateResult struct {
 	// One of "native", "stock".
 	BackendUsed    string   `json:"backend_used"`
-	BundleId       string   `json:"bundle_id"`
+	BundleID       string   `json:"bundle_id"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Pid            *float64 `json:"pid"`
+	PID            *float64 `json:"pid"`
 	Running        bool     `json:"running"`
 	// One of "foreground", "background", "suspended", "terminated".
 	State     string `json:"state"`
@@ -507,7 +507,7 @@ type AppearanceResult struct {
 type AppleCheck struct {
 	Errors     []string              `json:"errors,omitzero"`
 	Items      []AppleCheckItemsItem `json:"items"`
-	Matches    []SdkMatch            `json:"matches"`
+	Matches    []SDKMatch            `json:"matches"`
 	Mismatches float64               `json:"mismatches"`
 	Note       *string               `json:"note,omitzero"`
 	// One of "ios".
@@ -519,7 +519,7 @@ type AppleCheck struct {
 type AppleCheckItemsItem struct {
 	Channel   *string `json:"channel,omitzero"`
 	Fix       *string `json:"fix,omitzero"`
-	Id        string  `json:"id"`
+	ID        string  `json:"id"`
 	Installed *string `json:"installed"`
 	// One of "xcode", "sim_runtime".
 	Kind   string         `json:"kind"`
@@ -537,7 +537,7 @@ type AppleInventory struct {
 	Errors       []string                       `json:"errors,omitzero"`
 	Helpers      []AppleInventoryHelpersItem    `json:"helpers,omitzero"`
 	Items        []AppleInventoryItemsItem      `json:"items"`
-	Mismatches   []SdkMatch                     `json:"mismatches"`
+	Mismatches   []SDKMatch                     `json:"mismatches"`
 	// One of "ios".
 	Platform    string                               `json:"platform"`
 	Totals      map[string]AppleInventoryTotalsValue `json:"totals"`
@@ -566,7 +566,7 @@ type AppleInventoryHelpersItem struct {
 // AppleInventoryItemsItem is part of a result.
 type AppleInventoryItemsItem struct {
 	Bytes   *float64 `json:"bytes,omitzero"`
-	Id      string   `json:"id"`
+	ID      string   `json:"id"`
 	InUse   *bool    `json:"in_use"`
 	InUseBy []string `json:"in_use_by"`
 	// One of "xcode", "sim_runtime", "sim_device", "ios_golden".
@@ -594,7 +594,7 @@ type AppsResult struct {
 
 // AudioCaptureStartResult is part of a result.
 type AudioCaptureStartResult struct {
-	CaptureId  string                             `json:"capture_id"`
+	CaptureID  string                             `json:"capture_id"`
 	Permission *AudioCaptureStartResultPermission `json:"permission,omitzero"`
 	Started    map[string]any                     `json:"started"`
 	Warning    *string                            `json:"warning,omitzero"`
@@ -739,11 +739,11 @@ type AudioWaitResult struct {
 type BackgroundAppResult struct {
 	// One of "native", "stock".
 	BackendUsed    string   `json:"backend_used"`
-	BundleId       string   `json:"bundle_id"`
+	BundleID       string   `json:"bundle_id"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Killed         bool     `json:"killed"`
 	Note           *string  `json:"note,omitzero"`
-	Pid            *float64 `json:"pid"`
+	PID            *float64 `json:"pid"`
 	PressedHome    bool     `json:"pressed_home"`
 	Running        bool     `json:"running"`
 	// One of "foreground", "background", "suspended", "terminated".
@@ -774,7 +774,7 @@ type BiometricResult struct {
 	Enrolled       bool     `json:"enrolled"`
 	EnrolledBefore float64  `json:"enrolled_before"`
 	EnrolledCount  float64  `json:"enrolled_count"`
-	FingerId       float64  `json:"finger_id"`
+	FingerID       float64  `json:"finger_id"`
 	PinEntries     float64  `json:"pin_entries"`
 	Taps           []string `json:"taps"`
 	Touches        float64  `json:"touches"`
@@ -788,7 +788,7 @@ type BiometricResult2 struct {
 	EnrolledBefore *float64 `json:"enrolled_before,omitzero"`
 	EnrolledCount  *float64 `json:"enrolled_count,omitzero"`
 	Face           *bool    `json:"face,omitzero"`
-	FingerId       *float64 `json:"finger_id,omitzero"`
+	FingerID       *float64 `json:"finger_id,omitzero"`
 	Note           *string  `json:"note,omitzero"`
 }
 
@@ -809,13 +809,13 @@ type BlePeripheralResult struct {
 // BlePeripheralResultServicesItem is part of a result.
 type BlePeripheralResultServicesItem struct {
 	Characteristics []BlePeripheralResultServicesItemCharacteristicsItem `json:"characteristics"`
-	Uuid            string                                               `json:"uuid"`
+	UUID            string                                               `json:"uuid"`
 }
 
 // BlePeripheralResultServicesItemCharacteristicsItem is part of a result.
 type BlePeripheralResultServicesItemCharacteristicsItem struct {
 	Properties []string `json:"properties"`
-	Uuid       string   `json:"uuid"`
+	UUID       string   `json:"uuid"`
 	Value      string   `json:"value"`
 }
 
@@ -870,13 +870,13 @@ type BootManyResultDevicesItem struct {
 // BootResult is part of a result.
 type BootResult struct {
 	Admission        *Admission     `json:"admission,omitzero"`
-	BackgroundCpuPct *float64       `json:"background_cpu_pct,omitzero"`
-	BackgroundCpuS   *float64       `json:"background_cpu_s,omitzero"`
+	BackgroundCPUPct *float64       `json:"background_cpu_pct,omitzero"`
+	BackgroundCPUS   *float64       `json:"background_cpu_s,omitzero"`
 	BootS            *float64       `json:"boot_s,omitzero"`
-	CpuPct           *float64       `json:"cpu_pct,omitzero"`
-	CpuS             *float64       `json:"cpu_s,omitzero"`
+	CPUPct           *float64       `json:"cpu_pct,omitzero"`
+	CPUS             *float64       `json:"cpu_s,omitzero"`
 	Device           *string        `json:"device,omitzero"`
-	ForegroundCpuPct *float64       `json:"foreground_cpu_pct,omitzero"`
+	ForegroundCPUPct *float64       `json:"foreground_cpu_pct,omitzero"`
 	Pacing           *Pacing        `json:"pacing,omitzero"`
 	Procs            *float64       `json:"procs,omitzero"`
 	Profile          map[string]any `json:"profile,omitzero"`
@@ -901,7 +901,7 @@ type BuildAppResult struct {
 	// One of "built", "failed", "timeout", "no_artifact".
 	Status string `json:"status"`
 	// One of "ios".One of "tvos".One of "watchos".One of "visionos".One of "android".
-	TargetOs *string `json:"target_os"`
+	TargetOS *string `json:"target_os"`
 	// One of "xcode", "gradle", "bazel".
 	Tool string `json:"tool"`
 }
@@ -914,7 +914,7 @@ type ButtonResult struct {
 
 // CaDebugStateResultItem is part of a result.
 type CaDebugStateResultItem struct {
-	Id     float64 `json:"id"`
+	ID     float64 `json:"id"`
 	Label  string  `json:"label"`
 	On     any     `json:"on"`
 	Option string  `json:"option"`
@@ -963,7 +963,7 @@ type CameraSourcesResultPermission struct {
 
 // CameraSourcesResultPermissionResponsible is part of a result.
 type CameraSourcesResultPermissionResponsible struct {
-	BundleId *string `json:"bundle_id"`
+	BundleID *string `json:"bundle_id"`
 	IsSelf   bool    `json:"is_self"`
 	Name     string  `json:"name"`
 	Path     string  `json:"path"`
@@ -972,7 +972,7 @@ type CameraSourcesResultPermissionResponsible struct {
 // CameraSourcesResultReady is part of a result.
 type CameraSourcesResultReady struct {
 	Android CameraSourcesResultReadyAndroid `json:"android"`
-	Ios     CameraSourcesResultReadyIos     `json:"ios"`
+	IOS     CameraSourcesResultReadyIOS     `json:"ios"`
 }
 
 // CameraSourcesResultReadyAndroid is part of a result.
@@ -980,8 +980,8 @@ type CameraSourcesResultReadyAndroid struct {
 	Ready bool `json:"ready"`
 }
 
-// CameraSourcesResultReadyIos is part of a result.
-type CameraSourcesResultReadyIos struct {
+// CameraSourcesResultReadyIOS is part of a result.
+type CameraSourcesResultReadyIOS struct {
 	Error *string `json:"error,omitzero"`
 	Ready bool    `json:"ready"`
 	Shim  *string `json:"shim,omitzero"`
@@ -1043,13 +1043,13 @@ type CarPrepareResultStepsItem struct {
 
 // CarStartResult is part of a result.
 type CarStartResult struct {
-	Dpi             float64  `json:"dpi"`
+	DPI             float64  `json:"dpi"`
 	Forward         string   `json:"forward"`
 	ForwardPort     float64  `json:"forward_port"`
 	Handshake       string   `json:"handshake"`
 	Headless        bool     `json:"headless"`
 	Input           string   `json:"input"`
-	Pid             float64  `json:"pid"`
+	PID             float64  `json:"pid"`
 	RedirFallback   *string  `json:"redir_fallback,omitzero"`
 	Resolution      string   `json:"resolution"`
 	Serial          string   `json:"serial"`
@@ -1060,7 +1060,7 @@ type CarStartResult struct {
 // CarStopResult is part of a result.
 type CarStopResult struct {
 	ForwardRemoved bool    `json:"forward_removed"`
-	Pid            float64 `json:"pid"`
+	PID            float64 `json:"pid"`
 	WasRunning     bool    `json:"was_running"`
 }
 
@@ -1155,7 +1155,7 @@ type CertsResultInspectionCa struct {
 type ClipboardGetResult struct {
 	Text  string   `json:"text"`
 	Types []string `json:"types,omitzero"`
-	Url   *string  `json:"url,omitzero"`
+	URL   *string  `json:"url,omitzero"`
 }
 
 // ClockResult is part of a result.
@@ -1175,7 +1175,7 @@ type CloneResult struct {
 	Admission      *Admission `json:"admission,omitzero"`
 	Available      bool       `json:"available"`
 	BackendUsed    *string    `json:"backend_used,omitzero"`
-	DeviceTypeId   string     `json:"device_type_id"`
+	DeviceTypeID   string     `json:"device_type_id"`
 	FallbackReason *string    `json:"fallback_reason,omitzero"`
 	FormFactor     *string    `json:"form_factor"`
 	Name           string     `json:"name"`
@@ -1184,10 +1184,10 @@ type CloneResult struct {
 	Relocated *CloneResultRelocated `json:"relocated,omitzero"`
 	// One of "stock".One of "simee".
 	Runner      *string `json:"runner"`
-	RuntimeId   string  `json:"runtime_id"`
+	RuntimeID   string  `json:"runtime_id"`
 	State       string  `json:"state"`
 	SubPlatform *string `json:"sub_platform"`
-	Udid        string  `json:"udid"`
+	UDID        string  `json:"udid"`
 }
 
 // CloneResultRelocated is part of a result.
@@ -1208,12 +1208,12 @@ type ConnectionsResultItem struct {
 	Host     *string  `json:"host,omitzero"`
 	Local    string   `json:"local"`
 	Opened   *float64 `json:"opened,omitzero"`
-	Pid      *float64 `json:"pid"`
+	PID      *float64 `json:"pid"`
 	Process  string   `json:"process"`
 	Protocol string   `json:"protocol"`
 	Remote   string   `json:"remote"`
 	State    string   `json:"state"`
-	Uid      *float64 `json:"uid,omitzero"`
+	UID      *float64 `json:"uid,omitzero"`
 }
 
 // ConnectionsResultItem2 is part of a result.
@@ -1222,7 +1222,7 @@ type ConnectionsResultItem2 struct {
 	Answered  *float64 `json:"answered"`
 	Asked     *float64 `json:"asked"`
 	Cnames    []string `json:"cnames"`
-	Id        float64  `json:"id"`
+	ID        float64  `json:"id"`
 	Kind      string   `json:"kind"`
 	Name      string   `json:"name"`
 	Rcode     *string  `json:"rcode"`
@@ -1247,7 +1247,7 @@ type ConnectivityResult struct {
 type ContainersResultItem struct {
 	Bundle      *string  `json:"bundle"`
 	BundleBytes *float64 `json:"bundle_bytes"`
-	BundleId    string   `json:"bundle_id"`
+	BundleID    string   `json:"bundle_id"`
 	Data        *string  `json:"data"`
 	DataBytes   *float64 `json:"data_bytes"`
 }
@@ -1266,7 +1266,7 @@ type ContentResult struct {
 	Output         *string              `json:"output,omitzero"`
 	Result         *string              `json:"result,omitzero"`
 	Rows           []map[string]*string `json:"rows,omitzero"`
-	Uri            string               `json:"uri"`
+	URI            string               `json:"uri"`
 }
 
 // ContentSizeResult is part of a result.
@@ -1288,7 +1288,7 @@ type ContrastCheckResult struct {
 	Findings    []Finding                 `json:"findings,omitzero"`
 	Height      *float64                  `json:"height,omitzero"`
 	Path        *string                   `json:"path,omitzero"`
-	Png         *string                   `json:"png,omitzero"`
+	PNG         *string                   `json:"png,omitzero"`
 	// One of "light", "dark".
 	Restored *string `json:"restored,omitzero"`
 	Scale    float64 `json:"scale"`
@@ -1301,11 +1301,11 @@ type ContrastCheckResult struct {
 type CrashAppResult struct {
 	// One of "native", "stock".
 	BackendUsed    string  `json:"backend_used"`
-	BundleId       string  `json:"bundle_id"`
+	BundleID       string  `json:"bundle_id"`
 	Crashed        bool    `json:"crashed"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	Note           *string `json:"note,omitzero"`
-	Pid            float64 `json:"pid"`
+	PID            float64 `json:"pid"`
 	Report         *string `json:"report"`
 	Signal         string  `json:"signal"`
 	State          string  `json:"state"`
@@ -1322,7 +1322,7 @@ type CrashReportsResult struct {
 
 // CrashReportsResultUnreportedItem is part of a result.
 type CrashReportsResultUnreportedItem struct {
-	Pid     float64 `json:"pid"`
+	PID     float64 `json:"pid"`
 	Process string  `json:"process"`
 	Reason  string  `json:"reason"`
 }
@@ -1333,7 +1333,7 @@ type CreateResult struct {
 	Available      bool       `json:"available"`
 	BackendUsed    *string    `json:"backend_used,omitzero"`
 	DevicePicked   *string    `json:"device_picked,omitzero"`
-	DeviceTypeId   string     `json:"device_type_id"`
+	DeviceTypeID   string     `json:"device_type_id"`
 	FallbackReason *string    `json:"fallback_reason,omitzero"`
 	FormFactor     *string    `json:"form_factor"`
 	Name           string     `json:"name"`
@@ -1341,11 +1341,11 @@ type CreateResult struct {
 	Platform string `json:"platform"`
 	// One of "stock".One of "simee".
 	Runner            *string `json:"runner"`
-	RuntimeId         string  `json:"runtime_id"`
+	RuntimeID         string  `json:"runtime_id"`
 	State             string  `json:"state"`
 	SubPlatform       *string `json:"sub_platform"`
 	SystemImagePicked *string `json:"system_image_picked,omitzero"`
-	Udid              string  `json:"udid"`
+	UDID              string  `json:"udid"`
 }
 
 // CtrlproxyResult is part of a result.
@@ -1359,18 +1359,18 @@ type CtrlproxyResult struct {
 	BackendUsed    string          `json:"backend_used"`
 	Bound          *bool           `json:"bound,omitzero"`
 	Changed        *bool           `json:"changed,omitzero"`
-	DeviceId       *string         `json:"device_id,omitzero"`
+	DeviceID       *string         `json:"device_id,omitzero"`
 	Disabled       *bool           `json:"disabled,omitzero"`
 	Enabled        *bool           `json:"enabled,omitzero"`
 	FallbackReason *string         `json:"fallback_reason,omitzero"`
-	HostBundleId   *string         `json:"host_bundle_id,omitzero"`
+	HostBundleID   *string         `json:"host_bundle_id,omitzero"`
 	Installed      json.RawMessage `json:"installed,omitzero"`
 	Log            *string         `json:"log,omitzero"`
-	Pid            *float64        `json:"pid,omitzero"`
+	PID            *float64        `json:"pid,omitzero"`
 	Port           *float64        `json:"port,omitzero"`
 	ProbeError     *string         `json:"probe_error,omitzero"`
 	ProbePort      *float64        `json:"probe_port,omitzero"`
-	RunnerBundleId *string         `json:"runner_bundle_id,omitzero"`
+	RunnerBundleID *string         `json:"runner_bundle_id,omitzero"`
 	Running        *bool           `json:"running,omitzero"`
 	Services       []string        `json:"services,omitzero"`
 	ServicesBefore []string        `json:"services_before,omitzero"`
@@ -1385,7 +1385,7 @@ type CtrlproxyResult struct {
 	VersionName       *string  `json:"version_name,omitzero"`
 	WaitedMs          *float64 `json:"waited_ms,omitzero"`
 	WasStarting       *bool    `json:"was_starting,omitzero"`
-	WsUrl             *string  `json:"ws_url,omitzero"`
+	WsURL             *string  `json:"ws_url,omitzero"`
 }
 
 // DbExecResult is part of a result.
@@ -1477,7 +1477,7 @@ type DemoRenderResult struct {
 	Clip       string   `json:"clip"`
 	DurationMs float64  `json:"duration_ms"`
 	DurationS  float64  `json:"duration_s"`
-	Fps        float64  `json:"fps"`
+	FPS        float64  `json:"fps"`
 	Frames     float64  `json:"frames"`
 	Height     float64  `json:"height"`
 	Path       *string  `json:"path,omitzero"`
@@ -1495,17 +1495,17 @@ type DemoRenderResult struct {
 // Device is part of a result.
 type Device struct {
 	Available    bool    `json:"available"`
-	DeviceTypeId string  `json:"device_type_id"`
+	DeviceTypeID string  `json:"device_type_id"`
 	FormFactor   *string `json:"form_factor"`
 	Name         string  `json:"name"`
 	// One of "ios", "android".
 	Platform string `json:"platform"`
 	// One of "stock".One of "simee".
 	Runner      *string `json:"runner"`
-	RuntimeId   string  `json:"runtime_id"`
+	RuntimeID   string  `json:"runtime_id"`
 	State       string  `json:"state"`
 	SubPlatform *string `json:"sub_platform"`
-	Udid        string  `json:"udid"`
+	UDID        string  `json:"udid"`
 }
 
 // DeviceFinishResult is part of a result.
@@ -1527,7 +1527,7 @@ type DeviceFinishResult2 struct {
 type DeviceFinishResult2SwatchesItem struct {
 	Back  string `json:"back"`
 	Frame string `json:"frame"`
-	Id    string `json:"id"`
+	ID    string `json:"id"`
 	Label string `json:"label"`
 }
 
@@ -1539,7 +1539,7 @@ type DeviceFinishResult3 struct {
 // DeviceFinishResult3BodiesItem is part of a result.
 type DeviceFinishResult3BodiesItem struct {
 	FormFactor string `json:"form_factor"`
-	Id         string `json:"id"`
+	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Platform   string `json:"platform"`
 }
@@ -1548,7 +1548,7 @@ type DeviceFinishResult3BodiesItem struct {
 type DeviceFinishResultSwatchesItem struct {
 	Back  string `json:"back"`
 	Frame string `json:"frame"`
-	Id    string `json:"id"`
+	ID    string `json:"id"`
 	Label string `json:"label"`
 }
 
@@ -1560,12 +1560,12 @@ type DeviceIncidentsResult struct {
 
 // DeviceIncidentsResultIncidentsItem is part of a result.
 type DeviceIncidentsResultIncidentsItem struct {
-	AvdName *string `json:"avd_name,omitzero"`
+	AVDName *string `json:"avd_name,omitzero"`
 	// One of "watched_process_exit", "discovery_miss", "adb_transport_failure", "adb_server_reset", "serial_reuse".
 	Detection    string  `json:"detection"`
 	Device       string  `json:"device"`
-	Id           string  `json:"id"`
-	LastAdbState *string `json:"last_adb_state,omitzero"`
+	ID           string  `json:"id"`
+	LastADBState *string `json:"last_adb_state,omitzero"`
 	LastFrame    *string `json:"last_frame,omitzero"`
 	ObservedAtMs float64 `json:"observed_at_ms"`
 	OutputTail   *string `json:"output_tail,omitzero"`
@@ -1687,7 +1687,7 @@ type DeviceSnapshotResult struct {
 	Kind            *string                             `json:"kind,omitzero"`
 	Missing         []string                            `json:"missing,omitzero"`
 	Name            *string                             `json:"name,omitzero"`
-	Os              *string                             `json:"os,omitzero"`
+	OS              *string                             `json:"os,omitzero"`
 	RestoreMs       *float64                            `json:"restore_ms,omitzero"`
 	SettingsDeleted *float64                            `json:"settings_deleted,omitzero"`
 	SettingsPath    *string                             `json:"settings_path,omitzero"`
@@ -1706,7 +1706,7 @@ type DeviceSnapshotResultSnapshotsItem struct {
 	Foreground   *string  `json:"foreground,omitzero"`
 	Kind         *string  `json:"kind,omitzero"`
 	Name         string   `json:"name"`
-	Os           *string  `json:"os,omitzero"`
+	OS           *string  `json:"os,omitzero"`
 	SettingsRows *float64 `json:"settings_rows,omitzero"`
 	TimeMs       *float64 `json:"time_ms,omitzero"`
 }
@@ -1729,7 +1729,7 @@ type DeviceTypesResultItem struct {
 type DevicesResultItem struct {
 	Available    bool                            `json:"available"`
 	BootBlocker  *string                         `json:"boot_blocker,omitzero"`
-	DeviceTypeId string                          `json:"device_type_id"`
+	DeviceTypeID string                          `json:"device_type_id"`
 	Displays     []DevicesResultItemDisplaysItem `json:"displays,omitzero"`
 	FormFactor   *string                         `json:"form_factor"`
 	Golden       *DevicesResultItemGolden        `json:"golden,omitzero"`
@@ -1743,10 +1743,10 @@ type DevicesResultItem struct {
 	Remote   *bool  `json:"remote,omitzero"`
 	// One of "stock".One of "simee".
 	Runner      *string `json:"runner"`
-	RuntimeId   string  `json:"runtime_id"`
+	RuntimeID   string  `json:"runtime_id"`
 	State       string  `json:"state"`
 	SubPlatform *string `json:"sub_platform"`
-	Udid        string  `json:"udid"`
+	UDID        string  `json:"udid"`
 }
 
 // DevicesResultItemDisplaysItem is part of a result.
@@ -1789,13 +1789,13 @@ type DevtoolsResult struct {
 // DevtoolsResultHost is part of a result.
 type DevtoolsResultHost struct {
 	AgeMs   float64  `json:"age_ms"`
-	Pid     float64  `json:"pid"`
+	PID     float64  `json:"pid"`
 	Version *float64 `json:"version,omitzero"`
 }
 
 // DevtoolsResultPanelsItem is part of a result.
 type DevtoolsResultPanelsItem struct {
-	Id        string `json:"id"`
+	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Published bool   `json:"published"`
 	Summary   string `json:"summary"`
@@ -1804,10 +1804,10 @@ type DevtoolsResultPanelsItem struct {
 // DisplayDensityResult is part of a result.
 type DisplayDensityResult struct {
 	Commands           []string `json:"commands"`
-	Dpi                *float64 `json:"dpi"`
-	OverrideDpi        *float64 `json:"override_dpi"`
+	DPI                *float64 `json:"dpi"`
+	OverrideDPI        *float64 `json:"override_dpi"`
 	OverrideResolution *string  `json:"override_resolution"`
-	PhysicalDpi        *float64 `json:"physical_dpi"`
+	PhysicalDPI        *float64 `json:"physical_dpi"`
 	PhysicalResolution *string  `json:"physical_resolution"`
 	Resolution         *string  `json:"resolution"`
 }
@@ -1851,7 +1851,7 @@ type DoctorResult struct {
 	Hypervisor  map[string]any                `json:"hypervisor"`
 	Macos       map[string]any                `json:"macos"`
 	// One of "mac_os", "linux", "windows".
-	Os      string                    `json:"os"`
+	OS      string                    `json:"os"`
 	Summary DoctorResultSummary       `json:"summary"`
 	Volumes []DoctorResultVolumesItem `json:"volumes"`
 	Xcode   map[string]any            `json:"xcode"`
@@ -1873,7 +1873,7 @@ type DoctorResultEncoder struct {
 
 // DoctorResultFeaturesItem is part of a result.
 type DoctorResultFeaturesItem struct {
-	Id       string `json:"id"`
+	ID       string `json:"id"`
 	Name     string `json:"name"`
 	On       bool   `json:"on"`
 	Platform string `json:"platform"`
@@ -1885,7 +1885,7 @@ type DoctorResultFindingsItem struct {
 	Area    string          `json:"area"`
 	Finding string          `json:"finding"`
 	Fix     json.RawMessage `json:"fix"`
-	Id      string          `json:"id"`
+	ID      string          `json:"id"`
 	// One of "ok", "info", "warn", "fail".
 	Status string `json:"status"`
 }
@@ -2008,7 +2008,7 @@ type EnvironmentResultGait struct {
 // ExecResult is part of a result.
 type ExecResult struct {
 	ExitCode  *float64 `json:"exit_code,omitzero"`
-	Pid       *float64 `json:"pid"`
+	PID       *float64 `json:"pid"`
 	Stderr    string   `json:"stderr"`
 	Stdout    string   `json:"stdout"`
 	Truncated *bool    `json:"truncated,omitzero"`
@@ -2054,7 +2054,7 @@ type ExploreResultTransitionsItem struct {
 	Error *string `json:"error,omitzero"`
 	From  string  `json:"from"`
 	Holds bool    `json:"holds"`
-	Id    float64 `json:"id"`
+	ID    float64 `json:"id"`
 	To    string  `json:"to"`
 }
 
@@ -2095,7 +2095,7 @@ type FailuresWatchResultFailuresItem struct {
 	Kind    string   `json:"kind"`
 	Package *string  `json:"package"`
 	Path    *string  `json:"path,omitzero"`
-	Pid     *float64 `json:"pid"`
+	PID     *float64 `json:"pid"`
 	Process *string  `json:"process"`
 	Report  string   `json:"report"`
 	Summary *string  `json:"summary"`
@@ -2109,8 +2109,8 @@ type FarmCeilingResult struct {
 	AndroidVcpus *float64           `json:"android_vcpus"`
 	ByFormFactor map[string]float64 `json:"by_form_factor"`
 	Ceiling      *float64           `json:"ceiling"`
-	Ios          *float64           `json:"ios"`
-	IosBoots     *float64           `json:"ios_boots"`
+	IOS          *float64           `json:"ios"`
+	IOSBoots     *float64           `json:"ios_boots"`
 	SleepHold    string             `json:"sleep_hold"`
 }
 
@@ -2153,7 +2153,7 @@ type FarmStatusResultQueueItem struct {
 	BootingS *float64 `json:"booting_s,omitzero"`
 	Devices  []string `json:"devices"`
 	Method   string   `json:"method"`
-	Pid      float64  `json:"pid"`
+	PID      float64  `json:"pid"`
 	Position float64  `json:"position"`
 	// One of "waiting", "booting".
 	State   string  `json:"state"`
@@ -2182,7 +2182,7 @@ type FarmStatusResultRecordingsBacklog struct {
 type FarmStatusResultSleepHold struct {
 	Error *string  `json:"error,omitzero"`
 	Held  bool     `json:"held"`
-	Pid   *float64 `json:"pid,omitzero"`
+	PID   *float64 `json:"pid,omitzero"`
 	// One of "auto", "never".
 	Setting string   `json:"setting"`
 	Since   *float64 `json:"since,omitzero"`
@@ -2243,7 +2243,7 @@ type FaultResultStatePackagesItem struct {
 type FaultResultStatePackagesItemOpsBeforeItem struct {
 	Mode string `json:"mode"`
 	Op   string `json:"op"`
-	Uid  bool   `json:"uid"`
+	UID  bool   `json:"uid"`
 }
 
 // FaultResultStateProfilesItem is part of a result.
@@ -2251,7 +2251,7 @@ type FaultResultStateProfilesItem struct {
 	Description string   `json:"description"`
 	Evidence    string   `json:"evidence"`
 	Gaps        string   `json:"gaps"`
-	Id          string   `json:"id"`
+	ID          string   `json:"id"`
 	Source      *string  `json:"source"`
 	Steps       []string `json:"steps"`
 }
@@ -2300,7 +2300,7 @@ type FaultStateResultPackagesItem struct {
 type FaultStateResultPackagesItemOpsBeforeItem struct {
 	Mode string `json:"mode"`
 	Op   string `json:"op"`
-	Uid  bool   `json:"uid"`
+	UID  bool   `json:"uid"`
 }
 
 // FaultStateResultProfilesItem is part of a result.
@@ -2308,7 +2308,7 @@ type FaultStateResultProfilesItem struct {
 	Description string   `json:"description"`
 	Evidence    string   `json:"evidence"`
 	Gaps        string   `json:"gaps"`
-	Id          string   `json:"id"`
+	ID          string   `json:"id"`
 	Source      *string  `json:"source"`
 	Steps       []string `json:"steps"`
 }
@@ -2336,7 +2336,7 @@ type Finding struct {
 // Flow is part of a result.
 type Flow struct {
 	Breakpoint  *string  `json:"breakpoint,omitzero"`
-	BundleId    *string  `json:"bundle_id,omitzero"`
+	BundleID    *string  `json:"bundle_id,omitzero"`
 	BytesDown   float64  `json:"bytes_down"`
 	BytesUp     float64  `json:"bytes_up"`
 	ClientPort  *float64 `json:"client_port,omitzero"`
@@ -2350,11 +2350,11 @@ type Flow struct {
 	Mocked           *string    `json:"mocked,omitzero"`
 	Outcome          string     `json:"outcome"`
 	Path             *string    `json:"path,omitzero"`
-	Pid              *float64   `json:"pid,omitzero"`
+	PID              *float64   `json:"pid,omitzero"`
 	Port             float64    `json:"port"`
 	Process          *string    `json:"process,omitzero"`
 	Protocol         *string    `json:"protocol,omitzero"`
-	ProxyId          float64    `json:"proxy_id"`
+	ProxyID          float64    `json:"proxy_id"`
 	ReplayOf         *float64   `json:"replay_of,omitzero"`
 	RequestBody      *Body      `json:"request_body,omitzero"`
 	RequestBodySize  *float64   `json:"request_body_size,omitzero"`
@@ -2368,7 +2368,7 @@ type Flow struct {
 	StartedMs        float64    `json:"started_ms"`
 	Status           *float64   `json:"status,omitzero"`
 	TtfbMs           *float64   `json:"ttfb_ms,omitzero"`
-	Url              *string    `json:"url,omitzero"`
+	URL              *string    `json:"url,omitzero"`
 	WsDropped        *float64   `json:"ws_dropped,omitzero"`
 	WsFrames         []WsFrame  `json:"ws_frames,omitzero"`
 	WsNext           *float64   `json:"ws_next,omitzero"`
@@ -2399,7 +2399,7 @@ type FocusNavigateResultPathItem struct {
 	ContentDesc     *string        `json:"content_desc,omitzero"`
 	DescendantLabel *string        `json:"descendant_label,omitzero"`
 	Node            string         `json:"node"`
-	ResourceId      *string        `json:"resource_id,omitzero"`
+	ResourceID      *string        `json:"resource_id,omitzero"`
 	Text            *string        `json:"text,omitzero"`
 	Window          float64        `json:"window"`
 }
@@ -2431,16 +2431,16 @@ type ForegroundResult struct {
 	AppSwitcher *bool   `json:"app_switcher"`
 	// One of "native", "stock".
 	BackendUsed     string   `json:"backend_used"`
-	BundleId        *string  `json:"bundle_id"`
+	BundleID        *string  `json:"bundle_id"`
 	FallbackReason  *string  `json:"fallback_reason,omitzero"`
 	KeyguardShowing *bool    `json:"keyguard_showing"`
 	Locked          *bool    `json:"locked"`
 	Orientation     *string  `json:"orientation"`
-	Pid             *float64 `json:"pid"`
+	PID             *float64 `json:"pid"`
 	Rotation        *float64 `json:"rotation"`
 	ScreenOn        *bool    `json:"screen_on"`
 	Secure          *bool    `json:"secure"`
-	TaskId          *float64 `json:"task_id"`
+	TaskID          *float64 `json:"task_id"`
 	User            *float64 `json:"user"`
 }
 
@@ -2475,7 +2475,7 @@ type FrameStatsResult struct {
 	AgeMs             float64  `json:"age_ms"`
 	DeadlineMissed    float64  `json:"deadline_missed"`
 	Device            string   `json:"device"`
-	FpsMoving         *float64 `json:"fps_moving"`
+	FPSMoving         *float64 `json:"fps_moving"`
 	HighInputLatency  float64  `json:"high_input_latency"`
 	IdleGaps          float64  `json:"idle_gaps"`
 	JankyFrames       float64  `json:"janky_frames"`
@@ -2492,7 +2492,7 @@ type FrameStatsResult struct {
 	Reset             bool     `json:"reset"`
 	SlowBitmapUploads float64  `json:"slow_bitmap_uploads"`
 	SlowDrawCommands  float64  `json:"slow_draw_commands"`
-	SlowUiThread      float64  `json:"slow_ui_thread"`
+	SlowUIThread      float64  `json:"slow_ui_thread"`
 	Source            string   `json:"source"`
 	TotalFrames       float64  `json:"total_frames"`
 }
@@ -2500,7 +2500,7 @@ type FrameStatsResult struct {
 // FramesResult is part of a result.
 type FramesResult struct {
 	Device        string   `json:"device"`
-	Fps           float64  `json:"fps"`
+	FPS           float64  `json:"fps"`
 	Frames        float64  `json:"frames"`
 	Idle          bool     `json:"idle"`
 	IdleS         float64  `json:"idle_s"`
@@ -2544,7 +2544,7 @@ type Golden struct {
 	RuntimeBuild string  `json:"runtime_build"`
 	Set          *string `json:"set"`
 	StaleReason  *string `json:"stale_reason"`
-	Udid         string  `json:"udid"`
+	UDID         string  `json:"udid"`
 	Valid        bool    `json:"valid"`
 	Xcode        *string `json:"xcode"`
 }
@@ -2561,7 +2561,7 @@ type GoldenEnsureResult struct {
 // GoldenEnsureResultReplaced is part of a result.
 type GoldenEnsureResultReplaced struct {
 	RuntimeBuild string `json:"runtime_build"`
-	Udid         string `json:"udid"`
+	UDID         string `json:"udid"`
 	Why          string `json:"why"`
 }
 
@@ -2601,9 +2601,9 @@ type GymCheckResultResultsItem struct {
 
 // HangWatchResult is part of a result.
 type HangWatchResult struct {
-	BundleId    *string                     `json:"bundle_id"`
+	BundleID    *string                     `json:"bundle_id"`
 	Events      []HangWatchResultEventsItem `json:"events,omitzero"`
-	Pid         float64                     `json:"pid"`
+	PID         float64                     `json:"pid"`
 	ThresholdMs *float64                    `json:"threshold_ms,omitzero"`
 	Watching    bool                        `json:"watching"`
 }
@@ -2611,10 +2611,10 @@ type HangWatchResult struct {
 // HangWatchResultEventsItem is part of a result.
 type HangWatchResultEventsItem struct {
 	AtMs        float64  `json:"at_ms"`
-	BundleId    *string  `json:"bundle_id"`
+	BundleID    *string  `json:"bundle_id"`
 	Error       *string  `json:"error"`
 	Kind        string   `json:"kind"`
-	Pid         float64  `json:"pid"`
+	PID         float64  `json:"pid"`
 	Seq         float64  `json:"seq"`
 	Source      *string  `json:"source,omitzero"`
 	Stack       *string  `json:"stack"`
@@ -2657,7 +2657,7 @@ type HapticsResultEventsItem struct {
 	Source string   `json:"source"`
 	Status *string  `json:"status,omitzero"`
 	Time   string   `json:"time"`
-	Uid    *float64 `json:"uid,omitzero"`
+	UID    *float64 `json:"uid,omitzero"`
 	Usage  *string  `json:"usage,omitzero"`
 }
 
@@ -2751,7 +2751,7 @@ type HostAppResult struct {
 	Output          string                `json:"output"`
 	OutputTruncated bool                  `json:"output_truncated"`
 	Package         *string               `json:"package,omitzero"`
-	Pid             float64               `json:"pid"`
+	PID             float64               `json:"pid"`
 	Refused         *HostAppResultRefused `json:"refused,omitzero"`
 	Runtime         HostAppResultRuntime  `json:"runtime"`
 	Sandboxed       bool                  `json:"sandboxed"`
@@ -2774,13 +2774,13 @@ type HostAppResultRefused struct {
 
 // HostAppResultRuntime is part of a result.
 type HostAppResultRuntime struct {
-	Api     float64 `json:"api"`
+	API     float64 `json:"api"`
 	Release string  `json:"release"`
 }
 
 // HostAppResultScreen is part of a result.
 type HostAppResultScreen struct {
-	Dpi    float64 `json:"dpi"`
+	DPI    float64 `json:"dpi"`
 	Height float64 `json:"height"`
 	Width  float64 `json:"width"`
 }
@@ -2822,7 +2822,7 @@ type HostAppResultStoodInItem struct {
 // HostResult is part of a result.
 type HostResult struct {
 	Averages        []map[string]any      `json:"averages"`
-	CpuIdlePct      *HostResultCpuIdlePct `json:"cpu_idle_pct"`
+	CPUIdlePct      *HostResultCPUIdlePct `json:"cpu_idle_pct"`
 	HistoryNote     *string               `json:"history_note,omitzero"`
 	Hogs            []HostResultHogsItem  `json:"hogs"`
 	HogsNote        *string               `json:"hogs_note,omitzero"`
@@ -2836,17 +2836,17 @@ type HostResult struct {
 	Verdict         HostResultVerdict     `json:"verdict"`
 }
 
-// HostResultCpuIdlePct is part of a result.
-type HostResultCpuIdlePct struct {
+// HostResultCPUIdlePct is part of a result.
+type HostResultCPUIdlePct struct {
 	Judged float64 `json:"judged"`
 	Now    float64 `json:"now"`
 }
 
 // HostResultHogsItem is part of a result.
 type HostResultHogsItem struct {
-	CpuPct         *float64 `json:"cpu_pct,omitzero"`
+	CPUPct         *float64 `json:"cpu_pct,omitzero"`
 	Hint           *string  `json:"hint,omitzero"`
-	Pid            float64  `json:"pid"`
+	PID            float64  `json:"pid"`
 	Process        string   `json:"process"`
 	RespawnsPerMin float64  `json:"respawns_per_min"`
 	Since          float64  `json:"since"`
@@ -2886,7 +2886,7 @@ type HostTestResult struct {
 	Output          string                      `json:"output"`
 	OutputTruncated bool                        `json:"output_truncated"`
 	Passed          bool                        `json:"passed"`
-	Pids            []float64                   `json:"pids,omitzero"`
+	PIDs            []float64                   `json:"pids,omitzero"`
 	PrepareMs       *float64                    `json:"prepare_ms,omitzero"`
 	Results         []HostTestResultResultsItem `json:"results"`
 	Runtime         *HostTestResultRuntime      `json:"runtime,omitzero"`
@@ -2942,7 +2942,7 @@ type HostTestResultResultsItem struct {
 
 // HostTestResultRuntime is part of a result.
 type HostTestResultRuntime struct {
-	Api  *float64 `json:"api"`
+	API  *float64 `json:"api"`
 	Path string   `json:"path"`
 	// One of "jvm", "framework".
 	Profile string `json:"profile"`
@@ -3028,7 +3028,7 @@ type IncreaseContrastResult struct {
 
 // InfoResult is part of a result.
 type InfoResult struct {
-	AvdDir      *string                  `json:"avd_dir,omitzero"`
+	AVDDir      *string                  `json:"avd_dir,omitzero"`
 	DataPath    *string                  `json:"data_path,omitzero"`
 	Device      Device                   `json:"device"`
 	DiskFull    []InfoResultDiskFullItem `json:"disk_full,omitzero"`
@@ -3074,7 +3074,7 @@ type InspectCaResultDevicesItem struct {
 	Current    bool     `json:"current"`
 	Device     string   `json:"device"`
 	Inspecting bool     `json:"inspecting"`
-	Pid        float64  `json:"pid"`
+	PID        float64  `json:"pid"`
 	Platform   string   `json:"platform"`
 	ProxyPort  *float64 `json:"proxy_port"`
 	SinceMs    float64  `json:"since_ms"`
@@ -3097,7 +3097,7 @@ type IntegrityResultSignalsItem struct {
 	Description string `json:"description"`
 	// One of "root", "emulator".
 	Family string `json:"family"`
-	Id     string `json:"id"`
+	ID     string `json:"id"`
 }
 
 // IntentResult is part of a result.
@@ -3149,7 +3149,7 @@ type JobsResult struct {
 	Count          *float64                `json:"count,omitzero"`
 	FallbackReason *string                 `json:"fallback_reason,omitzero"`
 	Forced         *bool                   `json:"forced,omitzero"`
-	JobId          *float64                `json:"job_id,omitzero"`
+	JobID          *float64                `json:"job_id,omitzero"`
 	Jobs           []JobsResultJobsItem    `json:"jobs,omitzero"`
 	Namespace      *string                 `json:"namespace,omitzero"`
 	Output         *string                 `json:"output,omitzero"`
@@ -3164,7 +3164,7 @@ type JobsResultJobsItem struct {
 	EarliestRunInMs        *float64 `json:"earliest_run_in_ms,omitzero"`
 	FlexMs                 *float64 `json:"flex_ms,omitzero"`
 	IntervalMs             *float64 `json:"interval_ms,omitzero"`
-	JobId                  float64  `json:"job_id"`
+	JobID                  float64  `json:"job_id"`
 	LatestRunInMs          *float64 `json:"latest_run_in_ms,omitzero"`
 	Namespace              *string  `json:"namespace,omitzero"`
 	NetworkType            *string  `json:"network_type,omitzero"`
@@ -3175,28 +3175,28 @@ type JobsResultJobsItem struct {
 	Running                bool     `json:"running"`
 	Service                string   `json:"service"`
 	UnsatisfiedConstraints []string `json:"unsatisfied_constraints"`
-	UserId                 float64  `json:"user_id"`
+	UserID                 float64  `json:"user_id"`
 	WorkManager            bool     `json:"work_manager"`
 	WorkerClass            *string  `json:"worker_class,omitzero"`
 }
 
 // JobsResultWorker is part of a result.
 type JobsResultWorker struct {
-	JobId      *float64 `json:"job_id,omitzero"`
+	JobID      *float64 `json:"job_id,omitzero"`
 	State      string   `json:"state"`
 	Tags       []string `json:"tags"`
 	UniqueName *string  `json:"unique_name,omitzero"`
-	WorkId     string   `json:"work_id"`
+	WorkID     string   `json:"work_id"`
 	Worker     string   `json:"worker"`
 }
 
 // JobsResultWorkersItem is part of a result.
 type JobsResultWorkersItem struct {
-	JobId      *float64 `json:"job_id,omitzero"`
+	JobID      *float64 `json:"job_id,omitzero"`
 	State      string   `json:"state"`
 	Tags       []string `json:"tags"`
 	UniqueName *string  `json:"unique_name,omitzero"`
-	WorkId     string   `json:"work_id"`
+	WorkID     string   `json:"work_id"`
 	Worker     string   `json:"worker"`
 }
 
@@ -3279,7 +3279,7 @@ type KeyboardProfilesResult struct {
 type KeyboardProfilesResultProfilesItem struct {
 	Behavior map[string]any `json:"behavior"`
 	Evidence string         `json:"evidence"`
-	Id       string         `json:"id"`
+	ID       string         `json:"id"`
 	Name     string         `json:"name"`
 	Note     *string        `json:"note"`
 	Version  float64        `json:"version"`
@@ -3303,7 +3303,7 @@ type KeyboardResult struct {
 type KeychainItemsResult struct {
 	// One of "native", "stock".
 	BackendUsed    string                         `json:"backend_used"`
-	BundleId       string                         `json:"bundle_id"`
+	BundleID       string                         `json:"bundle_id"`
 	Deleted        []map[string]any               `json:"deleted,omitzero"`
 	FallbackReason *string                        `json:"fallback_reason,omitzero"`
 	Groups         []string                       `json:"groups"`
@@ -3333,7 +3333,7 @@ type KeystoreResult struct {
 	Attestation *KeystoreResultAttestation `json:"attestation,omitzero"`
 	// One of "native", "stock".
 	BackendUsed    string   `json:"backend_used"`
-	BundleId       *string  `json:"bundle_id,omitzero"`
+	BundleID       *string  `json:"bundle_id,omitzero"`
 	Certificates   []string `json:"certificates,omitzero"`
 	Deleted        []string `json:"deleted,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
@@ -3382,7 +3382,7 @@ type LaunchResult struct {
 	Activity       *string  `json:"activity,omitzero"`
 	BackendUsed    *string  `json:"backend_used,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Pid            *float64 `json:"pid"`
+	PID            *float64 `json:"pid"`
 }
 
 // Lease is part of a result.
@@ -3397,7 +3397,7 @@ type Lease struct {
 type Link struct {
 	Active   *bool              `json:"active"`
 	Forwards []LinkForwardsItem `json:"forwards,omitzero"`
-	Id       string             `json:"id"`
+	ID       string             `json:"id"`
 	// One of "watch-phone", "car-phone", "headset-phone", "network".
 	Kind      string            `json:"kind"`
 	Mechanism string            `json:"mechanism"`
@@ -3462,7 +3462,7 @@ type LinkStatusResultChecksItem struct {
 
 // LocaleResult is part of a result.
 type LocaleResult struct {
-	BundleId  *string         `json:"bundle_id,omitzero"`
+	BundleID  *string         `json:"bundle_id,omitzero"`
 	Commands  []string        `json:"commands"`
 	Note      string          `json:"note"`
 	RestartMs *float64        `json:"restart_ms,omitzero"`
@@ -3586,7 +3586,7 @@ type MediaSessionResultSessionsItem struct {
 	Speed                *float64       `json:"speed,omitzero"`
 	State                string         `json:"state"`
 	Tag                  string         `json:"tag"`
-	UserId               float64        `json:"user_id"`
+	UserID               float64        `json:"user_id"`
 }
 
 // MemAllocSitesResult is part of a result.
@@ -3598,7 +3598,7 @@ type MemAllocSitesResult struct {
 	Path                       *string                        `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64                       `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64                       `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64                        `json:"pid"`
+	PID                        float64                        `json:"pid"`
 	Process                    *string                        `json:"process,omitzero"`
 	Raw                        *string                        `json:"raw,omitzero"`
 	RecordCount                float64                        `json:"record_count"`
@@ -3639,7 +3639,7 @@ type MemArtifact struct {
 	Evicted []string `json:"evicted,omitzero"`
 	File    string   `json:"file"`
 	Format  string   `json:"format"`
-	Id      string   `json:"id"`
+	ID      string   `json:"id"`
 	// One of "hprof", "memgraph", "mem_report".
 	Kind string `json:"kind"`
 	Path string `json:"path"`
@@ -3665,7 +3665,7 @@ type MemArtifactResult struct {
 	Evicted []string `json:"evicted,omitzero"`
 	File    string   `json:"file"`
 	Format  string   `json:"format"`
-	Id      string   `json:"id"`
+	ID      string   `json:"id"`
 	// One of "hprof", "memgraph", "mem_report".
 	Kind string  `json:"kind"`
 	Note *string `json:"note,omitzero"`
@@ -3700,7 +3700,7 @@ type MemHeapResult struct {
 	Path                       *string                  `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64                 `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64                 `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64                  `json:"pid"`
+	PID                        float64                  `json:"pid"`
 	Process                    *string                  `json:"process,omitzero"`
 	Raw                        *string                  `json:"raw,omitzero"`
 	Record                     *Record                  `json:"record,omitzero"`
@@ -3726,7 +3726,7 @@ type MemHistoryResult struct {
 	Path                       *string                      `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64                     `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64                     `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64                      `json:"pid"`
+	PID                        float64                      `json:"pid"`
 	Process                    *string                      `json:"process,omitzero"`
 	Raw                        *string                      `json:"raw,omitzero"`
 	Warnings                   []string                     `json:"warnings,omitzero"`
@@ -3743,7 +3743,7 @@ type MemHistoryResultEventsItem struct {
 
 // MemLeaksResult is part of a result.
 type MemLeaksResult struct {
-	Abi                        *string          `json:"abi,omitzero"`
+	ABI                        *string          `json:"abi,omitzero"`
 	Identifier                 *string          `json:"identifier,omitzero"`
 	LeakCount                  float64          `json:"leak_count"`
 	LeakedBytes                *float64         `json:"leaked_bytes,omitzero"`
@@ -3756,7 +3756,7 @@ type MemLeaksResult struct {
 	Path                       *string          `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64         `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64         `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64          `json:"pid"`
+	PID                        float64          `json:"pid"`
 	Process                    *string          `json:"process,omitzero"`
 	Raw                        *string          `json:"raw,omitzero"`
 	Stacks                     bool             `json:"stacks"`
@@ -3774,7 +3774,7 @@ type MemMeminfoResult struct {
 	Path                       *string            `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64           `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64           `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64            `json:"pid"`
+	PID                        float64            `json:"pid"`
 	Process                    *string            `json:"process,omitzero"`
 	Raw                        *string            `json:"raw,omitzero"`
 	Total                      map[string]any     `json:"total"`
@@ -3791,7 +3791,7 @@ type MemVmmapResult struct {
 	Path                       *string          `json:"path,omitzero"`
 	PhysicalFootprintBytes     *float64         `json:"physical_footprint_bytes,omitzero"`
 	PhysicalFootprintPeakBytes *float64         `json:"physical_footprint_peak_bytes,omitzero"`
-	Pid                        float64          `json:"pid"`
+	PID                        float64          `json:"pid"`
 	Process                    *string          `json:"process,omitzero"`
 	Raw                        *string          `json:"raw,omitzero"`
 	ReadonlyLibraries          map[string]any   `json:"readonly_libraries,omitzero"`
@@ -3836,7 +3836,7 @@ type MemorySampleResult struct {
 type MemorySampleResultDevicesItem struct {
 	FootprintBytes float64 `json:"footprint_bytes"`
 	Processes      float64 `json:"processes"`
-	Udid           string  `json:"udid"`
+	UDID           string  `json:"udid"`
 }
 
 // MemoryWarningResult is part of a result.
@@ -3861,7 +3861,7 @@ type MethodTraceResult struct {
 	Limits               []string                       `json:"limits"`
 	Methods              []TraceNode                    `json:"methods"`
 	MethodsTruncated     float64                        `json:"methods_truncated"`
-	Pid                  float64                        `json:"pid"`
+	PID                  float64                        `json:"pid"`
 	Platform             string                         `json:"platform"`
 	Records              float64                        `json:"records"`
 	Source               string                         `json:"source"`
@@ -3872,13 +3872,13 @@ type MethodTraceResult struct {
 // MethodTraceResultThreadsItem is part of a result.
 type MethodTraceResultThreadsItem struct {
 	Calls float64 `json:"calls"`
-	Id    float64 `json:"id"`
+	ID    float64 `json:"id"`
 	Name  string  `json:"name"`
 }
 
 // MicSourceResult is part of a result.
 type MicSourceResult struct {
-	BundleId   *string  `json:"bundle_id"`
+	BundleID   *string  `json:"bundle_id"`
 	DelayMs    *float64 `json:"delay_ms"`
 	DurationMs *float64 `json:"duration_ms"`
 	Gain       *float64 `json:"gain"`
@@ -3938,7 +3938,7 @@ type NavGraphResult struct {
 type NavGraphResultScreensItem struct {
 	Activity    *string `json:"activity"`
 	FirstSeenMs float64 `json:"first_seen_ms"`
-	Id          string  `json:"id"`
+	ID          string  `json:"id"`
 	LastSeenMs  float64 `json:"last_seen_ms"`
 	Source      string  `json:"source"`
 	Visits      float64 `json:"visits"`
@@ -3949,7 +3949,7 @@ type NavGraphResultTransitionsItem struct {
 	Count      float64        `json:"count"`
 	Failures   float64        `json:"failures"`
 	From       string         `json:"from"`
-	Id         float64        `json:"id"`
+	ID         float64        `json:"id"`
 	LastSeenMs float64        `json:"last_seen_ms"`
 	Method     string         `json:"method"`
 	Params     map[string]any `json:"params"`
@@ -4065,7 +4065,7 @@ type NetworkMocksResult struct {
 type NetworkMocksResultHitsItem struct {
 	Ended bool    `json:"ended"`
 	Hits  float64 `json:"hits"`
-	Id    string  `json:"id"`
+	ID    string  `json:"id"`
 }
 
 // NetworkPausedResult is part of a result.
@@ -4080,7 +4080,7 @@ type NetworkPausedResultPausedItem struct {
 	Breakpoint      string     `json:"breakpoint"`
 	HeldMs          float64    `json:"held_ms"`
 	Host            string     `json:"host"`
-	Id              string     `json:"id"`
+	ID              string     `json:"id"`
 	Method          string     `json:"method"`
 	Path            string     `json:"path"`
 	RemainingMs     float64    `json:"remaining_ms"`
@@ -4121,14 +4121,14 @@ type NetworkReplayResult struct {
 	StatusText       *string    `json:"status_text"`
 	TrailersDropped  float64    `json:"trailers_dropped"`
 	TtfbMs           *float64   `json:"ttfb_ms"`
-	Url              string     `json:"url"`
+	URL              string     `json:"url"`
 }
 
 // NetworkShapeResult is part of a result.
 type NetworkShapeResult struct {
 	BootInjected *bool    `json:"boot_injected,omitzero"`
 	Commands     []string `json:"commands,omitzero"`
-	DnsFlushed   *bool    `json:"dns_flushed,omitzero"`
+	DNSFlushed   *bool    `json:"dns_flushed,omitzero"`
 	Fail         *NetFail `json:"fail,omitzero"`
 	// One of "none", "launchd", "boot".
 	InjectMode     string   `json:"inject_mode"`
@@ -4160,7 +4160,7 @@ type NetworkStateResultStale struct {
 	CaSha256   []string `json:"ca_sha256,omitzero"`
 	GuestProxy *string  `json:"guest_proxy,omitzero"`
 	Note       string   `json:"note"`
-	Pid        *float64 `json:"pid,omitzero"`
+	PID        *float64 `json:"pid,omitzero"`
 	ProxyPort  *float64 `json:"proxy_port,omitzero"`
 	SinceMs    *float64 `json:"since_ms,omitzero"`
 	Trusted    *bool    `json:"trusted,omitzero"`
@@ -4215,7 +4215,7 @@ type NetworkStatsResultHostsItemEndpointsItem struct {
 type NotificationPolicyResult struct {
 	// One of "native", "stock".
 	BackendUsed          string                                 `json:"backend_used"`
-	BundleId             *string                                `json:"bundle_id,omitzero"`
+	BundleID             *string                                `json:"bundle_id,omitzero"`
 	Changes              []NotificationPolicyResultChangesItem  `json:"changes"`
 	Channels             []NotificationPolicyResultChannelsItem `json:"channels,omitzero"`
 	ChannelsError        *string                                `json:"channels_error,omitzero"`
@@ -4230,7 +4230,7 @@ type NotificationPolicyResult struct {
 // NotificationPolicyResultChangesItem is part of a result.
 type NotificationPolicyResultChangesItem struct {
 	Allowed              *bool   `json:"allowed,omitzero"`
-	BundleId             *string `json:"bundle_id,omitzero"`
+	BundleID             *string `json:"bundle_id,omitzero"`
 	DndAccess            *bool   `json:"dnd_access,omitzero"`
 	Listener             *string `json:"listener,omitzero"`
 	NotificationsEnabled *bool   `json:"notifications_enabled,omitzero"`
@@ -4238,7 +4238,7 @@ type NotificationPolicyResultChangesItem struct {
 
 // NotificationPolicyResultChannelsItem is part of a result.
 type NotificationPolicyResultChannelsItem struct {
-	Id         string   `json:"id"`
+	ID         string   `json:"id"`
 	Importance *float64 `json:"importance"`
 	Name       *string  `json:"name"`
 }
@@ -4256,7 +4256,7 @@ type NotificationPostResult struct {
 type NotificationPostResult2 struct {
 	// One of "native", "stock".
 	BackendUsed    string  `json:"backend_used"`
-	BundleId       string  `json:"bundle_id"`
+	BundleID       string  `json:"bundle_id"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	Note           string  `json:"note"`
 	// One of "push".
@@ -4267,13 +4267,13 @@ type NotificationPostResult2 struct {
 type NotificationPostResultNotification struct {
 	Actions           []string                                        `json:"actions"`
 	BigText           *string                                         `json:"big_text"`
-	BundleId          string                                          `json:"bundle_id"`
+	BundleID          string                                          `json:"bundle_id"`
 	Channel           *string                                         `json:"channel"`
 	Clearable         bool                                            `json:"clearable"`
 	ConversationTitle *string                                         `json:"conversation_title"`
 	Entries           []NotificationPostResultNotificationEntriesItem `json:"entries"`
 	GroupSummary      bool                                            `json:"group_summary"`
-	Id                float64                                         `json:"id"`
+	ID                float64                                         `json:"id"`
 	Importance        *float64                                        `json:"importance"`
 	Key               string                                          `json:"key"`
 	Lines             []string                                        `json:"lines"`
@@ -4305,9 +4305,12 @@ type NotificationResult struct {
 	Cursor         *string          `json:"cursor,omitzero"`
 	FallbackReason *string          `json:"fallback_reason,omitzero"`
 	Kept           *float64         `json:"kept,omitzero"`
+	Locked         *bool            `json:"locked,omitzero"`
 	Notification   map[string]any   `json:"notification,omitzero"`
-	WaitedMs       float64          `json:"waited_ms"`
-	Warning        *string          `json:"warning,omitzero"`
+	// One of "store", "screen".
+	Source   *string `json:"source,omitzero"`
+	WaitedMs float64 `json:"waited_ms"`
+	Warning  *string `json:"warning,omitzero"`
 }
 
 // NotificationsResult is part of a result.
@@ -4322,14 +4325,41 @@ type NotificationsResult struct {
 // NotificationsResult2 is part of a result.
 type NotificationsResult2 struct {
 	// One of "native".
-	BackendUsed   *string                                 `json:"backend_used,omitzero"`
+	BackendUsed   string                                  `json:"backend_used"`
 	Count         float64                                 `json:"count"`
 	Notifications []NotificationsResult2NotificationsItem `json:"notifications"`
-	Warning       *string                                 `json:"warning,omitzero"`
+	// One of "store".
+	Source string `json:"source"`
 }
 
 // NotificationsResult2NotificationsItem is part of a result.
 type NotificationsResult2NotificationsItem struct {
+	App        *string `json:"app"`
+	BundleID   string  `json:"bundle_id"`
+	Identifier string  `json:"identifier"`
+	Key        string  `json:"key"`
+	PostedMs   float64 `json:"posted_ms"`
+	Subtitle   *string `json:"subtitle"`
+	Text       *string `json:"text"`
+	Thread     *string `json:"thread"`
+	Title      *string `json:"title"`
+	UpdatedMs  float64 `json:"updated_ms"`
+}
+
+// NotificationsResult3 is part of a result.
+type NotificationsResult3 struct {
+	// One of "native".
+	BackendUsed    *string                                 `json:"backend_used,omitzero"`
+	Count          float64                                 `json:"count"`
+	FallbackReason *string                                 `json:"fallback_reason,omitzero"`
+	Notifications  []NotificationsResult3NotificationsItem `json:"notifications"`
+	// One of "screen".
+	Source  string  `json:"source"`
+	Warning *string `json:"warning,omitzero"`
+}
+
+// NotificationsResult3NotificationsItem is part of a result.
+type NotificationsResult3NotificationsItem struct {
 	App     *string `json:"app"`
 	Stacked bool    `json:"stacked"`
 	Text    *string `json:"text"`
@@ -4341,13 +4371,13 @@ type NotificationsResult2NotificationsItem struct {
 type NotificationsResultNotificationsItem struct {
 	Actions           []string                                          `json:"actions"`
 	BigText           *string                                           `json:"big_text"`
-	BundleId          string                                            `json:"bundle_id"`
+	BundleID          string                                            `json:"bundle_id"`
 	Channel           *string                                           `json:"channel"`
 	Clearable         bool                                              `json:"clearable"`
 	ConversationTitle *string                                           `json:"conversation_title"`
 	Entries           []NotificationsResultNotificationsItemEntriesItem `json:"entries"`
 	GroupSummary      bool                                              `json:"group_summary"`
-	Id                float64                                           `json:"id"`
+	ID                float64                                           `json:"id"`
 	Importance        *float64                                          `json:"importance"`
 	Key               string                                            `json:"key"`
 	Lines             []string                                          `json:"lines"`
@@ -4377,18 +4407,50 @@ type NotificationsWatchResult struct {
 	Removed        []NotificationsWatchResultRemovedItem `json:"removed"`
 }
 
+// NotificationsWatchResult2 is part of a result.
+type NotificationsWatchResult2 struct {
+	Added []NotificationsWatchResult2AddedItem `json:"added"`
+	// One of "native".
+	BackendUsed string                                 `json:"backend_used"`
+	Cursor      string                                 `json:"cursor"`
+	Removed     []NotificationsWatchResult2RemovedItem `json:"removed"`
+	// One of "store".
+	Source string `json:"source"`
+}
+
+// NotificationsWatchResult2AddedItem is part of a result.
+type NotificationsWatchResult2AddedItem struct {
+	Again      bool    `json:"again"`
+	App        *string `json:"app"`
+	BundleID   string  `json:"bundle_id"`
+	Identifier string  `json:"identifier"`
+	Key        string  `json:"key"`
+	PostedMs   float64 `json:"posted_ms"`
+	Subtitle   *string `json:"subtitle"`
+	Text       *string `json:"text"`
+	Thread     *string `json:"thread"`
+	Title      *string `json:"title"`
+	UpdatedMs  float64 `json:"updated_ms"`
+}
+
+// NotificationsWatchResult2RemovedItem is part of a result.
+type NotificationsWatchResult2RemovedItem struct {
+	BundleID *string `json:"bundle_id"`
+	Key      string  `json:"key"`
+}
+
 // NotificationsWatchResultAddedItem is part of a result.
 type NotificationsWatchResultAddedItem struct {
 	Actions           []string                                       `json:"actions"`
 	Again             bool                                           `json:"again"`
 	BigText           *string                                        `json:"big_text"`
-	BundleId          string                                         `json:"bundle_id"`
+	BundleID          string                                         `json:"bundle_id"`
 	Channel           *string                                        `json:"channel"`
 	Clearable         bool                                           `json:"clearable"`
 	ConversationTitle *string                                        `json:"conversation_title"`
 	Entries           []NotificationsWatchResultAddedItemEntriesItem `json:"entries"`
 	GroupSummary      bool                                           `json:"group_summary"`
-	Id                float64                                        `json:"id"`
+	ID                float64                                        `json:"id"`
 	Importance        *float64                                       `json:"importance"`
 	Key               string                                         `json:"key"`
 	Lines             []string                                       `json:"lines"`
@@ -4410,7 +4472,7 @@ type NotificationsWatchResultAddedItemEntriesItem struct {
 
 // NotificationsWatchResultRemovedItem is part of a result.
 type NotificationsWatchResultRemovedItem struct {
-	BundleId *string `json:"bundle_id"`
+	BundleID *string `json:"bundle_id"`
 	Key      string  `json:"key"`
 }
 
@@ -4489,7 +4551,7 @@ type ObserveResultCoveredItemBy struct {
 type ObserveResultErrorsItem struct {
 	App   *string `json:"app"`
 	Error string  `json:"error"`
-	Pid   float64 `json:"pid"`
+	PID   float64 `json:"pid"`
 }
 
 // ObserveResultHiddenRegionsItem is part of a result.
@@ -4529,8 +4591,8 @@ type ObserveResultScreenIdentity struct {
 
 // ObserveResultScreenIdentityComponents is part of a result.
 type ObserveResultScreenIdentityComponents struct {
-	BundleId         *string `json:"bundle_id,omitzero"`
-	FocusedElementId *string `json:"focused_element_id,omitzero"`
+	BundleID         *string `json:"bundle_id,omitzero"`
+	FocusedElementID *string `json:"focused_element_id,omitzero"`
 	KeyboardVisible  *bool   `json:"keyboard_visible,omitzero"`
 	ModalClass       *string `json:"modal_class,omitzero"`
 	ModalTitle       *string `json:"modal_title,omitzero"`
@@ -4546,7 +4608,7 @@ type ObserveResultScreenshot struct {
 	CapturedNs     float64  `json:"captured_ns"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Height         float64  `json:"height"`
-	Png            *string  `json:"png,omitzero"`
+	PNG            *string  `json:"png,omitzero"`
 	Seq            float64  `json:"seq"`
 	SkewMs         *float64 `json:"skew_ms"`
 	Width          float64  `json:"width"`
@@ -4578,7 +4640,7 @@ type ObserveResultSupplement struct {
 
 // ObserveResultView is part of a result.
 type ObserveResultView struct {
-	Api     *float64 `json:"api"`
+	API     *float64 `json:"api"`
 	Display float64  `json:"display"`
 	// One of "automobile", "raw".
 	Name string `json:"name"`
@@ -4598,7 +4660,7 @@ type ObserveResultWindowsItem struct {
 	Display    float64        `json:"display"`
 	Focused    bool           `json:"focused"`
 	Hash       string         `json:"hash"`
-	Id         float64        `json:"id"`
+	ID         float64        `json:"id"`
 	Incomplete *string        `json:"incomplete,omitzero"`
 	Kind       string         `json:"kind"`
 	Layer      float64        `json:"layer"`
@@ -4800,7 +4862,7 @@ type PerfRecord struct {
 	Device   string  `json:"device"`
 	Dir      *string `json:"dir,omitzero"`
 	Format   string  `json:"format"`
-	Id       string  `json:"id"`
+	ID       string  `json:"id"`
 	Kind     string  `json:"kind"`
 	OpenWith *string `json:"open_with,omitzero"`
 	Path     string  `json:"path"`
@@ -4819,7 +4881,7 @@ type PerfRecordCompareResult struct {
 	B       map[string]any                       `json:"b"`
 	Changes []PerfRecordCompareResultChangesItem `json:"changes"`
 	Device  string                               `json:"device"`
-	Id      string                               `json:"id"`
+	ID      string                               `json:"id"`
 	Omitted float64                              `json:"omitted"`
 	Other   string                               `json:"other"`
 	// One of "compare".
@@ -4847,7 +4909,7 @@ type PerfRecordDeleteResult struct {
 type PerfRecordOpenResult struct {
 	Artifact string     `json:"artifact"`
 	Commands [][]string `json:"commands"`
-	Id       string     `json:"id"`
+	ID       string     `json:"id"`
 	Note     *string    `json:"note"`
 	OpenWith *string    `json:"open_with"`
 }
@@ -4861,7 +4923,7 @@ type PerfRecordQueryResult struct {
 	Functions     []PerfRecordQueryResultFunctionsItem   `json:"functions,omitzero"`
 	Gc            map[string]any                         `json:"gc,omitzero"`
 	Hangs         any                                    `json:"hangs,omitzero"`
-	Id            string                                 `json:"id"`
+	ID            string                                 `json:"id"`
 	Late          *float64                               `json:"late,omitzero"`
 	LateReasons   []PerfRecordQueryResultLateReasonsItem `json:"late_reasons,omitzero"`
 	Omitted       *float64                               `json:"omitted,omitzero"`
@@ -5026,7 +5088,7 @@ type PlanRunResult struct {
 	DurationMs float64 `json:"duration_ms"`
 	EndedMs    float64 `json:"ended_ms"`
 	Error      *string `json:"error,omitzero"`
-	Pid        float64 `json:"pid"`
+	PID        float64 `json:"pid"`
 	Plan       string  `json:"plan"`
 	Run        string  `json:"run"`
 	StartedMs  float64 `json:"started_ms"`
@@ -5318,7 +5380,7 @@ type PoolsResultPoolsItem struct {
 type PoolsResultPoolsItemMembersItem struct {
 	Created    bool    `json:"created"`
 	Failures   float64 `json:"failures"`
-	Id         string  `json:"id"`
+	ID         string  `json:"id"`
 	IdleSinceS float64 `json:"idle_since_s"`
 	Lost       bool    `json:"lost"`
 	Parked     bool    `json:"parked"`
@@ -5334,7 +5396,7 @@ type PoolsResultPoolsItemNextItem struct {
 	// One of "boot", "park", "unpark", "shutdown", "retire", "replace".
 	Action string   `json:"action"`
 	Count  *float64 `json:"count,omitzero"`
-	Id     *string  `json:"id,omitzero"`
+	ID     *string  `json:"id,omitzero"`
 	Reason *string  `json:"reason,omitzero"`
 }
 
@@ -5420,7 +5482,7 @@ type PrivacyResult struct {
 	AppOps map[string]*string `json:"app_ops,omitzero"`
 	// One of "native", "stock".
 	BackendUsed    string                              `json:"backend_used"`
-	BundleId       string                              `json:"bundle_id"`
+	BundleID       string                              `json:"bundle_id"`
 	Commands       []string                            `json:"commands,omitzero"`
 	FallbackReason *string                             `json:"fallback_reason,omitzero"`
 	Granted        bool                                `json:"granted"`
@@ -5428,7 +5490,7 @@ type PrivacyResult struct {
 	Permissions    map[string]*bool                    `json:"permissions,omitzero"`
 	Service        string                              `json:"service"`
 	States         map[string]PrivacyResultStatesValue `json:"states"`
-	TargetSdk      *float64                            `json:"target_sdk,omitzero"`
+	TargetSDK      *float64                            `json:"target_sdk,omitzero"`
 }
 
 // PrivacyResultStatesValue is part of a result.
@@ -5444,12 +5506,12 @@ type PrivacyResultStatesValue struct {
 
 // ProcessesResultItem is part of a result.
 type ProcessesResultItem struct {
-	Cpu     float64 `json:"cpu"`
+	CPU     float64 `json:"cpu"`
 	Elapsed string  `json:"elapsed"`
 	Name    string  `json:"name"`
 	Package *string `json:"package,omitzero"`
 	Path    string  `json:"path"`
-	Pid     float64 `json:"pid"`
+	PID     float64 `json:"pid"`
 	Ppid    float64 `json:"ppid"`
 	RssKb   float64 `json:"rss_kb"`
 }
@@ -5492,45 +5554,45 @@ type ProfileResult struct {
 	PostersStopped *float64 `json:"posters_stopped,omitzero"`
 }
 
-// ProfileVmResult is part of a result.
-type ProfileVmResult struct {
+// ProfileVMResult is part of a result.
+type ProfileVMResult struct {
 	Dropped       float64                  `json:"dropped"`
 	DurationMs    float64                  `json:"duration_ms"`
 	Folded        string                   `json:"folded"`
 	KernelSymbols bool                     `json:"kernel_symbols"`
 	Limits        []string                 `json:"limits"`
 	MissedRounds  float64                  `json:"missed_rounds"`
-	Overhead      ProfileVmResultOverhead  `json:"overhead"`
+	Overhead      ProfileVMResultOverhead  `json:"overhead"`
 	Platform      string                   `json:"platform"`
 	RateHz        float64                  `json:"rate_hz"`
 	Raw           string                   `json:"raw"`
 	RequestedHz   float64                  `json:"requested_hz"`
 	Rounds        float64                  `json:"rounds"`
 	Samples       float64                  `json:"samples"`
-	Shares        ProfileVmResultShares    `json:"shares"`
+	Shares        ProfileVMResultShares    `json:"shares"`
 	Slowed        float64                  `json:"slowed"`
-	Top           []ProfileVmResultTopItem `json:"top"`
+	Top           []ProfileVMResultTopItem `json:"top"`
 	Trace         string                   `json:"trace"`
 	Unreadable    float64                  `json:"unreadable"`
 	Vcpus         float64                  `json:"vcpus"`
 }
 
-// ProfileVmResultOverhead is part of a result.
-type ProfileVmResultOverhead struct {
+// ProfileVMResultOverhead is part of a result.
+type ProfileVMResultOverhead struct {
 	Fraction    float64 `json:"fraction"`
 	PerSampleNs float64 `json:"per_sample_ns"`
 }
 
-// ProfileVmResultShares is part of a result.
-type ProfileVmResultShares struct {
+// ProfileVMResultShares is part of a result.
+type ProfileVMResultShares struct {
 	Idle         float64 `json:"idle"`
 	Kernel       float64 `json:"kernel"`
 	KernelOfBusy float64 `json:"kernel_of_busy"`
 	User         float64 `json:"user"`
 }
 
-// ProfileVmResultTopItem is part of a result.
-type ProfileVmResultTopItem struct {
+// ProfileVMResultTopItem is part of a result.
+type ProfileVMResultTopItem struct {
 	Function string `json:"function"`
 	// One of "kernel", "native", "jit", "unknown".
 	Kind        string  `json:"kind"`
@@ -5547,7 +5609,7 @@ type PrototypeExportResult struct {
 	Format        string    `json:"format"`
 	Frame         *string   `json:"frame,omitzero"`
 	IconsMissing  []string  `json:"icons_missing,omitzero"`
-	Id            any       `json:"id"`
+	ID            any       `json:"id"`
 	ImagesMissing []string  `json:"images_missing,omitzero"`
 	Name          *string   `json:"name,omitzero"`
 	Package       *string   `json:"package,omitzero"`
@@ -5563,14 +5625,14 @@ type PrototypeExportResult struct {
 // PrototypeLaunchResult is part of a result.
 type PrototypeLaunchResult struct {
 	BackendUsed string                         `json:"backend_used"`
-	Pid         float64                        `json:"pid"`
+	PID         float64                        `json:"pid"`
 	Prototype   PrototypeLaunchResultPrototype `json:"prototype"`
 }
 
 // PrototypeLaunchResultPrototype is part of a result.
 type PrototypeLaunchResultPrototype struct {
 	AgentVersion    string   `json:"agent_version"`
-	AppInstanceId   *string  `json:"app_instance_id,omitzero"`
+	AppInstanceID   *string  `json:"app_instance_id,omitzero"`
 	Capabilities    []string `json:"capabilities"`
 	Port            float64  `json:"port"`
 	ProtocolVersion float64  `json:"protocol_version"`
@@ -5593,7 +5655,7 @@ type PrototypeResult struct {
 	Ended             []string                `json:"ended,omitzero"`
 	Event             *PrototypeResultEvent   `json:"event,omitzero"`
 	Fired             *float64                `json:"fired,omitzero"`
-	Id                *string                 `json:"id,omitzero"`
+	ID                *string                 `json:"id,omitzero"`
 	Into              *string                 `json:"into,omitzero"`
 	Item              *string                 `json:"item,omitzero"`
 	Items             []map[string]any        `json:"items,omitzero"`
@@ -5630,16 +5692,16 @@ type PrototypeResultEvent struct {
 
 // PrototypeResultPreview is part of a result.
 type PrototypeResultPreview struct {
-	PageUrl *string  `json:"page_url,omitzero"`
+	PageURL *string  `json:"page_url,omitzero"`
 	Port    *float64 `json:"port,omitzero"`
 	Running bool     `json:"running"`
-	Url     *string  `json:"url,omitzero"`
+	URL     *string  `json:"url,omitzero"`
 }
 
 // PrototypeResultPrototypesItem is part of a result.
 type PrototypeResultPrototypesItem struct {
 	Events    *PrototypeResultPrototypesItemEvents         `json:"events"`
-	Id        string                                       `json:"id"`
+	ID        string                                       `json:"id"`
 	Revision  *float64                                     `json:"revision"`
 	Revisions []PrototypeResultPrototypesItemRevisionsItem `json:"revisions"`
 	Shown     bool                                         `json:"shown"`
@@ -5680,7 +5742,7 @@ type PrototypeStampResult struct {
 	// One of "asset", "monogram", "template".
 	Icon           string   `json:"icon"`
 	IconBackground string   `json:"icon_background"`
-	Id             string   `json:"id"`
+	ID             string   `json:"id"`
 	Label          string   `json:"label"`
 	LinkScheme     string   `json:"link_scheme"`
 	Package        string   `json:"package"`
@@ -5706,7 +5768,7 @@ type PullFileResult struct {
 	Apks []PullFileResultApksItem `json:"apks,omitzero"`
 	// One of "native", "stock".
 	BackendUsed    string   `json:"backend_used"`
-	BundleId       *string  `json:"bundle_id,omitzero"`
+	BundleID       *string  `json:"bundle_id,omitzero"`
 	Bytes          *float64 `json:"bytes,omitzero"`
 	DevicePath     *string  `json:"device_path,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
@@ -5745,8 +5807,8 @@ type ReadResult struct {
 
 // Reading is part of a result.
 type Reading struct {
-	AreaId   float64 `json:"area_id"`
-	Id       string  `json:"id"`
+	AreaID   float64 `json:"area_id"`
+	ID       string  `json:"id"`
 	Property string  `json:"property"`
 	Status   string  `json:"status"`
 	Value    any     `json:"value"`
@@ -5762,7 +5824,7 @@ type ReadyResult struct {
 // ReadyResultCapacity is part of a result.
 type ReadyResultCapacity struct {
 	Android ReadyResultCapacityAndroid `json:"android"`
-	Ios     ReadyResultCapacityIos     `json:"ios"`
+	IOS     ReadyResultCapacityIOS     `json:"ios"`
 }
 
 // ReadyResultCapacityAndroid is part of a result.
@@ -5771,8 +5833,8 @@ type ReadyResultCapacityAndroid struct {
 	Max  *float64 `json:"max"`
 }
 
-// ReadyResultCapacityIos is part of a result.
-type ReadyResultCapacityIos struct {
+// ReadyResultCapacityIOS is part of a result.
+type ReadyResultCapacityIOS struct {
 	Free *float64 `json:"free"`
 	Max  *float64 `json:"max"`
 }
@@ -5802,7 +5864,7 @@ type ReclaimResult struct {
 // ReclaimResultKeptItem is part of a result.
 type ReclaimResultKeptItem struct {
 	Bytes    *float64 `json:"bytes"`
-	Id       string   `json:"id"`
+	ID       string   `json:"id"`
 	Kind     *string  `json:"kind"`
 	Name     string   `json:"name"`
 	Platform *string  `json:"platform"`
@@ -5814,7 +5876,7 @@ type ReclaimResultResultsItem struct {
 	// One of "delete", "remove_stub", "recording_delete", "tooling_cleanup".
 	Action     string   `json:"action"`
 	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	Id         string   `json:"id"`
+	ID         string   `json:"id"`
 	Kind       *string  `json:"kind"`
 	Platform   *string  `json:"platform"`
 	Reason     *string  `json:"reason,omitzero"`
@@ -5828,7 +5890,7 @@ type Record struct {
 	Device      string         `json:"device"`
 	File        string         `json:"file"`
 	Format      string         `json:"format"`
-	Id          string         `json:"id"`
+	ID          string         `json:"id"`
 	Kind        string         `json:"kind"`
 	OpenWith    *string        `json:"open_with"`
 	Path        string         `json:"path"`
@@ -5864,7 +5926,7 @@ type RecordMarkResult struct {
 
 // RecordMarkResultMarkedItem is part of a result.
 type RecordMarkResultMarkedItem struct {
-	Id  string  `json:"id"`
+	ID  string  `json:"id"`
 	TNs float64 `json:"t_ns"`
 }
 
@@ -5892,7 +5954,7 @@ type RecordSaveResult struct {
 	Bytes      float64              `json:"bytes"`
 	Device     string               `json:"device"`
 	Dir        string               `json:"dir"`
-	Id         string               `json:"id"`
+	ID         string               `json:"id"`
 	Keep       bool                 `json:"keep"`
 	Markers    float64              `json:"markers"`
 	Origin     map[string]any       `json:"origin"`
@@ -5913,8 +5975,8 @@ type RecordStartResult struct {
 	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
-	Fps           float64  `json:"fps"`
-	Id            string   `json:"id"`
+	FPS           float64  `json:"fps"`
+	ID            string   `json:"id"`
 	LeaseS        *float64 `json:"lease_s"`
 	LeaseToken    string   `json:"lease_token"`
 	MaxDurationS  *float64 `json:"max_duration_s"`
@@ -5931,7 +5993,7 @@ type RecordStatusResult struct {
 	Dir             *string                `json:"dir,omitzero"`
 	Elsewhere       *bool                  `json:"elsewhere,omitzero"`
 	Error           *string                `json:"error,omitzero"`
-	Id              string                 `json:"id"`
+	ID              string                 `json:"id"`
 	Keep            bool                   `json:"keep"`
 	LeaseExpiresInS *float64               `json:"lease_expires_in_s,omitzero"`
 	LeaseS          *float64               `json:"lease_s,omitzero"`
@@ -5958,7 +6020,7 @@ type RecordStatusResult2TakesItem struct {
 	Dir             *string                          `json:"dir,omitzero"`
 	Elsewhere       *bool                            `json:"elsewhere,omitzero"`
 	Error           *string                          `json:"error,omitzero"`
-	Id              string                           `json:"id"`
+	ID              string                           `json:"id"`
 	Keep            bool                             `json:"keep"`
 	LeaseExpiresInS *float64                         `json:"lease_expires_in_s,omitzero"`
 	LeaseS          *float64                         `json:"lease_s,omitzero"`
@@ -5989,7 +6051,7 @@ type RecordStatusResultSpan struct {
 type RecordingAttachResult struct {
 	Attached    RecordingAttachResultAttached `json:"attached"`
 	Attachments []map[string]any              `json:"attachments"`
-	Id          string                        `json:"id"`
+	ID          string                        `json:"id"`
 }
 
 // RecordingAttachResultAttached is part of a result.
@@ -5997,7 +6059,7 @@ type RecordingAttachResultAttached struct {
 	Kind     string  `json:"kind"`
 	Name     string  `json:"name"`
 	Path     string  `json:"path"`
-	RecordId *string `json:"record_id,omitzero"`
+	RecordID *string `json:"record_id,omitzero"`
 	Source   *string `json:"source,omitzero"`
 	T0Ns     float64 `json:"t0_ns"`
 	T1Ns     float64 `json:"t1_ns"`
@@ -6010,7 +6072,7 @@ type RecordingDeleteResult struct {
 
 // RecordingEventsResult is part of a result.
 type RecordingEventsResult struct {
-	Id         string           `json:"id"`
+	ID         string           `json:"id"`
 	NextCursor *string          `json:"next_cursor"`
 	Redacted   bool             `json:"redacted"`
 	Rows       []map[string]any `json:"rows"`
@@ -6030,7 +6092,7 @@ type RecordingExportResult struct {
 	Entries    *float64 `json:"entries,omitzero"`
 	// One of "har", "perfetto", "automobile_plan", "webm", "mp4", "bundle".
 	Format   string                     `json:"format"`
-	Id       string                     `json:"id"`
+	ID       string                     `json:"id"`
 	Path     string                     `json:"path"`
 	Redacted bool                       `json:"redacted"`
 	Rows     *RecordingExportResultRows `json:"rows,omitzero"`
@@ -6056,7 +6118,7 @@ type RecordingFrameResult struct {
 	ImageWidth   *float64 `json:"image_width,omitzero"`
 	Jpeg         *string  `json:"jpeg,omitzero"`
 	Path         *string  `json:"path,omitzero"`
-	Png          *string  `json:"png,omitzero"`
+	PNG          *string  `json:"png,omitzero"`
 	RequestedTNs float64  `json:"requested_t_ns"`
 	// One of "segments", "webm".
 	Source string  `json:"source"`
@@ -6067,7 +6129,7 @@ type RecordingFrameResult struct {
 // RecordingSummary is part of a result.
 type RecordingSummary struct {
 	Device  string         `json:"device"`
-	Id      string         `json:"id"`
+	ID      string         `json:"id"`
 	Keep    bool           `json:"keep"`
 	Label   *string        `json:"label"`
 	Markers float64        `json:"markers"`
@@ -6114,12 +6176,12 @@ type RelocateResult struct {
 	Next           *string                  `json:"next,omitzero"`
 	Note           *string                  `json:"note,omitzero"`
 	PlanToken      string                   `json:"plan_token"`
-	PreviousUdid   *string                  `json:"previous_udid,omitzero"`
+	PreviousUDID   *string                  `json:"previous_udid,omitzero"`
 	Relocated      *RelocateResultRelocated `json:"relocated,omitzero"`
 	Repathed       *RelocateResultRepathed  `json:"repathed,omitzero"`
 	Resumes        bool                     `json:"resumes"`
 	To             string                   `json:"to"`
-	Udid           *string                  `json:"udid,omitzero"`
+	UDID           *string                  `json:"udid,omitzero"`
 }
 
 // RelocateResultRelocated is part of a result.
@@ -6181,7 +6243,7 @@ type RequirementResolveResult struct {
 
 // RequirementResolveResultCreate is part of a result.
 type RequirementResolveResultCreate struct {
-	ApiLevel   *float64 `json:"api_level,omitzero"`
+	APILevel   *float64 `json:"api_level,omitzero"`
 	CloneOf    *string  `json:"clone_of,omitzero"`
 	FormFactor *string  `json:"form_factor,omitzero"`
 	Hardware   *string  `json:"hardware,omitzero"`
@@ -6190,7 +6252,7 @@ type RequirementResolveResultCreate struct {
 
 // RequirementResolveResultMatchesItem is part of a result.
 type RequirementResolveResultMatchesItem struct {
-	ApiLevel   *float64 `json:"api_level,omitzero"`
+	APILevel   *float64 `json:"api_level,omitzero"`
 	Booted     bool     `json:"booted"`
 	Device     string   `json:"device"`
 	FormFactor *string  `json:"form_factor,omitzero"`
@@ -6377,7 +6439,7 @@ type SceneDescribeResult struct {
 type SceneDescribeResultBody struct {
 	Foldable   bool      `json:"foldable"`
 	HingeRange []float64 `json:"hinge_range"`
-	Id         string    `json:"id"`
+	ID         string    `json:"id"`
 	Name       string    `json:"name"`
 	Note       string    `json:"note"`
 	SizeMm     []float64 `json:"size_mm"`
@@ -6522,7 +6584,7 @@ type SceneRecordResult struct {
 	Done       *float64 `json:"done,omitzero"`
 	DurationMs *float64 `json:"duration_ms,omitzero"`
 	Encoder    *bool    `json:"encoder,omitzero"`
-	Fps        *float64 `json:"fps,omitzero"`
+	FPS        *float64 `json:"fps,omitzero"`
 	Frames     *float64 `json:"frames,omitzero"`
 	FramesDir  *string  `json:"frames_dir,omitzero"`
 	HandedOff  *string  `json:"handed_off,omitzero"`
@@ -6554,7 +6616,7 @@ type SceneRenderResult struct {
 	HandedOff     *string  `json:"handed_off,omitzero"`
 	Height        float64  `json:"height"`
 	Path          *string  `json:"path,omitzero"`
-	Png           *string  `json:"png,omitzero"`
+	PNG           *string  `json:"png,omitzero"`
 	Progress      *float64 `json:"progress,omitzero"`
 	Renderer      string   `json:"renderer"`
 	RendererNote  *string  `json:"renderer_note,omitzero"`
@@ -6715,7 +6777,7 @@ type ScreenshotCompareResult2RegionsItem struct {
 
 // ScreenshotCompareResult2RegionsItemNode is part of a result.
 type ScreenshotCompareResult2RegionsItemNode struct {
-	Id         string  `json:"id"`
+	ID         string  `json:"id"`
 	Identifier *string `json:"identifier"`
 	Label      *string `json:"label"`
 	Role       string  `json:"role"`
@@ -6768,7 +6830,7 @@ type ScreenshotResult struct {
 	ImageWidth     *float64              `json:"image_width,omitzero"`
 	Jpeg           *string               `json:"jpeg,omitzero"`
 	Path           *string               `json:"path,omitzero"`
-	Png            *string               `json:"png,omitzero"`
+	PNG            *string               `json:"png,omitzero"`
 	Width          float64               `json:"width"`
 }
 
@@ -6802,66 +6864,66 @@ type ScrollResult struct {
 	Via         *string        `json:"via,omitzero"`
 }
 
-// SdkCapabilitiesResult is part of a result.
-type SdkCapabilitiesResult struct {
+// SDKCapabilitiesResult is part of a result.
+type SDKCapabilitiesResult struct {
 	// One of "native".
 	BackendUsed  string                            `json:"backend_used"`
-	BundleId     string                            `json:"bundle_id"`
-	Capabilities SdkCapabilitiesResultCapabilities `json:"capabilities"`
+	BundleID     string                            `json:"bundle_id"`
+	Capabilities SDKCapabilitiesResultCapabilities `json:"capabilities"`
 	Declared     []string                          `json:"declared"`
 	Device       string                            `json:"device"`
 	Process      string                            `json:"process"`
 }
 
-// SdkCapabilitiesResultCapabilities is part of a result.
-type SdkCapabilitiesResultCapabilities struct {
-	Capabilities []SdkCapabilitiesResultCapabilitiesCapabilitiesItem `json:"capabilities"`
+// SDKCapabilitiesResultCapabilities is part of a result.
+type SDKCapabilitiesResultCapabilities struct {
+	Capabilities []SDKCapabilitiesResultCapabilitiesCapabilitiesItem `json:"capabilities"`
 }
 
-// SdkCapabilitiesResultCapabilitiesCapabilitiesItem is part of a result.
-type SdkCapabilitiesResultCapabilitiesCapabilitiesItem struct {
-	Id      string  `json:"id"`
+// SDKCapabilitiesResultCapabilitiesCapabilitiesItem is part of a result.
+type SDKCapabilitiesResultCapabilitiesCapabilitiesItem struct {
+	ID      string  `json:"id"`
 	Version float64 `json:"version"`
 }
 
-// SdkEventsResult is part of a result.
-type SdkEventsResult struct {
+// SDKEventsResult is part of a result.
+type SDKEventsResult struct {
 	// One of "native".
 	BackendUsed string                      `json:"backend_used"`
 	Connected   bool                        `json:"connected"`
 	Cursor      *string                     `json:"cursor"`
 	Dropped     float64                     `json:"dropped"`
-	Events      []SdkEventsResultEventsItem `json:"events"`
+	Events      []SDKEventsResultEventsItem `json:"events"`
 }
 
-// SdkEventsResultEventsItem is part of a result.
-type SdkEventsResultEventsItem struct {
-	BundleId string         `json:"bundle_id"`
+// SDKEventsResultEventsItem is part of a result.
+type SDKEventsResultEventsItem struct {
+	BundleID string         `json:"bundle_id"`
 	Event    map[string]any `json:"event"`
 	Kind     string         `json:"kind"`
 	Seq      float64        `json:"seq"`
 }
 
-// SdkMatch is part of a result.
-type SdkMatch struct {
+// SDKMatch is part of a result.
+type SDKMatch struct {
 	Fix       *string          `json:"fix,omitzero"`
 	Installed []map[string]any `json:"installed,omitzero"`
 	Platform  *string          `json:"platform,omitzero"`
 	Reason    *string          `json:"reason,omitzero"`
 	Runtime   *string          `json:"runtime,omitzero"`
-	Sdk       *string          `json:"sdk,omitzero"`
-	SdkBuild  *string          `json:"sdk_build,omitzero"`
+	SDK       *string          `json:"sdk,omitzero"`
+	SDKBuild  *string          `json:"sdk_build,omitzero"`
 	// One of "match", "substitute", "missing", "unknown".
 	Status string `json:"status"`
 	Xcode  string `json:"xcode"`
 }
 
-// SdkRequestResult is part of a result.
-type SdkRequestResult struct {
+// SDKRequestResult is part of a result.
+type SDKRequestResult struct {
 	// One of "native".
 	BackendUsed string `json:"backend_used"`
 	Body        any    `json:"body"`
-	BundleId    string `json:"bundle_id"`
+	BundleID    string `json:"bundle_id"`
 	Device      string `json:"device"`
 	Kind        string `json:"kind"`
 	Process     string `json:"process"`
@@ -6972,7 +7034,7 @@ type SessionOpenResult struct {
 	Label     *string                   `json:"label,omitzero"`
 	Lease     SessionOpenResultLease    `json:"lease"`
 	Liveness  SessionOpenResultLiveness `json:"liveness"`
-	Mcp       *SessionOpenResultMcp     `json:"mcp,omitzero"`
+	MCP       *SessionOpenResultMCP     `json:"mcp,omitzero"`
 	Owner     string                    `json:"owner"`
 	// One of "android", "ios".
 	Platform    string                   `json:"platform"`
@@ -6998,11 +7060,11 @@ type SessionOpenResultLiveness struct {
 	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
-// SessionOpenResultMcp is part of a result.
-type SessionOpenResultMcp struct {
+// SessionOpenResultMCP is part of a result.
+type SessionOpenResultMCP struct {
 	Token     *string `json:"token,omitzero"`
 	TokenFile *string `json:"token_file,omitzero"`
-	Url       string  `json:"url"`
+	URL       string  `json:"url"`
 }
 
 // SessionOpenResultReceipt is part of a result.
@@ -7063,17 +7125,17 @@ type SessionStatusResultLiveness struct {
 type SessionTokenResult struct {
 	Device  string                `json:"device"`
 	Dropped []string              `json:"dropped"`
-	Mcp     SessionTokenResultMcp `json:"mcp"`
+	MCP     SessionTokenResultMCP `json:"mcp"`
 	Session string                `json:"session"`
 	Tools   []string              `json:"tools"`
 	TtlS    *float64              `json:"ttl_s,omitzero"`
 }
 
-// SessionTokenResultMcp is part of a result.
-type SessionTokenResultMcp struct {
+// SessionTokenResultMCP is part of a result.
+type SessionTokenResultMCP struct {
 	Token     *string `json:"token,omitzero"`
 	TokenFile string  `json:"token_file"`
-	Url       string  `json:"url"`
+	URL       string  `json:"url"`
 }
 
 // SessionWatchResult is part of a result.
@@ -7145,19 +7207,19 @@ type SessionsResultSessionsItemLiveness struct {
 	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
 }
 
-// SetUiStateResult is part of a result.
-type SetUiStateResult struct {
+// SetUIStateResult is part of a result.
+type SetUIStateResult struct {
 	// One of "native", "stock".
 	BackendUsed    *string                      `json:"backend_used,omitzero"`
 	Changed        float64                      `json:"changed"`
 	FallbackReason *string                      `json:"fallback_reason,omitzero"`
-	Fields         []SetUiStateResultFieldsItem `json:"fields"`
+	Fields         []SetUIStateResultFieldsItem `json:"fields"`
 	Set            bool                         `json:"set"`
 	WaitedMs       float64                      `json:"waited_ms"`
 }
 
-// SetUiStateResultFieldsItem is part of a result.
-type SetUiStateResultFieldsItem struct {
+// SetUIStateResultFieldsItem is part of a result.
+type SetUIStateResultFieldsItem struct {
 	Changed bool    `json:"changed"`
 	Error   *string `json:"error,omitzero"`
 	// One of "text".One of "switch".One of "wheel".One of "menu".
@@ -7198,17 +7260,17 @@ type SettingsResult struct {
 type SettleResult struct {
 	// One of "native", "stock".
 	BackendUsed      *string  `json:"backend_used,omitzero"`
-	BackgroundCpuPct *float64 `json:"background_cpu_pct,omitzero"`
-	BackgroundCpuS   *float64 `json:"background_cpu_s,omitzero"`
-	CpuPct           *float64 `json:"cpu_pct,omitzero"`
-	CpuS             *float64 `json:"cpu_s,omitzero"`
+	BackgroundCPUPct *float64 `json:"background_cpu_pct,omitzero"`
+	BackgroundCPUS   *float64 `json:"background_cpu_s,omitzero"`
+	CPUPct           *float64 `json:"cpu_pct,omitzero"`
+	CPUS             *float64 `json:"cpu_s,omitzero"`
 	FallbackReason   *string  `json:"fallback_reason,omitzero"`
-	ForegroundCpuPct *float64 `json:"foreground_cpu_pct,omitzero"`
+	ForegroundCPUPct *float64 `json:"foreground_cpu_pct,omitzero"`
 	Procs            *float64 `json:"procs,omitzero"`
 	SettleS          float64  `json:"settle_s"`
-	UiError          *string  `json:"ui_error,omitzero"`
-	UiReady          *bool    `json:"ui_ready,omitzero"`
-	UiS              *float64 `json:"ui_s,omitzero"`
+	UIError          *string  `json:"ui_error,omitzero"`
+	UIReady          *bool    `json:"ui_ready,omitzero"`
+	UIS              *float64 `json:"ui_s,omitzero"`
 }
 
 // ShakeResult is part of a result.
@@ -7220,7 +7282,7 @@ type ShakeResult struct {
 
 // Shape is part of a result.
 type Shape struct {
-	BundleId  *string          `json:"bundle_id,omitzero"`
+	BundleID  *string          `json:"bundle_id,omitzero"`
 	DownKbps  float64          `json:"down_kbps"`
 	LatencyMs float64          `json:"latency_ms"`
 	LossPct   float64          `json:"loss_pct"`
@@ -7257,7 +7319,7 @@ type ShareSheetResult struct {
 
 // ShareSheetResultTargetsItem is part of a result.
 type ShareSheetResultTargetsItem struct {
-	AppId  *string        `json:"app_id,omitzero"`
+	AppID  *string        `json:"app_id,omitzero"`
 	Bounds map[string]any `json:"bounds"`
 	// One of "app", "direct", "action".
 	Kind      string         `json:"kind"`
@@ -7290,7 +7352,7 @@ type ShutdownAllResultDevicesItem struct {
 	State     string  `json:"state"`
 	SyncError *string `json:"sync_error,omitzero"`
 	Synced    *bool   `json:"synced,omitzero"`
-	Udid      string  `json:"udid"`
+	UDID      string  `json:"udid"`
 	Writing   *bool   `json:"writing,omitzero"`
 }
 
@@ -7382,7 +7444,7 @@ type StartupTimeResult struct {
 	MedianMs             float64                      `json:"median_ms"`
 	Method               string                       `json:"method"`
 	MinMs                float64                      `json:"min_ms"`
-	OsTransitionMedianMs *float64                     `json:"os_transition_median_ms,omitzero"`
+	OSTransitionMedianMs *float64                     `json:"os_transition_median_ms,omitzero"`
 	P90Ms                float64                      `json:"p90_ms"`
 	Runs                 float64                      `json:"runs"`
 	SamplesMs            []float64                    `json:"samples_ms"`
@@ -7422,7 +7484,7 @@ type StorageItem struct {
 	DependsOn          *string  `json:"depends_on,omitzero"`
 	DependsOnInstalled *bool    `json:"depends_on_installed,omitzero"`
 	Home               *string  `json:"home,omitzero"`
-	Id                 string   `json:"id"`
+	ID                 string   `json:"id"`
 	InUse              *bool    `json:"in_use"`
 	InUseBy            []string `json:"in_use_by,omitzero"`
 	Kept               bool     `json:"kept"`
@@ -7475,7 +7537,7 @@ type StorageResultRuntimeAdviceItem struct {
 	Bytes        *float64 `json:"bytes,omitzero"`
 	Estimate     bool     `json:"estimate"`
 	How          string   `json:"how"`
-	Ids          []string `json:"ids"`
+	IDs          []string `json:"ids"`
 	Kind         string   `json:"kind"`
 	MountedBytes *float64 `json:"mounted_bytes,omitzero"`
 	Overlaps     *string  `json:"overlaps,omitzero"`
@@ -7500,8 +7562,8 @@ type StorageResultTotalsValue struct {
 
 // Store is part of a result.
 type Store struct {
-	BundleId string `json:"bundle_id"`
-	Id       string `json:"id"`
+	BundleID string `json:"bundle_id"`
+	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	Name     string `json:"name"`
 	Platform string `json:"platform"`
@@ -7512,7 +7574,7 @@ type StreamStartResult struct {
 	Bitrate      float64  `json:"bitrate"`
 	BitrateNote  *string  `json:"bitrate_note,omitzero"`
 	Device       string   `json:"device"`
-	Fps          float64  `json:"fps"`
+	FPS          float64  `json:"fps"`
 	Input        *bool    `json:"input,omitzero"`
 	InputNote    *string  `json:"input_note,omitzero"`
 	LeaseTtlS    float64  `json:"lease_ttl_s"`
@@ -7520,8 +7582,8 @@ type StreamStartResult struct {
 	Reason       *string  `json:"reason,omitzero"`
 	ScreenNote   *string  `json:"screen_note,omitzero"`
 	Shared       bool     `json:"shared"`
-	StreamId     string   `json:"stream_id"`
-	WhepUrl      *string  `json:"whep_url,omitzero"`
+	StreamID     string   `json:"stream_id"`
+	WhepURL      *string  `json:"whep_url,omitzero"`
 	WhipResource string   `json:"whip_resource"`
 }
 
@@ -7539,9 +7601,9 @@ type StreamStatusResult struct {
 	// One of "starting", "running", "ended".
 	State        string                  `json:"state"`
 	Stats        StreamStatusResultStats `json:"stats"`
-	StreamId     string                  `json:"stream_id"`
+	StreamID     string                  `json:"stream_id"`
 	WhipResource *string                 `json:"whip_resource"`
-	WhipUrl      string                  `json:"whip_url"`
+	WhipURL      string                  `json:"whip_url"`
 }
 
 // StreamStatusResultStagesItem is part of a result.
@@ -7557,7 +7619,7 @@ type StreamStatusResultStats struct {
 	Bytes              float64  `json:"bytes"`
 	Encoded            float64  `json:"encoded"`
 	Fir                float64  `json:"fir"`
-	Fps                *float64 `json:"fps"`
+	FPS                *float64 `json:"fps"`
 	Heartbeats         float64  `json:"heartbeats"`
 	InputErrors        float64  `json:"input_errors"`
 	InputEvents        float64  `json:"input_events"`
@@ -7583,9 +7645,9 @@ type StreamStopResult struct {
 	// One of "starting", "running", "ended".
 	State        string                `json:"state"`
 	Stats        StreamStopResultStats `json:"stats"`
-	StreamId     string                `json:"stream_id"`
+	StreamID     string                `json:"stream_id"`
 	WhipResource *string               `json:"whip_resource"`
-	WhipUrl      string                `json:"whip_url"`
+	WhipURL      string                `json:"whip_url"`
 }
 
 // StreamStopResultStagesItem is part of a result.
@@ -7601,7 +7663,7 @@ type StreamStopResultStats struct {
 	Bytes              float64  `json:"bytes"`
 	Encoded            float64  `json:"encoded"`
 	Fir                float64  `json:"fir"`
-	Fps                *float64 `json:"fps"`
+	FPS                *float64 `json:"fps"`
 	Heartbeats         float64  `json:"heartbeats"`
 	InputErrors        float64  `json:"input_errors"`
 	InputEvents        float64  `json:"input_events"`
@@ -7625,9 +7687,9 @@ type StreamsResultItem struct {
 	// One of "starting", "running", "ended".
 	State        string                 `json:"state"`
 	Stats        StreamsResultItemStats `json:"stats"`
-	StreamId     string                 `json:"stream_id"`
+	StreamID     string                 `json:"stream_id"`
 	WhipResource *string                `json:"whip_resource"`
-	WhipUrl      string                 `json:"whip_url"`
+	WhipURL      string                 `json:"whip_url"`
 }
 
 // StreamsResultItemStagesItem is part of a result.
@@ -7643,7 +7705,7 @@ type StreamsResultItemStats struct {
 	Bytes              float64  `json:"bytes"`
 	Encoded            float64  `json:"encoded"`
 	Fir                float64  `json:"fir"`
-	Fps                *float64 `json:"fps"`
+	FPS                *float64 `json:"fps"`
 	Heartbeats         float64  `json:"heartbeats"`
 	InputErrors        float64  `json:"input_errors"`
 	InputEvents        float64  `json:"input_events"`
@@ -7705,7 +7767,7 @@ type SystemAlertResultAlert struct {
 // SystemAlertResultAlertButtonsItem is part of a result.
 type SystemAlertResultAlertButtonsItem struct {
 	Bounds map[string]any `json:"bounds"`
-	Id     *string        `json:"id,omitzero"`
+	ID     *string        `json:"id,omitzero"`
 	Key    string         `json:"key"`
 	// One of "allow", "allow_once", "deny", "other".
 	Kind   string  `json:"kind"`
@@ -7716,7 +7778,7 @@ type SystemAlertResultAlertButtonsItem struct {
 // SystemAlertResultPressed is part of a result.
 type SystemAlertResultPressed struct {
 	Bounds map[string]any `json:"bounds"`
-	Id     *string        `json:"id,omitzero"`
+	ID     *string        `json:"id,omitzero"`
 	Key    string         `json:"key"`
 	Kind   string         `json:"kind"`
 	Label  *string        `json:"label"`
@@ -7767,7 +7829,7 @@ type TasksResultTasksItem struct {
 	Activities   []TasksResultTasksItemActivitiesItem `json:"activities"`
 	Affinity     *string                              `json:"affinity"`
 	Bounds       *TasksResultTasksItemBounds          `json:"bounds"`
-	Id           float64                              `json:"id"`
+	ID           float64                              `json:"id"`
 	Mode         *string                              `json:"mode"`
 	Package      *string                              `json:"package"`
 	Resumed      bool                                 `json:"resumed"`
@@ -7808,7 +7870,7 @@ type ThumbnailResult struct {
 	Label        string   `json:"label"`
 	Path         *string  `json:"path,omitzero"`
 	Platform     string   `json:"platform"`
-	Png          *string  `json:"png,omitzero"`
+	PNG          *string  `json:"png,omitzero"`
 	RefreshError *string  `json:"refresh_error,omitzero"`
 	Refreshed    bool     `json:"refreshed"`
 	Running      bool     `json:"running"`
@@ -7851,7 +7913,7 @@ type ToolingCheckResultItemsItem struct {
 	Channel string `json:"channel"`
 	// One of "install", "setting".
 	ChannelFrom string  `json:"channel_from"`
-	Id          string  `json:"id"`
+	ID          string  `json:"id"`
 	Installed   *string `json:"installed"`
 	// One of "simee", "sdkmanager".
 	InstalledBy *string `json:"installed_by,omitzero"`
@@ -7876,14 +7938,14 @@ type ToolingCheckResultItemsItemNewest struct {
 // ToolingCheckResultManifestsItem is part of a result.
 type ToolingCheckResultManifestsItem struct {
 	AgeSecs *float64 `json:"age_secs"`
-	Url     string   `json:"url"`
+	URL     string   `json:"url"`
 }
 
 // ToolingCleanupResult is part of a result.
 type ToolingCleanupResult struct {
 	AlreadyDone       *float64                             `json:"already_done,omitzero"`
-	AvdHomeWarnings   []string                             `json:"avd_home_warnings"`
-	AvdHomes          []map[string]any                     `json:"avd_homes"`
+	AVDHomeWarnings   []string                             `json:"avd_home_warnings"`
+	AVDHomes          []map[string]any                     `json:"avd_homes"`
 	Candidates        []ToolingCleanupResultCandidatesItem `json:"candidates"`
 	CompactableBytes  float64                              `json:"compactable_bytes"`
 	DeviceBytes       float64                              `json:"device_bytes"`
@@ -7912,12 +7974,12 @@ type ToolingCleanupResultCandidatesItem struct {
 	Bytes  *float64 `json:"bytes,omitzero"`
 	Device bool     `json:"device"`
 	Home   *string  `json:"home,omitzero"`
-	Id     string   `json:"id"`
+	ID     string   `json:"id"`
 	// One of "system_image", "renderer", "golden", "orphan_avd_dir", "avd", "staged", "previous", "partial_download".
 	Kind         string   `json:"kind"`
 	LastUsedUnix *float64 `json:"last_used_unix,omitzero"`
 	Path         string   `json:"path"`
-	PolicyId     string   `json:"policy_id"`
+	PolicyID     string   `json:"policy_id"`
 	Reason       string   `json:"reason"`
 	// One of "compact", "delete".
 	Step string `json:"step"`
@@ -7925,7 +7987,7 @@ type ToolingCleanupResultCandidatesItem struct {
 
 // ToolingCleanupResultKeptItem is part of a result.
 type ToolingCleanupResultKeptItem struct {
-	Id   string `json:"id"`
+	ID   string `json:"id"`
 	Kind string `json:"kind"`
 	Path string `json:"path"`
 	Why  string `json:"why"`
@@ -7934,7 +7996,7 @@ type ToolingCleanupResultKeptItem struct {
 // ToolingCleanupResultResultsItem is part of a result.
 type ToolingCleanupResultResultsItem struct {
 	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	Id         string   `json:"id"`
+	ID         string   `json:"id"`
 	Kind       string   `json:"kind"`
 	Path       string   `json:"path"`
 	Reason     *string  `json:"reason,omitzero"`
@@ -7944,7 +8006,7 @@ type ToolingCleanupResultResultsItem struct {
 
 // ToolingImagesResult is part of a result.
 type ToolingImagesResult struct {
-	Abi *string `json:"abi,omitzero"`
+	ABI *string `json:"abi,omitzero"`
 	// One of "list", "install", "remove".
 	Action      string                          `json:"action"`
 	Done        *float64                        `json:"done,omitzero"`
@@ -7973,8 +8035,8 @@ type ToolingImagesResult struct {
 
 // ToolingImagesResultImagesItem is part of a result.
 type ToolingImagesResultImagesItem struct {
-	Abi      *string  `json:"abi"`
-	Api      *string  `json:"api"`
+	ABI      *string  `json:"abi"`
+	API      *string  `json:"api"`
 	Bytes    *float64 `json:"bytes,omitzero"`
 	InUse    *bool    `json:"in_use"`
 	Name     *string  `json:"name"`
@@ -8003,7 +8065,7 @@ type ToolingImagesResultProjectImagesItem struct {
 type ToolingImagesResultResultsItem struct {
 	Bytes      *float64 `json:"bytes,omitzero"`
 	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	Id         string   `json:"id"`
+	ID         string   `json:"id"`
 	Image      string   `json:"image"`
 	Path       *string  `json:"path,omitzero"`
 	Reason     *string  `json:"reason,omitzero"`
@@ -8025,8 +8087,8 @@ type ToolingInstallResult struct {
 // ToolingInventoryResult is part of a result.
 type ToolingInventoryResult struct {
 	Apple           map[string]any                       `json:"apple,omitzero"`
-	AvdHomeWarnings []string                             `json:"avd_home_warnings"`
-	AvdHomes        []ToolingInventoryResultAvdHomesItem `json:"avd_homes"`
+	AVDHomeWarnings []string                             `json:"avd_home_warnings"`
+	AVDHomes        []ToolingInventoryResultAVDHomesItem `json:"avd_homes"`
 	Bytes           *float64                             `json:"bytes,omitzero"`
 	Items           []ToolingInventoryResultItemsItem    `json:"items"`
 	Note            *string                              `json:"note,omitzero"`
@@ -8036,12 +8098,12 @@ type ToolingInventoryResult struct {
 	RendererOverrideError *string                                      `json:"renderer_override_error"`
 	RendererSource        *ToolingInventoryResultRendererSource        `json:"renderer_source"`
 	Running               []ToolingInventoryResultRunningItem          `json:"running"`
-	SdkRoot               *string                                      `json:"sdk_root"`
+	SDKRoot               *string                                      `json:"sdk_root"`
 	Totals                map[string]ToolingInventoryResultTotalsValue `json:"totals"`
 }
 
-// ToolingInventoryResultAvdHomesItem is part of a result.
-type ToolingInventoryResultAvdHomesItem struct {
+// ToolingInventoryResultAVDHomesItem is part of a result.
+type ToolingInventoryResultAVDHomesItem struct {
 	Exists  bool     `json:"exists"`
 	Path    string   `json:"path"`
 	Sources []string `json:"sources"`
@@ -8055,7 +8117,7 @@ type ToolingInventoryResultItemsItem struct {
 	Entries        *float64                                 `json:"entries,omitzero"`
 	Found          *bool                                    `json:"found,omitzero"`
 	Home           *string                                  `json:"home,omitzero"`
-	Id             string                                   `json:"id"`
+	ID             string                                   `json:"id"`
 	Image          *string                                  `json:"image,omitzero"`
 	ImageInstalled *bool                                    `json:"image_installed,omitzero"`
 	InUse          *bool                                    `json:"in_use"`
@@ -8104,10 +8166,10 @@ type ToolingInventoryResultRendererSourceInstalled struct {
 
 // ToolingInventoryResultRunningItem is part of a result.
 type ToolingInventoryResultRunningItem struct {
-	Avd string `json:"avd"`
+	AVD string `json:"avd"`
 	// One of "simee", "stock".
 	Emulator string  `json:"emulator"`
-	Pid      float64 `json:"pid"`
+	PID      float64 `json:"pid"`
 	Serial   string  `json:"serial"`
 }
 
@@ -8156,7 +8218,7 @@ type ToolingPolicyResultLock struct {
 
 // ToolingPolicyResultLockDriftItem is part of a result.
 type ToolingPolicyResultLockDriftItem struct {
-	Id        string  `json:"id"`
+	ID        string  `json:"id"`
 	Installed *string `json:"installed"`
 	// One of "missing", "different", "unknown".
 	Kind   string `json:"kind"`
@@ -8187,20 +8249,20 @@ type ToolingRollbackResult struct {
 	Results    []map[string]any `json:"results"`
 }
 
-// ToolingSdkResult is part of a result.
-type ToolingSdkResult struct {
+// ToolingSDKResult is part of a result.
+type ToolingSDKResult struct {
 	Changed    *bool                    `json:"changed,omitzero"`
 	Note       *string                  `json:"note,omitzero"`
-	SdkRoot    *string                  `json:"sdk_root"`
-	Setting    *ToolingSdkResultSetting `json:"setting"`
+	SDKRoot    *string                  `json:"sdk_root"`
+	Setting    *ToolingSDKResultSetting `json:"setting"`
 	Source     string                   `json:"source"`
 	StateFile  string                   `json:"state_file"`
 	Unreadable *string                  `json:"unreadable,omitzero"`
 	Warnings   []string                 `json:"warnings"`
 }
 
-// ToolingSdkResultSetting is part of a result.
-type ToolingSdkResultSetting struct {
+// ToolingSDKResultSetting is part of a result.
+type ToolingSDKResultSetting struct {
 	Exists bool   `json:"exists"`
 	Path   string `json:"path"`
 }
@@ -8243,15 +8305,15 @@ type ToolingSetupPlanResultDetectedHelpersItem struct {
 
 // ToolingSetupPlanResultHost is part of a result.
 type ToolingSetupPlanResultHost struct {
-	Abi  string `json:"abi"`
+	ABI  string `json:"abi"`
 	Arch string `json:"arch"`
-	Os   string `json:"os"`
+	OS   string `json:"os"`
 }
 
 // ToolingSetupPlanResultLicensesItem is part of a result.
 type ToolingSetupPlanResultLicensesItem struct {
 	Covers    string  `json:"covers"`
-	LicenseId *string `json:"license_id"`
+	LicenseID *string `json:"license_id"`
 	Name      string  `json:"name"`
 	Step      string  `json:"step"`
 }
@@ -8262,7 +8324,7 @@ type ToolingSetupPlanResultStepsItem struct {
 	Action   map[string]any `json:"action,omitzero"`
 	Command  string         `json:"command"`
 	Elevated *bool          `json:"elevated,omitzero"`
-	Id       string         `json:"id"`
+	ID       string         `json:"id"`
 	Installs []string       `json:"installs,omitzero"`
 	Sudo     *bool          `json:"sudo,omitzero"`
 	What     string         `json:"what"`
@@ -8310,7 +8372,7 @@ type ToolingSetupResult struct {
 type ToolingSetupResultLicensesAcceptedItem struct {
 	AcceptedAt float64 `json:"accepted_at"`
 	Build      *string `json:"build"`
-	LicenseId  *string `json:"license_id"`
+	LicenseID  *string `json:"license_id"`
 	Name       string  `json:"name"`
 	Version    *string `json:"version"`
 	Xcode      string  `json:"xcode"`
@@ -8320,7 +8382,7 @@ type ToolingSetupResultLicensesAcceptedItem struct {
 type ToolingSetupResultResultsItem struct {
 	Command    string  `json:"command"`
 	Exit       *string `json:"exit,omitzero"`
-	Id         *string `json:"id,omitzero"`
+	ID         *string `json:"id,omitzero"`
 	OutputTail *string `json:"output_tail,omitzero"`
 	Reason     *string `json:"reason,omitzero"`
 	// One of "done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "declined", "failed", "cancelled", "not_run".
@@ -8442,7 +8504,7 @@ type TouchLatencyResult struct {
 // TraceNode is part of a result.
 type TraceNode struct {
 	Calls     float64  `json:"calls"`
-	CpuMs     float64  `json:"cpu_ms"`
+	CPUMs     float64  `json:"cpu_ms"`
 	File      *string  `json:"file"`
 	Name      string   `json:"name"`
 	SelfMs    float64  `json:"self_ms"`
@@ -8461,7 +8523,7 @@ type TraceResult struct {
 	Dir            *string `json:"dir,omitzero"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	Format         string  `json:"format"`
-	Id             string  `json:"id"`
+	ID             string  `json:"id"`
 	Kind           string  `json:"kind"`
 	OpenWith       *string `json:"open_with,omitzero"`
 	Path           string  `json:"path"`
@@ -8488,7 +8550,7 @@ type TraceStartResult struct {
 	StartedMs *float64 `json:"started_ms"`
 	State     string   `json:"state"`
 	Template  *string  `json:"template,omitzero"`
-	TraceId   string   `json:"trace_id"`
+	TraceID   string   `json:"trace_id"`
 }
 
 // TracesResult is part of a result.
@@ -8509,16 +8571,16 @@ type TracesResultTracesItem struct {
 	StartedMs *float64 `json:"started_ms"`
 	State     string   `json:"state"`
 	Template  *string  `json:"template,omitzero"`
-	TraceId   string   `json:"trace_id"`
+	TraceID   string   `json:"trace_id"`
 }
 
 // TrafficResultItem is part of a result.
 type TrafficResultItem struct {
 	BytesIn  float64  `json:"bytes_in"`
 	BytesOut float64  `json:"bytes_out"`
-	Pid      *float64 `json:"pid"`
+	PID      *float64 `json:"pid"`
 	Process  string   `json:"process"`
-	Uid      *float64 `json:"uid,omitzero"`
+	UID      *float64 `json:"uid,omitzero"`
 }
 
 // TypeResult is part of a result.
@@ -8538,17 +8600,17 @@ type TypeResult struct {
 	Warning     *string  `json:"warning,omitzero"`
 }
 
-// UiUpdatesResult is part of a result.
-type UiUpdatesResult struct {
+// UIUpdatesResult is part of a result.
+type UIUpdatesResult struct {
 	App        string                        `json:"app"`
 	DurationMs float64                       `json:"duration_ms"`
 	Exact      bool                          `json:"exact"`
 	Frames     *float64                      `json:"frames"`
 	Framework  string                        `json:"framework"`
 	Limits     []string                      `json:"limits"`
-	Nodes      []UiUpdatesResultNodesItem    `json:"nodes"`
+	Nodes      []UIUpdatesResultNodesItem    `json:"nodes"`
 	Passes     *float64                      `json:"passes"`
-	PerFrame   []UiUpdatesResultPerFrameItem `json:"per_frame"`
+	PerFrame   []UIUpdatesResultPerFrameItem `json:"per_frame"`
 	Platform   string                        `json:"platform"`
 	Record     *string                       `json:"record"`
 	Skips      *float64                      `json:"skips"`
@@ -8558,8 +8620,8 @@ type UiUpdatesResult struct {
 	Updates    float64                       `json:"updates"`
 }
 
-// UiUpdatesResultNodesItem is part of a result.
-type UiUpdatesResultNodesItem struct {
+// UIUpdatesResultNodesItem is part of a result.
+type UIUpdatesResultNodesItem struct {
 	Cause   map[string]float64 `json:"cause,omitzero"`
 	Causes  []string           `json:"causes"`
 	File    *string            `json:"file"`
@@ -8570,8 +8632,8 @@ type UiUpdatesResultNodesItem struct {
 	Updates float64            `json:"updates"`
 }
 
-// UiUpdatesResultPerFrameItem is part of a result.
-type UiUpdatesResultPerFrameItem struct {
+// UIUpdatesResultPerFrameItem is part of a result.
+type UIUpdatesResultPerFrameItem struct {
 	TMs      float64 `json:"t_ms"`
 	UpdateMs float64 `json:"update_ms"`
 	Updates  float64 `json:"updates"`
@@ -8596,7 +8658,7 @@ type UnlinkResult struct {
 // UnlinkResultTeardownItem is part of a result.
 type UnlinkResultTeardownItem struct {
 	Error    *string `json:"error,omitzero"`
-	Id       string  `json:"id"`
+	ID       string  `json:"id"`
 	ShutDown *bool   `json:"shut_down,omitzero"`
 	Watch    *string `json:"watch,omitzero"`
 }
@@ -8624,20 +8686,20 @@ type UnparkResult struct {
 
 // Usage is part of a result.
 type Usage struct {
-	CpuPct                Rate     `json:"cpu_pct"`
+	CPUPct                Rate     `json:"cpu_pct"`
 	DiskReadBytesPerS     Rate     `json:"disk_read_bytes_per_s"`
 	DiskWriteBytesPerS    Rate     `json:"disk_write_bytes_per_s"`
 	EnergyW               *Rate    `json:"energy_w"`
 	FootprintBytes        *float64 `json:"footprint_bytes"`
 	FormFactor            *string  `json:"form_factor,omitzero"`
 	GuestRamResidentBytes *float64 `json:"guest_ram_resident_bytes,omitzero"`
-	Id                    string   `json:"id"`
+	ID                    string   `json:"id"`
 	// One of "simulator", "emu", "emulator".
 	Kind          *string  `json:"kind,omitzero"`
 	Links         []string `json:"links,omitzero"`
 	Name          *string  `json:"name,omitzero"`
-	Pid           *float64 `json:"pid,omitzero"`
-	Pids          float64  `json:"pids"`
+	PID           *float64 `json:"pid,omitzero"`
+	PIDs          float64  `json:"pids"`
 	Platform      *string  `json:"platform,omitzero"`
 	ResidentBytes *float64 `json:"resident_bytes"`
 	SubPlatform   *string  `json:"sub_platform,omitzero"`
@@ -8658,7 +8720,7 @@ type UsersResultUsersItem struct {
 	Current   bool     `json:"current"`
 	FlagNames []string `json:"flag_names"`
 	Flags     float64  `json:"flags"`
-	Id        float64  `json:"id"`
+	ID        float64  `json:"id"`
 	// One of "full", "guest", "profile", "restricted", "demo", "system".
 	Kind    string `json:"kind"`
 	Name    string `json:"name"`
@@ -8687,10 +8749,10 @@ type VisualProfile struct {
 type WaitForAppStateResult struct {
 	// One of "native", "stock".
 	BackendUsed    string   `json:"backend_used"`
-	BundleId       string   `json:"bundle_id"`
+	BundleID       string   `json:"bundle_id"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Matched        bool     `json:"matched"`
-	Pid            *float64 `json:"pid"`
+	PID            *float64 `json:"pid"`
 	Running        bool     `json:"running"`
 	// One of "foreground", "background", "suspended", "terminated".
 	State     string  `json:"state"`
@@ -8718,7 +8780,7 @@ type WaitForResult struct {
 type WaitIdleResult struct {
 	// One of "native", "stock".
 	BackendUsed    *string  `json:"backend_used,omitzero"`
-	BundleId       *string  `json:"bundle_id,omitzero"`
+	BundleID       *string  `json:"bundle_id,omitzero"`
 	Criterion      *string  `json:"criterion,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	FirstFrameMs   *float64 `json:"first_frame_ms,omitzero"`
@@ -8726,7 +8788,7 @@ type WaitIdleResult struct {
 	Height         *float64 `json:"height,omitzero"`
 	Ignored        []string `json:"ignored,omitzero"`
 	Path           *string  `json:"path,omitzero"`
-	Png            *string  `json:"png,omitzero"`
+	PNG            *string  `json:"png,omitzero"`
 	Polls          *float64 `json:"polls,omitzero"`
 	WaitedMs       float64  `json:"waited_ms"`
 	Width          *float64 `json:"width,omitzero"`
@@ -8760,7 +8822,7 @@ type WatchResultScreenshot struct {
 	CapturedNs     float64  `json:"captured_ns"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Height         float64  `json:"height"`
-	Png            *string  `json:"png,omitzero"`
+	PNG            *string  `json:"png,omitzero"`
 	Seq            float64  `json:"seq"`
 	SkewMs         *float64 `json:"skew_ms"`
 	Width          float64  `json:"width"`
@@ -8798,13 +8860,13 @@ type WearResultSurface struct {
 // WearResultSurfaceActive is part of a result.
 type WearResultSurfaceActive struct {
 	Fallback   bool     `json:"fallback"`
-	FavoriteId *float64 `json:"favorite_id"`
+	FavoriteID *float64 `json:"favorite_id"`
 	Package    string   `json:"package"`
 }
 
 // WearResultSurfaceFavoritesItem is part of a result.
 type WearResultSurfaceFavoritesItem struct {
-	FavoriteId float64                                   `json:"favorite_id"`
+	FavoriteID float64                                   `json:"favorite_id"`
 	Package    string                                    `json:"package"`
 	Slots      []WearResultSurfaceFavoritesItemSlotsItem `json:"slots"`
 }
@@ -8823,7 +8885,7 @@ type WidgetsResult struct {
 	Count          *float64                     `json:"count,omitzero"`
 	FallbackReason *string                      `json:"fallback_reason,omitzero"`
 	Host           *WidgetsResultHost           `json:"host,omitzero"`
-	Id             *float64                     `json:"id,omitzero"`
+	ID             *float64                     `json:"id,omitzero"`
 	OnHomeScreen   *bool                        `json:"on_home_screen,omitzero"`
 	Provider       *string                      `json:"provider,omitzero"`
 	Providers      []WidgetsResultProvidersItem `json:"providers,omitzero"`
@@ -8834,7 +8896,7 @@ type WidgetsResult struct {
 
 // WidgetsResultHost is part of a result.
 type WidgetsResultHost struct {
-	Id      float64 `json:"id"`
+	ID      float64 `json:"id"`
 	Package string  `json:"package"`
 }
 
@@ -8870,7 +8932,7 @@ type WidgetsResultWidgetsItem struct {
 	Bounds     map[string]any                `json:"bounds,omitzero"`
 	Class      *string                       `json:"class,omitzero"`
 	Host       *WidgetsResultWidgetsItemHost `json:"host,omitzero"`
-	Id         *float64                      `json:"id,omitzero"`
+	ID         *float64                      `json:"id,omitzero"`
 	Name       *string                       `json:"name,omitzero"`
 	Provider   *string                       `json:"provider,omitzero"`
 	SimeeBound *bool                         `json:"simee_bound,omitzero"`
@@ -8880,7 +8942,7 @@ type WidgetsResultWidgetsItem struct {
 
 // WidgetsResultWidgetsItemHost is part of a result.
 type WidgetsResultWidgetsItemHost struct {
-	Id      float64 `json:"id"`
+	ID      float64 `json:"id"`
 	Package string  `json:"package"`
 }
 

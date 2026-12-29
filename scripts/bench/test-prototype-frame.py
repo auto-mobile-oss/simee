@@ -3,10 +3,14 @@
 
     python3 -I scripts/bench/test-prototype-frame.py
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('prototype_frame', os.path.join(HERE, 'prototype-frame.py'))
@@ -114,6 +118,15 @@ class Report(unittest.TestCase):
     def records(self):
         return [{'round': r, 'arm': 'small r8 new', 'stamp': STAMP, 'start': START} for r in (1, 2, 3)]
 
+    def test_a_start_that_was_cut_short_is_told_and_not_timed(self):
+        records = self.records()
+        records[1] = dict(records[1], start=[s for s in START if s['name'] != 'pixels'])
+        samples, arms, traced = bench.report(records)
+        frames = [s['value'] for s in samples if s['metric'] == 'first frame']
+        self.assertEqual((arms, frames.count(bench.MISSED), len(frames)), (['small r8 new'], 1, 3))
+        self.assertNotIn(bench.MISSED, bench.table(samples, arms))
+        self.assertTrue(bench.largest(samples, arms[0]) and traced)
+
     def test_a_table_of_every_part(self):
         samples, arms, trace = bench.report(self.records())
         self.assertEqual(arms, ['small r8 new'])
@@ -129,6 +142,48 @@ class Report(unittest.TestCase):
         samples, _, _ = bench.report(self.records())
         self.assertEqual([name for name, _ in bench.largest(samples, 'small r8 new', 2)],
                          ['load: main loop, other work', 'load: framework natives and fonts'])
+
+
+class Published(unittest.TestCase):
+    """What is judged, over made-up samples through the record every benchmark shares."""
+
+    def finish(self, change=lambda s: s, reasons=(), commit='abc', gate='passed'):
+        summarize = bench.load('summarize')
+        records = [{'round': r, 'arm': 'small r8 new', 'stamp': STAMP, 'start': START, 'load1': 1} for r in (1, 2, 3)]
+        samples = change(bench.report(records)[0])
+        host = {'simee_commit': commit}
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.dict(os.environ, BENCH_GATE_STATUS=gate):
+            out = os.path.join(d, 'r.json')
+            summarize.finish('t', samples, host, host, out, published=bench.published, reasons=reasons)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                status = summarize.check([out])
+            with open(out) as f, open(os.path.join(d, 'r-causes.json')) as g:
+                return json.load(f), json.load(g), status, said.getvalue()
+
+    def test_the_list_is_the_one_that_was_agreed(self):
+        self.assertEqual({case: len(names) for case, names in bench.PUBLISHED.items()}, {'cold': 7, 'new': 7, 'again': 6, 'patch': 5})
+        self.assertNotIn('validate', bench.published('chat r8 again'))
+
+    def test_a_noisy_step_is_left_out_and_a_noisy_listed_value_blocks(self):
+        def noisy(name):
+            return lambda samples: [dict(s, value=10 ** s['round']) if s['metric'] == name else s for s in samples]
+        result, causes, status, said = self.finish(noisy('look (not counted)'))
+        self.assertEqual((status, result['record']['judged']), (0, 7), said)
+        self.assertIn('7 values judged, ', said)
+        self.assertEqual({s['metric'] for s in result['samples']}, set(bench.PUBLISHED['new']))
+        self.assertIn('look (not counted)', {s['metric'] for s in causes['samples']})
+        self.assertFalse({s['metric'] for s in causes['samples']} & set(bench.PUBLISHED['new']))
+        self.assertIn('never published', causes['never_published'])
+        _, _, status, said = self.finish(noisy('first frame'))
+        self.assertEqual(status, 1)
+        self.assertIn('noisy: first frame', said)
+
+    def test_a_listed_value_that_is_missing_a_cut_start_and_an_uncommitted_list_block(self):
+        self.assertIn('settled (small r8 new) was not measured', self.finish(lambda s: [x for x in s if x['metric'] != 'settled'])[3])
+        self.assertIn('NOT publishable', self.finish(reasons=['1 of 3 starts ended early'])[3])
+        self.assertIn('uncommitted changes', self.finish(commit='abc-dirty')[3])
+        self.assertEqual(self.finish(gate='')[2], 1)
 
 
 if __name__ == '__main__':

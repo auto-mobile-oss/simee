@@ -53,6 +53,11 @@ impl Cursor {
         }
     }
 
+    /// Whether the notification with this key was there.
+    pub fn has(&self, key: &str) -> bool {
+        self.seen.contains_key(key)
+    }
+
     /// The keys this cursor has and `now` doesn't.
     pub fn gone<'a>(&'a self, now: &'a Cursor) -> impl Iterator<Item = &'a str> {
         self.seen.keys().filter(|k| !now.seen.contains_key(*k)).map(String::as_str)
@@ -63,7 +68,7 @@ fn posted(n: &Value) -> i64 {
     n["updated_ms"].as_i64().unwrap_or(0)
 }
 
-/// The package in a key, `user|package|id|tag|uid`.
+/// The app in a key: `user|package|id|tag|uid`, or `ios|bundle id|identifier`.
 pub fn package_of(key: &str) -> Option<&str> {
     key.split('|').nth(1).filter(|p| !p.is_empty())
 }

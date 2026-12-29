@@ -170,6 +170,15 @@ pub(crate) fn range<R: Read + Seek>(file: &mut R, start: u64, len: u64) -> Resul
     Ok(out)
 }
 
+/// The signing block of the APK in `file` (`size` bytes long); `None` of one that has none, or isn't a ZIP this can read.
+pub fn signing_block<R: Read + Seek>(file: &mut R, size: u64) -> Option<Vec<u8>> {
+    let tail_at = size.saturating_sub(apk_sign::TAIL_LEN);
+    let (cd, _) = apk_sign::end_record(&range(file, tail_at, size - tail_at).ok()?)?;
+    let footer = range(file, cd.checked_sub(apk_sign::FOOTER_LEN)?, apk_sign::FOOTER_LEN).ok()?;
+    let len = apk_sign::block_len(&footer)?;
+    range(file, cd.checked_sub(len)?, len).ok()
+}
+
 /// The signers of the APK in `file` (`size` bytes long), read in a few ranges: the end of central
 /// directory record, the signing block's footer and the block; with no block, the central
 /// directory and each v1 signature file. An APK with neither answers an empty [`Signing`].

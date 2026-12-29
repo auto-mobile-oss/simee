@@ -712,7 +712,8 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    pins (and both lockfiles), moves the fragments (deleting them) and any Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
 3. Wait for the PR's Release dry run to pass before merging. [release.yml](../.github/workflows/release.yml)
-   runs on a release PR (and on any PR that changes it or `scripts/release/`): it builds and
+   runs on a release PR (and, without the Macs, on any other PR that changes it or `scripts/release/`:
+   when such a change concerns macOS, run it by hand on the branch, below): it builds and
    packages every target, launches each macOS archive's `simee` and `emu` on macOS 15 (the oldest
    macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
    here), and uploads nothing. Merging is the release, so this is where a target that can't build
@@ -721,8 +722,9 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
-   GitHub release with the archives and the CHANGELOG section as notes. A container image is built and tested but not
-   pushed ([release-packages.md](release-packages.md#container-image)). Linux x86_64's `emu` is compiled
+   GitHub release with the archives and the CHANGELOG section as notes. Then the container image goes to
+   GitHub's registry ([release-packages.md](release-packages.md#container-image)), and the Python and Go clients out, once
+   they have installed the new release on clean machines ([release-packages.md](release-packages.md#client-libraries)). Linux x86_64's `emu` is compiled
    with a profile of an API 36 boot that the job makes (`scripts/release/pgo.sh`,
    [why](design/x86-translator.md#a-release-with-a-profile)); a warning on the run says when it ships without one.
 
@@ -1086,6 +1088,23 @@ call, a click in a browser, or `gh pr list`, whose titles outsiders could write 
 requests. Nor does it see review comments that the Claude app hands a session by itself (Auto-fix). A
 session also could edit the hook. If the hook itself breaks, the call goes through.
 
+**Is the hook on in this session?** `scripts/issues.py hook` says so. The hook marks its session's file in
+`~/.cache/simee/issue-hook/` before every shell command, and the command looks for that mark; without a
+recent one it exits 4, and `show`, `list` and `search` add a line on stderr. Merging main into a worktree
+does not turn the hook on by itself. What Claude Code's documentation says (read 2026-12-28):
+
+- A session in a worktree that the desktop app started takes its settings and hooks from the main checkout's
+  root, and `$CLAUDE_PROJECT_DIR` points there
+  ([worktrees](https://code.claude.com/docs/en/worktrees#worktree-sessions-from-the-desktop-app)). So that
+  checkout must have the hook, and it runs that checkout's copy of the scripts. Some sessions read the
+  worktree instead; the page names one kind (over SSH, on a subfolder) and gives no full list.
+- A session started with `claude` in a directory reads that directory's `.claude/settings.json`.
+- A running session watches its settings files and takes changed hooks without a restart
+  ([settings](https://code.claude.com/docs/en/settings#when-edits-take-effect)). A merge as the cause of the
+  change isn't mentioned.
+
+Where the hook is off, the rule holds all the same: read issues with `scripts/issues.py` only.
+
 **Taking one.** The owner says "take issue N" in a session. The session:
 
 1. runs `scripts/issues.py show N --outside`, which he approves in the prompt;
@@ -1097,6 +1116,15 @@ Close N with a link to the new issue, or leave it open until the fix ships.
 
 `.github/workflows/outside-issue.yml` puts the label `external` on an issue an untrusted login opens, for
 finding them: `is:open label:external`. Nothing decides by the label.
+
+**Locked conversations.** Only collaborators can open pull requests, and only they can comment on a pull
+request or a closed issue: `.github/workflows/lock-conversations.yml` locks a pull request when it is
+opened and an issue when it is closed, and unlocks an issue that is reopened. Older ones were locked from
+2026-12-28 on. GitHub starts no workflow for what another workflow does with its own token, so a daily run
+locks what that left open, at most 50 a day. GitHub also refuses a workflow's own comments on a locked
+conversation (403, 2026-12-28), whatever its permissions; collaborators' comments pass. So
+`scripts/ci/stale_base.py` unlocks a pull request, comments and locks it again, and a new workflow that
+comments on a pull request or a closed issue must do the same.
 
 `scripts/test-issue-gate.sh` runs the reader and the hook on planted hostile issues.
 
@@ -1323,25 +1351,29 @@ Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wi
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
-A push to main runs the macOS `lint-test` in its own workflow, `post-merge-mac.yml` (#4289), not in
-`ci.yml`: on a cold hosted `macos-26` it took up to 45 minutes, and in CI's concurrency group it held
-main's Linux verdict (6-10 minutes) behind it for 80+. Its group never cancels, so a burst of merges
-coalesces into one pending run, and `ci-ok` on main reports the Linux jobs alone. Its `scope` job
-(`scripts/ci/push-mac-scope.sh`) diffs from the head of the workflow's last successful run, so a
-merge whose run was replaced is still covered, and scopes the run like a pull request: the four Mac
+What is merged to main runs the macOS `lint-test` in its own workflow, `post-merge-mac.yml` (#4289), not
+in `ci.yml`: on a cold hosted `macos-26` it took up to 45 minutes, and in CI's concurrency group it held
+main's Linux verdict (6-10 minutes) behind it for 80+. It runs **once an hour** (#5627, `37 * * * *`), not
+after each merge, so one run covers an hour's merges and the last one needs no further merge to be
+tested; `gh workflow run post-merge-mac.yml` starts one by hand. `ci-ok` on main reports the Linux jobs
+alone. Its `scope` job (`scripts/ci/push-mac-scope.sh`) diffs from the head of the last hourly run that
+was green, so the merges of a red or canceled run are covered again, starts no Mac when nothing new was
+merged or the commit already failed here, and scopes the run like a pull request: the four Mac
 scopes, the crates the range reaches (`tests`) and `ci-scope.py mac-filter`'s selection of their tests;
 anything it can't read runs everything. Since #4220 it is the Mac's main check: a pull request
 waits for no Mac unless it carries the `ci:mac` label or changes macOS-only code (below), so an iOS,
-CoreSimulator or Hypervisor.framework failure lands in this run on main, up to one coalesced run
-(about 7-10 minutes on a Mac) after the merge, and `main-red.yml` opens the `main-red` issue for it.
+CoreSimulator or Hypervisor.framework failure lands in this run on main, up to about an hour plus the
+run after the merge, and `main-red.yml` opens the `main-red` issue for it, with the merges it covers.
 Its `route` job runs one of the owner's `simee-mac` runners when one is online and idle, and hosted
-`macos-26` otherwise (a push to main of this repository only: a dispatch, a call and a fork run
+`macos-26` otherwise (the hourly run of this repository only: a dispatch, a call and a fork run
 hosted). Like a pull request's, it runs in two halves (`crates`, `apps`) so a cold hosted run fits
 its 45 minutes. Hosted, it saves the `macos` and `desktop` rust-cache entries. Times of the cold and warm run: not yet measured
 (`docs/benchmarks-pending.md`); the done-when targets are under 20 minutes warm and a main `ci-ok`
 median under 12 minutes. The
 nightly run (`schedule`, 09:23 UTC) is the full
-safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
+safety net: `lint-test` with every test, the desktop and WHEP steps, no selection, and the native lints
+(the `macos-lint` action: clippy and rustdoc of the workspace, in no other run but a manual one since
+#5627; a pull request's macOS lints are `mac-cross-lint`'s, on Linux),
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
 online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
 fails, the `nightly-red` job opens one issue labeled `nightly-macos-red` titled "Nightly full
@@ -1368,7 +1400,7 @@ needs a Mac to tell (#4220, `pr_mac`: `scripts/ci/mac-pr-scope.sh`): it carries 
 (added after the last push, it takes effect on the next push or "Re-run all jobs"), or it changes
 macOS-only code: the directories of `ci-scope.py`'s `MAC_ONLY_CRATES` (`ci-scope.py mac-only-dirs`:
 `sim-coresim`, `emu-hvf`, `sim-audio`, `emu-gfxstream`), `ondevice/ios/`, or the macOS CI files
-(`post-merge-mac.yml`, the `macos-lint` and `self-hosted-mac` actions, `scripts/ci/*mac*.sh`,
+(`post-merge-mac.yml`, the `self-hosted-mac` action, `scripts/ci/*mac*.sh`,
 `scripts/xcode-env.sh`, `scripts/ondevice-build.sh`, `.config/macos-tests.txt`). Of the last 50
 merged pull requests (2026-12-20) 4 (8 %) match, so about one pull request in twelve still waits for
 a Mac. The merge queue, the nightly run and a dispatch are unchanged. Everything else is linted for
@@ -1380,7 +1412,7 @@ macOS-only crates, a dispatch point such as `simee-api`, a crate listed only thr
 other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
 `.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
-compiles and lints it for macOS, and the `linux` job tests it. A push to main runs it in `post-merge-mac.yml` (above), and the
+compiles and lints it for macOS, and the `linux` job tests it. Main has it in the hourly `post-merge-mac.yml` (above), and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
 when `plan` wanted it (`MAC_WANTED`: the same four scopes; a push never wants it here), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
@@ -1452,7 +1484,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | Workflow | Job | Pull request record | Runs on |
 |---|---|---|---|
 | `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
-| `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | push to main, on a free `simee-mac` runner else hosted `macos-26` |
+| `post-merge-mac.yml` | `lint-test` (macOS tests, desktop and on-device build, scoped to what was merged since the last green run) | pull requests run it only with the `ci:mac` label or a macOS-only path (#4220) | once an hour, on a free `simee-mac` runner else hosted `macos-26` |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
 | `linux-x86-boot.yml` | `boot`, `android`, `user (kvm)`, `user (soft)`: simee's own x86 board on KVM, and without KVM on simee's own CPU; its `user` job is the documented setup, create, boot and shutdown | not counted yet | pull requests that touch the board or its scripts, push to main that reaches its build (`paths`) |
@@ -1662,12 +1694,12 @@ arm64 leg builds cold and `demo-render.yml` restores the x86_64 entry without sa
 
 A pull request that carries the `ci:mac` label or changes macOS-only code (#4220, "Skipping the Mac"
 above) runs one macOS job, `lint-test`, in two halves at once (`crates`: the macOS crates'
-tests, the WHEP tests and the native lints; `apps`: the desktop workspace and the on-device iOS
-build), both on the route below (a push to main that reaches the Mac runs it in `post-merge-mac.yml`, on a
+tests and the WHEP tests; `apps`: the desktop workspace and the on-device iOS
+build), both on the route below (main's hourly run is in `post-merge-mac.yml`, on a
 `simee-mac` runner when one is online and idle, else hosted: its `route` job runs the same
-`mac-pool-routing.sh` for a push to main only, with no queue token, so it never waits for a busy
-Mac, and `self-hosted-mac.sh setup` accepts a push to main of this repository besides the two events below; the nightly run adds
-`lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
+`mac-pool-routing.sh` for the hourly run only, with no queue token, so it never waits for a busy
+Mac, and `self-hosted-mac.sh setup` accepts the scheduled runs of this repository besides the owner's pull requests; the nightly run
+adds the native lints, `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
 simee-mac`), installed in `~/actions-runner-simee-{1,2}` as LaunchAgents. The same Mac runs other
@@ -1683,7 +1715,7 @@ all of these hold; otherwise it runs hosted:
   of this repository opened by `kaeawc`, where `kaeawc` is both the run's actor (who pushed) and
   its triggering actor (who started or re-ran it). A fork's pull request, another author's, a run
   started by someone else's push or re-run onto an owner's branch, a push to main, a merge queue
-  group and a manual run always run hosted in `ci.yml`. A push to main takes the Mac in `post-merge-mac.yml` only (its own
+  group and a manual run always run hosted in `ci.yml`. Main's hourly run takes the Mac in `post-merge-mac.yml` (its own
 route, same script and guards). Main's Linux verdict never waits on the Mac. The nightly run's
   `lint-test` on the Mac saves no `macos` or `desktop` cache entry (the rust-cache steps are
   skipped on self-hosted); those entries, which hosted `lint-test` runs (forks, merge groups, the
@@ -1767,8 +1799,14 @@ checkout and at the end):
   installs into the job's home, not `~/.cargo/bin`;
 - `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
   never `xcode-select`;
+- every step that builds or tests waits its turn in the Mac's own build queue, waaagh
+  (`shell: bash scripts/ci/mac-grant.sh {0}`; on a hosted runner that is plain `bash -e`). It asks for 4 to 8 cores at
+  priority `review`: before the normal local builds, after a `red-main` one. A job waits at most 10 minutes in all; with
+  no grant by then, or with waaagh missing or its daemon down, the step runs without one on 4 cores (`scripts/ondevice-build.sh` passes either number to Bazel, xcodebuild and swift), so the queue can
+  slow a job but not fail it. Each step's log says how long it waited (`mac-grant: waited 12 s`). The job has its own
+  `HOME`, so `setup` passes the owner's waaagh directory in `SIMEE_CI_WAAAGH_DIR`;
 - rust-cache is skipped (the target directory is the cache), and so is the hosted runner's
-  simulator-service warm-up;
+  simulator-service warm-up; the pinned Chrome's archive stays in the runner's directory, checked against its SHA-256 each time;
 - no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
   and free ports and are stopped by the tests that start them; the runner stops anything else
   its job started. `cleanup` lists any process still running from the job's directories or its

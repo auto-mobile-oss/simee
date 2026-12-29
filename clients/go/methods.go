@@ -226,25 +226,25 @@ func (c *Client) ToolingCheck(ctx context.Context, params ToolingCheckParams) (r
 	return result, err
 }
 
-// ToolingSdkParams is what Client.ToolingSdk takes.
-type ToolingSdkParams struct {
+// ToolingSDKParams is what Client.ToolingSDK takes.
+type ToolingSDKParams struct {
 	Clear *bool   `json:"clear,omitzero"`
 	Path  *string `json:"path,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// ToolingSdk calls `tooling_sdk`: Which Android SDK simee uses, and the SDK location setting every front end shares (#3863, part of #2385): with no parameters it reads `setting` (the saved folder and whether it still exists, or null), `sdk_root` and `source` (the SDK in use and what chose it: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting or the standard location), `warnings` and `state_file`. `path` (an absolute, existing directory) saves it in `<state dir>/android-sdk.json`; `clear` removes it. The order is `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting, then the standard location; a saved folder that no longer exists adds a warning and falls through, and a file that can't be read is a warning, never a failure. A change applies to the next process and the next `doctor` or `tooling_sdk`; a `simee serve` or desktop whose session has already made an Android call keeps the SDK it resolved until it restarts. Returns `changed` for a set or clear Platforms: Android.
-func (c *Client) ToolingSdk(ctx context.Context, params ToolingSdkParams) (result ToolingSdkResult, err error) {
+// ToolingSDK calls `tooling_sdk`: Which Android SDK simee uses, and the SDK location setting every front end shares (#3863, part of #2385): with no parameters it reads `setting` (the saved folder and whether it still exists, or null), `sdk_root` and `source` (the SDK in use and what chose it: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting or the standard location), `warnings` and `state_file`. `path` (an absolute, existing directory) saves it in `<state dir>/android-sdk.json`; `clear` removes it. The order is `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the setting, then the standard location; a saved folder that no longer exists adds a warning and falls through, and a file that can't be read is a warning, never a failure. A change applies to the next process and the next `doctor` or `tooling_sdk`; a `simee serve` or desktop whose session has already made an Android call keeps the SDK it resolved until it restarts. Returns `changed` for a set or clear Platforms: Android.
+func (c *Client) ToolingSDK(ctx context.Context, params ToolingSDKParams) (result ToolingSDKResult, err error) {
 	err = c.do(ctx, "tooling_sdk", params, params.Extra, false, &result)
 	return result, err
 }
 
 // ToolingInstallParams is what Client.ToolingInstall takes.
 type ToolingInstallParams struct {
-	Abi                     *string `json:"abi,omitzero"`
-	AcceptAndroidSdkLicense *bool   `json:"accept_android_sdk_license,omitzero"`
-	Api                     any     `json:"api,omitzero"`
+	ABI                     *string `json:"abi,omitzero"`
+	AcceptAndroidSDKLicense *bool   `json:"accept_android_sdk_license,omitzero"`
+	API                     any     `json:"api,omitzero"`
 	// One of "stable", "beta", "dev", "canary".
 	Channel  *string  `json:"channel,omitzero"`
 	Confirm  *bool    `json:"confirm,omitzero"`
@@ -264,7 +264,7 @@ func (c *Client) ToolingInstall(ctx context.Context, params ToolingInstallParams
 
 // ToolingImagesParams is what Client.ToolingImages takes.
 type ToolingImagesParams struct {
-	AcceptAndroidSdkLicense *bool `json:"accept_android_sdk_license,omitzero"`
+	AcceptAndroidSDKLicense *bool `json:"accept_android_sdk_license,omitzero"`
 	// One of "list", "install", "remove".
 	Action *string `json:"action,omitzero"`
 	// One of "stable", "beta", "dev", "canary".
@@ -285,7 +285,7 @@ func (c *Client) ToolingImages(ctx context.Context, params ToolingImagesParams) 
 
 // ToolingStageParams is what Client.ToolingStage takes.
 type ToolingStageParams struct {
-	AcceptAndroidSdkLicense *bool   `json:"accept_android_sdk_license,omitzero"`
+	AcceptAndroidSDKLicense *bool   `json:"accept_android_sdk_license,omitzero"`
 	Cache                   *string `json:"cache,omitzero"`
 	// One of "stable", "beta", "dev", "canary".
 	Channel *string  `json:"channel,omitzero"`
@@ -427,7 +427,7 @@ func (c *Client) StorageMark(ctx context.Context, params StorageMarkParams) (res
 
 // ToolingSetupPlanParams is what Client.ToolingSetupPlan takes.
 type ToolingSetupPlanParams struct {
-	Api any `json:"api,omitzero"`
+	API any `json:"api,omitzero"`
 	// One of "ios", "android".
 	Platform *string  `json:"platform,omitzero"`
 	Runtimes []string `json:"runtimes,omitzero"`
@@ -468,8 +468,8 @@ func (c *Client) ToolingXcode(ctx context.Context, params ToolingXcodeParams) (r
 // ToolingSetupParams is what Client.ToolingSetup takes.
 type ToolingSetupParams struct {
 	PlanToken               string `json:"plan_token"`
-	AcceptAndroidSdkLicense *bool  `json:"accept_android_sdk_license,omitzero"`
-	Api                     any    `json:"api,omitzero"`
+	AcceptAndroidSDKLicense *bool  `json:"accept_android_sdk_license,omitzero"`
+	API                     any    `json:"api,omitzero"`
 	// One of "ios", "android".
 	Platform *string  `json:"platform,omitzero"`
 	Runtimes []string `json:"runtimes,omitzero"`
@@ -538,7 +538,7 @@ func (c *Client) DeviceTypes(ctx context.Context, params DeviceTypesParams) (res
 // CreateParams is what Client.Create takes.
 type CreateParams struct {
 	Name                    string `json:"name"`
-	AcceptAndroidSdkLicense *bool  `json:"accept_android_sdk_license,omitzero"`
+	AcceptAndroidSDKLicense *bool  `json:"accept_android_sdk_license,omitzero"`
 	// One of "ignore", "refuse".
 	Admission *string `json:"admission,omitzero"`
 	// One of "auto", "native", "stock".
@@ -609,7 +609,7 @@ type BootParams struct {
 	Companions  *bool          `json:"companions,omitzero"`
 	Cores       *int           `json:"cores,omitzero"`
 	Env         map[string]any `json:"env,omitzero"`
-	Gpu         *string        `json:"gpu,omitzero"`
+	GPU         *string        `json:"gpu,omitzero"`
 	MemoryMb    *int           `json:"memory_mb,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -618,7 +618,7 @@ type BootParams struct {
 	Ready            *string  `json:"ready,omitzero"`
 	Set              *string  `json:"set,omitzero"`
 	Settle           *bool    `json:"settle,omitzero"`
-	SettleCpuPct     *float64 `json:"settle_cpu_pct,omitzero"`
+	SettleCPUPct     *float64 `json:"settle_cpu_pct,omitzero"`
 	SettleForeground *bool    `json:"settle_foreground,omitzero"`
 	SettleTimeoutS   *int     `json:"settle_timeout_s,omitzero"`
 	SettleTrace      *bool    `json:"settle_trace,omitzero"`
@@ -654,7 +654,7 @@ type BootManyParams struct {
 	Profile          *string  `json:"profile,omitzero"`
 	Set              *string  `json:"set,omitzero"`
 	Settle           *bool    `json:"settle,omitzero"`
-	SettleCpuPct     *float64 `json:"settle_cpu_pct,omitzero"`
+	SettleCPUPct     *float64 `json:"settle_cpu_pct,omitzero"`
 	SettleForeground *bool    `json:"settle_foreground,omitzero"`
 	SettleTimeoutS   *int     `json:"settle_timeout_s,omitzero"`
 	SettleTrace      *bool    `json:"settle_trace,omitzero"`
@@ -945,8 +945,8 @@ type FarmCeilingParams struct {
 	AndroidVcpus *int           `json:"android_vcpus,omitzero"`
 	ByFormFactor map[string]any `json:"by_form_factor,omitzero"`
 	Ceiling      *int           `json:"ceiling,omitzero"`
-	Ios          *int           `json:"ios,omitzero"`
-	IosBoots     *int           `json:"ios_boots,omitzero"`
+	IOS          *int           `json:"ios,omitzero"`
+	IOSBoots     *int           `json:"ios_boots,omitzero"`
 	// One of "auto", "never".
 	SleepHold *string `json:"sleep_hold,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
@@ -1037,7 +1037,7 @@ type SettleParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend    *string  `json:"backend,omitzero"`
-	CpuPct     *float64 `json:"cpu_pct,omitzero"`
+	CPUPct     *float64 `json:"cpu_pct,omitzero"`
 	Foreground *bool    `json:"foreground,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -1127,7 +1127,7 @@ type GoldenEnsureParams struct {
 	Profile          *string  `json:"profile,omitzero"`
 	Rebuild          *bool    `json:"rebuild,omitzero"`
 	Set              *string  `json:"set,omitzero"`
-	SettleCpuPct     *float64 `json:"settle_cpu_pct,omitzero"`
+	SettleCPUPct     *float64 `json:"settle_cpu_pct,omitzero"`
 	SettleForeground *bool    `json:"settle_foreground,omitzero"`
 	SettleTimeoutS   *int     `json:"settle_timeout_s,omitzero"`
 	SettleWindowS    *float64 `json:"settle_window_s,omitzero"`
@@ -1212,7 +1212,7 @@ func (c *Client) Export(ctx context.Context, params ExportParams) (result Export
 
 // AppExportParams is what Client.AppExport takes.
 type AppExportParams struct {
-	BundleId string   `json:"bundle_id"`
+	BundleID string   `json:"bundle_id"`
 	Device   string   `json:"device"`
 	To       string   `json:"to"`
 	Include  []string `json:"include,omitzero"`
@@ -1523,7 +1523,7 @@ func (c *Client) PerfRecords(ctx context.Context, params PerfRecordsParams) (res
 
 // PerfRecordParams is what Client.PerfRecord takes.
 type PerfRecordParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -1536,7 +1536,7 @@ func (c *Client) PerfRecord(ctx context.Context, params PerfRecordParams) (resul
 
 // PerfRecordOpenParams is what Client.PerfRecordOpen takes.
 type PerfRecordOpenParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -1549,7 +1549,7 @@ func (c *Client) PerfRecordOpen(ctx context.Context, params PerfRecordOpenParams
 
 // PerfRecordDeleteParams is what Client.PerfRecordDelete takes.
 type PerfRecordDeleteParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -1562,7 +1562,7 @@ func (c *Client) PerfRecordDelete(ctx context.Context, params PerfRecordDeletePa
 
 // PerfRecordQueryParams is what Client.PerfRecordQuery takes.
 type PerfRecordQueryParams struct {
-	Id     string   `json:"id"`
+	ID     string   `json:"id"`
 	Depth  *int     `json:"depth,omitzero"`
 	FromMs *float64 `json:"from_ms,omitzero"`
 	HangMs *int     `json:"hang_ms,omitzero"`
@@ -1583,7 +1583,7 @@ func (c *Client) PerfRecordQuery(ctx context.Context, params PerfRecordQueryPara
 
 // PerfRecordCompareParams is what Client.PerfRecordCompare takes.
 type PerfRecordCompareParams struct {
-	Id     string   `json:"id"`
+	ID     string   `json:"id"`
 	Other  string   `json:"other"`
 	FromMs *float64 `json:"from_ms,omitzero"`
 	Limit  *int     `json:"limit,omitzero"`
@@ -1600,7 +1600,7 @@ func (c *Client) PerfRecordCompare(ctx context.Context, params PerfRecordCompare
 
 // MemArtifactsParams is what Client.MemArtifacts takes.
 type MemArtifactsParams struct {
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Device   *string `json:"device,omitzero"`
 	Kind     *string `json:"kind,omitzero"`
 	Package  *string `json:"package,omitzero"`
@@ -1618,7 +1618,7 @@ func (c *Client) MemArtifacts(ctx context.Context, params MemArtifactsParams) (r
 
 // MemArtifactParams is what Client.MemArtifact takes.
 type MemArtifactParams struct {
-	Id       string `json:"id"`
+	ID       string `json:"id"`
 	Content  *bool  `json:"content,omitzero"`
 	MaxBytes *int   `json:"max_bytes,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
@@ -1633,7 +1633,7 @@ func (c *Client) MemArtifact(ctx context.Context, params MemArtifactParams) (res
 
 // MemArtifactDeleteParams is what Client.MemArtifactDelete takes.
 type MemArtifactDeleteParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -1735,7 +1735,7 @@ type TraceStartParams struct {
 	// One of "auto", "native", "stock".
 	Backend    *string  `json:"backend,omitzero"`
 	BufferMb   *int     `json:"buffer_mb,omitzero"`
-	BundleId   *string  `json:"bundle_id,omitzero"`
+	BundleID   *string  `json:"bundle_id,omitzero"`
 	Categories []string `json:"categories,omitzero"`
 	MaxS       *float64 `json:"max_s,omitzero"`
 	Package    *string  `json:"package,omitzero"`
@@ -1756,7 +1756,7 @@ func (c *Client) TraceStart(ctx context.Context, params TraceStartParams) (resul
 
 // TraceStopParams is what Client.TraceStop takes.
 type TraceStopParams struct {
-	TraceId string `json:"trace_id"`
+	TraceID string `json:"trace_id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -1774,7 +1774,7 @@ type TraceParams struct {
 	// One of "auto", "native", "stock".
 	Backend    *string  `json:"backend,omitzero"`
 	BufferMb   *int     `json:"buffer_mb,omitzero"`
-	BundleId   *string  `json:"bundle_id,omitzero"`
+	BundleID   *string  `json:"bundle_id,omitzero"`
 	Categories []string `json:"categories,omitzero"`
 	Package    *string  `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -1898,7 +1898,7 @@ type WaitIdleParams struct {
 	AfterInput *bool  `json:"after_input,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	// One of "frames", "jank".
 	Criterion *string `json:"criterion,omitzero"`
 	// One of "main", "outer", "inner", "carplay".
@@ -1941,9 +1941,9 @@ func (c *Client) Frames(ctx context.Context, params FramesParams) (result Frames
 // FrameStatsParams is what Client.FrameStats takes.
 type FrameStatsParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform  *string  `json:"platform,omitzero"`
 	RefreshHz *float64 `json:"refresh_hz,omitzero"`
@@ -1967,11 +1967,11 @@ type SignpostsParams struct {
 	Action *string `json:"action,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Category *string `json:"category,omitzero"`
 	Limit    *int    `json:"limit,omitzero"`
 	Name     *string `json:"name,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform  *string `json:"platform,omitzero"`
 	Set       *string `json:"set,omitzero"`
@@ -1989,11 +1989,11 @@ func (c *Client) Signposts(ctx context.Context, params SignpostsParams) (result 
 // StreamStartParams is what Client.StreamStart takes.
 type StreamStartParams struct {
 	Device         string `json:"device"`
-	WhipUrl        string `json:"whip_url"`
+	WhipURL        string `json:"whip_url"`
 	AllowPlaintext *bool  `json:"allow_plaintext,omitzero"`
 	Audio          *bool  `json:"audio,omitzero"`
 	Bitrate        *int   `json:"bitrate,omitzero"`
-	Fps            *int   `json:"fps,omitzero"`
+	FPS            *int   `json:"fps,omitzero"`
 	Input          *bool  `json:"input,omitzero"`
 	MaxSize        *int   `json:"max_size,omitzero"`
 	OwnEncoder     *bool  `json:"own_encoder,omitzero"`
@@ -2013,7 +2013,7 @@ func (c *Client) StreamStart(ctx context.Context, params StreamStartParams) (res
 
 // StreamStatusParams is what Client.StreamStatus takes.
 type StreamStatusParams struct {
-	StreamId string `json:"stream_id"`
+	StreamID string `json:"stream_id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -2026,7 +2026,7 @@ func (c *Client) StreamStatus(ctx context.Context, params StreamStatusParams) (r
 
 // StreamStopParams is what Client.StreamStop takes.
 type StreamStopParams struct {
-	StreamId string `json:"stream_id"`
+	StreamID string `json:"stream_id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -2082,7 +2082,7 @@ type RecordStopParams struct {
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
 	Device  *string `json:"device,omitzero"`
-	Id      *string `json:"id,omitzero"`
+	ID      *string `json:"id,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -2099,7 +2099,7 @@ func (c *Client) RecordStop(ctx context.Context, params RecordStopParams) (resul
 // RecordStatusParams is what Client.RecordStatus takes.
 type RecordStatusParams struct {
 	Device     *string `json:"device,omitzero"`
-	Id         *string `json:"id,omitzero"`
+	ID         *string `json:"id,omitzero"`
 	LeaseToken *string `json:"lease_token,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -2118,7 +2118,7 @@ func (c *Client) RecordStatus(ctx context.Context, params RecordStatusParams) (r
 type RecordMarkParams struct {
 	Label  string  `json:"label"`
 	Device *string `json:"device,omitzero"`
-	Id     *string `json:"id,omitzero"`
+	ID     *string `json:"id,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -2189,7 +2189,7 @@ func (c *Client) Recordings(ctx context.Context, params RecordingsParams) (resul
 
 // RecordingParams is what Client.Recording takes.
 type RecordingParams struct {
-	Id    string  `json:"id"`
+	ID    string  `json:"id"`
 	Keep  *bool   `json:"keep,omitzero"`
 	Label *string `json:"label,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
@@ -2204,7 +2204,7 @@ func (c *Client) Recording(ctx context.Context, params RecordingParams) (result 
 
 // RecordingEventsParams is what Client.RecordingEvents takes.
 type RecordingEventsParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// One of "events", "logs", "network", "perf", "signposts".
 	Track   string  `json:"track"`
 	Cursor  *string `json:"cursor,omitzero"`
@@ -2227,7 +2227,7 @@ func (c *Client) RecordingEvents(ctx context.Context, params RecordingEventsPara
 
 // RecordingFrameParams is what Client.RecordingFrame takes.
 type RecordingFrameParams struct {
-	Id  string `json:"id"`
+	ID  string `json:"id"`
 	TNs int    `json:"t_ns"`
 	// One of "png", "jpeg".
 	Format  *string  `json:"format,omitzero"`
@@ -2247,11 +2247,11 @@ func (c *Client) RecordingFrame(ctx context.Context, params RecordingFrameParams
 
 // RecordingAttachParams is what Client.RecordingAttach takes.
 type RecordingAttachParams struct {
-	Id       string  `json:"id"`
+	ID       string  `json:"id"`
 	Kind     *string `json:"kind,omitzero"`
 	Name     *string `json:"name,omitzero"`
 	Path     *string `json:"path,omitzero"`
-	RecordId *string `json:"record_id,omitzero"`
+	RecordID *string `json:"record_id,omitzero"`
 	T0Ns     *int    `json:"t0_ns,omitzero"`
 	T1Ns     *int    `json:"t1_ns,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
@@ -2268,7 +2268,7 @@ func (c *Client) RecordingAttach(ctx context.Context, params RecordingAttachPara
 type RecordingExportParams struct {
 	// One of "har", "perfetto", "automobile_plan", "webm", "mp4", "bundle".
 	Format  string         `json:"format"`
-	Id      string         `json:"id"`
+	ID      string         `json:"id"`
 	Path    *string        `json:"path,omitzero"`
 	Range   map[string]any `json:"range,omitzero"`
 	Redact  *bool          `json:"redact,omitzero"`
@@ -2286,7 +2286,7 @@ func (c *Client) RecordingExport(ctx context.Context, params RecordingExportPara
 
 // RecordingDeleteParams is what Client.RecordingDelete takes.
 type RecordingDeleteParams struct {
-	Id string `json:"id"`
+	ID string `json:"id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -2543,9 +2543,9 @@ func (c *Client) PlanCancel(ctx context.Context, params PlanCancelParams) (resul
 	return result, err
 }
 
-// SdkCapabilitiesParams is what Client.SdkCapabilities takes.
-type SdkCapabilitiesParams struct {
-	BundleId string `json:"bundle_id"`
+// SDKCapabilitiesParams is what Client.SDKCapabilities takes.
+type SDKCapabilitiesParams struct {
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -2557,15 +2557,15 @@ type SdkCapabilitiesParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// SdkCapabilities calls `sdk_capabilities`: What the app's SDK declared over the SDK channel (#3338, docs/design/sdk-channel.md): the capability document from its `hello` (or its latest `capabilities` message) and `declared`, the ids in it. Answers {device, bundle_id, process, declared, capabilities, backend_used}. Reads the host's end of the channel, so it needs the app running with the SDK armed: an app with no connection is refused (`not_connected`). `process` names one of the app's processes (default: the newest connection). One path (simee's channel): `backend: stock` answers `unsupported` Platforms: Android, iOS.
-func (c *Client) SdkCapabilities(ctx context.Context, params SdkCapabilitiesParams) (result SdkCapabilitiesResult, err error) {
+// SDKCapabilities calls `sdk_capabilities`: What the app's SDK declared over the SDK channel (#3338, docs/design/sdk-channel.md): the capability document from its `hello` (or its latest `capabilities` message) and `declared`, the ids in it. Answers {device, bundle_id, process, declared, capabilities, backend_used}. Reads the host's end of the channel, so it needs the app running with the SDK armed: an app with no connection is refused (`not_connected`). `process` names one of the app's processes (default: the newest connection). One path (simee's channel): `backend: stock` answers `unsupported` Platforms: Android, iOS.
+func (c *Client) SDKCapabilities(ctx context.Context, params SDKCapabilitiesParams) (result SDKCapabilitiesResult, err error) {
 	err = c.do(ctx, "sdk_capabilities", params, params.Extra, true, &result)
 	return result, err
 }
 
-// SdkRequestParams is what Client.SdkRequest takes.
-type SdkRequestParams struct {
-	BundleId string `json:"bundle_id"`
+// SDKRequestParams is what Client.SDKRequest takes.
+type SDKRequestParams struct {
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	Kind     string `json:"kind"`
 	// One of "auto", "native", "stock".
@@ -2580,8 +2580,8 @@ type SdkRequestParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// SdkRequest calls `sdk_request`: Asks the app's SDK something over the SDK channel and answers its reply (#3338, docs/design/sdk-channel.md): the in-app-only state and actions a host can't reach. `kind` is `screen_identity` (the screen the app named), `trigger` ({trigger}), `observation.snapshot`, `observation.action` ({action}), `webview.snapshot` ({webview}), `webview.action` ({webview, action}), `car.templates`, `car.action` ({action}), `accessibility.focus` ({id}), `accessibility.magic_tap`, `keystore.reset` ({scope}), `capabilities`, or an app-defined capability id (lowercase letters, digits, `.`, `_`, `-`; any object `payload`). `payload` defaults to `{}`. Checked before anything is sent: an invalid kind or payload is refused as `invalid_payload`, naming the field, and a kind the app doesn't declare (see `sdk_capabilities`; `screen_identity` and `capabilities` need none) as `capability_missing`, listing what it does. The error text starts with its code: `not_connected`, `busy` (the connection already has its limit of requests in flight), `timeout` (no `res` within `timeout_ms`, default 10000, at most 30000; a late `res` is dropped), or the app's own `not_registered`, `unknown_kind`, `failed`. Answers {device, bundle_id, process, kind, body, backend_used}. It goes to the newest connection of the app (an app that restarted answers from its new process), or the `process` named. Not kinds: preferences, SQL, the keychain and network rules, which the host does itself: `prefs_*`, `db_*`, `reset_keychain` and `network_*`. One path (simee's channel): `backend: stock` answers `unsupported` Platforms: Android, iOS.
-func (c *Client) SdkRequest(ctx context.Context, params SdkRequestParams) (result SdkRequestResult, err error) {
+// SDKRequest calls `sdk_request`: Asks the app's SDK something over the SDK channel and answers its reply (#3338, docs/design/sdk-channel.md): the in-app-only state and actions a host can't reach. `kind` is `screen_identity` (the screen the app named), `trigger` ({trigger}), `observation.snapshot`, `observation.action` ({action}), `webview.snapshot` ({webview}), `webview.action` ({webview, action}), `car.templates`, `car.action` ({action}), `accessibility.focus` ({id}), `accessibility.magic_tap`, `keystore.reset` ({scope}), `capabilities`, or an app-defined capability id (lowercase letters, digits, `.`, `_`, `-`; any object `payload`). `payload` defaults to `{}`. Checked before anything is sent: an invalid kind or payload is refused as `invalid_payload`, naming the field, and a kind the app doesn't declare (see `sdk_capabilities`; `screen_identity` and `capabilities` need none) as `capability_missing`, listing what it does. The error text starts with its code: `not_connected`, `busy` (the connection already has its limit of requests in flight), `timeout` (no `res` within `timeout_ms`, default 10000, at most 30000; a late `res` is dropped), or the app's own `not_registered`, `unknown_kind`, `failed`. Answers {device, bundle_id, process, kind, body, backend_used}. It goes to the newest connection of the app (an app that restarted answers from its new process), or the `process` named. Not kinds: preferences, SQL, the keychain and network rules, which the host does itself: `prefs_*`, `db_*`, `reset_keychain` and `network_*`. One path (simee's channel): `backend: stock` answers `unsupported` Platforms: Android, iOS.
+func (c *Client) SDKRequest(ctx context.Context, params SDKRequestParams) (result SDKRequestResult, err error) {
 	err = c.do(ctx, "sdk_request", params, params.Extra, true, &result)
 	return result, err
 }
@@ -2593,7 +2593,7 @@ type PrototypeExportParams struct {
 	Assets    []map[string]any `json:"assets,omitzero"`
 	Device    *string          `json:"device,omitzero"`
 	Frame     *string          `json:"frame,omitzero"`
-	Id        *string          `json:"id,omitzero"`
+	ID        *string          `json:"id,omitzero"`
 	Overwrite *bool            `json:"overwrite,omitzero"`
 	Package   *string          `json:"package,omitzero"`
 	Path      *string          `json:"path,omitzero"`
@@ -2673,7 +2673,7 @@ type BuildAppParams struct {
 	Simulator     *string `json:"simulator,omitzero"`
 	Target        *string `json:"target,omitzero"`
 	// One of "ios", "tvos", "watchos", "visionos", "android".
-	TargetOs *string `json:"target_os,omitzero"`
+	TargetOS *string `json:"target_os,omitzero"`
 	TimeoutS *int    `json:"timeout_s,omitzero"`
 	// One of "auto", "xcode", "gradle", "bazel".
 	Tool    *string `json:"tool,omitzero"`
@@ -2712,7 +2712,7 @@ func (c *Client) HostApp(ctx context.Context, params HostAppParams) (result Host
 
 // HostTestParams is what Client.HostTest takes.
 type HostTestParams struct {
-	Api *int `json:"api,omitzero"`
+	API *int `json:"api,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend     *string  `json:"backend,omitzero"`
 	Classpath   []string `json:"classpath,omitzero"`
@@ -2836,13 +2836,13 @@ type SessionOpenParams struct {
 	Artifacts         map[string]any `json:"artifacts,omitzero"`
 	IdleS             *int           `json:"idle_s,omitzero"`
 	Label             *string        `json:"label,omitzero"`
-	Mcp               map[string]any `json:"mcp,omitzero"`
+	MCP               map[string]any `json:"mcp,omitzero"`
 	OneShot           *bool          `json:"one_shot,omitzero"`
 	Owner             *string        `json:"owner,omitzero"`
 	OwnerGoneS        *int           `json:"owner_gone_s,omitzero"`
 	Provider          *string        `json:"provider,omitzero"`
 	Reissue           *bool          `json:"reissue,omitzero"`
-	RequestId         *string        `json:"request_id,omitzero"`
+	RequestID         *string        `json:"request_id,omitzero"`
 	Requirements      map[string]any `json:"requirements,omitzero"`
 	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
 	TimeoutS          *int           `json:"timeout_s,omitzero"`
@@ -2902,7 +2902,7 @@ func (c *Client) SessionToken(ctx context.Context, params SessionTokenParams) (r
 
 // SessionStatusParams is what Client.SessionStatus takes.
 type SessionStatusParams struct {
-	RequestId *string `json:"request_id,omitzero"`
+	RequestID *string `json:"request_id,omitzero"`
 	Session   *string `json:"session,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
@@ -3403,14 +3403,14 @@ func (c *Client) RepairInput(ctx context.Context, params RepairInputParams) (res
 	return result, err
 }
 
-// OpenUrlParams is what Client.OpenUrl takes.
-type OpenUrlParams struct {
+// OpenURLParams is what Client.OpenURL takes.
+type OpenURLParams struct {
 	Device       string `json:"device"`
-	Url          string `json:"url"`
+	URL          string `json:"url"`
 	AcceptPrompt *bool  `json:"accept_prompt,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -3422,8 +3422,8 @@ type OpenUrlParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// OpenUrl calls `open_url`: Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?". secret: only its host is logged Platforms: Android, iOS.
-func (c *Client) OpenUrl(ctx context.Context, params OpenUrlParams) (result map[string]any, err error) {
+// OpenURL calls `open_url`: Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers "Open in ...?". secret: only its host is logged Platforms: Android, iOS.
+func (c *Client) OpenURL(ctx context.Context, params OpenURLParams) (result map[string]any, err error) {
 	err = c.do(ctx, "open_url", params, params.Extra, true, &result)
 	return result, err
 }
@@ -3477,7 +3477,7 @@ func (c *Client) ApkCheck(ctx context.Context, params ApkCheckParams) (result Ap
 
 // UninstallParams is what Client.Uninstall takes.
 type UninstallParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
@@ -3500,7 +3500,7 @@ func (c *Client) Uninstall(ctx context.Context, params UninstallParams) (result 
 
 // LaunchParams is what Client.Launch takes.
 type LaunchParams struct {
-	BundleId string   `json:"bundle_id"`
+	BundleID string   `json:"bundle_id"`
 	Device   string   `json:"device"`
 	Activity *string  `json:"activity,omitzero"`
 	Args     []string `json:"args,omitzero"`
@@ -3517,7 +3517,7 @@ type LaunchParams struct {
 	Restart        *bool   `json:"restart,omitzero"`
 	Set            *string `json:"set,omitzero"`
 	Shaped         *bool   `json:"shaped,omitzero"`
-	UiTrace        *bool   `json:"ui_trace,omitzero"`
+	UITrace        *bool   `json:"ui_trace,omitzero"`
 	User           any     `json:"user,omitzero"`
 	WaitAliveMs    *int    `json:"wait_alive_ms,omitzero"`
 	WaitForeground *bool   `json:"wait_foreground,omitzero"`
@@ -3533,7 +3533,7 @@ func (c *Client) Launch(ctx context.Context, params LaunchParams) (result Launch
 
 // TerminateParams is what Client.Terminate takes.
 type TerminateParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3554,7 +3554,7 @@ func (c *Client) Terminate(ctx context.Context, params TerminateParams) (result 
 
 // AppStateParams is what Client.AppState takes.
 type AppStateParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3574,7 +3574,7 @@ func (c *Client) AppState(ctx context.Context, params AppStateParams) (result Ap
 
 // WaitForAppStateParams is what Client.WaitForAppState takes.
 type WaitForAppStateParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "running", "foreground", "background", "suspended", "terminated".
 	State string `json:"state"`
@@ -3597,7 +3597,7 @@ func (c *Client) WaitForAppState(ctx context.Context, params WaitForAppStatePara
 
 // BackgroundAppParams is what Client.BackgroundApp takes.
 type BackgroundAppParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3618,7 +3618,7 @@ func (c *Client) BackgroundApp(ctx context.Context, params BackgroundAppParams) 
 
 // CrashAppParams is what Client.CrashApp takes.
 type CrashAppParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3641,7 +3641,7 @@ func (c *Client) CrashApp(ctx context.Context, params CrashAppParams) (result Cr
 
 // StartupTimeParams is what Client.StartupTime takes.
 type StartupTimeParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Activity *string `json:"activity,omitzero"`
 	// One of "as_is", "speed-profile", "speed", "verify".
@@ -3690,7 +3690,7 @@ func (c *Client) Apps(ctx context.Context, params AppsParams) (result json.RawMe
 
 // AppInfoParams is what Client.AppInfo takes.
 type AppInfoParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3799,7 +3799,7 @@ func (c *Client) LocationRoute(ctx context.Context, params LocationRouteParams) 
 type PrivacyParams struct {
 	// One of "grant", "revoke", "deny", "reset", "read".
 	Action   string `json:"action"`
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -3820,7 +3820,7 @@ func (c *Client) Privacy(ctx context.Context, params PrivacyParams) (result Priv
 
 // PushParams is what Client.Push takes.
 type PushParams struct {
-	BundleId string         `json:"bundle_id"`
+	BundleID string         `json:"bundle_id"`
 	Device   string         `json:"device"`
 	Payload  map[string]any `json:"payload"`
 	// One of "auto", "native", "stock".
@@ -3906,7 +3906,7 @@ func (c *Client) ContentSize(ctx context.Context, params ContentSizeParams) (res
 // DisplayDensityParams is what Client.DisplayDensity takes.
 type DisplayDensityParams struct {
 	Device string `json:"device"`
-	Dpi    *int   `json:"dpi,omitzero"`
+	DPI    *int   `json:"dpi,omitzero"`
 	// One of "ios", "android".
 	Platform   *string `json:"platform,omitzero"`
 	Reset      *bool   `json:"reset,omitzero"`
@@ -3946,7 +3946,7 @@ type WindowModeParams struct {
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
 	Bounds   any     `json:"bounds,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -3970,8 +3970,8 @@ type WidgetsParams struct {
 	Action *string `json:"action,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
-	Id       *int    `json:"id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
+	ID       *int    `json:"id,omitzero"`
 	Name     *string `json:"name,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -4050,7 +4050,7 @@ type WearParams struct {
 	Ambient *string `json:"ambient,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
-	Id      *string `json:"id,omitzero"`
+	ID      *string `json:"id,omitzero"`
 	Index   *int    `json:"index,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4098,7 +4098,7 @@ type ContentParams struct {
 	// One of "query", "insert", "update", "delete", "call".
 	Action string  `json:"action"`
 	Device string  `json:"device"`
-	Uri    string  `json:"uri"`
+	URI    string  `json:"uri"`
 	Arg    *string `json:"arg,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend *string        `json:"backend,omitzero"`
@@ -4194,7 +4194,7 @@ type ImeParams struct {
 	Action *string `json:"action,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
-	Id      *string `json:"id,omitzero"`
+	ID      *string `json:"id,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	User     any     `json:"user,omitzero"`
@@ -4238,7 +4238,7 @@ type MediaSessionParams struct {
 	Action *string `json:"action,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform  *string `json:"platform,omitzero"`
@@ -4259,7 +4259,7 @@ type JobsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend   *string `json:"backend,omitzero"`
-	BundleId  *string `json:"bundle_id,omitzero"`
+	BundleID  *string `json:"bundle_id,omitzero"`
 	Force     *bool   `json:"force,omitzero"`
 	Namespace *string `json:"namespace,omitzero"`
 	Package   *string `json:"package,omitzero"`
@@ -4284,7 +4284,7 @@ type AlarmsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4324,7 +4324,7 @@ type PullFileParams struct {
 	Apks     *bool  `json:"apks,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend    *string `json:"backend,omitzero"`
-	BundleId   *string `json:"bundle_id,omitzero"`
+	BundleID   *string `json:"bundle_id,omitzero"`
 	DevicePath *string `json:"device_path,omitzero"`
 	Package    *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -4344,7 +4344,7 @@ type ManufacturerProfileParams struct {
 	// One of "list", "describe", "apply", "reset".
 	Action   string  `json:"action"`
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Oem      *string `json:"oem,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -4412,7 +4412,7 @@ type HapticsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4479,7 +4479,7 @@ type KeystoreParams struct {
 	All    *bool   `json:"all,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4504,7 +4504,7 @@ type PrototypeParams struct {
 	Assets        []map[string]any `json:"assets,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend      *string        `json:"backend,omitzero"`
-	BackendId    *string        `json:"backend_id,omitzero"`
+	BackendID    *string        `json:"backend_id,omitzero"`
 	BaseRevision *int           `json:"base_revision,omitzero"`
 	Call         *string        `json:"call,omitzero"`
 	Data         map[string]any `json:"data,omitzero"`
@@ -4513,7 +4513,7 @@ type PrototypeParams struct {
 	Files        []string       `json:"files,omitzero"`
 	Frame        any            `json:"frame,omitzero"`
 	Icon         *string        `json:"icon,omitzero"`
-	Id           *string        `json:"id,omitzero"`
+	ID           *string        `json:"id,omitzero"`
 	Into         *string        `json:"into,omitzero"`
 	Item         *string        `json:"item,omitzero"`
 	Kind         *string        `json:"kind,omitzero"`
@@ -4584,7 +4584,7 @@ type LocaleParams struct {
 	Device string `json:"device"`
 	// One of "language", "locale", "app_language", "time_zone", "rtl", "hour_cycle".
 	Setting  string  `json:"setting"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4837,7 +4837,7 @@ func (c *Client) ResetKeychain(ctx context.Context, params ResetKeychainParams) 
 
 // KeychainItemsParams is what Client.KeychainItems takes.
 type KeychainItemsParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Account  *string `json:"account,omitzero"`
 	// One of "list", "delete".
@@ -4866,7 +4866,7 @@ func (c *Client) KeychainItems(ctx context.Context, params KeychainItemsParams) 
 // MemoryWarningParams is what Client.MemoryWarning takes.
 type MemoryWarningParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -4885,7 +4885,7 @@ func (c *Client) MemoryWarning(ctx context.Context, params MemoryWarningParams) 
 type NotifyParams struct {
 	Device   string         `json:"device"`
 	Name     string         `json:"name"`
-	BundleId *string        `json:"bundle_id,omitzero"`
+	BundleID *string        `json:"bundle_id,omitzero"`
 	Extras   map[string]any `json:"extras,omitzero"`
 	Package  *string        `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -4908,7 +4908,7 @@ type IntentParams struct {
 	Action *string `json:"action,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend    *string        `json:"backend,omitzero"`
-	BundleId   *string        `json:"bundle_id,omitzero"`
+	BundleID   *string        `json:"bundle_id,omitzero"`
 	Categories []string       `json:"categories,omitzero"`
 	Component  *string        `json:"component,omitzero"`
 	Data       *string        `json:"data,omitzero"`
@@ -4938,7 +4938,7 @@ func (c *Client) Intent(ctx context.Context, params IntentParams) (result Intent
 type AppLinksParams struct {
 	// One of "get", "set", "verify", "reset".
 	Action   string `json:"action"`
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string  `json:"backend,omitzero"`
@@ -4965,7 +4965,7 @@ type BiometricParams struct {
 	Action   string  `json:"action"`
 	Device   string  `json:"device"`
 	Face     *bool   `json:"face,omitzero"`
-	FingerId *int    `json:"finger_id,omitzero"`
+	FingerID *int    `json:"finger_id,omitzero"`
 	Pin      *string `json:"pin,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -5009,7 +5009,7 @@ type LogsParams struct {
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
 	Buffer   *string `json:"buffer,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Clear    *bool   `json:"clear,omitzero"`
 	Last     *string `json:"last,omitzero"`
 	Lines    *int    `json:"lines,omitzero"`
@@ -5054,10 +5054,10 @@ func (c *Client) Processes(ctx context.Context, params ProcessesParams) (result 
 // KillParams is what Client.Kill takes.
 type KillParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Force    *bool   `json:"force,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -5075,7 +5075,7 @@ func (c *Client) Kill(ctx context.Context, params KillParams) error {
 type ConnectionsParams struct {
 	Device string `json:"device"`
 	Bytes  *bool  `json:"bytes,omitzero"`
-	Dns    *bool  `json:"dns,omitzero"`
+	DNS    *bool  `json:"dns,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -5108,9 +5108,9 @@ func (c *Client) Traffic(ctx context.Context, params TrafficParams) (result []Tr
 // MemLeaksParams is what Client.MemLeaks takes.
 type MemLeaksParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5130,12 +5130,12 @@ func (c *Client) MemLeaks(ctx context.Context, params MemLeaksParams) (result Me
 // MemHeapParams is what Client.MemHeap takes.
 type MemHeapParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	GcFirst  *bool   `json:"gc_first,omitzero"`
 	Limit    *int    `json:"limit,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	PathTo   *string `json:"path_to,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5158,9 +5158,9 @@ func (c *Client) MemHeap(ctx context.Context, params MemHeapParams) (result MemH
 // MemVmmapParams is what Client.MemVmmap takes.
 type MemVmmapParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5181,8 +5181,8 @@ func (c *Client) MemVmmap(ctx context.Context, params MemVmmapParams) (result Me
 type MemHistoryParams struct {
 	Address  string  `json:"address"`
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5202,9 +5202,9 @@ func (c *Client) MemHistory(ctx context.Context, params MemHistoryParams) (resul
 type HangWatchParams struct {
 	Device   string  `json:"device"`
 	Action   *string `json:"action,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform    *string `json:"platform,omitzero"`
 	Set         *string `json:"set,omitzero"`
@@ -5223,10 +5223,10 @@ func (c *Client) HangWatch(ctx context.Context, params HangWatchParams) (result 
 // MemMeminfoParams is what Client.MemMeminfo takes.
 type MemMeminfoParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Details  *bool   `json:"details,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5245,10 +5245,10 @@ func (c *Client) MemMeminfo(ctx context.Context, params MemMeminfoParams) (resul
 // MemAllocSitesParams is what Client.MemAllocSites takes.
 type MemAllocSitesParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Limit    *int    `json:"limit,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Raw      *bool   `json:"raw,omitzero"`
@@ -5264,8 +5264,8 @@ func (c *Client) MemAllocSites(ctx context.Context, params MemAllocSitesParams) 
 	return result, err
 }
 
-// UiUpdatesParams is what Client.UiUpdates takes.
-type UiUpdatesParams struct {
+// UIUpdatesParams is what Client.UIUpdates takes.
+type UIUpdatesParams struct {
 	App    string `json:"app"`
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
@@ -5286,8 +5286,8 @@ type UiUpdatesParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// UiUpdates calls `ui_updates`: Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's own AttributeGraph trace, launched with ui_trace; relaunch true terminates an app that wasn't and launches it again with the tracer, resetting its state, and the result says relaunched; skips or causes true traces at level 3, about 2.7 times the bytes, and fills skips and causes as classes (a dynamic property: @State, @StateObject or @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device set; refused where the simulator runtime lacks Apple's tracing framework, every one so far; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, keep_trace keeps the raw .ag-trace or .trace in it too (trace_file) Platforms: Android, iOS.
-func (c *Client) UiUpdates(ctx context.Context, params UiUpdatesParams) (result UiUpdatesResult, err error) {
+// UIUpdates calls `ui_updates`: Which UI of a running app updated over a window of duration_s (the caller drives the app meanwhile): totals and the nodes that re-ran most, each with its file, line, updates, skips, time and causes where the source sees them, and what the source can't see (limits). iOS, SwiftUI view body evaluations: source trace (default; the app's own AttributeGraph trace, launched with ui_trace; relaunch true terminates an app that wasn't and launches it again with the tracer, resetting its state, and the result says relaunched; skips or causes true traces at level 3, about 2.7 times the bytes, and fills skips and causes as classes (a dynamic property: @State, @StateObject or @ObservedObject, which the trace can't tell apart; @self, a parent-passed input; observation) and cause, each update's class counted (parent, dynamic_property, observation, initial, unknown, or classes joined by +); file and line are each app view's var body line from the build's dSYM: dsym, else one beside the app or that Spotlight indexed for its UUID, else null and why in limits), instruments (xctrace's SwiftUI template, the default device set; refused where the simulator runtime lacks Apple's tracing framework, every one so far; fills causes) or uikit (any running app, no tracer: UIKit's update cycles from the device's signposts, updates and update_ms the cycles, frames the Core Animation commits, a node per signpost kind such as cell configuration; backend picks the device's log: native through CoreSimulator, stock through simctl spawn). Android, Compose: source inspector (default; simee's agent in the app's runtime counts every restartable composable's updates and skips, a debuggable app; mapping is a minified app's R8 mapping.txt, at most 300 s) or trace (the Compose runtime's own trace sections in a Perfetto capture: passes, frames and update time from any app, per-composable counts and causes when it bundles runtime-tracing, no skips, at most 120 s). Each window is kept as a ui_updates record (record, or null and why in limits); on iOS, keep_trace keeps the raw .ag-trace or .trace in it too (trace_file) Platforms: Android, iOS.
+func (c *Client) UIUpdates(ctx context.Context, params UIUpdatesParams) (result UIUpdatesResult, err error) {
 	err = c.do(ctx, "ui_updates", params, params.Extra, true, &result)
 	return result, err
 }
@@ -5310,8 +5310,8 @@ func (c *Client) MethodTrace(ctx context.Context, params MethodTraceParams) (res
 	return result, err
 }
 
-// ProfileVmParams is what Client.ProfileVm takes.
-type ProfileVmParams struct {
+// ProfileVMParams is what Client.ProfileVM takes.
+type ProfileVMParams struct {
 	Device string `json:"device"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -5321,8 +5321,8 @@ type ProfileVmParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// ProfileVm calls `profile_vm`: A whole-system CPU profile sampled from the hypervisor for seconds (1 to 600) at rate Hz (10 to 10000): emu stops every vCPU together each round, walks its frame-pointer stack through the guest's page tables and lets it go on, with nothing running in the guest. A vCPU halted in WFI is idle. The guest kernel's frames are named from /proc/kallsyms, read as root (su 0, a google_apis image) with kptr_restrict lowered for the one read; user-space frames are [unknown] for now. Writes folded stacks (a flame graph's input) and a Perfetto trace beside emu's raw samples in the AVD's state dir (each profile keeps the newest 5 sessions' files there and removes older ones), and answers with their paths, the kernel, user and idle shares, the hottest leaf functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only Platforms: Android.
-func (c *Client) ProfileVm(ctx context.Context, params ProfileVmParams) (result ProfileVmResult, err error) {
+// ProfileVM calls `profile_vm`: A whole-system CPU profile sampled from the hypervisor for seconds (1 to 600) at rate Hz (10 to 10000): emu stops every vCPU together each round, walks its frame-pointer stack through the guest's page tables and lets it go on, with nothing running in the guest. A vCPU halted in WFI is idle. The guest kernel's frames are named from /proc/kallsyms, read as root (su 0, a google_apis image) with kptr_restrict lowered for the one read; user-space frames are [unknown] for now. Writes folded stacks (a flame graph's input) and a Perfetto trace beside emu's raw samples in the AVD's state dir (each profile keeps the newest 5 sessions' files there and removes older ones), and answers with their paths, the kernel, user and idle shares, the hottest leaf functions (top), the rounds missed and the time sampling held each vCPU out of the guest (overhead). Past 5% of the vCPUs' time the rate halves (slowed). simee's emu on Apple silicon only Platforms: Android.
+func (c *Client) ProfileVM(ctx context.Context, params ProfileVMParams) (result ProfileVMResult, err error) {
 	err = c.do(ctx, "profile_vm", params, params.Extra, true, &result)
 	return result, err
 }
@@ -5460,7 +5460,7 @@ func (c *Client) Du(ctx context.Context, params DuParams) (result DuResult, err 
 // ClearContainerParams is what Client.ClearContainer takes.
 type ClearContainerParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	Path     *string `json:"path,omitzero"`
 	// One of "ios", "android".
@@ -5515,7 +5515,7 @@ func (c *Client) DefaultsWrite(ctx context.Context, params DefaultsWriteParams) 
 
 // PrefsStoresParams is what Client.PrefsStores takes.
 type PrefsStoresParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -5533,7 +5533,7 @@ func (c *Client) PrefsStores(ctx context.Context, params PrefsStoresParams) (res
 
 // PrefsReadParams is what Client.PrefsRead takes.
 type PrefsReadParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Fresh    *bool   `json:"fresh,omitzero"`
 	Package  *string `json:"package,omitzero"`
@@ -5553,7 +5553,7 @@ func (c *Client) PrefsRead(ctx context.Context, params PrefsReadParams) (result 
 
 // PrefsWriteParams is what Client.PrefsWrite takes.
 type PrefsWriteParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	Key      string `json:"key"`
 	Store    string `json:"store"`
@@ -5576,7 +5576,7 @@ func (c *Client) PrefsWrite(ctx context.Context, params PrefsWriteParams) (resul
 
 // PrefsDeleteParams is what Client.PrefsDelete takes.
 type PrefsDeleteParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Key      string  `json:"key"`
 	Store    string  `json:"store"`
@@ -5596,7 +5596,7 @@ func (c *Client) PrefsDelete(ctx context.Context, params PrefsDeleteParams) (res
 
 // PrefsBatchParams is what Client.PrefsBatch takes.
 type PrefsBatchParams struct {
-	BundleId string           `json:"bundle_id"`
+	BundleID string           `json:"bundle_id"`
 	Device   string           `json:"device"`
 	Ops      []map[string]any `json:"ops"`
 	Store    string           `json:"store"`
@@ -5616,7 +5616,7 @@ func (c *Client) PrefsBatch(ctx context.Context, params PrefsBatchParams) (resul
 
 // PrefsWatchParams is what Client.PrefsWatch takes.
 type PrefsWatchParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Cursor   *string `json:"cursor,omitzero"`
 	Package  *string `json:"package,omitzero"`
@@ -5643,12 +5643,12 @@ func (c *Client) FollowPrefsWatch(ctx context.Context, params PrefsWatchParams) 
 	return follow[PrefsWatchResult](ctx, c, "prefs_watch", params, params.Extra)
 }
 
-// SdkEventsParams is what Client.SdkEvents takes.
-type SdkEventsParams struct {
+// SDKEventsParams is what Client.SDKEvents takes.
+type SDKEventsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Cursor   *string `json:"cursor,omitzero"`
 	// One of "navigation", "interaction", "handled_exception", "crash", "anr", "hang", "notification_action", "custom".
 	Kinds   []string `json:"kinds,omitzero"`
@@ -5661,17 +5661,17 @@ type SdkEventsParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// SdkEvents calls `sdk_events`: The events the AutoMobile SDK in the device's apps sends over its channel, as a cursor feed and a long poll like prefs_watch (docs/design/sdk-channel.md): the events after cursor (the oldest kept when left out), oldest first, and the next cursor, waiting up to wait_ms (at most 60000) for one. Answers {events: [{bundle_id, kind, seq, event}], cursor, dropped, connected}; event is the SDK's own JSON. kinds filters (custom: any type but the others'; the network, log, frame metrics, storage and lifecycle events never appear: other methods read those). Without bundle_id it reads every bundle of the device, merged in arrival order. dropped: events its log (10,000 or 16 MiB per bundle) evicted before the cursor got to them. A cursor from an older log (the device's channel started over) is refused with how to restart. The channel's endpoint is per platform (Android: a socket the emulator serves or an adb reverse port, #2479; iOS: a loopback port, #2480): a device with none, or no app connected, waits out wait_ms and answers no events with connected: false, which is not an error. backend: stock answers unsupported: adb and simctl have no SDK channel Platforms: Android, iOS.
-func (c *Client) SdkEvents(ctx context.Context, params SdkEventsParams) (result SdkEventsResult, err error) {
+// SDKEvents calls `sdk_events`: The events the AutoMobile SDK in the device's apps sends over its channel, as a cursor feed and a long poll like prefs_watch (docs/design/sdk-channel.md): the events after cursor (the oldest kept when left out), oldest first, and the next cursor, waiting up to wait_ms (at most 60000) for one. Answers {events: [{bundle_id, kind, seq, event}], cursor, dropped, connected}; event is the SDK's own JSON. kinds filters (custom: any type but the others'; the network, log, frame metrics, storage and lifecycle events never appear: other methods read those). Without bundle_id it reads every bundle of the device, merged in arrival order. dropped: events its log (10,000 or 16 MiB per bundle) evicted before the cursor got to them. A cursor from an older log (the device's channel started over) is refused with how to restart. The channel's endpoint is per platform (Android: a socket the emulator serves or an adb reverse port, #2479; iOS: a loopback port, #2480): a device with none, or no app connected, waits out wait_ms and answers no events with connected: false, which is not an error. backend: stock answers unsupported: adb and simctl have no SDK channel Platforms: Android, iOS.
+func (c *Client) SDKEvents(ctx context.Context, params SDKEventsParams) (result SDKEventsResult, err error) {
 	err = c.do(ctx, "sdk_events", params, params.Extra, true, &result)
 	return result, err
 }
 
-// FollowSdkEvents follows `sdk_events` until it ends, an error (the last pair) or the loop is left. The first
+// FollowSDKEvents follows `sdk_events` until it ends, an error (the last pair) or the loop is left. The first
 // answer says where the feed stands; each later one holds what came since. It has a connection of its
 // own, so the client's other calls go on meanwhile.
-func (c *Client) FollowSdkEvents(ctx context.Context, params SdkEventsParams) iter.Seq2[SdkEventsResult, error] {
-	return follow[SdkEventsResult](ctx, c, "sdk_events", params, params.Extra)
+func (c *Client) FollowSDKEvents(ctx context.Context, params SDKEventsParams) iter.Seq2[SDKEventsResult, error] {
+	return follow[SDKEventsResult](ctx, c, "sdk_events", params, params.Extra)
 }
 
 // ObserveParams is what Client.Observe takes.
@@ -5845,7 +5845,7 @@ type NavGraphParams struct {
 	Device string `json:"device"`
 	// One of "read", "record", "stop", "clear".
 	Action   *string `json:"action,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -5863,7 +5863,7 @@ func (c *Client) NavGraph(ctx context.Context, params NavGraphParams) (result Na
 // NavigateToParams is what Client.NavigateTo takes.
 type NavigateToParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform  *string `json:"platform,omitzero"`
@@ -5884,7 +5884,7 @@ func (c *Client) NavigateTo(ctx context.Context, params NavigateToParams) (resul
 // ExploreParams is what Client.Explore takes.
 type ExploreParams struct {
 	Device          string  `json:"device"`
-	BundleId        *string `json:"bundle_id,omitzero"`
+	BundleID        *string `json:"bundle_id,omitzero"`
 	DryRun          *bool   `json:"dry_run,omitzero"`
 	MaxInteractions *int    `json:"max_interactions,omitzero"`
 	// One of "hybrid", "discover", "validate".
@@ -5915,7 +5915,7 @@ type ShareSheetParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Label    *string `json:"label,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -5931,8 +5931,8 @@ func (c *Client) ShareSheet(ctx context.Context, params ShareSheetParams) (resul
 	return result, err
 }
 
-// SetUiStateParams is what Client.SetUiState takes.
-type SetUiStateParams struct {
+// SetUIStateParams is what Client.SetUIState takes.
+type SetUIStateParams struct {
 	Device string           `json:"device"`
 	Fields []map[string]any `json:"fields"`
 	// One of "auto", "native", "stock".
@@ -5947,8 +5947,8 @@ type SetUiStateParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// SetUiState calls `set_ui_state`: Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) starts no field after it Platforms: Android, iOS.
-func (c *Client) SetUiState(ctx context.Context, params SetUiStateParams) (result SetUiStateResult, err error) {
+// SetUIState calls `set_ui_state`: Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) starts no field after it Platforms: Android, iOS.
+func (c *Client) SetUIState(ctx context.Context, params SetUIStateParams) (result SetUIStateResult, err error) {
 	err = c.do(ctx, "set_ui_state", params, params.Extra, true, &result)
 	return result, err
 }
@@ -6019,12 +6019,12 @@ type FocusNavigateParams struct {
 	ContentDesc *string `json:"content_desc,omitzero"`
 	// One of "up", "down", "left", "right".
 	Direction *string `json:"direction,omitzero"`
-	ElementId *string `json:"element_id,omitzero"`
+	ElementID *string `json:"element_id,omitzero"`
 	Label     *string `json:"label,omitzero"`
 	MaxSteps  *int    `json:"max_steps,omitzero"`
 	// One of "ios", "android".
 	Platform   *string `json:"platform,omitzero"`
-	ResourceId *string `json:"resource_id,omitzero"`
+	ResourceID *string `json:"resource_id,omitzero"`
 	Select     *bool   `json:"select,omitzero"`
 	Set        *string `json:"set,omitzero"`
 	SettleMs   *int    `json:"settle_ms,omitzero"`
@@ -6099,7 +6099,7 @@ func (c *Client) SystemAlertPolicy(ctx context.Context, params SystemAlertPolicy
 
 // DbListParams is what Client.DbList takes.
 type DbListParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -6117,7 +6117,7 @@ func (c *Client) DbList(ctx context.Context, params DbListParams) (result []DbLi
 
 // DbTablesParams is what Client.DbTables takes.
 type DbTablesParams struct {
-	BundleId string  `json:"bundle_id"`
+	BundleID string  `json:"bundle_id"`
 	Device   string  `json:"device"`
 	Path     string  `json:"path"`
 	Package  *string `json:"package,omitzero"`
@@ -6138,7 +6138,7 @@ func (c *Client) DbTables(ctx context.Context, params DbTablesParams) (result []
 
 // DbQueryParams is what Client.DbQuery takes.
 type DbQueryParams struct {
-	BundleId  string         `json:"bundle_id"`
+	BundleID  string         `json:"bundle_id"`
 	Device    string         `json:"device"`
 	Path      string         `json:"path"`
 	Sql       string         `json:"sql"`
@@ -6164,7 +6164,7 @@ func (c *Client) DbQuery(ctx context.Context, params DbQueryParams) (result json
 
 // DbExecParams is what Client.DbExec takes.
 type DbExecParams struct {
-	BundleId string         `json:"bundle_id"`
+	BundleID string         `json:"bundle_id"`
 	Device   string         `json:"device"`
 	Path     string         `json:"path"`
 	Sql      string         `json:"sql"`
@@ -6188,7 +6188,7 @@ func (c *Client) DbExec(ctx context.Context, params DbExecParams) (result DbExec
 // CrashReportsParams is what Client.CrashReports takes.
 type CrashReportsParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -6209,7 +6209,7 @@ type StandInsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -6226,7 +6226,7 @@ func (c *Client) StandIns(ctx context.Context, params StandInsParams) (result St
 // FailuresWatchParams is what Client.FailuresWatch takes.
 type FailuresWatchParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Cursor   *string `json:"cursor,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -6253,7 +6253,7 @@ func (c *Client) FollowFailuresWatch(ctx context.Context, params FailuresWatchPa
 // LogsWatchParams is what Client.LogsWatch takes.
 type LogsWatchParams struct {
 	Device   string  `json:"device"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Cursor   *string `json:"cursor,omitzero"`
 	MinLevel *string `json:"min_level,omitzero"`
 	Package  *string `json:"package,omitzero"`
@@ -6298,7 +6298,7 @@ func (c *Client) Info(ctx context.Context, params InfoParams) (result InfoResult
 // NetworkShapeParams is what Client.NetworkShape takes.
 type NetworkShapeParams struct {
 	Device   string         `json:"device"`
-	BundleId *string        `json:"bundle_id,omitzero"`
+	BundleID *string        `json:"bundle_id,omitzero"`
 	DownKbps *float64       `json:"down_kbps,omitzero"`
 	Fail     map[string]any `json:"fail,omitzero"`
 	// One of false, true, "launchd", "boot".
@@ -6346,7 +6346,7 @@ func (c *Client) NetworkState(ctx context.Context, params NetworkStateParams) (r
 type NetworkFlowsParams struct {
 	Device      string  `json:"device"`
 	Bodies      *bool   `json:"bodies,omitzero"`
-	BundleId    *string `json:"bundle_id,omitzero"`
+	BundleID    *string `json:"bundle_id,omitzero"`
 	FramesAfter *int    `json:"frames_after,omitzero"`
 	Host        *string `json:"host,omitzero"`
 	Limit       *int    `json:"limit,omitzero"`
@@ -6442,7 +6442,7 @@ func (c *Client) NetworkPaused(ctx context.Context, params NetworkPausedParams) 
 // NetworkReleaseParams is what Client.NetworkRelease takes.
 type NetworkReleaseParams struct {
 	Device string         `json:"device"`
-	Id     string         `json:"id"`
+	ID     string         `json:"id"`
 	Edit   map[string]any `json:"edit,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
@@ -6460,7 +6460,7 @@ func (c *Client) NetworkRelease(ctx context.Context, params NetworkReleaseParams
 // NetworkStatsParams is what Client.NetworkStats takes.
 type NetworkStatsParams struct {
 	Device      string  `json:"device"`
-	BundleId    *string `json:"bundle_id,omitzero"`
+	BundleID    *string `json:"bundle_id,omitzero"`
 	Host        *string `json:"host,omitzero"`
 	Method      *string `json:"method,omitzero"`
 	MinMs       *int    `json:"min_ms,omitzero"`
@@ -6584,13 +6584,13 @@ type FaultParams struct {
 	Kind string `json:"kind"`
 	// One of "active", "working_set", "frequent", "rare", "restricted".
 	Bucket   *string `json:"bucket,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	FreeMib  *int    `json:"free_mib,omitzero"`
 	Light    *bool   `json:"light,omitzero"`
 	Mb       *int    `json:"mb,omitzero"`
 	On       *bool   `json:"on,omitzero"`
 	Package  *string `json:"package,omitzero"`
-	Pid      *int    `json:"pid,omitzero"`
+	PID      *int    `json:"pid,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	// One of "samsung-sleeping", "samsung-deep-sleeping", "samsung-auto-disable", "samsung-foreground-kill", "screen-off-stop", "xiaomi-autostart-off", "oneplus-deep-optimization", "recents-swipe-kill", "recents-swipe-force-stop", "oneplus-sleep-standby", "motorola-adaptive", "user-restricted", "exact-alarm-denied", "notifications-off", "huawei-powergenie", "vivo-autostart", "realme-power-saver", "meizu-flyme-background", "asus-power-master", "sony-stamina", "tecno-app-halt", "doze-restricted".
@@ -6630,7 +6630,7 @@ func (c *Client) Integrity(ctx context.Context, params IntegrityParams) (result 
 
 // AppOpsParams is what Client.AppOps takes.
 type AppOpsParams struct {
-	BundleId string `json:"bundle_id"`
+	BundleID string `json:"bundle_id"`
 	Device   string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend *string `json:"backend,omitzero"`
@@ -6655,7 +6655,7 @@ type NotificationPolicyParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend        *string `json:"backend,omitzero"`
-	BundleId       *string `json:"bundle_id,omitzero"`
+	BundleID       *string `json:"bundle_id,omitzero"`
 	DndAccess      *bool   `json:"dnd_access,omitzero"`
 	Enabled        *bool   `json:"enabled,omitzero"`
 	Listener       *string `json:"listener,omitzero"`
@@ -6678,16 +6678,18 @@ type NotificationsParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
+	// One of "store", "screen".
+	Source *string `json:"source,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
+// Notifications calls `notifications`: The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a locked device answers: {count, source: "store", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: "screen" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one Platforms: Android, iOS.
 func (c *Client) Notifications(ctx context.Context, params NotificationsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "notifications", params, params.Extra, true, &result)
 	return result, err
@@ -6698,18 +6700,19 @@ type NotificationsWatchParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Cursor   *string `json:"cursor,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
 	WaitMs   *int    `json:"wait_ms,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// NotificationsWatch calls `notifications_watch`: Android's notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`. Not on iOS, which lists no notifications outside Notification Center Platforms: Android.
-func (c *Client) NotificationsWatch(ctx context.Context, params NotificationsWatchParams) (result NotificationsWatchResult, err error) {
+// NotificationsWatch calls `notifications_watch`: The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error Platforms: Android, iOS.
+func (c *Client) NotificationsWatch(ctx context.Context, params NotificationsWatchParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "notifications_watch", params, params.Extra, true, &result)
 	return result, err
 }
@@ -6717,8 +6720,8 @@ func (c *Client) NotificationsWatch(ctx context.Context, params NotificationsWat
 // FollowNotificationsWatch follows `notifications_watch` until it ends, an error (the last pair) or the loop is left. The first
 // answer says where the feed stands; each later one holds what came since. It has a connection of its
 // own, so the client's other calls go on meanwhile.
-func (c *Client) FollowNotificationsWatch(ctx context.Context, params NotificationsWatchParams) iter.Seq2[NotificationsWatchResult, error] {
-	return follow[NotificationsWatchResult](ctx, c, "notifications_watch", params, params.Extra)
+func (c *Client) FollowNotificationsWatch(ctx context.Context, params NotificationsWatchParams) iter.Seq2[json.RawMessage, error] {
+	return follow[json.RawMessage](ctx, c, "notifications_watch", params, params.Extra)
 }
 
 // NotificationParams is what Client.Notification takes.
@@ -6729,7 +6732,7 @@ type NotificationParams struct {
 	Absent *bool  `json:"absent,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Button   *string `json:"button,omitzero"`
 	Contains *string `json:"contains,omitzero"`
 	Cursor   *string `json:"cursor,omitzero"`
@@ -6742,11 +6745,12 @@ type NotificationParams struct {
 	Text      *string `json:"text,omitzero"`
 	TimeoutMs *int    `json:"timeout_ms,omitzero"`
 	Title     *string `json:"title,omitzero"`
+	Unlock    *bool   `json:"unlock,omitzero"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
 
-// Notification calls `notification`: Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (Android, #5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait on Android open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
+// Notification calls `notification`: Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, unless it was open (iOS closes it with Home), and find and wait open nothing. Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade Platforms: Android, iOS.
 func (c *Client) Notification(ctx context.Context, params NotificationParams) (result NotificationResult, err error) {
 	err = c.do(ctx, "notification", params, params.Extra, true, &result)
 	return result, err
@@ -6759,7 +6763,7 @@ type NotificationPostParams struct {
 	Actions []map[string]any `json:"actions,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Channel  *string `json:"channel,omitzero"`
 	// One of "min", "low", "default", "high".
 	Importance *string `json:"importance,omitzero"`
@@ -6786,7 +6790,7 @@ type AppCompatParams struct {
 	Device string `json:"device"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	Change   *string `json:"change,omitzero"`
 	Package  *string `json:"package,omitzero"`
 	// One of "ios", "android".
@@ -6926,7 +6930,7 @@ type AudioRouteParams struct {
 	Device string `json:"device"`
 	// One of "input", "output".
 	Scope string `json:"scope"`
-	Uid   string `json:"uid"`
+	UID   string `json:"uid"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Set      *string `json:"set,omitzero"`
@@ -6959,7 +6963,7 @@ func (c *Client) AudioCaptureStart(ctx context.Context, params AudioCaptureStart
 
 // AudioCaptureStopParams is what Client.AudioCaptureStop takes.
 type AudioCaptureStopParams struct {
-	CaptureId string `json:"capture_id"`
+	CaptureID string `json:"capture_id"`
 	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
 	Extra map[string]any `json:"-"`
 }
@@ -6990,7 +6994,7 @@ func (c *Client) AudioMute(ctx context.Context, params AudioMuteParams) (result 
 // MicSourceParams is what Client.MicSource takes.
 type MicSourceParams struct {
 	Device     string   `json:"device"`
-	BundleId   *string  `json:"bundle_id,omitzero"`
+	BundleID   *string  `json:"bundle_id,omitzero"`
 	DelayMs    *int     `json:"delay_ms,omitzero"`
 	DurationMs *int     `json:"duration_ms,omitzero"`
 	Gain       *float64 `json:"gain,omitzero"`
@@ -7391,7 +7395,7 @@ func (c *Client) Siri(ctx context.Context, params SiriParams) (result SiriResult
 
 // PrototypeLaunchParams is what Client.PrototypeLaunch takes.
 type PrototypeLaunchParams struct {
-	BundleId string   `json:"bundle_id"`
+	BundleID string   `json:"bundle_id"`
 	Device   string   `json:"device"`
 	Args     []string `json:"args,omitzero"`
 	// One of "auto", "native", "stock".
@@ -7418,7 +7422,7 @@ type CtrlproxyParams struct {
 	Apk    *string `json:"apk,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend  *string `json:"backend,omitzero"`
-	BundleId *string `json:"bundle_id,omitzero"`
+	BundleID *string `json:"bundle_id,omitzero"`
 	// One of "ios", "android".
 	Platform  *string `json:"platform,omitzero"`
 	Port      *int    `json:"port,omitzero"`
@@ -7610,7 +7614,7 @@ func (c *Client) Stylus(ctx context.Context, params StylusParams) error {
 // CarStartParams is what Client.CarStart takes.
 type CarStartParams struct {
 	Device   string `json:"device"`
-	Dpi      *int   `json:"dpi,omitzero"`
+	DPI      *int   `json:"dpi,omitzero"`
 	Headless *bool  `json:"headless,omitzero"`
 	// One of "touch", "rotary", "hybrid".
 	Input *string `json:"input,omitzero"`
@@ -7632,7 +7636,7 @@ func (c *Client) CarStart(ctx context.Context, params CarStartParams) (result Ca
 type CarPrepareParams struct {
 	Device string  `json:"device"`
 	Dir    string  `json:"dir"`
-	Abi    *string `json:"abi,omitzero"`
+	ABI    *string `json:"abi,omitzero"`
 	// One of "auto", "native", "stock".
 	Backend *string  `json:"backend,omitzero"`
 	Density *string  `json:"density,omitzero"`
@@ -7687,7 +7691,7 @@ func (c *Client) Rotary(ctx context.Context, params RotaryParams) (result *Rotar
 // VehicleParams is what Client.Vehicle takes.
 type VehicleParams struct {
 	Device string `json:"device"`
-	AreaId any    `json:"area_id,omitzero"`
+	AreaID any    `json:"area_id,omitzero"`
 	// One of "ios", "android".
 	Platform *string `json:"platform,omitzero"`
 	Property *string `json:"property,omitzero"`

@@ -28050,11 +28050,12 @@
       "android": "material"
     },
     "dialog": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's alert takes no content from a spec and its buttons no test ids. The node is laid out like one."
     },
     "menu": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "snackbar": {
@@ -28086,8 +28087,9 @@
       "android": "material"
     },
     "bottomSheet": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "A presented system sheet would cover a dialog opened from it and the host's dismiss control. The node is drawn like one."
     },
     "searchBar": {
       "ios": "material",

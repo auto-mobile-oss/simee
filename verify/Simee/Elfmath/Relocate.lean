@@ -2,7 +2,7 @@
 Proofs about `crates/emu-elfmath`'s `relocate.rs`, the walk over packed relocations
 (docs/verification.md).
 -/
-import Simee.Elfmath.Image
+import Simee.Elfmath.Bytes
 
 open Aeneas Aeneas.Std Result WP
 
@@ -215,5 +215,125 @@ theorem addresses_spec (table : List U64) (w : RelrWalk) :
         rcases List.mem_append.mp ha with ha | ha
         · exact (hall a ha).2
         · exact h2 a ha
+
+/-! ### Android's packed table -/
+
+/-- `signed` never panics and ends. A number it reads takes at least a byte and ends within the table. -/
+@[step]
+theorem signed_spec (table : Slice U8) («at» : U64) :
+    signed table «at» ⦃ r => ∀ v p, r = some (v, p) → at.val < p.val ∧ p.val ≤ table.length ⦄ := by
+  unfold signed signed_loop
+  refine loop.spec_decr_nat (fun (s : U64 × U32 × U64) => 70 - s.2.1.val)
+    (fun s => s.2.1.val ≤ 70 ∧ at.val ≤ s.2.2.val ∧ (s.2.1.val = 0 → s.2.2 = «at»)) _ _ _ ?_ ?_
+  · rintro ⟨value, shift, place⟩ ⟨hs, ha, hz⟩
+    simp only at hs ha hz ⊢
+    simp only [signed_loop.body]
+    have hl := table.property
+    have hp : place.val < 2 ^ 64 := by scalar_tac
+    step*
+    · have h1 : i1.val = table.length := by
+        rw [i1_post]
+        exact len_cast table
+      have h2 : i2.val = place.val := by
+        rw [i2_post]
+        exact place_cast table place (by scalar_tac)
+      scalar_tac
+    · exact ⟨by scalar_tac, by scalar_tac, fun h => by scalar_tac, by scalar_tac⟩
+  · simp
+
+/-- What reading a number changes: the place alone, which goes on, but never past the table's end. -/
+@[step]
+theorem number_spec (w : PackedWalk) (table : Slice U8) :
+    w.number table ⦃ r w' => w' = { w with place := w'.place } ∧
+      (r.isSome → w.place.val < w'.place.val ∧ w'.place.val ≤ table.length) ⦄ := by
+  unfold PackedWalk.number
+  obtain ⟨o, ho, h⟩ := run_ok (signed_spec table w.place)
+  rw [ho, Aeneas.Std.bind_ok]
+  cases o with
+  | none => simp
+  | some p =>
+    obtain ⟨n, place⟩ := p
+    simpa using h n place rfl
+
+/-- `head` never panics, leaves the count alone, and goes on in the table when it reads one. -/
+@[step]
+theorem head_spec (w : PackedWalk) (table : Slice U8) :
+    w.head table ⦃ b w' => w'.left = w.left ∧
+      (b = true → w.place.val < w'.place.val ∧ w'.place.val ≤ table.length) ⦄ := by
+  unfold PackedWalk.head
+  step*
+
+/-- `filled` ends, whatever groups of nothing a table has: each takes some of its bytes. -/
+@[step]
+theorem filled_spec (w : PackedWalk) (table : Slice U8) :
+    w.filled table ⦃ b w' => w'.left = w.left ∧ (b = true → w'.group.val ≠ 0) ⦄ := by
+  unfold PackedWalk.filled PackedWalk.filled_loop
+  refine loop.spec_decr_nat (fun s : PackedWalk => table.length + 1 - s.place.val)
+    (fun s => s.left = w.left) _ _ _ ?_ rfl
+  intro s hs
+  simp only [PackedWalk.filled_loop.body]
+  split
+  · obtain ⟨⟨b, s1⟩, hr, h1, h2⟩ := run_ok (head_spec s table)
+    rw [hr, Aeneas.Std.bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair] at h1 h2 ⊢
+    cases b with
+    | false => simp [h1, hs]
+    | true =>
+      have := h2 rfl
+      simp only [ite_true, spec_ok]
+      exact ⟨h1.trans hs, by omega⟩
+  · simp only [spec_ok]
+    exact ⟨hs, fun _ => by scalar_tac⟩
+
+/-- `next` never panics. Each relocation it gives is one fewer to come. -/
+theorem next_spec (w : PackedWalk) (table : Slice U8) :
+    w.next table ⦃ r w' => if r.isSome then w.left.val = w'.left.val + 1 else w'.left = w.left ⦄ := by
+  unfold PackedWalk.next
+  step*
+
+/-- A walk has no more to give than its caller allows. -/
+theorem packed_start_spec (table : Slice U8) (most : U64) :
+    PackedWalk.start table most ⦃ r => ∀ w, r = some w → w.left.val ≤ most.val ⦄ := by
+  unfold PackedWalk.start
+  step*
+  rename_i n _
+  obtain ⟨left, place⟩ := n
+  step*
+  rename_i n _
+  obtain ⟨«at», place1⟩ := n
+  split
+  · exact (spec_ok _).mpr (fun _ h => nomatch h)
+  · refine (spec_ok _).mpr (fun _ h => ?_)
+    cases h
+    scalar_tac
+
+/-- A loader's loop over a packed table, as `drain` is one over a word. -/
+def unpack (table : Slice U8) : Nat → PackedWalk → Result (List Unpacked)
+  | 0, _ => fail .panic
+  | fuel + 1, w => do
+    let (r, w1) ← w.next table
+    match r with
+    | none => ok []
+    | some a => do
+      let rest ← unpack table fuel w1
+      ok (a :: rest)
+
+/-- Whatever a table holds, the loop over it ends without a panic, and gives no more relocations than were left. -/
+theorem unpack_spec (table : Slice U8) (fuel : Nat) (w : PackedWalk) (h : w.left.val < fuel) :
+    unpack table fuel w ⦃ l => l.length ≤ w.left.val ⦄ := by
+  induction fuel generalizing w with
+  | zero => omega
+  | succ fuel ih =>
+    unfold unpack
+    obtain ⟨⟨r, w1⟩, hr, hm⟩ := run_ok (next_spec w table)
+    rw [hr, Aeneas.Std.bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    cases r with
+    | none => simp
+    | some a =>
+      have hm : w.left.val = w1.left.val + 1 := by simpa using hm
+      obtain ⟨l, hl, hlen⟩ := run_ok (ih w1 (by omega))
+      simp only [hl, Aeneas.Std.bind_ok, spec_ok, List.length_cons]
+      omega
 
 end simee.elfmath

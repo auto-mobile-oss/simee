@@ -143,7 +143,7 @@ scoop bucket add simee https://github.com/kaeawc/scoop-simee
 scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
-From the release after v0.5.1 there is also one install line per host, for your user, with no sudo
+There is also one install line per host, for your user, with no sudo
 or administrator; each checks the download's SHA-256, then runs `simee setup`
 ([docs/install.md](docs/install.md#the-install-line)):
 
@@ -196,8 +196,8 @@ simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
 
-On x86_64 Linux the image is x86_64, and `emu -provision` needs `curl` and `tar` (v0.5.1 also `unzip`).
-v0.5.1's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the `PATH`.
+On x86_64 Linux the image is x86_64, and `emu -provision` needs `curl` and `tar`.
+adb isn't put on the `PATH`.
 
 - With a usable `/dev/kvm`, the renderer's host libraries are all that is left to install:
   [the steps](docs/install.md#linux-android-with-kvm).
