@@ -161,7 +161,9 @@ extern "C" fn map_library_name(e: Env, _class: Object, name: Object) -> Object {
 /// The framework's own library of that name, which it has no path for, as this host has it.
 fn hosts(e: Env, path: &CStr) -> Option<Object> {
     let name = path.to_bytes().strip_suffix(b".so").filter(|n| !n.contains(&b'/'))?;
-    Some(e.string(&CString::new([name, b".dylib"].concat()).ok()?))
+    // A Mac's libraries end in `.dylib`; on Linux they keep their `.so`.
+    let suffix: &[u8] = if cfg!(target_os = "macos") { b".dylib" } else { b".so" };
+    Some(e.string(&CString::new([name, suffix].concat()).ok()?))
 }
 
 /// Answers null, or a string that says what went wrong.
