@@ -73,6 +73,7 @@ use sim_core::error_detail::coded;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 
+use crate::in_set::InSet;
 use crate::methods::Session;
 use crate::params::str_param;
 
@@ -142,6 +143,10 @@ struct Record {
     /// Set when a provider hosts the device (#4122); absent in every record written before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<Remote>,
+    /// The iOS device set its device is in (#6070); absent for the default set, on Android, and in every
+    /// record written before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_set: Option<String>,
     /// The artifact directory `session_open` named (#4283); absent without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     artifacts: Option<artifacts::Config>,
@@ -1180,6 +1185,7 @@ fn commit(t: &mut dyn Methods, open: &Opening<'_>, target: &Target<'_>, mut read
             release: None,
         },
         remote: open.remote.clone(),
+        device_set: if target.platform == Platform::Ios { crate::default_device_set().ok().flatten() } else { None },
         artifacts: open.asked.artifacts.clone(),
         capture: None,
         request: open.asked.request.clone(),
@@ -1371,6 +1377,7 @@ fn finish(
     if record.state != State::Open {
         return Ok(ended::again(&record));
     }
+    let t: &mut dyn Methods = &mut InSet::one(t, record.device_set.as_deref());
     // Before the reset, which takes the apps and their logs away.
     let captured = match (&record.artifacts, &record.capture) {
         (Some(c), Some(on)) => capture::finish(t, &c.dir, &record, on, outcome == "session_close"),
@@ -1638,10 +1645,11 @@ fn exited(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
             .is_ok_and(|all| all.iter().any(|i| i.observed_at_ms >= opened_ms(r)))
 }
 
-/// Whether the session's local device is there: listed, or in the namespace's other iOS device set,
-/// which an older simee uses and this command doesn't list (#6026).
+/// Whether the session's local device is there: listed, or in an iOS device set this command doesn't
+/// list: the session's own (#6070), or the namespace's other one, which an older simee uses (#6026).
 fn there(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
-    found.is_some() || (r.platform == Platform::Ios && sim_core::namespace::has_device(&store.state, &r.device))
+    let own = || r.device_set.as_ref().is_some_and(|set| sim_core::namespace::in_set(Path::new(set), &r.device));
+    found.is_some() || (r.platform == Platform::Ios && (own() || sim_core::namespace::has_device(&store.state, &r.device)))
 }
 
 /// Whether the session's local device is lost.
@@ -1773,6 +1781,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
         finish(t, store, providers, session, &ending, now_ms, why)?;
     }
     for r in store.read()?.iter().filter(|r| r.state == State::Open) {
+        let t: &mut dyn Methods = &mut InSet::one(t, r.device_set.as_deref());
         // Reattach: the lease table may have lost the session's lease (a restart of the table). Not
         // for a session whose time is up, which another process may be releasing.
         if lapsed(r).is_some() || held(t, &r.device) {
@@ -1817,6 +1826,7 @@ fn fail(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, sessi
     if let Some(r) = record {
         note_lost(store, &r, now_ms);
         store.live.remove(&r.session);
+        let t: &mut dyn Methods = &mut InSet::one(t, r.device_set.as_deref());
         let _ = lease(t, &r.device, "release", &r.owner, 1);
         if let Some(c) = &r.artifacts {
             let left = capture::lost(t, &c.dir, &r, &r.capture.clone().unwrap_or_default(), now_ms);
