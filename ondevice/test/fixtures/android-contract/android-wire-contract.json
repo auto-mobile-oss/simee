@@ -18245,6 +18245,12 @@
         "type": "boolean",
         "nullable": true,
         "hasDefault": true
+      },
+      {
+        "name": "pictureInPicture",
+        "type": "boolean",
+        "nullable": true,
+        "hasDefault": true
       }
     ],
     "webView": [

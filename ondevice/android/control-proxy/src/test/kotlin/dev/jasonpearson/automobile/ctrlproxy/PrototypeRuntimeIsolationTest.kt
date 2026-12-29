@@ -167,6 +167,13 @@ class PrototypeRuntimeIsolationTest {
   }
 
   @Test
+  fun `neither host offers picture-in-picture`() {
+    val advertised = overlay.registry.capabilities + saved.registry.capabilities
+    assertTrue("prototype_platform_media_fullscreen_v1" in advertised)
+    assertFalse("prototype_platform_media_pip_v1" in advertised)
+  }
+
+  @Test
   fun `service blocked modules and per call capabilities are not advertised`() {
     assertAdvertisement(overlay, SERVICE_MODULES + debugModules)
   }
@@ -254,7 +261,9 @@ class PrototypeRuntimeIsolationTest {
      */
     private val EXEMPT_CALL_CAPABILITIES =
       mapOf(
-        "media" to setOf("prototype_platform_media_queue_v1"),
+        // The overlay never has picture-in-picture (#4078); only a stamped app does.
+        "media" to
+          setOf("prototype_platform_media_pip_v1", "prototype_platform_media_queue_v1"),
       )
     /** Of [debugModules], the ones whose calls need permissions. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
