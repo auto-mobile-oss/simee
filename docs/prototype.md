@@ -750,6 +750,10 @@ surface unless `theme.colors` is set. A bar's
 `ios.bottomAccessory` is any node, drawn above the tabs; it is checked like the rest of the spec, except on Android, which never
 draws it. It stays above the tabs under `onScroll: minimize`, and on a node that isn't a bar it is ignored. Android's look is Material 3 either way.
 
+Reference pictures of this look are in `ondevice/goldens/prototype/`, one folder per platform and version.
+`scripts/prototype-goldens.py` shows each screen of `screens.json` on a device and compares it with its picture;
+`--record` replaces them. CI doesn't run it: it needs a device.
+
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where
 there is more to scroll to; `none` draws nothing, and `fadeEdges` wins when a scroll has both.

@@ -40,6 +40,15 @@ final class PrototypePlatformControlsTests: XCTestCase {
         }
     }
 
+    /// A row cut off the shadow of the floating button in it (iOS 26.5).
+    func testOnlyANodeTheSpecShapesCutsItsContent() {
+        for type in ["row", "box", "fab", "bottomNav"] {
+            XCTAssertFalse(PrototypeStyleCorners.clipsContent(nodeType: type, authorsShape: false))
+            XCTAssertTrue(PrototypeStyleCorners.clipsContent(nodeType: type, authorsShape: true))
+        }
+        XCTAssertFalse(PrototypeStyleCorners.clipsContent(nodeType: "card", authorsShape: true))
+    }
+
     /// Its tag names the layout only: without this SwiftUI gives it to every element inside.
     func testAnAdaptiveLayoutKeepsTheTagsInsideIt() {
         XCTAssertEqual(prototypeAccessibilityGrouping(type: "adaptive", tappable: false), .contain)
