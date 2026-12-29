@@ -303,9 +303,12 @@ pub(super) fn read(ed: &Editor, ino: &Inode) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Bytes and where they go.
+type Placed = (u64, Vec<u8>);
+
 /// The physical clusters that put `edits` (byte in the file, bytes) into the compressed file `ino`, each as long as it is now:
 /// (byte in the filesystem, bytes). None when one with its changes doesn't fit where it was, however it is compressed.
-pub(super) fn edited(ed: &Editor, ino: &Inode, edits: &[(u64, Vec<u8>)]) -> io::Result<Option<Vec<(u64, Vec<u8>)>>> {
+pub(super) fn edited(ed: &Editor, ino: &Inode, edits: &[Placed]) -> io::Result<Option<Vec<Placed>>> {
     // Without the padding a block says nowhere how long it is, and with shared clusters another file may read the same one.
     if ed.incompat & INCOMPAT_LZ4_0PADDING == 0 || ed.incompat & INCOMPAT_SHARED != 0 {
         return Ok(None);
