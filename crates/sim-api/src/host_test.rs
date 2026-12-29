@@ -371,10 +371,12 @@ impl WorkDir {
 
     /// The directory `dir`, made here: one that is there already is somebody else's, and an error.
     fn at(dir: PathBuf) -> Result<WorkDir, String> {
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+        // Windows gives a new folder its parent's access list, and the user's own temporary folder is closed to others.
+        #[cfg(not(unix))]
+        let made = std::fs::create_dir(&dir);
+        made.map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(WorkDir(dir))
     }
 
