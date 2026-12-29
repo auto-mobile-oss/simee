@@ -116,7 +116,8 @@ pub(crate) fn arrange(o: &mut Observation, rotation: u8) -> Ranks {
     for w in o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)) {
         let known = cards.len();
         collect(&w.root, &mut cards, &mut menu);
-        if cards.len() > known {
+        // An unfolded iPhone Duo's dark outer screen has a switcher too: the larger one is in use.
+        if cards.len() > known && w.bounds.map(|b| b.area()) > screen.map(|b: Bounds| b.area()) {
             screen = w.bounds;
         }
     }

@@ -855,6 +855,20 @@ impl AppOrder {
         self.launched = Some(pid);
     }
 
+    /// [`AppOrder::apply`] for a read whose interface is turned `rotation`, or, on an iPhone Duo's
+    /// inner screen, shown on `panel`. The panel's windows are turned upright first
+    /// ([`upright_on`]): SpringBoard gives the app's card in the panel's stored space, which no
+    /// window of the app, laid out upright, fits (#5917).
+    pub fn apply_on(&mut self, o: &mut Observation, rotation: u8, panel: Option<Panel>) {
+        match panel {
+            Some(panel) => {
+                upright_on(o, panel);
+                self.apply(o, 0);
+            }
+            None => self.apply(o, rotation),
+        }
+    }
+
     /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
     /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
     /// then the others as they were. SpringBoard's windows keep their places. The focus is found

@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::super::ios_act::press_point;
-use super::super::ios_ax::{AppOrder, Observation, Reply, Screen, WindowKind, parse};
+use super::super::ios_ax::{AppOrder, Observation, Panel, Reply, Screen, WindowKind, parse};
 use super::super::{A11yNode, Bounds, ios_wire};
 
 const SCREEN: Screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
@@ -417,4 +417,41 @@ fn springboards_elements_turn_and_a_widgets_content_moves() {
     let before = find(&o, "Contacts").expect("icon").1.bounds;
     AppOrder::default().apply(&mut o, 0);
     assert_eq!(find(&o, "Contacts").expect("icon").1.bounds, before);
+}
+
+/// An unfolded iPhone Duo with Settings in front, in the sizes issue #5917 and the read of #2998
+/// give: the app upright on the inner screen (951 x 669 points), SpringBoard's inner windows in the
+/// stored panel's space (669 x 951), its outer screen's (466 x 678) dark. Not a recorded read.
+fn unfolded_duo(outer_last: bool) -> Observation {
+    let switcher = |[w, h]: [f64; 2]| {
+        json!({"class": "SBMainSwitcherWindow", "type": 2, "frame": [0, 0, w, h],
+               "children": [card(SETTINGS.1, "Settings", [0.0, 0.0, w, h], false)]})
+    };
+    let mut windows = vec![switcher([669.0, 951.0]), switcher([466.0, 678.0])];
+    if !outer_last {
+        windows.reverse();
+    }
+    let sb = json!({"pid": 1, "bundle": "com.apple.springboard", "role": "springboard",
+                    "tree": {"class": "App", "type": 1, "children": windows}});
+    let about = el("Row", "About", [16.0, 320.0, 354.0, 52.0], vec![]);
+    let body = json!({"t": "observe", "v": 1, "ms": 1, "processes": [sb, app(SETTINGS, [951.0, 669.0], vec![about])]}).to_string();
+    match parse(body.as_bytes(), Screen { scale: 3.0, width_px: 1398, height_px: 2034 }).expect("read") {
+        Reply::Observation(o) => o,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_front_app_of_an_unfolded_duo_stays_where_it_is() {
+    for turn in [1, 3] {
+        for outer_last in [false, true] {
+            let mut o = unfolded_duo(outer_last);
+            AppOrder::default().apply_on(&mut o, turn, Some(Panel { raw: (2007, 2853), scale: 3.0, turn }));
+            assert!(o.errors.is_empty(), "turn {turn}: {:?}", o.errors);
+            let settings = o.windows.iter().find(|w| w.pid == SETTINGS.0).expect("the app's window");
+            assert_eq!(settings.bounds, Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 }), "turn {turn}");
+            let about = all(&settings.root).into_iter().find(|n| n.label.as_deref() == Some("About")).expect("About");
+            assert_eq!(about.bounds, Some(Bounds { x: 48, y: 960, width: 1062, height: 156 }), "turn {turn}");
+        }
+    }
 }
