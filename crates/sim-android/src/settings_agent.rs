@@ -5,7 +5,7 @@
 //! ([`crate::ui`]), uiautomator and instrumentation tests.
 //!
 //! It is carried, pushed and run like the UI server: simee's own `native/SimeeSettings.dex`, built by
-//! `native/build.sh` and cached by source hash ([`dex`]; a checkout whose source changed since
+//! `native/build.sh` and cached by the hash of the source and that dex ([`dex`]; a checkout whose source changed since
 //! compiles it with `javac` and `d8`), pushed to `/data/local/tmp`, run detached as shell
 //! (`CLASSPATH=<dex> setsid app_process /system/bin SimeeSettings <version>`). One runs per device,
 //! started by the first call that finds none and reused by every later one; [`Adb::settings_agent_stop`]
@@ -31,6 +31,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -40,7 +41,6 @@ use crate::Android;
 use crate::adb::OpError;
 use crate::adb::native::{DROPPED, dropped};
 use crate::apps::{Adb, failure};
-use crate::compose_inspector::fnv1a;
 use crate::ui::{self, Embedded, Program};
 
 /// The agent's Java source.
@@ -62,10 +62,11 @@ const FORWARD_LEAST: Duration = Duration::from_secs(1);
 /// The lowest API the agent runs on: the provider's DELETE_ and LIST_ calls are Android 11's.
 pub const MIN_API: u32 = 30;
 
-/// The agent's version: its source's hash, in its dex's name, on its command line and in every
+/// The agent's version: the hash of its source and of simee's own dex, in its dex's name, on its command line and in every
 /// request, so a device never answers from a stale build.
 pub fn version() -> String {
-    format!("{:016x}", fnv1a(SOURCE))
+    static VERSION: LazyLock<String> = LazyLock::new(|| ui::program_version(SOURCE, &EMBEDDED));
+    VERSION.clone()
 }
 
 /// The dex's file name, on the host and on the device.
@@ -95,16 +96,24 @@ pub fn local_dex(android: &Android) -> Result<PathBuf, String> {
     }
 }
 
-/// Whether this host can supply the agent: its dex is given, simee's own or cached, or the
+/// Whether this host can supply the agent: its dex is given, or simee's own is in the cache (written there now, so a
+/// cache that can't be written says so here and not inside the action), or a build of a changed source is, or the
 /// toolchain that builds it is here. Touches no device, so `backend: auto` can fall back to stock when it can't.
 pub fn available(android: &Android) -> Result<(), String> {
     if let Some(dex) = &android.settings_agent_dex {
         return if dex.is_file() { Ok(()) } else { Err(format!("the settings agent's dex {} isn't a file", dex.display())) };
     }
-    if embedded() || ui::cache_dir().join(dex_name()).is_file() {
+    available_in(&ui::cache_dir(), android.env.sdk_root.as_deref())
+}
+
+fn available_in(cache: &Path, sdk_root: Option<&Path>) -> Result<(), String> {
+    if embedded() {
+        return ui::dex_of(&program(), cache, sdk_root).map(drop).map_err(|e| format!("the settings agent: {e}"));
+    }
+    if cache.join(dex_name()).is_file() {
         return Ok(());
     }
-    ui::toolchain(&program(), android.env.sdk_root.as_deref()).map(|_| ()).map_err(|e| e.replace("the UI server", "the settings agent"))
+    ui::toolchain(&program(), sdk_root).map(drop).map_err(|e| e.replace("the UI server", "the settings agent"))
 }
 
 /// One provider call: what the agent's reply carries.
@@ -717,6 +726,37 @@ mod tests {
         let s = install_dex_script("/data/local/tmp/.x");
         assert!(s.contains(&format!("; mv -f /data/local/tmp/.x /data/local/tmp/{}", dex_name())), "{s}");
         assert!(s.contains("simee-settings-*.dex"), "{s}");
+    }
+
+    /// `backend: auto` asks before the action, so a cache that can't take the dex sends it to stock.
+    #[test]
+    fn a_cache_that_cant_be_written_makes_the_agent_unavailable() {
+        let d = sim_core::scratch::Scratch::new("simee-settings-cache");
+        let cache = d.join("cache");
+        assert_eq!(available_in(&cache, None), Ok(()));
+        assert_eq!(std::fs::read(cache.join(dex_name())).expect("written before the action"), EMBEDDED.dex);
+        // A file where the cache should be fails for every user, root too.
+        std::fs::write(d.join("file"), b"").expect("file");
+        let e = available_in(&d.join("file"), None).expect_err("not a directory");
+        assert!(e.starts_with("the settings agent: couldn't write") && e.contains(sim_core::dirs::CACHE_ENV), "{e}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = d.join("locked");
+            std::fs::create_dir(&locked).expect("dir");
+            let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).expect("chmod");
+            mode(0o555);
+            let root_writes = std::fs::write(locked.join("probe"), b"").is_ok();
+            let e = available_in(&locked, None);
+            // A read-only cache that already has the dex serves it.
+            mode(0o755);
+            assert_eq!(available_in(&locked, None), Ok(()));
+            mode(0o555);
+            let filled = available_in(&locked, None);
+            mode(0o755);
+            assert!(root_writes || e.is_err_and(|e| e.contains("couldn't write")), "a read-only folder");
+            assert_eq!(filled, Ok(()));
+        }
     }
 
     /// Builds the agent with this host's JDK and SDK when it has them (as `ui_tests` builds the UI

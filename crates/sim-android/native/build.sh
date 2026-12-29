@@ -5,7 +5,7 @@
 #
 # The same source gives the same bytes: D8 is pinned (the jar crates/emu-hostart's dexes are built with), and so is
 # javac's major version, because each writes slightly different classes. The platform only has to have the APIs the
-# sources name: from Android 14 on, each gives the same dex. Needs JDK 21, and curl and unzip for what isn't on this
+# sources name: those listed below each give the same dex. Needs JDK 21, and curl and unzip for what isn't on this
 # host yet: D8 is kept in the cache ../../emu-hostart/pinned.sh names, and the platform comes from ANDROID_HOME when
 # it has it.
 #
@@ -44,9 +44,16 @@ done
   exit 1
 }
 
-# The platform bazel/android/sdk.bzl pins.
-platform=${ANDROID_HOME:-/nonexistent}/platforms/android-37.1/android.jar
-if [[ ! -s $platform ]]; then
+# A platform this gives the same dex with, else the one bazel/android/sdk.bzl pins.
+platform=""
+for p in 37.1 37.2 36; do
+  jar=${ANDROID_HOME:-/nonexistent}/platforms/android-$p/android.jar
+  if [[ -s $jar ]]; then
+    platform=$jar
+    break
+  fi
+done
+if [[ -z $platform ]]; then
   zip="platform-37.1_r01.zip"
   fetch_pinned "$zip https://dl.google.com/android/repository/$zip cadf0a541847820ea3d8ffc5c192562a18376cf9ba510bf9659c772f9a442184"
   platform=$work/android.jar

@@ -1465,6 +1465,13 @@ fn the_carried_dexes_are_built_from_the_sources_beside_them() {
     assert!(!crate::jdk::needed(), "so no host is asked for a JDK");
 }
 
+#[test]
+fn a_dex_rebuilt_from_the_same_source_is_another_version() {
+    let of = |dex| program_version(SOURCE, &Embedded::new(dex, ""));
+    assert_ne!(of(b"dex one"), of(b"dex two"));
+    assert_eq!(version(), of(EMBEDDED.dex));
+}
+
 /// This test's name, for the copy of itself it runs.
 const NO_TOOLS: &str = "ui::tests::a_host_with_no_jdk_and_no_build_tools_has_both_dexes";
 

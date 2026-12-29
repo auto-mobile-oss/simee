@@ -4,7 +4,7 @@
 //!
 //! The server is Java, and simee carries its dex: `native/SimeeUi.dex`, built by `native/build.sh`, so a
 //! host needs no JDK and no SDK build-tools (#6012). [`dex`] writes it to the cache, named by the
-//! source's hash. Only a checkout whose source differs from the one the dex was built from builds it
+//! hash of the source and that dex. Only a checkout whose source differs from the one the dex was built from builds it
 //! on this host, with `javac` and the SDK's `d8`. It is pushed to `/data/local/tmp` and runs as the shell
 //! user, detached with `setsid` (`CLASSPATH=<dex> app_process /system/bin SimeeUi <version>`), the
 //! way scrcpy runs its server. It holds the device's one UiAutomation connection while it runs, so
@@ -26,8 +26,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -38,7 +38,6 @@ use sim_core::ui_events::{self, UiEvent};
 
 use crate::adb::OpError;
 use crate::apps::{Adb, failure};
-use crate::compose_inspector::fnv1a;
 use crate::jdk::{Jdk, Places};
 
 /// The server's Java source.
@@ -153,10 +152,11 @@ pub const ANSWER_LIMIT: Duration = Duration::from_secs(15);
 /// The lowest API the server runs on (`d8 --min-api`).
 const MIN_API: u32 = 29;
 
-/// The server's version: its source's hash, in its dex's name and on its command line, so a device
+/// The server's version: the hash of its source and of simee's own dex, in its dex's name and on its command line, so a device
 /// never runs a stale build.
 pub fn version() -> String {
-    format!("{:016x}", fnv1a(SOURCE))
+    static VERSION: LazyLock<String> = LazyLock::new(|| program_version(SOURCE, &EMBEDDED));
+    VERSION.clone()
 }
 
 /// The dex's file name, on the host and on the device.
@@ -188,6 +188,12 @@ impl Embedded {
     pub(crate) fn is_of(&self, source: &str) -> bool {
         *self.current.get_or_init(|| self.sums.split_whitespace().next() == Some(sha256(source.as_bytes()).as_str()))
     }
+}
+
+/// A program's version, 16 digits. The dex counts too: one rebuilt from the same source (another D8, other flags)
+/// replaces the one a device has.
+pub(crate) fn program_version(source: &str, embedded: &Embedded) -> String {
+    sha256(&[source.as_bytes(), embedded.dex].concat())[..16].to_owned()
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
