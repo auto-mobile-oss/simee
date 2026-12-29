@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "elf", "loader", "jni"]
 categories = ["emulators"]
-include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/src", "/abi/names.tsv"]
 
 [lib]
 doctest = false
@@ -19,6 +19,10 @@ doctest = false
 [dependencies]
 emu-elfmath.workspace = true
 emu-libset.workspace = true
+
+# The scan of an x86-64 library's code for what it reads of the thread pointer: where the loader runs it.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+emu-x86dec = { workspace = true }
 
 [build-dependencies]
 emu-elfmath = { workspace = true, features = ["source"] }

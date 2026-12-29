@@ -7,9 +7,9 @@ use emu_elfmath::{Layout, RelrWalk, Template, u64_at};
 
 use crate::exports::{Block, Exports};
 use crate::memory::{Area, Entry, Image, Thunks};
-use crate::plan::{Headers, Place, Symbol, Tables, Target, relocations, unpacked};
+use crate::plan::{Headers, Place, Symbol, Tables, Target, refused, relocations, unpacked};
 use crate::thread::{self, Variables};
-use crate::{android, bionic, thunk};
+use crate::{android, bionic};
 
 type Load<T> = Result<T, String>;
 
@@ -98,7 +98,7 @@ pub fn address(scope: &[Source], name: &CStr) -> Option<u64> {
 
 impl File {
     pub fn read(path: &CStr, bytes: Vec<u8>) -> Load<File> {
-        let headers = Headers::read(&bytes)?;
+        let headers = Headers::read(&bytes, crate::arch::MACHINE)?;
         let mut it = File { path: path.into(), bytes, headers, needed: Vec::new(), soname: None, global: false, symbolic: false };
         let tables = Tables::read(&it.bytes, &it.headers, it.layout()?)?;
         let text = |n: u32| tables.name(n).map(|s| s.to_string_lossy().into_owned());
@@ -126,6 +126,7 @@ impl File {
         };
         let image = Image::new(layout, &self.bytes, &self.headers)?;
         let base = image.base();
+
         let block = variables.map(|t| Block { slot, size: t.size() });
         let exports = Arc::new(Exports::new(&tables, base, image.span(), block));
         // The headers' places are the image's.
@@ -144,13 +145,21 @@ impl Part<'_> {
         let Part { file, tables, mut image, variables, exports, segments: _ } = self;
         let name = CString::new(file.path.to_bytes().rsplit(|&b| b == b'/').next().unwrap_or_default()).unwrap_or_default();
         let (missing, places) = (Vec::new(), Vec::new());
-        let mut done = Relocating { tables: &tables, name: &name, exports: &exports, scope, missing, places, bound: 0, relocations: 0 };
+        let mut done = Relocating {
+            tables: &tables,
+            x86: file.headers.x86,
+            name: &name,
+            exports: &exports,
+            scope,
+            missing,
+            places,
+            bound: 0,
+            relocations: 0,
+        };
         let stubs = done.relocate(&mut image)?;
         let (missing, places, bound, relocations) = (done.missing, done.places, done.bound, done.relocations);
 
-        let reads = image.replace(thread::key(), thread::slow(), || {
-            android::stop(&name, c"the instruction", c"msr TPIDR_EL0 (a write of the thread pointer)")
-        })?;
+        let reads = rewrite(&mut image, &name)?;
         let (at, size) = tables.init;
         let init = if size == 0 { Vec::new() } else { image.words(at, size).ok_or("a table is out of bounds")? };
         let first = (tables.first != 0).then(|| image.function(tables.first));
@@ -172,8 +181,12 @@ impl Part<'_> {
                     .ok_or("its thread-local variables are out of bounds")?,
             ),
         };
+        let image = image.finish(&file.headers.relro)?;
+        // C++'s unwinder asks `dl_iterate_phdr` where the library's exception tables are.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        bionic::loaded::register(exports.base, &file.path, &file.headers.raw);
         Ok(Library {
-            image: image.finish(&file.headers.relro)?,
+            image,
             _stubs: stubs.map(Thunks::finish).transpose()?,
             _places: places,
             path: file.path.clone(),
@@ -205,8 +218,24 @@ fn is(strings: &[u8], n: u32, name: &[u8]) -> bool {
     strings.get(n as usize..).is_some_and(|s| s.starts_with(name))
 }
 
+/// Replaces the instructions of an arm64 library that can't stay. Answers how many read the thread pointer.
+#[cfg(target_arch = "aarch64")]
+fn rewrite(image: &mut Image<'_>, name: &CStr) -> Load<usize> {
+    image.replace(thread::key(), thread::slow(), || {
+        android::stop(name, c"the instruction", c"msr TPIDR_EL0 (a write of the thread pointer)")
+    })
+}
+
+/// Nothing of an x86-64 library's code is replaced: `Image::new` looked through it and refused what it may not do.
+#[cfg(target_arch = "x86_64")]
+fn rewrite(_image: &mut Image<'_>, _name: &CStr) -> Load<usize> {
+    Ok(0)
+}
+
 struct Relocating<'a> {
     tables: &'a Tables<'a>,
+    /// The library is an x86-64 one.
+    x86: bool,
     name: &'a CStr,
     /// The library's own.
     exports: &'a Exports,
@@ -237,15 +266,15 @@ impl<'a> Relocating<'a> {
         // What each symbol was bound to, once it was looked for.
         let mut found = vec![None; symbols.count as usize];
         // What only the second table names is only ever called.
-        let read = unpacked(self.tables.packed, image.span() / 8).map(|r| (r, false));
-        let read = read.chain(relocations(self.tables.rela).map(|r| (Ok(r), false)));
-        for (r, called) in read.chain(relocations(self.tables.plt).map(|r| (Ok(r), true))) {
+        let read = unpacked(self.tables.packed, image.span() / 8, self.x86).map(|r| (r, false));
+        let read = read.chain(relocations(self.tables.rela, self.x86).map(|r| (Ok(r), false)));
+        for (r, called) in read.chain(relocations(self.tables.plt, self.x86).map(|r| (Ok(r), true))) {
             let r = r?;
             let value = match r.target {
                 Target::Image => image.base(),
                 // The symbol that stands for none.
                 Target::Symbol(0) => 0,
-                Target::Unknown(n) => return Err(format!("relocation type {n}")),
+                Target::Unknown(n) => return Err(refused(n, self.x86)),
                 Target::Symbol(n) => {
                     let symbol = self.symbol(n)?;
                     match found[n as usize] {
@@ -254,10 +283,18 @@ impl<'a> Relocating<'a> {
                     }
                 }
                 Target::Variable(n) => {
-                    let place = Box::new(self.variable(n, r.addend)?);
-                    image.write(r.at, thread::variable_place())?;
-                    image.write(r.at.checked_add(8).ok_or(OUTSIDE)?, std::ptr::from_ref(&*place) as u64)?;
-                    self.places.push(place);
+                    self.descriptor(image, r.at, n, r.addend)?;
+                    continue;
+                }
+                // `__tls_get_addr`'s index: the module's number, and then the variable's place in its block.
+                Target::Module(n) => {
+                    let (slot, _) = self.variable(n, 0)?;
+                    image.write(r.at, slot as u64 + 1)?;
+                    self.relocations += 1;
+                    continue;
+                }
+                Target::Offset(n) => {
+                    image.write(r.at, self.variable(n, r.addend)?.1)?;
                     self.relocations += 1;
                     continue;
                 }
@@ -324,9 +361,8 @@ impl<'a> Relocating<'a> {
         stubs.and_then(|t| t.push(&code)).ok_or_else(|| "no room for what replaces its missing functions".into())
     }
 
-    /// Where the thread-local variable of symbol `n` is: its block's slot, in bytes from the thread pointer, and its
-    /// place in the block.
-    fn variable(&self, n: u32, addend: u64) -> Load<[u64; 2]> {
+    /// Where the thread-local variable of symbol `n` is: the number of its library's block, and its place in the block.
+    fn variable(&self, n: u32, addend: u64) -> Load<(usize, u64)> {
         let none = |s: Option<Symbol>| {
             let name = s.map_or_else(|| "with no name".into(), |s| self.text(s));
             format!("the thread-local variable {name} isn't there")
@@ -343,7 +379,26 @@ impl<'a> Relocating<'a> {
         };
         let at = value.wrapping_add(addend);
         let block = of.block.filter(|b| at <= b.size).ok_or_else(|| none(s))?;
-        Ok([thread::slot(block.slot), at])
+        Ok((block.slot, at))
+    }
+
+    /// Writes the descriptor that arm64's code asks for a thread-local variable with: the code that answers, and the two
+    /// words that lead to the variable's place.
+    #[cfg(target_arch = "aarch64")]
+    fn descriptor(&mut self, image: &mut Image<'_>, at: u64, n: u32, addend: u64) -> Load<()> {
+        let (slot, place) = self.variable(n, addend)?;
+        let place = Box::new([thread::slot(slot), place]);
+        image.write(at, thread::variable_place())?;
+        image.write(at.checked_add(8).ok_or(OUTSIDE)?, std::ptr::from_ref(&*place) as u64)?;
+        self.places.push(place);
+        self.relocations += 1;
+        Ok(())
+    }
+
+    /// x86-64 has no descriptors: `Target::Variable` is never made for it.
+    #[cfg(target_arch = "x86_64")]
+    fn descriptor(&mut self, _image: &mut Image<'_>, _at: u64, _n: u32, _addend: u64) -> Load<()> {
+        Err("a descriptor of a thread-local variable (an arm64 relocation)".into())
     }
 
     fn text(&self, s: Symbol) -> String {
@@ -353,4 +408,5 @@ impl<'a> Relocating<'a> {
 
 const OUTSIDE: &str = "a relocation is not in the library's data";
 
-const _: () = assert!(thunk::EACH == 17 * 4);
+#[cfg(target_arch = "aarch64")]
+const _: () = assert!(crate::thunk::EACH == 17 * 4);

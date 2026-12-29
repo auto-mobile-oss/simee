@@ -3641,6 +3641,7 @@ version = "0.6.0"
 dependencies = [
  "simee-emu-elfmath",
  "simee-emu-libset",
+ "simee-emu-x86dec",
 ]
 
 [[package]]

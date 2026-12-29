@@ -53,6 +53,8 @@ mod os;
 use arch::arm64::calls;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 use arch::arm64::thunk;
+#[cfg(all(any(in_process, test), target_os = "linux", target_arch = "x86_64"))]
+use arch::x86_64::thunk;
 #[cfg(all(
     any(in_process, test),
     any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
@@ -81,7 +83,10 @@ mod quad;
 #[forbid(unsafe_code)]
 mod wide;
 
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod android;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod assets;
@@ -94,14 +99,20 @@ mod bitmap;
 mod dl;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod jni;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 #[forbid(unsafe_code)]
 mod library;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod loads;
 #[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
 mod looper;
-#[cfg(all(any(in_process, test), target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    any(in_process, test),
+    any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))
+))]
 mod memory;
 #[cfg(all(
     any(in_process, test),

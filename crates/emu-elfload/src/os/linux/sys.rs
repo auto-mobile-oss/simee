@@ -34,6 +34,12 @@ unsafe extern "C" {
 /// `dlsym`'s handle for "the first object that has it, in the order the process searched".
 pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
+/// What `mprotect` to run asks of the processor's caches on arm64. An x86-64 processor keeps them coherent.
+///
+/// # Safety
+/// Takes no pointer that it follows.
+pub unsafe fn sys_icache_invalidate(_at: *mut c_void, _size: usize) {}
+
 /// New pages, zero, at an address of the system's choice.
 pub fn map(size: usize, protection: c_int) -> Option<*mut u8> {
     // SAFETY: an anonymous mapping where the kernel likes touches nothing that exists.

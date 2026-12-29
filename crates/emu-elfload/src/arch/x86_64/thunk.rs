@@ -3,6 +3,9 @@
 //! rewritten (no instruction of it can't stay), so what is written here is what stands for what the host doesn't
 //! have, and the entries that a native method or a function with `...` reaches.
 
+/// What code is written in: bytes.
+pub type Unit = u8;
+
 /// The room each piece of code takes at most: 42 bytes, rounded up to the 16 that code is aligned to.
 pub const EACH: usize = 48;
 
@@ -20,19 +23,19 @@ fn movabs(register: u8, value: u64) -> [u8; 10] {
 const JMP_RAX: [u8; 2] = [0xff, 0xe0];
 
 /// Jumps to `to` with these in rdi, rsi and rdx.
-pub fn call(arguments: [u64; 3], to: u64) -> Vec<u8> {
+pub fn call(arguments: [u64; 3], to: u64) -> Vec<Unit> {
     let [a, b, c] = arguments;
     // rdi is 7, rsi 6, rdx 2, rax 0.
     [movabs(7, a), movabs(6, b), movabs(2, c), movabs(0, to)].concat().into_iter().chain(JMP_RAX).collect()
 }
 
 /// A registered native's entry: jumps to `enter` with the library's function in r10 and the library in r11.
-pub fn native(function: u64, library: u64, enter: u64) -> Vec<u8> {
+pub fn native(function: u64, library: u64, enter: u64) -> Vec<Unit> {
     [movabs(10, function), movabs(11, library), movabs(0, enter)].concat().into_iter().chain(JMP_RAX).collect()
 }
 
 /// A function with variable arguments: jumps to `enter` with `handler` in r10 and its last argument in r11.
-pub fn variable(handler: u64, which: u64, enter: u64) -> Vec<u8> {
+pub fn variable(handler: u64, which: u64, enter: u64) -> Vec<Unit> {
     native(handler, which, enter)
 }
 

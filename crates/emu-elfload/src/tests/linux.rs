@@ -174,3 +174,160 @@ fn dl_iterate_phdr_lists_the_libraries_loaded() {
     assert_eq!(stopped, 1, "its answer is what the callback's was");
     assert!(seen.ends_with(&[0x1000, 0x2000]) && !seen.contains(&0x3000), "{seen:x?}: it stops where the callback says");
 }
+
+// What a library built by the NDK does here: loaded, relocated and called.
+
+use crate::library::{File, Library, Source};
+
+const FIXTURE: &[u8] = include_bytes!("x86_64/libfixture.so");
+const TLS: &[u8] = include_bytes!("x86_64/libtls.so");
+
+/// A library alone, with nothing but Android's own to look in; its constructors have run and its variables are published.
+/// It stays, as a loaded library does: a key's destructor that it made runs when a thread ends, in its code.
+fn load(path: &CStr, bytes: &[u8]) -> Result<&'static Library, String> {
+    let mut library = File::read(path, bytes.into())?.map(thread::free_block())?.link(&[Source::System])?;
+    if let Some(variables) = library.variables.take() {
+        thread::publish(thread::free_block(), variables);
+    }
+    for init in &library.init {
+        // SAFETY: a constructor of the library, which takes nothing, and `link` found in its code.
+        unsafe { std::mem::transmute::<usize, extern "C" fn()>(init.address())() };
+    }
+    Ok(Box::leak(Box::new(library)))
+}
+
+fn function(l: &Library, name: &CStr) -> usize {
+    crate::library::address(&[Source::Library(l.exports.clone())], name).unwrap_or_else(|| panic!("{name:?} is not in the library"))
+        as usize
+}
+
+/// Runs this test again in a process of its own, which must end the way a library that calls what the host doesn't have
+/// does: with 97, naming `what`. True in that process.
+fn ends(test: &str, what: &str) -> bool {
+    if std::env::var_os("SIMEE_CHILD").is_some() {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("tests::linux::{test}"), "--nocapture"])
+        .env("SIMEE_CHILD", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(97) && said.contains(what), "{:?}: {said}", out.status);
+    false
+}
+
+#[test]
+fn a_library_is_loaded_relocated_and_called() {
+    let l = load(c"/libfixture.so", FIXTURE).unwrap();
+    // SAFETY: the library's own functions and data, with the types fixture.c gives them.
+    unsafe {
+        let add: extern "C" fn(c_int, c_int) -> c_int = std::mem::transmute(function(&l, c"add"));
+        assert_eq!(add(20, 22), 42);
+        // R_X86_64_RELATIVE: a pointer to its own data, and to a string; R_X86_64_64: the address of its own function and of
+        // glibc's `strlen`, which was found by the name.
+        let counter = function(&l, c"counter") as *const c_int;
+        assert_eq!(*counter, 40);
+        let into = function(&l, c"into_numbers") as *const *const c_int;
+        assert_eq!([**into, **into.add(1)], [2, 4]);
+        let greeting = *(function(&l, c"greeting") as *const *const c_char);
+        assert_eq!(CStr::from_ptr(greeting).to_str().unwrap(), "hello from the fixture");
+        let adder = *(function(&l, c"adder") as *const usize);
+        assert_eq!(adder, function(&l, c"add"));
+        let strlen = *(function(&l, c"strlen_address") as *const usize);
+        assert_eq!(strlen, bionic::find(c"strlen").unwrap() as usize);
+        // JUMP_SLOT: calls glibc's functions, and `malloc` and `free` of glibc's own.
+        let length_of: extern "C" fn(*const c_char) -> usize = std::mem::transmute(function(&l, c"length_of"));
+        assert_eq!(length_of(c"four".as_ptr()), 4);
+        let copy: extern "C" fn(*const c_int, c_int) -> *mut c_int = std::mem::transmute(function(&l, c"heap_copy"));
+        let release: extern "C" fn(*mut c_void) = std::mem::transmute(function(&l, c"release"));
+        let from = [5, 6, 7];
+        let to = copy(from.as_ptr(), 3);
+        assert_eq!(std::slice::from_raw_parts(to, 3), [5, 6, 7]);
+        release(to.cast());
+        // The constructor ran before anything else, and JNI_OnLoad answers.
+        let was_loaded: extern "C" fn() -> c_int = std::mem::transmute(function(&l, c"was_loaded"));
+        assert_eq!(was_loaded(), 7);
+        let on_load: extern "C" fn(usize, usize) -> c_int = std::mem::transmute(function(&l, c"JNI_OnLoad"));
+        assert_eq!(on_load(0, 0), 0x10006);
+    }
+}
+
+#[test]
+fn what_the_library_prints_goes_through_our_arguments_and_glibcs_formats() {
+    let l = load(c"/libfixture.so", FIXTURE).unwrap();
+    // SAFETY: the functions of fixture.c.
+    unsafe {
+        let format: extern "C" fn(*mut c_char, usize, c_int, __m128i, *const c_char) -> c_int =
+            std::mem::transmute(function(&l, c"format"));
+        let mut out = [0u8; 80];
+        let n = format(out.as_mut_ptr().cast(), 80, 3, one_and_a_half(), c"x".as_ptr());
+        assert_eq!((n, text(&out).as_str()), (16, "3|1.500000|x|2.2"));
+        // Seven whole arguments and ten doubles, which don't fit the registers.
+        let stacked: extern "C" fn(*mut c_char, usize) -> c_int = std::mem::transmute(function(&l, c"format_stack"));
+        stacked(out.as_mut_ptr().cast(), 80);
+        assert_eq!(text(&out), "1 2 3 4 5 6 7 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0");
+    }
+}
+
+#[test]
+fn a_stack_protector_and_a_recursive_mutex_work() {
+    let l = load(c"/libfixture.so", FIXTURE).unwrap();
+    // SAFETY: the functions of fixture.c.
+    unsafe {
+        // The library reads the guard at %fs:0x28, which is glibc's, as it would its own on Android.
+        let guarded: extern "C" fn(*const c_char) -> c_int = std::mem::transmute(function(&l, c"guarded"));
+        assert_eq!(guarded(c"a string that is not long".as_ptr()), 25);
+        let twice: extern "C" fn() -> c_int = std::mem::transmute(function(&l, c"lock_twice"));
+        assert_eq!(twice(), 0, "a statically initialized recursive mutex can be taken twice and let go twice");
+    }
+}
+
+#[test]
+fn emulated_thread_locals_go_through_pthreads_keys() {
+    let l = load(c"/libfixture.so", FIXTURE).unwrap();
+    // SAFETY: the functions of fixture.c.
+    let (bump, text_at): (extern "C" fn() -> c_int, extern "C" fn() -> *const c_char) =
+        unsafe { (std::mem::transmute(function(&l, c"bump")), std::mem::transmute(function(&l, c"thread_text"))) };
+    assert_eq!([bump(), bump()], [6, 7]);
+    // SAFETY: a string that ends.
+    assert_eq!(unsafe { CStr::from_ptr(text_at()) }.to_str().unwrap(), "thread");
+    let there = std::thread::spawn(move || [bump(), bump()]).join().unwrap();
+    assert_eq!(there, [6, 7], "another thread has its own");
+    assert_eq!(bump(), 8);
+}
+
+#[test]
+fn elf_thread_locals_go_through_tls_get_addr() {
+    let l = load(c"/libtls.so", TLS).unwrap();
+    assert!(l.relocations >= 4);
+    // SAFETY: the functions of tls.c.
+    unsafe {
+        let bump: extern "C" fn() -> c_int = std::mem::transmute(function(&l, c"bump"));
+        let counter: extern "C" fn() -> *const c_int = std::mem::transmute(function(&l, c"counter_address"));
+        let text_at: extern "C" fn() -> *const c_char = std::mem::transmute(function(&l, c"text_address"));
+        let zeroed: extern "C" fn() -> i64 = std::mem::transmute(function(&l, c"sum_zeroed"));
+        assert_eq!([bump(), bump()], [6, 7]);
+        assert_eq!(*counter(), 7);
+        assert_eq!(CStr::from_ptr(text_at()).to_str().unwrap(), "thread", ".tdata starts as the file has it");
+        assert_eq!([zeroed(), zeroed()], [3, 6], ".tbss starts as zero");
+        let here = counter() as usize;
+        let (there, bumped) = std::thread::spawn(move || (counter() as usize, [i64::from(bump()), zeroed()])).join().unwrap();
+        assert_ne!(here, there, "each thread has its own block");
+        assert_eq!(bumped, [6, 3]);
+        let guarded: extern "C" fn(*const c_char) -> c_int = std::mem::transmute(function(&l, c"guarded"));
+        assert_eq!(guarded(c"abc".as_ptr()), 3);
+    }
+}
+
+#[test]
+fn what_the_host_doesnt_have_ends_the_run_naming_it() {
+    if !ends("what_the_host_doesnt_have_ends_the_run_naming_it", "no_such_function") {
+        return;
+    }
+    let l = load(c"/libfixture.so", FIXTURE).unwrap();
+    assert_eq!(l.missing().map(|n| n.to_str().unwrap()).collect::<Vec<_>>(), ["no_such_function"]);
+    // SAFETY: the function of fixture.c, which jumps to what stands in for the missing one.
+    unsafe { std::mem::transmute::<usize, extern "C" fn(c_int) -> c_int>(function(&l, c"calls_missing"))(1) };
+    unreachable!("the call ends the process");
+}

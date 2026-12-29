@@ -3,7 +3,8 @@
 //! relocation can change one after it was checked.
 
 use emu_elfmath::{
-    Layout, PAGE, PackedWalk, Part, Segment, SegmentKind, gnu_symbols, hash_symbols, segment_kind, strings_end, u32_at, u64_at,
+    Layout, Machine, PAGE, PackedWalk, Part, RelocKind, Segment, SegmentKind, gnu_symbols, hash_symbols, header_ok, info_symbol, info_type,
+    kind, segment_kind, strings_end, u32_at, u64_at,
 };
 
 /// The most program headers a library may have.
@@ -16,6 +17,8 @@ const SECTIONS: usize = 256;
 /// The program and section headers.
 #[derive(Debug, Default)]
 pub struct Headers {
+    /// The file is an x86-64 library: its relocation types are x86-64's.
+    pub x86: bool,
     /// PT_LOAD, but for those that take no room.
     pub segments: Vec<Segment>,
     /// PT_DYNAMIC's place and size in the image.
@@ -106,6 +109,11 @@ pub enum Target {
     Symbol(u32),
     /// Where this thread-local variable is, in two words (R_AARCH64_TLSDESC); 0 is the library's own block.
     Variable(u32),
+    /// The number of the module that has this symbol, for `__tls_get_addr` (R_X86_64_DTPMOD64); 0 is the library's own.
+    Module(u32),
+    /// The symbol's place in its module's block of thread-local variables, with the addend (R_X86_64_DTPOFF64); 0 is the
+    /// library's own module.
+    Offset(u32),
     Unknown(u32),
 }
 
@@ -121,12 +129,22 @@ fn no<T>(why: impl Into<String>) -> Read<T> {
 }
 
 impl Headers {
-    pub fn read(file: &[u8]) -> Read<Headers> {
+    /// The headers of a file for `wanted`: the machine of the host, or any that a test asks for.
+    pub fn read(file: &[u8], wanted: Machine) -> Read<Headers> {
         let short = || "bad program headers".to_owned();
-        let (class, machine) = (file.get(..6), u32_at(file, 16));
-        // An arm64 (183) shared object (3).
-        if file.len() < 64 || class != Some(b"\x7fELF\x02\x01") || machine != Some(183 << 16 | 3) {
-            return no("not an arm64 library");
+        let name = if wanted == Machine::X86_64 { "x86-64" } else { "arm64" };
+        // A 64-bit (2), little-endian (1) shared object (3) of version 1, for `wanted`.
+        let ok = file.len() >= 64
+            && header_ok(
+                wanted,
+                file[4],
+                file[5],
+                file[6],
+                u32_at(file, 16).map_or(0, |w| (w & 0xffff) as u16),
+                u32_at(file, 16).map_or(0, |w| (w >> 16) as u16),
+            );
+        if !ok || file.get(..4) != Some(b"\x7fELF") {
+            return no(format!("not an {name} library"));
         }
         let (start, sizes) = (u64_at(file, 32).ok_or_else(short)?, u64_at(file, 52).ok_or_else(short)?);
         // e_phentsize and e_phnum.
@@ -134,7 +152,7 @@ impl Headers {
         if each != 56 || count > HEADERS || start % 8 != 0 {
             return Err(short());
         }
-        let mut found = Headers::default();
+        let mut found = Headers { x86: wanted == Machine::X86_64, ..Headers::default() };
         let mut small = false;
         for i in 0..count {
             let at = start.checked_add(56 * i).ok_or_else(short)?;
@@ -331,27 +349,55 @@ impl Symbols<'_> {
     }
 }
 
-/// The entries of a table of relocations with addends.
-pub fn relocations(table: &[u8]) -> impl Iterator<Item = Relocation> + '_ {
-    (0..table.len() as u64 / 24).map_while(|i| {
+/// The entries of a table of relocations with addends, of an x86-64 library when `x86` says so.
+pub fn relocations(table: &[u8], x86: bool) -> impl Iterator<Item = Relocation> + '_ {
+    (0..table.len() as u64 / 24).map_while(move |i| {
         let (at, info, addend) = (u64_at(table, 24 * i)?, u64_at(table, 24 * i + 8)?, u64_at(table, 24 * i + 16)?);
-        Some(relocation(at, info, addend))
+        Some(relocation(at, info, addend, x86))
     })
 }
 
-fn relocation(at: u64, info: u64, addend: u64) -> Relocation {
-    let target = match info as u32 {
-        1027 => Target::Image,
-        1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
-        1031 => Target::Variable((info >> 32) as u32),
-        other => Target::Unknown(other),
+fn relocation(at: u64, info: u64, addend: u64, x86: bool) -> Relocation {
+    let target = if x86 {
+        let symbol = info_symbol(info);
+        match kind(info_type(info)) {
+            Some(RelocKind::Relative) => Target::Image,
+            Some(RelocKind::Abs64 | RelocKind::GlobDat | RelocKind::JumpSlot) => Target::Symbol(symbol),
+            Some(RelocKind::DtpMod64) => Target::Module(symbol),
+            Some(RelocKind::DtpOff64) => Target::Offset(symbol),
+            // By its number: `R_X86_64_NONE`, `PC32`, `TPOFF64` and `IRELATIVE` among them, and any that bionic has no use for.
+            _ => Target::Unknown(info_type(info)),
+        }
+    } else {
+        match info as u32 {
+            1027 => Target::Image,
+            1025 | 1026 | 257 => Target::Symbol((info >> 32) as u32),
+            1031 => Target::Variable((info >> 32) as u32),
+            other => Target::Unknown(other),
+        }
     };
     Relocation { at, addend, target }
 }
 
+/// What a relocation type that is refused is, for the message: its number, and its name when it has one that the
+/// library's reader knows.
+pub fn refused(n: u32, x86: bool) -> String {
+    let name = match (x86, n) {
+        (true, 0) => "R_X86_64_NONE",
+        (true, 2) => "R_X86_64_PC32, a 32-bit distance, which a library built to be placed anywhere has no use for",
+        (true, 18) => {
+            "R_X86_64_TPOFF64: a thread-local variable at a fixed distance below the thread pointer, which glibc's threads have no room for"
+        }
+        (true, 36) => "R_X86_64_TLSDESC, which bionic has for arm64 and riscv64 only",
+        (true, 37) => "R_X86_64_IRELATIVE, whose function has to be called while the library is relocated",
+        _ => "",
+    };
+    if name.is_empty() { format!("relocation type {n}") } else { format!("relocation type {n} ({name})") }
+}
+
 /// The relocations of Android's packed table, of which an image has room for `most`. The last is an error when the
 /// table isn't whole.
-pub fn unpacked(table: &[u8], most: u64) -> impl Iterator<Item = Read<Relocation>> + '_ {
+pub fn unpacked(table: &[u8], most: u64, x86: bool) -> impl Iterator<Item = Read<Relocation>> + '_ {
     let mut walk = if table.is_empty() { None } else { Some(PackedWalk::start(table, most)) };
     std::iter::from_fn(move || {
         let broken = || Some(no("its packed relocations are broken"));
@@ -363,7 +409,7 @@ pub fn unpacked(table: &[u8], most: u64) -> impl Iterator<Item = Read<Relocation
             return None;
         }
         match w.next(table) {
-            Some(r) => Some(Ok(relocation(r.at, r.info, r.addend))),
+            Some(r) => Some(Ok(relocation(r.at, r.info, r.addend, x86))),
             None => {
                 walk = None;
                 broken()

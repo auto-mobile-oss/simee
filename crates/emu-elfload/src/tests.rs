@@ -9,6 +9,8 @@ mod java;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;
 // Most of what it makes is for the tests that load it, on a Mac.
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+pub mod guard;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -20,16 +22,14 @@ mod pure;
 mod registers;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod x86_64;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use mac::guard;
 
-use emu_elfmath::Layout;
+use emu_elfmath::{Layout, Machine};
 use made::{DATA, DYNAMIC, Made, NAMES, RELAS};
 
 use crate::plan::{Headers, Place, Tables, Target, relocations};
 
 fn read(m: &Made) -> Result<(usize, u32), String> {
-    let headers = Headers::read(&m.bytes)?;
+    let headers = Headers::read(&m.bytes, Machine::Arm64)?;
     let image = Layout::new(&headers.segments, m.bytes.len() as u64).ok_or("layout")?;
     let t = Tables::read(&m.bytes, &headers, image)?;
     Ok((t.needed.len(), t.symbols.count))
@@ -43,13 +43,13 @@ fn headers_and_tables_are_read() {
     m.relocation(1, DATA + 8, 1027, 64);
     m.relocations(2);
     assert_eq!(read(&m), Ok((1, 5)));
-    let headers = Headers::read(&m.bytes).unwrap();
+    let headers = Headers::read(&m.bytes, Machine::Arm64).unwrap();
     let image = Layout::new(&headers.segments, m.bytes.len() as u64).unwrap();
     let t = Tables::read(&m.bytes, &headers, image).unwrap();
     assert_eq!(t.name(9), Some(c"JNI_OnLoad"));
     let places: Vec<Place> = t.symbols.each().map(|s| s.place).collect();
     assert_eq!(places, [Place::Absent, Place::Here, Place::Absent, Place::Absent]);
-    let r: Vec<_> = relocations(t.rela).map(|r| (r.at, r.addend, r.target)).collect();
+    let r: Vec<_> = relocations(t.rela, false).map(|r| (r.at, r.addend, r.target)).collect();
     assert_eq!(r, [(DATA, 7, Target::Symbol(3)), (DATA + 8, 64, Target::Image)]);
 }
 

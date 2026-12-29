@@ -6,5 +6,8 @@ pub mod calls;
 mod entries;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use entries::{caller_address, native_entry, variadic};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[forbid(unsafe_code)]
+pub mod thread_pointer;
 #[forbid(unsafe_code)]
 pub mod thunk;
