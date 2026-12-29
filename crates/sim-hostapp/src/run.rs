@@ -228,3 +228,7 @@ fn macos() -> String {
 #[cfg(all(test, unix))]
 #[path = "run_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "hostile_tests.rs"]
+mod hostile_tests;

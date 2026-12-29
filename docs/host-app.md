@@ -267,6 +267,9 @@ The app, the runtime's shader compiler and the process that serves the GPU are e
 refused. The app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
 `--network`, and it can't start or signal another program.
 
+Shaders that the app builds from source go through the runtime's compiler, which reads and writes its own folder and the system's files,
+wherever a link or an `#include` of the app leads.
+
 ### What doesn't work on iOS
 
 - Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
@@ -274,5 +277,7 @@ refused. The app reads and writes only its run's folder, which is its home and i
 - HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
   works, tried with a server on 127.0.0.1. An app that keeps App Transport Security on refuses plain HTTP itself.
 - One screen: light theme, portrait, one window.
+- `UIAccessibility` says that nothing is on while the app starts, and that it is once the first screen stands still: iOS loads some 480
+  libraries for it, which takes longer than the app's own start. Every step after that answers with the screen's texts.
 - No stock path yet (#5583): do the same steps on a booted simulator with `launch`, `tap` and `observe`.
 - An `.ipa`, an App Store app or a build for a device is refused.
