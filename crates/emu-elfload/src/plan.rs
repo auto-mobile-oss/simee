@@ -46,6 +46,8 @@ pub struct Tables<'a> {
     pub packed: &'a [u8],
     pub rela: &'a [u8],
     pub plt: &'a [u8],
+    /// The one that runs before the others (`DT_INIT`), or 0.
+    pub first: u64,
     /// Where its initializers' addresses are once they are relocated, and how many bytes they take.
     pub init: (u64, u64),
 }
@@ -212,9 +214,6 @@ impl<'a> Tables<'a> {
                 _ => {}
             }
         }
-        if entries[INIT_ONE] != 0 {
-            return no("it has a DT_INIT function");
-        }
         if entries[REL] != 0 {
             return no("its relocations have no addends (DT_REL)");
         }
@@ -247,6 +246,7 @@ impl<'a> Tables<'a> {
             packed,
             rela,
             plt,
+            first: entries[INIT_ONE],
             init: (entries[INIT], entries[INITSZ]),
         })
     }

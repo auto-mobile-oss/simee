@@ -120,7 +120,7 @@ pub unsafe extern "C" fn symbol_from(from_library: u64, name: *const c_char, fro
     // SAFETY: `dlsym` asks its caller for a string.
     let name = unsafe { CStr::from_ptr(name) };
     let found = match (from_library, library(from_library)) {
-        (NEXT, _) => unsupported("dlsym", "RTLD_NEXT", -1),
+        (NEXT, _) => loads::next(name, from),
         (PROCESS, _) => crate::bionic::find(name),
         (0, _) => loads::find(None, name, from),
         (_, Some(l)) => loads::find(Some(l), name, from),

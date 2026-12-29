@@ -108,9 +108,9 @@ impl Made {
         self.tag(27, 8 * functions.len() as u64);
     }
 
-    /// The library of host_app's fixture app: `simee.fixture.broadcasts.Own.answer()` is 42, and nothing is missing.
+    /// The library of host_app's fixture app: `simee.fixture.broadcasts.Own._answer()` is 42, and nothing is missing.
     pub fn fixture() -> Made {
-        const NAME: &[u8] = b"Java_simee_fixture_broadcasts_Own_answer\0";
+        const NAME: &[u8] = b"Java_simee_fixture_broadcasts_Own__1answer\0";
         let mut m = Made::new();
         m.bytes[NAMES as usize + 34..][..NAME.len()].copy_from_slice(NAME);
         m.tag(10, 34 + NAME.len() as u64);

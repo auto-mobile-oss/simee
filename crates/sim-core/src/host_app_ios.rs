@@ -155,10 +155,15 @@ pub struct Paths<'a> {
     pub shader_cache: &'a Path,
 }
 
+/// `rest` in `dir`, with the Mac's separator whatever this is built for: the paths are for programs on a Mac.
+fn under(dir: &Path, rest: &str) -> std::path::PathBuf {
+    format!("{}/{rest}", dir.display()).into()
+}
+
 impl Paths<'_> {
     /// The runtime's shader compiler.
     pub fn compiler(&self) -> std::path::PathBuf {
-        self.runtime.join("System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService.xpc/MTLCompilerService")
+        under(self.runtime, "System/Library/Frameworks/Metal.framework/XPCServices/MTLCompilerService.xpc/MTLCompilerService")
     }
 }
 
@@ -216,7 +221,7 @@ pub fn profiles(p: &Paths<'_>, network: bool) -> Result<Profiles, String> {
 pub fn environment(p: &Paths<'_>, version: &str, build: &str) -> Vec<(String, String)> {
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let run = path(p.run);
-    let capabilities = p.device_types.join(format!("{MODEL}.simdevicetype/Contents/Resources/capabilities.plist"));
+    let capabilities = under(p.device_types, &format!("{MODEL}.simdevicetype/Contents/Resources/capabilities.plist"));
     let set: [(&str, String); 26] = [
         ("DYLD_ROOT_PATH", path(p.runtime)),
         ("DYLD_SHARED_CACHE_DIR", path(p.shared_cache)),
@@ -225,7 +230,7 @@ pub fn environment(p: &Paths<'_>, version: &str, build: &str) -> Vec<(String, St
         ("IPHONE_SIMULATOR_ROOT", path(p.runtime)),
         ("HOME", run.clone()),
         ("CFFIXED_USER_HOME", run.clone()),
-        ("TMPDIR", path(&p.run.join("tmp"))),
+        ("TMPDIR", path(&under(p.run, "tmp"))),
         ("PATH", "/usr/bin:/bin".into()),
         ("SIMULATOR_SHARED_RESOURCES_DIRECTORY", run.clone()),
         ("IPHONE_SHARED_RESOURCES_DIRECTORY", run),

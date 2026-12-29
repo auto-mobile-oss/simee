@@ -875,7 +875,7 @@ fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
 
 /// What covers the node whose path from its window's root is `lineage` at (`x`, `y`) in its own
 /// window `w`: the topmost element there, unless that is the node, inside it, one of its
-/// ancestors (nothing else drawing there), or the node read [`twice`].
+/// ancestors (nothing else drawing there), or the node read [`twice`] or [`echoed`].
 fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
     let whole = w.bounds.unwrap_or(screen);
     // In a remote view placed in the window (#2838), the view is the service's window: an element
@@ -900,7 +900,7 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     if lineage.iter().any(|n| std::ptr::eq(*n, *deepest)) {
         return None;
     }
-    if twice(lineage, &path) {
+    if twice(lineage, &path) || echoed(lineage, &path) {
         return None;
     }
     Some(cover(w, id, deepest, (x, y)))
@@ -925,6 +925,29 @@ fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
             && copy[1..depth].iter().zip(&original[1..]).all(|(p, l)| same(p, l))
             && mirrors(&copy[depth - 1..], original[depth - 1])
     })
+}
+
+/// Whether the topmost element, at the end of `path`, is SwiftUI's nameless echo of the node at the end
+/// of `lineage` (#5847). SwiftUI lists what a button's label is made of inside the button, each part
+/// several times in one box: iOS 27.2 has a nameless button before and after the one named like the text
+/// (`button#player/button[8]`, `[9]` and `[10]`), and a press on any of them is the outer button's. An
+/// echo is a SwiftUI element beside the node, in a button, with the node's role and exact box, and
+/// with nothing to tell it by: no label, value, identifier or children.
+fn echoed(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
+    let ([.., holder, node], [.., beside, echo]) = (lineage, path) else { return false };
+    let swiftui = |n: &A11yNode| n.native.get("class").and_then(Value::as_str) == Some("SwiftUI.AccessibilityNode");
+    let nothing = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+    std::ptr::eq(*holder, *beside)
+        && holder.role == Role::Button
+        && swiftui(node)
+        && swiftui(echo)
+        && node.role == echo.role
+        && node.bounds.is_some()
+        && node.bounds == echo.bounds
+        && nothing(&echo.label)
+        && nothing(&echo.value)
+        && nothing(&echo.identifier)
+        && echo.children.is_empty()
 }
 
 /// Whether `copy`, a path down from a copy of `of`, reads element for element like `of`'s own

@@ -575,3 +575,24 @@ pub unsafe extern "C" fn sem_timedwait(s: *const AtomicU32, until: *const TimeSp
 pub extern "C" fn rwlockattr_init(_a: *mut c_long) -> c_int {
     0
 }
+
+/// Android's `__pthread_cleanup_t`: the one before it, what to call, and with what.
+#[repr(C)]
+pub struct Cleanup {
+    before: *mut Cleanup,
+    call: extern "C" fn(*mut c_void),
+    with: *mut c_void,
+}
+
+/// The two are a block of C, `pthread_cleanup_push(...); ... pthread_cleanup_pop(run);`, over a variable of the caller's.
+/// A thread that ends inside one runs it, but only by `pthread_exit`, which isn't here, or by being canceled, which
+/// Android doesn't have.
+pub unsafe extern "C" fn cleanup_push(c: *mut Cleanup, call: extern "C" fn(*mut c_void), with: *mut c_void) {
+    unsafe { c.write(Cleanup { before: std::ptr::null_mut(), call, with }) };
+}
+pub unsafe extern "C" fn cleanup_pop(c: *mut Cleanup, run: c_int) {
+    if run != 0 {
+        let c = unsafe { &*c };
+        (c.call)(c.with);
+    }
+}
