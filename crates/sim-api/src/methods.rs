@@ -4993,15 +4993,27 @@ fn resolve_query(s: &mut Session, p: &Value, query: &str) -> Result<(Platform, S
     }
     // Only what `select` reads of each simulator (UDID, name, state); the iOS backend reads the
     // chosen one's full info itself.
-    let mut all = if only == Some(Platform::Android) { Vec::new() } else { simulators(s)? };
+    // A set nothing has made has no simulators (#6025): its error is for a query no Android device matches.
+    let mut unmade = None;
+    let mut all = match only {
+        Some(Platform::Android) => Vec::new(),
+        _ => match simulators(s) {
+            Err(e) if set_made(&s.ios.set()).is_err() => {
+                unmade = Some(e);
+                Vec::new()
+            }
+            listed => listed?,
+        },
+    };
     all.extend(android);
+    let none = || unmade.unwrap_or_else(|| format!("no device matches `{query}`"));
     match select(&all, query) {
         Selection::One(i) => Ok((all[i].platform, all[i].udid.clone())),
         // No AVD or simulator matched: an adb serial names a device simee doesn't run (#2116).
         Selection::None if only != Some(Platform::Ios) => {
-            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(|| format!("no device matches `{query}`"))
+            physical_serial(s, query).map(|serial| (Platform::Android, serial)).ok_or_else(none)
         }
-        Selection::None => Err(format!("no device matches `{query}`")),
+        Selection::None => Err(none()),
         Selection::Ambiguous => Err(sim_core::device::ambiguous(&all, query, "a UDID or `platform`")),
     }
 }

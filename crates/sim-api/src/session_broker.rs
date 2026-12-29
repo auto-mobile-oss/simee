@@ -495,7 +495,7 @@ fn lacks_own_set(state: &Path, set: &str, p: &Value) -> bool {
 
 /// Whether `set`, as a call resolves it, is one a namespace with this state directory derives, now or
 /// in an older simee.
-fn is_own_set(state: &Path, set: &str) -> bool {
+pub(crate) fn is_own_set(state: &Path, set: &str) -> bool {
     use sim_core::namespace::{DEVICE_SET, OLD_DEVICE_SET};
     let resolved = |name| crate::params::device_set_with(&json!({"set": state.join(name).to_str()?}), None).ok().flatten();
     [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(|name| resolved(name).as_deref() == Some(set))

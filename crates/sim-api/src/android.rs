@@ -3013,6 +3013,24 @@ mod tests {
         (Session::with_android(android), root, adb, emulator)
     }
 
+    /// #6025: in a new namespace nothing has made the iOS device set, and its Android devices are still found.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_android_device_is_found_while_the_ios_device_set_is_not_made() {
+        let (mut s, root, _adb, _emulator) = session("unmade-set");
+        let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        env.set_display_name("phone", "Work phone").expect("renamed");
+        let set = root.join("ios-set");
+        s.ios.use_set(Ok(Some(set.display().to_string())));
+        let mut resolved = |device: &str| crate::methods::resolve(&mut s, &json!({"device": device}));
+        for device in ["booted", "Work phone"] {
+            assert_eq!(resolved(device), Ok((sim_core::platform::Platform::Android, "phone".to_owned())), "{device}");
+        }
+        let err = resolved("Another phone").expect_err("no such device");
+        assert!(err.contains("ios-set doesn't exist"), "{err}");
+        assert!(!set.exists());
+    }
+
     /// [`session`] with a Wear OS AVD named `watch` beside the `phone`, both booted.
     fn wear_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, (FakeEmulator, FakeEmulator)) {
         let (mut s, root, adb, phone) = session_with(tag, |android, _| {

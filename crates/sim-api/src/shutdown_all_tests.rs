@@ -113,22 +113,29 @@ fn the_time_limit_leaves_room_for_every_device_to_be_told() {
     }
 }
 
-/// Unix: the fake emulators' processes and adb are shell scripts.
+/// An SDK with one system image under `root`, and these AVDs.
 #[cfg(unix)]
-#[test]
-fn every_booted_device_is_down_after_it_and_a_leased_one_is_not() {
-    use sim_android::testing::{fake_adb, fake_exiting_emulator};
-    let root = sim_core::scratch::Scratch::short("sa-all");
+fn avds(root: &std::path::Path, names: &[&str]) -> sim_android::Android {
     let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
     std::fs::create_dir_all(&image).expect("image dir");
     std::fs::write(image.join("system.img"), b"s").expect("system.img");
     std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
     let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
     android.running_dir = Some(root.join("running"));
-    let names = ["all-one", "all-two", "all-leased", "all-off"];
     for name in names {
         android.create(name, "system-images;android-36;google_apis;x86_64", None).expect("create");
     }
+    android
+}
+
+/// Unix: the fake emulators' processes and adb are shell scripts.
+#[cfg(unix)]
+#[test]
+fn every_booted_device_is_down_after_it_and_a_leased_one_is_not() {
+    use sim_android::testing::{fake_adb, fake_exiting_emulator};
+    let root = sim_core::scratch::Scratch::short("sa-all");
+    let names = ["all-one", "all-two", "all-leased", "all-off"];
+    let android = avds(&root, &names);
     let adb = fake_adb(&android);
     let _running = ["all-one", "all-two", "all-leased"].map(|n| fake_exiting_emulator(&android, n));
     crate::lease::act_in_test("acquire", "all-leased", "ci-7");
@@ -165,4 +172,28 @@ fn a_device_set_that_is_not_there_is_refused() {
     refused(Some(set.display().to_string()), json!({}));
     refused(None, json!({"platform": "ios", "set": set}));
     assert!(!set.exists());
+}
+
+/// A new namespace has no iOS device set: that is nothing to stop, and its Android devices are stopped
+/// without a platform being named. Another set that isn't there is still refused, and stops nothing.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_namespace_without_a_device_set_has_its_android_devices_stopped() {
+    use sim_android::testing::{fake_adb, fake_exiting_emulator};
+    let root = sim_core::scratch::Scratch::short("sa-own");
+    let android = avds(&root, &["own-one"]);
+    let _adb = fake_adb(&android);
+    let _running = fake_exiting_emulator(&android, "own-one");
+    let state = root.join("state");
+    let own = sim_core::namespace::device_set(&state).path.display().to_string();
+    let mut s = Session { fake_env_set: Some(Some(own.clone())), fake_state_dir: Some(state.clone()), ..Session::with_android(android) };
+    let typo = root.join("typo");
+    let err = call(&mut s, &json!({"set": typo})).expect_err("named, and not there");
+    assert!(err.contains("typo doesn't exist"), "{err}");
+    // As the CLI sends it.
+    let r = call(&mut s, &json!({"set": own})).expect("shutdown_all");
+    assert_eq!(states(r["devices"].as_array().expect("devices")), [("own-one", "stopped")], "{r}");
+    let r = call(&mut s, &json!({})).expect("nothing left");
+    assert_eq!((&r["devices"], &r["ok"]), (&json!([]), &json!(true)));
+    assert!(!state.join("ios-set.noindex").exists() && !typo.exists());
 }

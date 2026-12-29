@@ -161,6 +161,18 @@ fn within(p: &Value) -> Result<Duration, String> {
     .map(Duration::from_secs)
 }
 
+/// Whether `on` is the environment's set, the one its namespace derives, and nothing has made it: it has
+/// no simulators to stop. The CLI sends the environment's set with every call, so a `set` parameter
+/// doesn't mean that somebody named one; its path does.
+fn lacks_own_set(s: &Session, on: &Result<Option<String>, String>) -> bool {
+    #[cfg(test)]
+    let state = s.fake_state_dir.clone();
+    #[cfg(not(test))]
+    let state = crate::state_dir();
+    let (Some(state), Ok(Some(set))) = (state, on) else { return false };
+    *on == crate::methods::environment_set(s) && crate::session_broker::is_own_set(&state, set) && !std::path::Path::new(set).is_dir()
+}
+
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (within, force) = (within(p)?, opt_bool(p, "force")?.unwrap_or(false));
     let (sync, platform) = (opt_bool(p, "sync")?.unwrap_or(true), opt_platform(p)?);
@@ -172,11 +184,11 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(set) = &set {
         ask["set"] = set.clone();
     }
-    // A set that isn't there is mistyped or on a volume that isn't mounted: its devices may well run.
-    let rows = if platform == Some(Platform::Android) {
+    // Another set that isn't there is mistyped or on a volume that isn't mounted: its devices may well run.
+    let on = crate::methods::device_set(s, p);
+    let rows = if platform == Some(Platform::Android) || lacks_own_set(s, &on) {
         crate::methods::call(s, "devices", &ask)?
     } else {
-        let on = crate::methods::device_set(s, p);
         crate::methods::listed_in(&on, || crate::methods::call(s, "devices", &ask))?
     };
     let sessions = match crate::state_dir() {
