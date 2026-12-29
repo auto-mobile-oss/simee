@@ -262,7 +262,7 @@ pub struct Inventory {
 }
 
 /// A golden as the inventory lists it: its record, and whether a clone of it is in flight.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GoldenMark {
     pub golden: crate::ios_golden::Golden,
     pub cloning: bool,

@@ -259,11 +259,18 @@ server's HID client outlives the command). The output is byte for byte the same.
   methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, `simee host-app`, and `simee record start` in the foreground for a
   take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
-**A client that goes** (#6042). A `boot`, `boot_many`, `golden_ensure` or `session_open` whose client
-closes its connection is canceled: it stops at its next safe point (a settle wait's next sample) and
-shuts down the devices it started. A client that only shut down its sending side still gets its
-reply. Every other method runs to its end. On Windows a pipe doesn't say that its client has gone
-until it is written to, so there the call runs on.
+**A client that goes** (#6042). Closing the connection cancels a `boot`, `boot_many`, `golden_ensure`
+or `session_open` that is still running on it. **A script that sends `boot` and hangs up loses its
+boot**: the device it started is shut down again. Keep the connection open until the reply arrives.
+Shutting down only the sending side (`nc -N`) is fine: the call runs on and its reply is sent. A client
+library's timeout or canceled context closes the connection too, so give these calls a timeout that
+covers the boot.
+
+The call stops at its next safe point (a settle wait's next sample) and shuts down the devices it
+started, never one another call booted. Every other method runs to its end. A `session_open` with a
+`request_id` may be asked again on a new connection: it waits for the canceled one to undo itself,
+then opens the session. On Windows a pipe doesn't say that its client has gone until it is written
+to, so there the call runs on.
 
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.
 A call in flight stops at its next safe point and gets up to 10 s. Every call after the signal,
