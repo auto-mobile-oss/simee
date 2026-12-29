@@ -3490,6 +3490,15 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
   still doesn't come up, #2239). emu maps each blob's own descriptor and keeps that mapping until KVM has let go of it, so the
   guest never sees memory that was freed and used again. google-xr 34 maps blobs even with
   `GlDirectMem`.
+- On x86_64 KVM a new blob of 1 to 256 MB is filled before the guest uses it (`Vm::make_ready`, #5591). A new memory slot is
+  empty, and the guest stops at each 4 KB page it touches first. google-xr 34's SystemUI fills about 500 MB of new texture buffers
+  as its launcher opens: 62,000 to 125,000 stops, 1.7 to 4.2 s on GitHub's machines (KVM in a VM), and it drew no frame in that
+  time and crashed. `KVM_PRE_FAULT_MEMORY` (Linux 6.11) does it in one call, through a spare vCPU that never runs, because the call
+  waits until its vCPU is out of the guest. KVM also drops all of a guest's mappings when a slot goes, unless told not to
+  (`KVM_X86_QUIRK_SLOT_ZAP_ALL`, Linux 6.12): on its own that changed neither the wait nor the crashes, but it cost RAM's mappings too.
+  On older kernels the guest maps its blobs page by page. 36 warm boots of google-xr 34 (4 vCPUs, 4 GB) on six of GitHub's machines,
+  2026-12-28: SystemUI crashed in 5 of 18 without this and in 0 of 18 with it, and copying took 4.3 to 8.0 s of a boot against 0.6 to
+  1.1 s. The device settled at 7.0 GB of host memory either way, about 80 MB (1%) more with it.
 - Not done: Windows hosts, where emu boots no guest with graphics yet (#247).
 
 ### API 34 on x86-64 Linux
