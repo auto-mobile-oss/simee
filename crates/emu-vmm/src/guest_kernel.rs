@@ -48,6 +48,7 @@ impl Release {
 /// "vsock/virtio: Allocate nonlinear SKBs for handling large transmit buffers" put a packet together from blocks of at most
 /// 32 KB, which the allocator waits for. A guest without it gets a window that makes such a packet the largest it sends; guest
 /// to host is slower then (docs/android.md).
+#[cfg_attr(not(boots), allow(dead_code))] // Elsewhere, Windows included, no Android device is put together.
 pub fn vsock_window(kernel: Option<Release>) -> u32 {
     match kernel {
         Some(k) if k >= Release(6, 17, 0) || (k >= Release(6, 12, 68) && k < Release(6, 13, 0)) => 256 * 1024,
