@@ -23,7 +23,9 @@ mod files;
 pub(crate) mod java;
 mod log;
 mod printf;
+mod sem;
 mod stdio;
+mod sysconf;
 pub(crate) mod threads;
 
 /// What a name is on this host, as `abi/names.tsv` says.
@@ -95,7 +97,7 @@ fn written(name: &[u8]) -> Option<u64> {
             match name { $($name => $what as *const () as u64,)* _ => return crate::ndk::find(name) }
         };
     }
-    use {crate::dl as d, files as o, log as l, printf as f, stdio as s, threads as p};
+    use {crate::dl as d, files as o, log as l, printf as f, sem as m, stdio as s, sysconf as c, threads as p};
     // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
     if name == b"__errno" {
         return sys::symbol(c"__errno_location").map(|at| at as u64);
@@ -143,6 +145,9 @@ fn written(name: &[u8]) -> Option<u64> {
         b"pthread_rwlock_destroy" => p::rwlock_destroy, b"pthread_rwlock_init" => p::rwlock_init, b"pthread_rwlock_rdlock" => p::rwlock_rdlock,
         b"pthread_rwlock_tryrdlock" => p::rwlock_tryrdlock, b"pthread_rwlock_trywrlock" => p::rwlock_trywrlock,
         b"pthread_rwlock_unlock" => p::rwlock_unlock, b"pthread_rwlock_wrlock" => p::rwlock_wrlock,
+        b"sysconf" => c::sysconf,
+        b"sem_destroy" => m::sem_destroy, b"sem_getvalue" => m::sem_getvalue, b"sem_init" => m::sem_init, b"sem_post" => m::sem_post,
+        b"sem_timedwait" => m::sem_timedwait, b"sem_trywait" => m::sem_trywait, b"sem_wait" => m::sem_wait,
     })
 }
 

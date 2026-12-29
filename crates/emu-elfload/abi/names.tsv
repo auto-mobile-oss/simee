@@ -222,7 +222,7 @@ getauxval	same	yes	#auxv	measured
 ioctl	same	yes	#ioctl	measured	
 realloc	same	yes	-	read	
 syscall	same	yes	-	read	
-sysconf	shim	yes	#sc	measured	other numbers: #sc
+sysconf	shim	yes	#sc	measured	other numbers: #sc; sysconf.rs answers with bionic's numbers and the constants of sysconf.cpp and posix_limits.h (Android 16)
 clock_gettime	same	yes	timespec #clock	measured	
 clock_getres	same	yes	timespec #clock	measured	
 gettid	same	yes	-	read	
@@ -274,13 +274,13 @@ pthread_rwlock_wrlock	struct	yes	pthread_rwlock_t:opaque	measured	differs: pthre
 pthread_setname_np	same	yes	pthread_t	measured	
 pthread_setspecific	same	yes	pthread_key_t	measured	
 pthread_equal	same	yes	pthread_t	measured	
-sem_destroy	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_getvalue	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_init	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_post	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_timedwait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_trywait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
-sem_wait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque
+sem_destroy	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_getvalue	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_init	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_post	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_timedwait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_trywait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
+sem_wait	struct	yes	sem_t:opaque	measured	differs: sem_t:opaque; sem.rs is bionic semaphore.cpp (Android 16) on the futex call, never glibc sem_t
 __system_property_find	ours	no	-	read	Android-only functions; process.rs, mod.rs
 __system_property_read_callback	ours	no	-	read	Android-only functions; process.rs, mod.rs
 __system_property_read	ours	no	-	read	Android-only functions; process.rs, mod.rs
