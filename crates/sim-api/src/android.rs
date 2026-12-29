@@ -3039,6 +3039,10 @@ mod tests {
             let err = crate::methods::resolve(&mut s, &json!({"device": device})).expect_err("a mistyped set");
             assert!(err.contains("typo doesn't exist"), "{device}: {err}");
         }
+        // Named by the environment, it is still nobody's own.
+        s.fake_env_set = Some(Some(typo.display().to_string()));
+        let err = crate::methods::resolve(&mut s, &json!({"device": "booted"})).expect_err("a mistyped set");
+        assert!(err.contains("typo doesn't exist"), "{err}");
     }
 
     /// [`session`] with a Wear OS AVD named `watch` beside the `phone`, both booted.
