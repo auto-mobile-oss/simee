@@ -219,7 +219,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("emu-avd-log-port-erofs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        let img = crate::testing::vendor_image_erofs(&dir, crate::RANCHU_RC, RC.as_bytes());
+        let img = crate::testing::vendor_image_erofs(&dir, crate::RANCHU_RC, RC.as_bytes(), false);
         let p = patch(&img, &[], true).expect("patch");
         assert_eq!(p.fixed.len(), 1);
         let f = std::fs::File::options().read(true).write(true).open(&img).expect("open");
