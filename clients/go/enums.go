@@ -116,17 +116,18 @@ func (v ApkCheckResultFindingsItemSeverity) IsKnown() bool {
 type ApkCheckResultNotCheckedItemCheck string
 
 const (
-	ApkCheckResultNotCheckedItemCheckABIs      ApkCheckResultNotCheckedItemCheck = "abis"
-	ApkCheckResultNotCheckedItemCheckPageSize  ApkCheckResultNotCheckedItemCheck = "page_size"
-	ApkCheckResultNotCheckedItemCheckSplits    ApkCheckResultNotCheckedItemCheck = "splits"
-	ApkCheckResultNotCheckedItemCheckAPILevel  ApkCheckResultNotCheckedItemCheck = "api_level"
-	ApkCheckResultNotCheckedItemCheckSignature ApkCheckResultNotCheckedItemCheck = "signature"
+	ApkCheckResultNotCheckedItemCheckABIs        ApkCheckResultNotCheckedItemCheck = "abis"
+	ApkCheckResultNotCheckedItemCheckPageSize    ApkCheckResultNotCheckedItemCheck = "page_size"
+	ApkCheckResultNotCheckedItemCheckSplits      ApkCheckResultNotCheckedItemCheck = "splits"
+	ApkCheckResultNotCheckedItemCheckAPILevel    ApkCheckResultNotCheckedItemCheck = "api_level"
+	ApkCheckResultNotCheckedItemCheckSignature   ApkCheckResultNotCheckedItemCheck = "signature"
+	ApkCheckResultNotCheckedItemCheckVersionName ApkCheckResultNotCheckedItemCheck = "version_name"
 )
 
 // IsKnown reports whether v is one of the constants above.
 func (v ApkCheckResultNotCheckedItemCheck) IsKnown() bool {
 	switch v {
-	case ApkCheckResultNotCheckedItemCheckABIs, ApkCheckResultNotCheckedItemCheckPageSize, ApkCheckResultNotCheckedItemCheckSplits, ApkCheckResultNotCheckedItemCheckAPILevel, ApkCheckResultNotCheckedItemCheckSignature:
+	case ApkCheckResultNotCheckedItemCheckABIs, ApkCheckResultNotCheckedItemCheckPageSize, ApkCheckResultNotCheckedItemCheckSplits, ApkCheckResultNotCheckedItemCheckAPILevel, ApkCheckResultNotCheckedItemCheckSignature, ApkCheckResultNotCheckedItemCheckVersionName:
 		return true
 	}
 	return false
