@@ -6281,6 +6281,7 @@ class RequirementResolveResult(_RequirementResolveResult, total=False):
     device: str
     refusal: RequirementResolveResultRefusal
     requirement: Dict[str, Any]
+    runtimes: List[RequirementResolveResultRuntimesItem]
 
 
 class RequirementResolveResultCreate(TypedDict, total=False):
@@ -6312,6 +6313,15 @@ class _RequirementResolveResultRefusal(TypedDict):
 
 class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=False):
     retry_after_ms: float
+
+
+class _RequirementResolveResultRuntimesItem(TypedDict):
+    runtime: str
+
+
+class RequirementResolveResultRuntimesItem(_RequirementResolveResultRuntimesItem, total=False):
+    api_level: float
+    release: str
 
 
 class _ResetResult(TypedDict):

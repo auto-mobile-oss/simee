@@ -1640,6 +1640,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "requirement_resolve",
         r#"{requirement?: object, matches: [{device: string, booted: boolean, held: boolean, hardware?: string, form_factor?: string, runtime?: string, api_level?: number}],
             device?: string, create?: {hardware?: string, form_factor?: string, runtime?: string, api_level?: number, clone_of?: string},
+            runtimes?: [{runtime: string, release?: string, api_level?: number}],
             refusal?: {code: string, message: string, retryable: boolean, retry_after_ms?: number}}"#,
     ),
     (

@@ -22319,7 +22319,7 @@
     },
     {
       "deprecated": null,
-      "description": "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches; `clone_of` names the golden instead) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
+      "description": "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches; `clone_of` names the golden instead) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). `runtimes` [{runtime, release?, api_level?}] (#5919) lists every installed runtime or system image that runs the hardware `create` picks, whatever `os` asks for, newest first (Android: images of the host's own ABI first; `release` is what `os` is compared with, absent for a preview image): the releases an `os` can name here. It is there when a device is free too and beside a `missing_runtime`, is empty when no hardware fits, and is left out with a `state`, for a client that may not make a device, and when the host can't list them. Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
       "input_schema": {
         "properties": {
           "requirements": {
@@ -22415,6 +22415,26 @@
           },
           "requirement": {
             "type": "object"
+          },
+          "runtimes": {
+            "items": {
+              "properties": {
+                "api_level": {
+                  "type": "number"
+                },
+                "release": {
+                  "type": "string"
+                },
+                "runtime": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "runtime"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [

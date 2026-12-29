@@ -85,6 +85,37 @@ pub fn runtime_satisfies(os: &OsSpec, r: &RuntimeInfo) -> bool {
     })
 }
 
+/// Orders two runtimes, the one to prefer last.
+fn preferred(platform: Platform, a: &RuntimeInfo, b: &RuntimeInfo, host_abi: &str) -> std::cmp::Ordering {
+    match platform {
+        Platform::Android => runtime_order(platform, &a.identifier, &b.identifier, host_abi),
+        // Of two runtimes of one version, the one that runs more types is the general one.
+        Platform::Ios => {
+            let rank = |r: &RuntimeInfo| if r.supported_device_types.is_empty() { usize::MAX } else { r.supported_device_types.len() };
+            super::compare(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal).then(rank(a).cmp(&rank(b)))
+        }
+    }
+}
+
+/// Every one of the installed `runtimes` that would run the hardware [`provision`] picks for `req`,
+/// whatever `req.os` says (#5919): newest first, an Android image of another ABI than `host_abi`
+/// after the host's own. With an `os` nothing installed satisfies, the hardware is what it would
+/// pick for any release. Empty when it picks none.
+pub fn runtimes_for<'a>(req: &Requirement, runtimes: &'a [RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Vec<&'a RuntimeInfo> {
+    let any = Requirement { os: None, ..req.clone() };
+    let Ok(plan) = provision(req, runtimes, types, host_abi).or_else(|_| provision(&any, runtimes, types, host_abi)) else {
+        return Vec::new();
+    };
+    let platform = req.platform;
+    let runs = |r: &RuntimeInfo| platform == Platform::Android || runtime_runs(r, plan.hardware.as_deref());
+    let mut found: Vec<&RuntimeInfo> = runtimes
+        .iter()
+        .filter(|r| r.available && r.platform == platform && runtime_fits(platform, plan.form_factor, &r.identifier) && runs(r))
+        .collect();
+    found.sort_by(|a, b| preferred(platform, b, a, host_abi));
+    found
+}
+
 /// The device to create for `req` from the installed `runtimes` and the host's `types`;
 /// `host_abi` breaks a tie between two images of one release.
 pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Result<Provision, Refusal> {
@@ -147,13 +178,7 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
                 Platform::Android if lowest && api_of(&a.identifier) != api_of(&b.identifier) => {
                     api_of(&b.identifier).cmp(&api_of(&a.identifier))
                 }
-                Platform::Android => runtime_order(platform, &a.identifier, &b.identifier, host_abi),
-                // Of two runtimes of one version, the one that runs more types is the general one.
-                Platform::Ios => {
-                    let rank =
-                        |r: &RuntimeInfo| if r.supported_device_types.is_empty() { usize::MAX } else { r.supported_device_types.len() };
-                    super::compare(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal).then(rank(a).cmp(&rank(b)))
-                }
+                _ => preferred(platform, a, b, host_abi),
             })
         })
         .ok_or_else(|| {
@@ -333,6 +358,36 @@ mod tests {
         assert_eq!(pick(&Requirement { os: Some(OsSpec::ApiLevel(36)), ..ios() }).unwrap_err().code, Code::InvalidRequirement);
         assert_eq!(api_of("system-images;android-37.0;android-wear-signed;arm64-v8a"), Some(37));
         assert_eq!((api_of("android-34"), api_of("system-images;android-Baklava;google_apis;arm64-v8a")), (Some(34), None));
+    }
+
+    #[test]
+    fn every_runtime_of_the_picked_hardware_is_listed_newest_first() {
+        let (mut runtimes, types) = host();
+        let ids = |req: &Requirement, runtimes: &[RuntimeInfo]| -> Vec<String> {
+            let of = |r: &RuntimeInfo| r.identifier.rsplit(['.', ';']).next().unwrap().to_owned();
+            let found = runtimes_for(req, runtimes, &types, "arm64-v8a");
+            found.into_iter().map(|r| if req.platform == Platform::Ios { of(r) } else { r.identifier.clone() }).collect()
+        };
+        let exact = |n: &str| Requirement { hardware: Some(Hardware::Exact(n.into())), ..ios() };
+        assert_eq!(ids(&exact("iPhone Duo"), &runtimes), ["iOS-27-2-iPhone19-4"], "only the Duo's");
+        assert_eq!(ids(&Requirement { form_factor: Some(FormFactor::Foldable), ..ios() }, &runtimes), ["iOS-27-2-iPhone19-4"]);
+        assert_eq!(ids(&exact("iPhone 17"), &runtimes), ["iOS-27-2", "iOS-26-5"]);
+        assert_eq!(ids(&ios(), &runtimes), ["iOS-27-2"], "the newest phone doesn't run on 26.5");
+        // `os` picks the hardware and doesn't narrow the list; one nothing satisfies changes nothing.
+        assert_eq!(ids(&Requirement { os: Some(OsSpec::Major(26)), ..ios() }, &runtimes), ["iOS-27-2", "iOS-26-5"]);
+        assert_eq!(ids(&Requirement { os: Some(OsSpec::Exact("27.1".into())), ..exact(OLD) }, &runtimes), ["iOS-27-2", "iOS-26-5"]);
+        assert!(ids(&exact("my phone"), &runtimes).is_empty());
+        // Android: the form factor's images, the host's own ABI first, none that isn't available.
+        let image = |rest: &str| format!("system-images;android-{rest}");
+        runtimes.push(runtime(Platform::Android, &image("37.0;google_apis;x86_64"), "37.0", &[]));
+        runtimes.push(RuntimeInfo { available: false, ..runtime(Platform::Android, &image("34;google_apis;arm64-v8a"), "34", &[]) });
+        let android = Requirement::new(Platform::Android);
+        let phone = [image("36;google_apis;arm64-v8a"), image("35;google_apis;arm64-v8a"), image("37.0;google_apis;x86_64")];
+        for os in [None, Some(OsSpec::ApiLevelMin(35)), Some(OsSpec::ApiLevel(34))] {
+            assert_eq!(ids(&Requirement { os, ..android.clone() }, &runtimes), phone);
+        }
+        let watch = Requirement { form_factor: Some(FormFactor::Watch), ..android };
+        assert_eq!(ids(&watch, &runtimes), [image("37.0;android-wear-signed;arm64-v8a")]);
     }
 
     #[test]

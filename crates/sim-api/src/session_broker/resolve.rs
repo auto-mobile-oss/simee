@@ -37,6 +37,14 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, within: Within<'_>, o
     check(&req)?;
     let Look { want, matches, golden, open_devices, .. } = look(t, &Store::new(state), &req, within)?;
     out["requirement"] = json!(want);
+    // A snapshot or golden brings its own runtime, and a client that may not make a device gets none
+    // of these. A host that can't list them still answers about its devices.
+    if want.state.is_none()
+        && within.may_make().is_ok()
+        && let Ok(runtimes) = prepare::runtimes_for(t, &want)
+    {
+        out["runtimes"] = runtimes;
+    }
     let mut matches: Vec<&Listed> = matches.iter().collect();
     order(&mut matches, state, want.platform);
     let mut free = Vec::new();

@@ -915,6 +915,33 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
     }
 }
 
+/// The releases an `os` can name (#5919), whichever way the answer goes.
+#[test]
+fn requirement_resolve_lists_the_runtimes_its_hardware_runs_on() {
+    let dir = state_dir("resolve-runtimes");
+    let mut t = Fake::new(&[("on", "Booted")]);
+    let image = |api: u64| format!("system-images;android-{api};google_apis;arm64-v8a");
+    let listed =
+        json!([{"runtime": image(36), "release": "16", "api_level": 36}, {"runtime": image(35), "release": "15", "api_level": 35}]);
+    for (more, outcome) in [
+        (json!({}), "device"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 35}}), "create"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 21}}), "refusal"),
+    ] {
+        let mut requirement = json!({"platform": "android"});
+        requirement.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        let found = resolve(&mut t, &dir, requirement);
+        assert!(found["runtimes"] == listed && found.get(outcome).is_some(), "{found}");
+    }
+    let unknown = resolve(&mut t, &dir, json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}));
+    assert_eq!((&unknown["refusal"]["code"], &unknown["runtimes"]), (&json!("unsupported_hardware"), &json!([])));
+    assert!(resolve(&mut t, &dir, json!({"platform": "android", "state": "nope"})).get("runtimes").is_none());
+    let mut limited = json!({"requirements": {"platform": "android"}});
+    limited[crate::WITHIN] = json!({"devices": ["on"], "create": false});
+    let found = super::resolve::resolve(&mut t, &dir, &limited, false).expect("answers");
+    assert_eq!((&found["device"], found.get("runtimes")), (&json!("on"), None));
+}
+
 /// A namespace's device set isn't made by asking (#5505). A set's path is a Mac's: Windows paths are refused.
 #[cfg(unix)]
 #[test]
