@@ -190,7 +190,6 @@ What this doesn't do yet:
 - No release ships the templates (#2459), so today it takes a checkout that has built them.
 - No `https` links, and nothing lists or expires stamped apps.
 - The window behind the first frame, after the splash screen, stays light.
-- Android only.
 
 ### Where a start's time goes
 
@@ -209,6 +208,29 @@ times a patch to each app [while it runs](#with-no-device-host-art), the third o
 request's arrival to the first and last frame with the change. The numbers are in
 [benchmarks.md](benchmarks.md#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729).
 
+## As an iOS simulator app of its own
+
+`simee prototype-stamp spec.json --platform ios -o News.app` makes a simulator app (#4052) from the viewer
+`scripts/ondevice-build.sh ios:prototype-viewer` builds, on a Mac: AutoMobile's app that is the prototype agent
+with a window of its own. `simee install` puts it on a simulator beside other prototypes. It shows its spec
+when it is opened; `prototype_launch` starts it with nothing inserted, and `prototype` then drives it as it drives
+any app with the agent. A spec shown that way is gone at the next start: the app opens the one it was made with.
+
+| What | Where it comes from |
+| --- | --- |
+| Bundle id | The Android package with `-` for `_`. One id is always one app |
+| Name, icon, color behind it | As on Android; the icon is one opaque picture whose corners iOS rounds. Without a color from the caller or the theme it is the viewer's blue |
+| Permission reasons | `requires.permissions`: each one's `purpose` is the text iOS shows when the app asks. It has no text for a permission the spec doesn't name |
+| Links | `amp-<id>://`, as on Android |
+| Entitlements | The app's own Keychain group, so two prototypes don't read each other's secure values |
+| Signature | Ad hoc, by macOS's `codesign`. A simulator takes it; a phone doesn't |
+
+An app of its own can post and schedule notifications, which a prototype inside another app can't. simee takes
+`--template`, then `SIMEE_PROTOTYPE_VIEWER`, then the newest of `prototype-viewer/` beside simee or one directory up
+and the checkout's `ondevice/out/ios/`. Refused, with nothing written: a capability the viewer lacks, background work
+other than a push, and assets that aren't images or fonts (the viewer opens no video or audio of its own yet). A
+folder at the path that isn't such an app is never replaced.
+
 ## Showing one on a device
 
 `prototype` has the same actions and answers on both platforms; what draws the spec differs:
@@ -216,7 +238,7 @@ request's arrival to the first and last frame with the change. The numbers are i
 | | Android | iOS simulator |
 | --- | --- | --- |
 | Drawn by | the CtrlProxy app, over any app | the prototype agent, in a window over the app it was inserted into |
-| Start with | `ctrlproxy {action: install}`, then `enable` | `prototype_launch {bundle_id}` on your own app, from the same server |
+| Start with | `ctrlproxy {action: install}`, then `enable` | `prototype_launch {bundle_id}` on your own app or on one `prototype_stamp` made, from the same server |
 | Reached over | CtrlProxy's WebSocket, forwarded by `adb` | a loopback socket with a token per launch |
 | At a time | several | one: a new one takes its place |
 | `save`, `list_saved`, `delete_saved` | yes | no: nothing keeps a prototype without the app |

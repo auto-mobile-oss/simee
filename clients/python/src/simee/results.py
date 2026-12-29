@@ -5830,24 +5830,28 @@ class PrototypeResultScreen(TypedDict):
     texts: List[str]
 
 
-class PrototypeStampResult(TypedDict):
+class _PrototypeStampResult(TypedDict):
     assets: List[str]
     assets_missing: List[str]
-    bytes: float
     duration_ms: float
     icon: Literal["asset", "monogram", "template"]
     icon_background: str
     id: str
     label: str
     link_scheme: str
-    package: str
     path: str
     permissions: List[str]
-    platform: Literal["android"]
+    platform: Literal["android", "ios"]
+    template: PrototypeStampResultTemplate
+
+
+class PrototypeStampResult(_PrototypeStampResult, total=False):
+    bundle_id: str
+    bytes: float
+    package: str
     sha256: str
     signer: str
     splash_background: str
-    template: PrototypeStampResultTemplate
 
 
 class PrototypeStampResultTemplate(TypedDict):

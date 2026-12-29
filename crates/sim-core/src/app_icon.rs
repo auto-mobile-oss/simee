@@ -113,6 +113,34 @@ pub fn monogram(c: char, background: u32) -> Result<Option<Layers>, String> {
     Ok(Some(Layers { foreground: encode(&front)?, monochrome: encode(&mono)? }))
 }
 
+/// The icon as one opaque PNG, `side` pixels square: the part of `front` a launcher shows, over `background`
+/// (`0xAARRGGBB`). An iOS app's icon (#4052), whose corners the system rounds.
+pub fn flat(front: &Layers, background: u32, side: usize) -> Result<Vec<u8>, String> {
+    let front = read_png(&front.foreground)?;
+    if (front.width, front.height) != (SIDE, SIDE) || !(1..=VISIBLE).contains(&side) {
+        return Err(format!("an icon of {side} pixels can't be drawn from a layer of {}x{}", front.width, front.height));
+    }
+    let [_, r, g, b] = over_white(background).to_be_bytes().map(u64::from);
+    let edge = (SIDE - VISIBLE) / 2;
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let (mut sum, mut count) = ([0u64; 3], 0u64);
+            for row in y * VISIBLE / side..(y + 1) * VISIBLE / side {
+                let at = |x: usize| ((edge + row) * SIDE + edge + x * VISIBLE / side) * 4;
+                for p in front.rgba[at(x)..at(x + 1)].as_chunks::<4>().0 {
+                    let a = u64::from(p[3]);
+                    [r, g, b].iter().enumerate().for_each(|(i, back)| sum[i] += u64::from(p[i]) * a + back * (255 - a));
+                    count += 255;
+                }
+            }
+            out.extend(sum.map(|s| ((s + count / 2) / count) as u8));
+            out.push(255);
+        }
+    }
+    crate::frame::encode_rgba(side as u32, side as u32, &out)
+}
+
 /// The first letter or digit of `label` there is a drawing of.
 pub fn letter(label: &str) -> Option<char> {
     label.chars().map(|c| c.to_ascii_uppercase()).find(|c| strokes(*c).is_some())
@@ -237,6 +265,30 @@ mod tests {
         let i = read_png(png).unwrap();
         assert_eq!((i.width, i.height), (SIDE, SIDE));
         i.rgba[(y * SIDE + x) * 4..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_flat_icon_is_opaque_and_shows_the_part_a_launcher_does() {
+        let mut rgba = vec![0; SIDE * SIDE * 4];
+        // Red outside what a launcher shows; inside, the left half is green and the right one see-through.
+        let edge = (SIDE - VISIBLE) / 2;
+        for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let inside = (edge..SIDE - edge).contains(&x) && (edge..SIDE - edge).contains(&y);
+            *p = if !inside {
+                [255, 0, 0, 255]
+            } else if x < SIDE / 2 {
+                [0, 255, 0, 255]
+            } else {
+                [0; 4]
+            };
+        }
+        let layer = crate::frame::encode_rgba(SIDE as u32, SIDE as u32, &rgba).unwrap();
+        let icon = read_png(&flat(&Layers { foreground: layer.clone(), monochrome: layer }, 0xff00_00ff, 120).unwrap()).unwrap();
+        assert_eq!((icon.width, icon.height), (120, 120));
+        let at = |x: usize, y: usize| &icon.rgba[(y * 120 + x) * 4..][..4];
+        assert_eq!((at(0, 0), at(119, 0), at(30, 119)), (&[0, 255, 0, 255][..], &[0, 0, 255, 255][..], &[0, 255, 0, 255][..]));
+        assert!(icon.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]
