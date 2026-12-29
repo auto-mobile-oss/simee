@@ -27,7 +27,7 @@
 #      repository's runs has 1,000 requests an hour for all of them), JOB_SCOPE (default scripts/ci/job-scope.sh).
 set -uo pipefail
 
-routed=(linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
+routed=(linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm ondevice-android)
 routed_checks=(checks script-tests)
 
 # The checks (`report:` names in mek/pull-request.js) that stand for JOB. `name` has to pass whenever the job has
@@ -43,6 +43,7 @@ checks() {
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
+    ondevice-android) echo "ondevice-android" ;;
     checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
     script-tests) echo "script-tests" ;;
     *) ;;

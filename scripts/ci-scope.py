@@ -43,7 +43,7 @@ of `lint-test` use: `desktop_mac` skips a shared file `desktop-linux` builds too
 on the architecture, the smoke test's crate, and what those build from: the x86_64 `linux` job
 lints and tests the rest the same way) or the on-device builds (`ondevice/` and scripts/ondevice-build.sh:
 the `ondevice-android` job and the iOS step of `lint-test`; no Rust job reads them), `host_app`'s end-to-end
-tests (a step of `ondevice-android`, whose Playground they start), and `linux`:
+tests (the job `host-app`, which builds the Playground they start), and `linux`:
 the x86_64 `linux` job (every workspace file some Linux build can compile, what that code names or
 includes, the scripts ci.yml runs, the lockfile and `.config/`). It also prints `tests`: the workspace crates whose
 tests the change can reach on macOS (the changed crates and every crate that depends on one,
@@ -1235,7 +1235,7 @@ ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|scripts/ondevice
                       r"|crates/sim-prototype/(?:contract|testdata/prototype-spec)/"
                       r"|scripts/ondevice-test-failures\.py$"
                       r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
-# host_app's end-to-end tests (#4487, scripts/ci/host-app.sh), a step of `ondevice-android`, which builds the
+# host_app's end-to-end tests (#4487, scripts/ci/host-app.sh), the job `host-app`, which builds the
 # Playground they start: the method, what it runs on host ART and the pins of what it downloads.
 HOST_APP = re.compile(r"^(crates/emu-(?:hostart|elfload|elfmath)/|crates/emu-sdk/src/(?:hostart|pinned)\.rs$"
                       r"|crates/sim-(?:core|api)/src/host_(?:app|art|test)(?:_tests)?\.rs$|apps/simee/src/host_app_cli\.rs$"
