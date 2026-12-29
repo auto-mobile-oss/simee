@@ -57,7 +57,7 @@ move
 call record_stop "{\"id\":\"$id\"}" >"$out/recording.json"
 dir=$(inside 10 find /data -type d -path "*/recordings/*/$id")
 [ -n "$dir" ] || fail "no folder of recording $id under /data"
-inside 10 sh -c "cat '$dir/init.mp4' \$(ls '$dir'/seg-*.m4s | sort -V) >/tmp/recording.mp4"
+inside 10 sh -c "cat '$dir/video/init.mp4' \$(ls '$dir'/video/seg-*.m4s | sort -V) >/tmp/recording.mp4"
 decoded recording -i /tmp/recording.mp4
 
 docker exec -d -e MTX_RTSP=yes -e MTX_RTSPADDRESS=127.0.0.1:8554 -e 'MTX_RTSPTRANSPORTS=tcp' "$box" \
