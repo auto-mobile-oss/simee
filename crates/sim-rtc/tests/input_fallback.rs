@@ -1,8 +1,8 @@
 //! `Publisher::connect_with_input_or_without` against a fake WHIP server (#381): a 406 that names
 //! `application` is retried once without the data channel; no other answer is retried.
 //!
-//! Needs a DTLS backend (the publisher checks before it POSTs): Apple targets, or Linux with
-//! `--features rust-crypto` (skipped otherwise).
+//! Needs a DTLS backend (the publisher checks before it POSTs): every build but the
+//! cross-lints with no C compiler has one (skipped otherwise).
 
 mod common;
 
@@ -29,7 +29,7 @@ fn refuse_application() -> Reply {
 #[test]
 fn a_406_naming_application_is_retried_without_the_channel() {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let viewers = std::sync::Mutex::new(Vec::new());
@@ -58,7 +58,7 @@ fn a_406_naming_application_is_retried_without_the_channel() {
 #[test]
 fn a_406_for_another_reason_is_not_retried() {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let server = FakeServer::start(|_| Reply::new(406).body(r#"{"status":"error","error":"unsupported media 'audio'"}"#));
@@ -73,7 +73,7 @@ fn a_406_for_another_reason_is_not_retried() {
 #[test]
 fn another_status_is_not_retried_either() {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let server = FakeServer::start(|_| Reply::new(401).body("application token required"));
@@ -85,7 +85,7 @@ fn another_status_is_not_retried_either() {
 #[test]
 fn only_one_retry_is_made_even_when_the_retry_is_refused_too() {
     if !simee_rtc::crypto_available() {
-        common::skip("no DTLS backend in this build (Linux needs --features rust-crypto)");
+        common::skip("no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let server = FakeServer::start(|_| refuse_application());
