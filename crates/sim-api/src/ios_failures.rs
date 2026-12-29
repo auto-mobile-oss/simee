@@ -16,6 +16,19 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 /// How often a waiting call lists the reports again: one directory read, and a file only once.
 const POLL: Duration = Duration::from_millis(500);
 
+/// The app a call is for, if it names one.
+fn app(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("bundle_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| format!("`bundle_id` must be a string, not {v}")),
+    }
+}
+
+/// What `crash_reports` refuses by its parameters alone: the app, `details` and the wait.
+pub(crate) fn reports_request(p: &Value) -> Result<(Option<&str>, bool, Option<Duration>), String> {
+    Ok((app(p)?, crate::params::opt_bool(p, "details")?.unwrap_or(false), crash_drain::wait_ms(p)?))
+}
+
 /// What a call asks: where to start, how long to wait and the app.
 #[derive(Debug)]
 pub(crate) struct Request<'a> {
@@ -26,10 +39,7 @@ pub(crate) struct Request<'a> {
 
 impl<'a> Request<'a> {
     pub(crate) fn parse(p: &'a Value) -> Result<Self, String> {
-        let app = match p.get("bundle_id") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.as_str().ok_or_else(|| format!("`bundle_id` must be a string, not {v}"))?),
-        };
+        let app = app(p)?;
         let cursor = match p.get("cursor") {
             None | Some(Value::Null) => None,
             Some(v) => Some(Cursor::parse(v.as_str().ok_or_else(|| format!("`cursor` must be a string, not {v}"))?)?),
@@ -94,8 +104,22 @@ fn read(path: &str, udid: &str, app: Option<&str>) -> Option<Value> {
     app.is_none_or(|a| f["package"] == a).then_some(f)
 }
 
-/// `crash_reports` for the simulator `udid`: the paths of its reports, newest first. With `wait_ms`,
-/// once the processes that `log` (the device's log lines for [`crash_drain::IOS_PREDICATE`], over
+/// A `failures_watch` entry as `crash_reports {details}` lists it: without the report's text, and
+/// null for what the report doesn't say.
+fn entry(mut failure: Value) -> Value {
+    if let Some(o) = failure.as_object_mut() {
+        o.remove("report");
+        for v in o.values_mut().filter(|v| v.as_str() == Some("")) {
+            *v = Value::Null;
+        }
+    }
+    failure
+}
+
+/// `crash_reports` for the simulator `udid`: its reports, newest first, as paths or, with `details`,
+/// as [`entry`]s; `bundle_id`'s alone when given (#5588), which a report that names no app isn't.
+/// With `wait_ms`, the paths stay under `reports` and the entries go under `details`, once the
+/// processes (that app's, with `bundle_id`) that `log` (the device's log lines for [`crash_drain::IOS_PREDICATE`], over
 /// [`crash_drain::WINDOW`]) says crashed have theirs, or the wait is over.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn reports(udid: &str, p: &Value, log: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Value, String> {
@@ -111,29 +135,39 @@ fn reports_with(
     log: impl FnOnce() -> Result<Vec<String>, String>,
     list: &dyn Fn() -> Vec<File>,
 ) -> Result<Value, String> {
-    let wait = crash_drain::wait_ms(p)?;
+    let (app, details, wait) = reports_request(p)?;
     // Only the device's own processes: a host program run in its environment leaves a host report with the UDID in it (#4195).
     // A report is whole once it has its name, so each is read once.
-    let mut seen: HashMap<String, Option<Option<u32>>> = HashMap::new();
+    let mut seen: HashMap<String, Option<(Option<u32>, Value)>> = HashMap::new();
     let since_ms = now_ms.saturating_sub(crash_drain::WINDOW.as_millis() as u64);
     let mut look = || {
-        let (mut paths, mut pids) = (Vec::new(), Vec::new());
+        let (mut reports, mut pids) = (Vec::new(), Vec::new());
         for file in list() {
-            let pid = *seen.entry(file.path.clone()).or_insert_with(|| {
-                let report = read(&file.path, udid, None)?;
-                Some(report["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()))
+            let report = seen.entry(file.path.clone()).or_insert_with(|| {
+                let report = read(&file.path, udid, app)?;
+                let pid = report["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+                Some((pid, entry(report)))
             });
-            let Some(pid) = pid else { continue };
+            let Some((pid, report)) = report else { continue };
             // An older report can name an earlier process with the same pid.
             pids.extend(pid.filter(|_| file.written_ms >= since_ms));
-            paths.push(file.path);
+            reports.push(report.clone());
         }
-        Ok((paths, pids))
+        Ok((reports, pids))
     };
-    let Some(limit) = wait else { return look().map(|(paths, _)| json!(paths)) };
-    let ended = log().map(|lines| crash_drain::ios_ended(&lines));
-    let (paths, mut answer) = crash_drain::drain(clock, Poll { limit, interval: POLL }, ended, look, crate::progress::call_canceled)?;
-    answer["reports"] = json!(paths);
+    let paths = |reports: &[Value]| reports.iter().map(|r| r["path"].clone()).collect::<Vec<_>>();
+    let Some(limit) = wait else {
+        return look().map(|(reports, _)| if details { json!(reports) } else { json!(paths(&reports)) });
+    };
+    // An app's process goes by its bundle id there.
+    let ours = |e: &crash_drain::Ended| app.is_none_or(|a| e.process == a);
+    let ended = log().map(|lines| crash_drain::ios_ended(&lines).into_iter().filter(ours).collect());
+    let (reports, mut answer) = crash_drain::drain(clock, Poll { limit, interval: POLL }, ended, look, crate::progress::call_canceled)?;
+    // Always paths: a client reads `reports` as a list of strings.
+    answer["reports"] = json!(paths(&reports));
+    if details {
+        answer["details"] = json!(reports);
+    }
     Ok(answer)
 }
 
@@ -258,6 +292,50 @@ mod tests {
         assert_eq!((&got["pending"], &got["unreported"]), (&json!(false), &json!([])));
         assert_eq!(got["reports"].as_array().map(Vec::len), Some(2), "{got}");
         assert_eq!(clock.1, Duration::from_secs(20));
+    }
+
+    /// Two crashed processes and a report that says little: the filter keeps the app's alone, in both forms.
+    #[test]
+    fn crash_reports_of_one_app_and_with_details() {
+        let r = reports("by-app");
+        r.file("a.ips", SETTINGS);
+        r.file("b.ips", &SETTINGS.replace("com.apple.Preferences", "com.apple.Maps").replace("\"Preferences\"", "\"Maps\""));
+        // Only its program's path can be read: the device's, and no app's.
+        r.file("c.ips", &format!("cut short\nPath: /x/CoreSimulator/Devices/{UDID}/data/com.apple.Maps/Maps\n"));
+        let path = |name: &str| r.0.join(name).to_string_lossy().into_owned();
+        let ask = |p: Value| {
+            let mut clock = Slept(Instant::now(), Duration::ZERO, |_| {});
+            reports_with(&mut clock, 0, UDID, &p, || Ok([crashed(5), crashed(71368)].concat()), &|| r.list()).expect("reports")
+        };
+        assert_eq!(ask(json!({})), json!([path("a.ips"), path("b.ips"), path("c.ips")]));
+        assert_eq!(ask(json!({"bundle_id": "com.apple.Maps"})), json!([path("b.ips")]));
+        assert_eq!(ask(json!({"bundle_id": "com.example.none", "details": true})), json!([]));
+
+        let maps = ask(json!({"bundle_id": "com.apple.Maps", "details": true}));
+        assert_eq!(maps.as_array().map(Vec::len), Some(1), "{maps}");
+        // `failures_watch`'s entry of the same report, but for its text.
+        let mut watched = failure(&path("b.ips"), &std::fs::read_to_string(path("b.ips")).expect("report"));
+        watched.as_object_mut().expect("entry").remove("report");
+        assert_eq!(maps[0], watched);
+        for key in ["at", "tag", "process", "pid", "package", "path"] {
+            assert!(!maps[0][key].is_null(), "{key}: {maps}");
+        }
+
+        let all = ask(json!({"details": true}));
+        assert_eq!(all.as_array().map(Vec::len), Some(3), "{all}");
+        let little = &all[2];
+        assert_eq!(little["path"], json!(path("c.ips")));
+        for key in ["at", "tag", "process", "pid", "package"] {
+            assert!(little[key].is_null(), "{key}: {little}");
+        }
+
+        // `wait_ms` waits for the named app's processes alone, and answers the same entries.
+        let drained = ask(json!({"bundle_id": "com.apple.Maps", "details": true, "wait_ms": 5000}));
+        assert_eq!((&drained["pending"], &drained["details"]), (&json!(false), &maps), "{drained}");
+        assert_eq!(drained["reports"], json!([path("b.ips")]));
+        let settings = ask(json!({"bundle_id": "com.apple.Preferences", "wait_ms": 5000}));
+        assert_eq!((&settings["pending"], &settings["unreported"][0]["pid"]), (&json!(true), &json!(5)), "{settings}");
+        assert!(settings.get("details").is_none(), "{settings}");
     }
 
     #[test]
