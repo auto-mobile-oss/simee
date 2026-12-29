@@ -525,7 +525,12 @@
 
         @ViewBuilder
         private func trailing(isOn: Bool) -> some View {
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
             switch node.trailing {
+            case .switch where platform:
+                PrototypePlatformSwitchMark(isOn: isOn)
+            case .checkbox where platform:
+                PrototypePlatformCheckMark(isOn: isOn)
             case .switch:
                 PrototypeSwitchTrack(isOn: isOn)
             case .checkbox:
