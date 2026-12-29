@@ -8,16 +8,19 @@
 # per line (`#` starts a comment). An entry with a missing field, or for a file that is gone, fails
 # the run, so the list can't rot. Output: one line per test with its time, the log of each failure,
 # exit 1 if any failed. A test with `# needs: TOOL` in its first lines is skipped, said so, where
-# TOOL isn't installed (SCRIPT_TESTS_STRICT=1 runs it anyway). --jobs defaults to SCRIPT_TESTS_JOBS, else 4. --root, --exceptions and --slow are
+# TOOL isn't installed (SCRIPT_TESTS_STRICT=1 runs it anyway). --jobs defaults to SCRIPT_TESTS_JOBS, else
+# the cores of the waaagh grant this runs in (scripts/cores.sh), else 4. --root, --exceptions and --slow are
 # for scripts/test-script-tests.sh's fixture tree. --list prints what would run, in the order it starts.
 # The tests in scripts/script-tests-slow.txt (one path per line, `#` starts a comment) start first,
 # so the longest ones don't begin last and set the wall time (a path that is gone fails the run).
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=cores.sh
+. "$root/scripts/cores.sh"
 exceptions=""
 slow=""
-jobs=${SCRIPT_TESTS_JOBS:-4}
+jobs=${SCRIPT_TESTS_JOBS:-$(cores 4)}
 list=0
 
 # --one PATH OUTDIR: the worker, one test (run by xargs below).
@@ -55,7 +58,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,16p' "$0"
+      sed -n '2,17p' "$0"
       exit 0
       ;;
     *)
