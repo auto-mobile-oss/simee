@@ -48,14 +48,38 @@ too; another pull request that changes `release.yml` or `scripts/release/` runs 
 run that isn't skipped, dry runs included, boots an API 36 device in it on the runner's KVM, and keeps it for 7 days
 as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). A failure doesn't stop the release.
 
-`image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>`, and is off: it runs only when the
-repository variable `PUBLISH_OCI_IMAGE` is `true`, which nobody has set, so no image is published. To turn it on, the
-owner sets the variable (`gh variable set PUBLISH_OCI_IMAGE --body true`), makes the package public after the first push,
-and changes [install.md](install.md#linux-a-container-image), which says there is none. The image has no Google
+`image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>` while the repository variable
+`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. The first release after that pushes the first image.
+GitHub makes it private: the owner then makes the package public, and
+[install.md](install.md#linux-a-container-image), which says there is none, changes. The image has no Google
 package in it; [install.md](install.md#linux-a-container-image) says why.
 
 The base image is pinned by digest in the Dockerfile. To move it to today's `ubuntu:24.04`, take the digest that
 `docker buildx imagetools inspect ubuntu:24.04` prints.
+
+## Client libraries
+
+`clients` ([clients.sh](../scripts/release/clients.sh)) builds the Python client's wheel and source archive on every run that isn't
+skipped, installs each into an empty environment and checks the Go module. In a release, once `client-install` has
+installed the new release with both clients on clean machines:
+
+- `client-python` uploads to [PyPI](https://pypi.org/project/simee/) by trusted publishing, with no token. The publisher
+  on PyPI is repository `auto-mobile-oss/simee`, workflow `release.yml`, environment `pypi`. Before the project exists it is
+  added as a pending publisher, which doesn't reserve the name.
+- `client-go` puts the tag `clients/go/v<version>` on the release's commit and gets the module through Go's proxy.
+
+`client-python` runs only while the repository variable `PUBLISH_PYPI` is `true`. Set it
+(`gh variable set PUBLISH_PYPI --body true`) once the publisher and the environment exist; until then the job is skipped and
+`clients` says so. If a release went out before that, set it all up, then rerun `clients` and what follows it in that release's run.
+
+The environment `pypi` accepts only `main`, where a release's version change is merged. In a run for a `vX.Y.Z` tag pushed by hand,
+`client-python` therefore fails before it uploads anything, and `clients` warns about it. To publish from such a run, allow the tag in
+the environment, rerun `client-python`, then remove the tag from the environment again.
+
+No job of the main release needs a client job: when one fails, the crates, the GitHub release and the image stay as they are, and
+"Re-run failed jobs" repeats it alone. Both jobs can be repeated after they went through. Both clients have the release's version.
+Neither registry lets a version be replaced: a mistake needs a new release.
+A pre-release goes out without the clients: Python writes 0.7.0-rc.1 as 0.7.0rc1, which `clients.sh` refuses.
 
 ## Signing
 
