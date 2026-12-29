@@ -226,7 +226,9 @@ mod tests {
         for (off, b) in &p.writes {
             let mut old = vec![0; b.len()];
             f.read_exact_at(&mut old, *off).expect("the old bytes");
-            assert!(b.iter().zip(&old).all(|(new, old)| new != old), "only bytes that change, so that another patch's stay");
+            let unused = b.len() == 4096 && old.iter().all(|o| *o == 0);
+            let changes = b.iter().zip(&old).all(|(new, old)| new != old);
+            assert!(unused || changes, "in a block in use only bytes that change, so that another patch's stay");
             f.write_all_at(b, *off).expect("apply");
         }
         let text = crate::vendor_fix::vendor_text(&img, crate::RANCHU_RC).expect("the script");
