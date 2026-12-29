@@ -340,6 +340,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   reaches. A warm run is about 5,600 cache lookups, so the
   job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.
+- **mek reads what grotz built.** A cached result is found only by a build whose actions are the same to the letter: platform, CPU name in
+  output paths, shell. `--config=grotz-keys` sets those without sending any work to grotz; `rbe-android` includes it, and mek's
+  `ondevice-android` builds with it on its own machines. Without it mek found only what builds from before `rbe-android` had left there, and built
+  about 540 steps in workers itself. With it, a client that built nothing on grotz got 7,368 results from the cache and missed only 28 C++ tools, which
+  a Mac can't compile (2026-12-28, once, on a Mac).
 - **Memory on a 16 GB machine.** Bazel starts as many local actions as fit two thirds of the machine's memory, by what each says it
   takes. rules_android starts R8 with an 8 GB heap and says nothing (Bazel then counts 250 MB), and a test that says nothing
   counts 100 MB. So the kernel killed R8 on mek's machines. A patch (`bazel/rules_android-r8-memory.patch`) now gives R8 a 2 GB heap and counts 2.5 GB;

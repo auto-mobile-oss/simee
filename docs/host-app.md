@@ -166,7 +166,19 @@ on the network and a native library that doesn't load here always make a run ine
   and that alone doesn't make a run inexact.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused.
-- Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- Other apps don't exist. What every phone opens for an app that names no other (the browser, a share sheet, a screen of the
+  settings, the choice of a file or photo, the home screen) is listed as `outside`: it opens and closes at once, so the app stays
+  in front and hears that nothing was chosen. Starting any other app fails as it does where that app isn't installed.
+- A `PendingIntent` is kept and sent as on a phone (immutable, one shot, changed, canceled) as long as the app or a library in it
+  sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
+- An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
+  that a phone goes by.
+- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
+  and says it has no OpenGL, which an app may need for its own renderer.
+- An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
+  nothing there.
+- An app that brings its own renderer (OpenGL, Vulkan) stops at the first function it asks for
+  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)).
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
   for a result, which another app might have changed. Of the system's own

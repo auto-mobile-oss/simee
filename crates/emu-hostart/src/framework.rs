@@ -146,10 +146,22 @@ pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfil
 }
 
 /// What [`resources`] takes from the image, by directory and name.
-const RESOURCES: [(&str, &str); 2] = [("/system/framework", "framework-res.apk"), ("/system/etc/permissions", "platform.xml")];
+const RESOURCES: [(&str, &str); 5] = [
+    ("/system/framework", "framework-res.apk"),
+    ("/system/etc/permissions", "platform.xml"),
+    ("/system/etc/compatconfig", "framework-platform-compat-config.xml"),
+    ("/system/etc/compatconfig", "framework-location-compat-config.xml"),
+    ("/system/etc/compatconfig", "icu4j-platform-compat-config.xml"),
+];
+
+/// The files beside `framework-res.apk` that a run reads: [`resources`] put them there.
+pub fn beside(resources: &Path) -> impl Iterator<Item = PathBuf> {
+    RESOURCES[1..].iter().map(|(_, name)| resources.with_file_name(name))
+}
 
 /// The image's `framework-res.apk`, the system's own resources, beside the boot jars [`prepare`] keeps: a run of an
-/// app needs it, a test doesn't. `platform.xml` is put next to it: which permissions bring others with them.
+/// app needs it, a test doesn't. `platform.xml` is put next to it, which permissions bring others with them, and the changes in
+/// behavior each version of Android brought, by the version an app is built for.
 pub fn resources(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let dir = cache_dir(cache, image, profile.api)?.join("system/framework");
     let apk = dir.join(RESOURCES[0].1);

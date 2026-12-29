@@ -2409,6 +2409,9 @@ enum Cmd {
         /// wait: succeed when none arrives in all of `--timeout-ms`.
         #[arg(long)]
         absent: bool,
+        /// iOS: unlock a locked device first.
+        #[arg(long)]
+        unlock: bool,
         /// How long to wait for it (default 5000).
         #[arg(long)]
         timeout_ms: Option<u64>,
@@ -2430,7 +2433,7 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
-    /// The active notifications, one app's with `--bundle-id`: Android's list, or what iOS's Notification Center shows.
+    /// The active notifications, one app's with `--bundle-id`: each with its key.
     Notifications {
         device: String,
         #[arg(long)]
@@ -2438,6 +2441,9 @@ enum Cmd {
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
+        /// iOS: `store` (default, what the simulator keeps, with keys) or `screen` (the rows Notification Center draws).
+        #[arg(long)]
+        source: Option<String>,
     },
     /// Post a notification: Android's is local and read back, iOS's is a push to `--bundle-id`.
     NotificationPost {
@@ -6142,18 +6148,33 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 "listener": listener, "listener_access": listener_access, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification_policy", p)?)?)?;
         }
-        Cmd::Notification { device, action, key, bundle_id, title, text, contains, button, reply, cursor, absent, timeout_ms, backend } => {
+        Cmd::Notification {
+            device,
+            action,
+            key,
+            bundle_id,
+            title,
+            text,
+            contains,
+            button,
+            reply,
+            cursor,
+            absent,
+            unlock,
+            timeout_ms,
+            backend,
+        } => {
             let p = json!({"device": device, "action": action, "key": key, "bundle_id": bundle_id, "title": title, "text": text,
                 "contains": contains, "button": button, "reply": reply, "cursor": cursor,
-                "absent": absent.then_some(true), "timeout_ms": timeout_ms, "backend": backend});
+                "absent": absent.then_some(true), "unlock": unlock.then_some(true), "timeout_ms": timeout_ms, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notification", p)?)?)?;
         }
         Cmd::NotificationsWatch { device, bundle_id, cursor, wait_ms, backend } => {
             let p = json!({"device": device, "bundle_id": bundle_id, "cursor": cursor, "wait_ms": wait_ms, "backend": backend});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("notifications_watch", p)?)?)?;
         }
-        Cmd::Notifications { device, bundle_id, backend } => {
-            let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+        Cmd::Notifications { device, bundle_id, backend, source } => {
+            let r = call("notifications", json!({"device": device, "bundle_id": bundle_id, "backend": backend, "source": source}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
         Cmd::NotificationPost { device, text, title, bundle_id, tag, picture, channel, importance, actions, backend } => {

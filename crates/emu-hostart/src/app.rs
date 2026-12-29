@@ -106,7 +106,7 @@ fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() 
 pub struct Host<'a> {
     pub runtime: &'a Runtime,
     pub framework: &'a Framework,
-    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
+    /// The image's `framework-res.apk`, with what [`crate::framework::beside`] names next to it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
     /// What confines the app's code to the run's folder; without one it runs as this user.
@@ -259,7 +259,8 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
-    paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
+    paths.push(host.resources.to_owned());
+    paths.extend(crate::framework::beside(host.resources));
     paths.extend(shared_libraries(host.resources));
     paths
 }
@@ -289,9 +290,13 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if LOADER.is_some() {
         mapped::for_arm64(req.apk)?;
     }
-    let signers: Vec<String> = mapped::signers(req.apk)?.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
-    put("signers.txt", signers.join("\n").as_bytes())?;
+    // Who signed the app, and the system: a line of hex for each certificate.
+    for (name, signers) in [("signers.txt", mapped::signers(req.apk)?), ("platform-signers.txt", mapped::signers_in(req.host.resources)?)] {
+        let lines: Vec<String> = signers.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+        put(name, lines.join("\n").as_bytes())?;
+    }
     let text = |p: &Path| p.display().to_string();
+    put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {

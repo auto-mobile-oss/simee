@@ -161,6 +161,8 @@ setup() {
     # when it changed.
     echo "SIGN_RUN_STAMPS=$root/sign-run-stamps"
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+    # The owner's build scheduler, which mac-grant.sh asks for cores: its socket is under the owner's HOME.
+    echo "SIMEE_CI_WAAAGH_DIR=$HOME/.claude/orchestrate"
     echo "HOME=$job/home"
     echo "TMPDIR=$job/tmp"
     echo "SIMEE_STATE_DIR=$state/state"
