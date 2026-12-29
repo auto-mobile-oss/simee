@@ -295,6 +295,14 @@ pub fn safe_path(path: &str) -> bool {
         && path.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
+/// Whether `path` is [`safe_path`] and also names what it spells when joined to a directory on
+/// Windows, where a colon starts a drive or a stream. Checked where a Windows host writes: a
+/// name with a colon is an ordinary one elsewhere, and inside a device.
+#[cfg_attr(unix, allow(dead_code))]
+pub(crate) fn windows_host_path(path: &str) -> bool {
+    safe_path(path) && !path.contains(':')
+}
+
 /// The longest symlink target macOS makes: `symlink` refuses a longer one (`ENAMETOOLONG`).
 pub const MAX_TARGET: usize = 1023;
 
