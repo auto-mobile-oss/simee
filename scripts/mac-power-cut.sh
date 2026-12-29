@@ -77,7 +77,9 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 start() {
-  "$emu" -avd cut -port "$port" -no-window -no-audio -no-boot-anim -disk-cache "$mode" -verbose >"$1" 2>&1 </dev/null &
+  # There from the start: on a busy Mac what reads it can be faster than emu.
+  : >"$1"
+  "$emu" -avd cut -port "$port" -no-window -no-audio -no-boot-anim -disk-cache "$mode" -verbose >>"$1" 2>&1 </dev/null &
   pid=$!
 }
 # booted LOG LIMIT: waits for emu's own `boot completed` line; sets `took`.
@@ -116,6 +118,11 @@ root() {
   sleep 2
   timeout 30 "$adb_bin" -s "$serial" wait-for-device || true
 }
+# messages FILE: what the guest's kernel says is wrong with its file systems, without the times.
+messages() {
+  sh 'dmesg | grep -iE "EXT4-fs (error|warning)|F2FS-fs.*(error|corrupt|inconsisten|invalid)|fs_mgr.*(fail|unable)"' |
+    sed -E 's/^\[ *[0-9.]+\] *(\[ *T[0-9]+\] *)?//' | sort -u >"$1"
+}
 cut_power() {
   # What was reported by now: the disk goes on for a moment after the clone, and so does the guest.
   [ -z "$sums" ] || cp "$sums.raw" "$sums.cut"
@@ -141,20 +148,23 @@ wants() { case " ${kinds[*]} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 "$emu" -create-avd cut "${create[@]}" -no-golden >"$out/create.log" 2>&1
 detach
 cp -c "$work/disk.img" "$work/new.img"
-if wants later; then
-  say "a device that has been used"
-  use "$work/new.img"
-  start "$out/used.log"
-  must_boot "$out/used.log"
+say "a device that is never cut: what its kernel says anyway, and what \`later\` starts from"
+use "$work/new.img"
+for n in first second; do
+  start "$out/uncut-$n.log"
+  must_boot "$out/uncut-$n.log"
+  root
+  messages "$out/uncut-$n.txt"
   sh 'settings put global simee_cut kept'
   sleep 10
   sh sync
   kill -INT "$pid"
   wait "$pid" || true
   pid=""
-  detach
-  cp -c "$work/disk.img" "$work/used.img"
-fi
+done
+sort -u "$out"/uncut-{first,second}.txt >"$out/uncut.txt"
+detach
+cp -c "$work/disk.img" "$work/used.img"
 if wants clone; then
   say "the image's golden"
   use "$work/new.img"
@@ -237,8 +247,9 @@ for ((r = 1; r <= rounds; r++)); do
     [ "$(sh 'echo x >/data/local/tmp/x && fsync /data/local/tmp/x && cat /data/local/tmp/x')" = x ] || result="/data can't be written"
     [ "${packages:-0}" -gt 50 ] || result="packages are missing"
     [ "$kind" != later ] || [ "$(sh 'settings get global simee_cut')" = kept ] || result="an older setting is gone"
-    errors=$(sh 'dmesg | grep -ciE "EXT4-fs (error|warning)|F2FS-fs.*(error|corrupt|inconsisten|invalid)|fs_mgr.*(fail|unable)"')
-    [ "${errors:-0}" = 0 ] || result="$result; $errors file system messages"
+    messages "$out/$r-messages.txt"
+    new=$(comm -23 "$out/$r-messages.txt" "$out/uncut.txt" | head -1 | tr '|' '/' | cut -c1-160)
+    [ -z "$new" ] || result="its kernel says: $new"
     if [ -n "$sums" ]; then
       # Whole lines only: the last one may be cut.
       tr -d '\r' <"$sums.cut" | grep -E '^[0-9a-f]{64}  f[0-9]+$' | sort >"$sums" || true
