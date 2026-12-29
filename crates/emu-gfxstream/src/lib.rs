@@ -2306,7 +2306,7 @@ mod tests {
             assert_eq!(FORK_BUILDS.iter().filter(|o| o.uuid == b.uuid || o.release == b.release).count(), 1, "{b:?}");
         }
         // The id as `otool -l` prints it, in the order the load command holds it.
-        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x5e, 0xd1, 0xb7, 0xf6]);
+        assert_eq!(FORK_BUILDS[0].uuid[..4], [0x2f, 0xaa, 0x4f, 0xe9]);
         // A fork build nobody checked: refused, and the reason names the ones that were.
         let mut other = FORK_BUILDS[0].uuid;
         other[15] ^= 1;

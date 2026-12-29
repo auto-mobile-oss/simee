@@ -60,7 +60,8 @@ boot() {
   else
     adb shell 'getprop; ps -A; dmesg | tail -200' >"$dir/stuck.txt" 2>&1
   fi
-  crashes=$(grep -aoE '>>> [^ ]+ <<<' "$dir/logcat" 2>/dev/null | cut -d' ' -f2 | sort | uniq -c | awk '{ printf "%s%s x%s", s, $2, $1; s = ", " }')
+  # emu keeps the log's older half beside it once it has 4 MB.
+  crashes=$(grep -ahoE '>>> [^ ]+ <<<' "$dir/logcat.1" "$dir/logcat" 2>/dev/null | cut -d' ' -f2 | sort | uniq -c | awk '{ printf "%s%s x%s", s, $2, $1; s = ", " }')
   faults=$(grep -acE 'Kernel panic|BUG:|Oops|soft lockup|rcu.*stall' "$dir/log")
   mib=$(awk '/^VmRSS/ { print int($2 / 1024) }' "/proc/$pid/status" 2>/dev/null)
   if kill -INT "$pid" 2>/dev/null; then
@@ -72,7 +73,7 @@ boot() {
   fi
   wait "$pid" 2>/dev/null
   pid=
-  gzip -f "$dir/log" "$dir/logcat" 2>/dev/null
+  gzip -f "$dir/log" "$dir/logcat.1" "$dir/logcat" 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$took" "$drawn" "${crashes:-none}" "$faults" "${mib:--}" "$note"
   # A test image (ATD) has no launcher and draws nothing by design.
   [ "$took" != - ] && [[ $drawn = yes || $dir = *_atd-* ]] && [ "$faults" = 0 ]
