@@ -174,8 +174,14 @@ on the network and a native library that doesn't load here always make a run ine
   sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
 - An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
   that a phone goes by.
-- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
-  and says it has no OpenGL, which an app may need for its own renderer.
+- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader.
+- On a Mac with simee's Android renderer installed (`emu -provision-renderer` does that), an app's native library can draw with OpenGL ES 3.1,
+  as Flutter apps do. The renderer's ANGLE and SwiftShader draw it on the CPU, inside the sandbox, so the app reaches no GPU, and a heavy scene
+  is slower than on a phone. Java's own OpenGL classes (`GLES20`, `EGL14`, `GLSurfaceView`) don't work yet, and there is no Vulkan
+  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). Without the renderer the phone says it has no OpenGL.
+- All of an app runs in one process. A service that its manifest puts in another (`android:process`) runs in it too. If it can't be made
+  there, as a browser's page processes can't, the app goes on as if that process had died, and the service is listed as `outside`.
+  A browser can then show its home page, and no web page.
 - A `WebView` is empty: the screen around it works, and each page the app loads fails as it does on a phone without a network, the
   app's own pages too ([#5775](https://github.com/auto-mobile-oss/simee/issues/5775)). Its settings, history and cookies work as on
   a phone, and no script runs. One that is made is listed as `outside`, so `--strict` ends the run there.

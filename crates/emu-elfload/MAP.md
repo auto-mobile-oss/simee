@@ -13,6 +13,7 @@ which library comes next, and this crate maps, writes and calls.
 - `bitmap.rs` (`libjnigraphics.so`: a Java Bitmap's size and pixels)
 - `dl.rs` (`dlopen`, `dlsym`, `dlclose`, `dlerror`, `dladdr`, `dl_iterate_phdr`)
 - `exports.rs` (what a library gives to others: names, addresses, thread-local variables)
+- `gl.rs` (EGL and OpenGL ES for an app's own renderer, from simee's ANGLE on SwiftShader; a window's surface is drawn off screen and copied at each swap)
 - `jni.rs` (the JNI environment a library gets, `RegisterNatives` and `Java_*` functions, `FindClass`)
 - `lib.rs` (`LIBRARY`, the embedded bytes, and what keeps a file from doing harm before its code runs)
 - `library.rs` (one library, from its file to its functions: read, map, link)
