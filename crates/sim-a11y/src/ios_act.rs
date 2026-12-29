@@ -552,7 +552,7 @@ impl Blocked {
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), and a view that passes touches on, draw nothing of their own and cover nothing.
-/// Neither does a window on another of the device's screens ([`apart`]).
+/// Neither does a window on another of the device's screens (`apart`).
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     press_point_at(o, window, target, None, screen, rotation)
 }
