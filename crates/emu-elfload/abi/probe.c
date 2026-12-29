@@ -7,6 +7,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __GLIBC__
+/* The kernel's own B9600, a code in c_cflag: what an ioctl takes, and bionic's too. glibc 2.39's <termios.h>
+   has the same; in 2.43 it is the plain number 9600. The kernel's structure gives way to glibc's of that name. */
+#define termios kernel_termios
+#include <asm/termbits.h>
+#undef termios
+enum { KERNEL_B9600 = B9600 };
+#undef B9600
+#endif
 #include <string.h>
 #include <wchar.h>
 #include <locale.h>
@@ -63,6 +72,10 @@
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#undef B9600
+#define B9600 KERNEL_B9600
+#endif
 
 #ifdef PRINT
 #define S(id, t) printf("size\t" #id "\t%zu\t%zu\n", sizeof(t), _Alignof(t));
