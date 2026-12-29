@@ -71,6 +71,9 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   relocation or symbol, and an exported one that another library asks for before its own library is linked is refused too;
   `dlsym` then answers none ("undefined symbol"). The answer of a resolver is not checked, as bionic's isn't. No NDK was
   available, so no library an NDK built with an ifunc was tried: the tests are libraries made byte by byte (`tests/ifunc.rs`).
+  Limit: a resolver runs inside `link`, before `loads` publishes the library's thread-local blocks, so one that reaches an ELF
+  thread-local variable (`__tls_get_addr`) finds no block (bionic sets its TLS modules up before relocating); a resolver
+  that avoids them, as CPU-feature ones do, is fine.
   The arm64 Mac is unchanged: `Target::Chosen` is made for x86-64 files only, an arm64 `STT_GNU_IFUNC` symbol is refused as
   before and its `dlsym` ends the process; the arm64 tests were not run here (the Mac lint passes).
 - **`...` and `long double`.** The System V `va_list` is one structure on both sides, so `printf`'s arguments are handed to glibc
