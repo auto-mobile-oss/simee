@@ -7,6 +7,9 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
+# rustc leaves debug assertions and overflow checks out of optimized code unless it is told not to, and tests need both.
+_OPTIMIZED = ["-Copt-level=2", "-Cdebug-assertions=on", "-Coverflow-checks=on"]
+
 def _common(test_skip):
     extract_cargo_lints(
         name = "lints",
@@ -42,7 +45,7 @@ def _common(test_skip):
         args += ["--skip", t]
     return files, src_files, env, test_env, args
 
-def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = []):
+def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = [], test_features = [], optimized = False):
     """A library crate and its `:unit` tests.
 
     `crate_name` is the name the workspace's other crates use (`sim_core` for `simee-core`).
@@ -50,8 +53,9 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
     `deps` and `dev_deps` are the workspace's own crates; `test_data` names other crates' `:testdata`
     and the root's filegroups that this crate's tests read (its library's `include_str!`s too).
     `tags` go on the library and its test, `test_tags` on the `:unit` test only, and `test_skip`
-    names unit tests Bazel doesn't run.
+    names unit tests Bazel doesn't run. `optimized` compiles the library and its tests with optimizations, checks kept.
     """
+    rustc_flags = _OPTIMIZED if optimized else []
     files, src_files, env, test_env, args = _common(test_skip)
     rust_library(
         name = name,
@@ -63,6 +67,7 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro = True),
         rustc_env = env,
+        rustc_flags = rustc_flags,
         tags = tags,
         visibility = ["//visibility:public"],
         deps = all_crate_deps(normal = True) + deps,
@@ -80,6 +85,7 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         data = files + test_data,
         env = test_env,
         rustc_env = env,
+        rustc_flags = rustc_flags,
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
         deps = all_crate_deps(normal_dev = True) + dev_deps,

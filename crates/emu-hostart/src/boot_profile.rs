@@ -107,6 +107,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
         activity: Some(ACTIVITY),
         steps: &steps,
         grant: &[],
+        animations: true,
         live: None,
         strict: None,
         code: None,

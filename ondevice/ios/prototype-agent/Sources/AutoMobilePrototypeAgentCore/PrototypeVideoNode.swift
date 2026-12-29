@@ -17,12 +17,14 @@ struct PrototypeVideoNode: Equatable, Sendable, Decodable {
     var positionKey: String?
     var visibleThreshold = PrototypeMediaPool.defaultVisibleThreshold
     var resumePosition = true
+    /// The caption tracks: `{id, language, label, source}` each.
+    var captions: [JSONValue] = []
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case player, source, poster, controls, autoplay, muted, loop, startMs, positionKey, visibleThreshold,
-             resumePosition
+             resumePosition, captions
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +45,7 @@ struct PrototypeVideoNode: Equatable, Sendable, Decodable {
         visibleThreshold = try fields.decodeIfPresent(Double.self, forKey: .visibleThreshold)
             ?? PrototypeMediaPool.defaultVisibleThreshold
         resumePosition = try fields.decodeIfPresent(Bool.self, forKey: .resumePosition) ?? true
+        captions = try fields.decodeIfPresent([JSONValue].self, forKey: .captions) ?? []
     }
 
     /// How much of `frame` the window shows, from 0 to 1.

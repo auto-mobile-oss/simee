@@ -5,6 +5,8 @@ import android.view.TextureView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.jasonpearson.automobile.protocol.PrototypeCaptions
+import dev.jasonpearson.automobile.protocol.PrototypeDataPointer
 import dev.jasonpearson.automobile.protocol.PrototypeMediaPool
 import dev.jasonpearson.automobile.protocol.PrototypeSpec
 import dev.jasonpearson.automobile.prototype.PlatformAvailability
@@ -100,6 +102,9 @@ internal data class PrototypeVideoPicture(
   /** Playback began since the player was loaded, so the poster is over. */
   val started: Boolean = false,
   val note: String? = null,
+  /** The id of the caption track that is on, or empty, and its text at this position. */
+  val captionTrack: String = "",
+  val caption: String? = null,
 )
 
 /**
@@ -110,6 +115,8 @@ internal class PrototypeVideoSlot(
   val playerId: String,
   val source: JsonObject?,
   val options: PrototypeVideoOptions,
+  /** The node's caption tracks: `{id, language, label, source}` each. */
+  val captions: List<JsonObject> = emptyList(),
 ) {
   var picture by mutableStateOf(PrototypeVideoPicture())
     internal set
@@ -194,6 +201,10 @@ internal constructor(
     /** The declaration's `loop`, so a `setLoop` stands until the spec says something else. */
     var declaredLoop: Boolean? = null
     var started = false
+    /** The tracks of the node that drew it last, the one that is on, and that one's cues. */
+    var captions = emptyList<JsonObject>()
+    var captionTrack = ""
+    var cues = emptyList<PrototypeCaptions.Cue>()
     /** Playing when the prototype left the foreground, so it goes on when it is back. */
     var interrupted = false
     /** The status and `playing` last reported. */
@@ -218,6 +229,7 @@ internal constructor(
     if (closed || !configured) return@onMain
     this.data = data
     followData()
+    entries.forEach(::followCaptions)
     publish()
   }
 
@@ -265,6 +277,7 @@ internal constructor(
       if (entry.status == ERROR) entry.reset()
       if (entry.player == null && held() < DECODERS) hold(entry)
     }
+    entries.forEach(::followCaptions)
     configured = true
     val nodes = waiting.toList()
     waiting.clear()
@@ -294,6 +307,8 @@ internal constructor(
     }
     val options = slot.options
     entry.slot = slot
+    entry.captions = slot.captions
+    followCaptions(entry)
     options.muted?.let { entry.muted = it }
     options.loop?.let { setLoop(entry, it) }
     if (entry.positionMs == 0L && !entry.started && options.startMs > 0) {
@@ -527,6 +542,42 @@ internal constructor(
     entry.player?.setLoop(loop)
   }
 
+  /** Turns the track [id] on, or captions off when it is empty. Returns why it can't, or null. */
+  private fun choose(entry: Entry, id: String): PlatformCallResult? {
+    val track = entry.captions.firstOrNull { it.text("id") == id }
+    if (track == null && id.isNotEmpty())
+      return mediaFailure(PlatformErrorCode.INVALID_ARGS, "unknown_track: $id")
+    val cues = if (track == null) emptyList() else cues(track)
+    cues
+      ?: return mediaFailure(
+        PlatformErrorCode.UNAVAILABLE,
+        "the captions '$id' can't be read: an upload must be WebVTT, and data an array of cues",
+      )
+    entry.captionTrack = id
+    entry.cues = cues
+    return null
+  }
+
+  private fun cues(track: JsonObject): List<PrototypeCaptions.Cue>? {
+    val source = track["source"] as? JsonObject ?: return null
+    source.text("data")?.let {
+      return PrototypeCaptions.cues(PrototypeDataPointer.resolve(data, it.removePrefix("/data")))
+    }
+    val id = source.text("asset") ?: return null
+    val text =
+      files.captions(id)
+        ?: assets?.file(id)?.let { PrototypeMediaUris.readCaptions { it.inputStream() } }
+    return text?.let(PrototypeCaptions::webVtt)
+  }
+
+  /** The tracks or `/data` changed: the one that is on is read again, or goes off with its track. */
+  private fun followCaptions(entry: Entry) {
+    if (entry.captionTrack.isEmpty()) return
+    val track = entry.captions.firstOrNull { it.text("id") == entry.captionTrack }
+    if (track == null) entry.captionTrack = ""
+    entry.cues = track?.let(::cues).orEmpty()
+  }
+
   /** Reports `media.statusChanged` if the status or `playing` moved since it last did. */
   private fun report(entry: Entry) {
     val now = entry.status to entry.playing
@@ -581,12 +632,22 @@ internal constructor(
     put("buffering", buffering)
     put("status", status)
     error?.let { put("error", it) }
-    put("captionTrack", "")
+    put("captionTrack", captionTrack)
     put("rate", rate)
   }
 
   private fun Entry.picture() =
-    PrototypeVideoPicture(status, playing, positionMs, durationMs, aspect, started, note)
+    PrototypeVideoPicture(
+      status,
+      playing,
+      positionMs,
+      durationMs,
+      aspect,
+      started,
+      note,
+      captionTrack,
+      PrototypeCaptions.shown(cues, positionMs),
+    )
 
   private fun find(id: String): Entry? =
     entries.lastOrNull { it.id == id && it.playing } ?: entries.lastOrNull { it.id == id }
@@ -599,6 +660,14 @@ internal constructor(
 
   internal fun seek(slot: PrototypeVideoSlot, positionMs: Long) =
     control(slot) { seek(it, positionMs) }
+
+  /** The next caption track that can be read, then off, then the first again. */
+  internal fun nextCaptions(slot: PrototypeVideoSlot) =
+    control(slot) { entry ->
+      val ids = entry.captions.mapNotNull { it.text("id") }
+      val next = ids.drop(ids.indexOf(entry.captionTrack) + 1)
+      if (next.none { choose(entry, it) == null }) choose(entry, "")
+    }
 
   private fun control(slot: PrototypeVideoSlot, action: (Entry) -> Unit) = onMain {
     if (closed) return@onMain
@@ -649,6 +718,10 @@ internal constructor(
       "media.setVolume" -> entry.volume = args.number("volume") ?: return missing("volume")
       "media.setMuted" -> entry.muted = args.flag("muted") ?: return missing("muted")
       "media.setLoop" -> setLoop(entry, args.flag("loop") ?: return missing("loop"))
+      "media.setCaptions" ->
+        choose(entry, args.text("track") ?: return missing("track"))?.let {
+          return it
+        }
       else -> return mediaFailure(PlatformErrorCode.UNSUPPORTED, "$call isn't supported here yet")
     }
     entry.player?.setVolume(entry.loudness())

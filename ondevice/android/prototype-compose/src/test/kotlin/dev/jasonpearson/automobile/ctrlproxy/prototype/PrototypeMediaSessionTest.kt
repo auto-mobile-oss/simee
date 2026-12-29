@@ -5,6 +5,7 @@ import dev.jasonpearson.automobile.prototype.PlatformCall
 import dev.jasonpearson.automobile.prototype.PlatformCallResult
 import dev.jasonpearson.automobile.prototype.PlatformEvent
 import dev.jasonpearson.automobile.prototype.PrototypePlatform
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -121,8 +122,8 @@ class PrototypeMediaSessionTest {
     session.does("stop")
     assertEquals("0", session.text("positionMs"))
     assertEquals(
-      "media.setCaptions isn't supported here yet",
-      session.does("setCaptions").message(),
+      "media.next isn't supported here yet",
+      session.does("next").message(),
     )
   }
 
@@ -373,5 +374,59 @@ class PrototypeMediaSessionTest {
     assertFalse(session.simulate(event("media.statusChanged", ""","status":"ready"""")))
     assertTrue(events.isEmpty())
     assertTrue(engine.live.isEmpty())
+  }
+
+  private val tracks =
+    listOf(
+        """{"id":"en","language":"en","label":"English","source":{"data":"/data/cues"}}""",
+        """{"id":"es","language":"es","label":"Español","source":{"asset":"words"}}""",
+        """{"id":"bad","language":"fr","label":"Français","source":{"asset":"gone"}}""",
+      )
+      .map { Json.parseToJsonElement(it).jsonObject }
+
+  @Test
+  fun `captions come from data or a file and follow the position`() = runTest {
+    val words = File.createTempFile("words", ".vtt")
+    words.writeText("WEBVTT\n\n00:01.000 --> 00:02.000\n<i>Hola</i>\n")
+    val files = PrototypeMediaUris { id ->
+      when (id) {
+        "gone" -> null
+        "words" -> words.toURI().toString()
+        else -> "file:///$id.mp4"
+      }
+    }
+    val main = UnconfinedTestDispatcher(testScheduler)
+    val session =
+      PrototypeMediaModule(engine, files, main).session(backgroundScope) as PrototypeMediaSession
+    fun data(text: String) = """{"cues":[{"startMs":0,"endMs":1500,"text":"$text"}]}"""
+    session.configure(spec("", data("Hello")))
+    val source = Json.parseToJsonElement("""{"asset":"a"}""").jsonObject
+    val slot = PrototypeVideoSlot("main", source, PrototypeVideoOptions(), tracks)
+    session.enter(slot)
+    engine.players.single().ready()
+    assertNull("captions start off", slot.picture.caption)
+
+    session.does("setCaptions", ""","track":"en"""")
+    assertEquals("Hello" to "en", slot.picture.caption to session.text("captionTrack"))
+    session.useData(Json.parseToJsonElement(data("Hi")))
+    assertEquals("a write to /data shows", "Hi", slot.picture.caption)
+
+    session.nextCaptions(slot)
+    assertNull(slot.picture.caption)
+    session.seek(slot, 1000)
+    assertEquals("Hola", slot.picture.caption)
+    session.seek(slot, 2000)
+    assertNull(slot.picture.caption)
+
+    assertEquals(
+      "unknown_track: de",
+      session.does("setCaptions", ""","track":"de"""").message(),
+    )
+    assertTrue(session.does("setCaptions", ""","track":"bad"""") is PlatformCallResult.Failure)
+    assertEquals("a refusal changes nothing", "es", session.text("captionTrack"))
+    session.nextCaptions(slot)
+    assertEquals("one that can't be read is passed over", "", session.text("captionTrack"))
+    session.close()
+    words.delete()
   }
 }

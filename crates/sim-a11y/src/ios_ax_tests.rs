@@ -946,7 +946,7 @@ fn a_panel_reports_its_stored_screen() {
 
 fn raw(v: Value) -> A11yNode {
     let raw: RawNode = serde_json::from_value(v).expect("a raw node");
-    node(&raw, 1, 3.0, "k".into(), false)
+    node(&raw, 1, (3.0, 3.0), "k".into(), false)
 }
 
 #[test]
@@ -1197,4 +1197,47 @@ fn on_watchos_an_app_is_in_front_of_the_watch_face_and_carousel_is_the_shell() {
     assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.Carousel")).all(|w| w.kind == WindowKind::System));
     let row = labeled(front, "Notifications").expect("the row");
     assert_eq!((row.identifier.as_deref(), row.actions.as_slice()), (Some("NOTIFICATIONS_ID"), ["click".to_owned()].as_slice()));
+}
+
+/// An observe answer of one app window with one button, on a main screen of `pt` points at 3x.
+fn zoomed(px: [f64; 2], pt: [f64; 2], window: [f64; 4], button: [f64; 4]) -> Observation {
+    let json = serde_json::json!({"t": "observe", "v": 1, "screen": {"px": px, "pt": pt, "scale": 3.0}, "processes": [{
+        "pid": 7, "bundle": "com.example.app", "role": "app",
+        "tree": {"children": [{"class": "UIWindow", "frame": window, "children": [{"type": 9, "label": "Go", "frame": button}]}]}}]});
+    match parse(json.to_string().as_bytes(), IPHONE_17).expect("parses") {
+        Reply::Observation(o) => o,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn boxes(o: &Observation) -> (Option<Bounds>, Option<Bounds>) {
+    (o.windows[0].bounds, o.windows[0].root.children[0].bounds)
+}
+
+#[test]
+fn display_zoom_converts_by_the_live_screen_not_the_device_types() {
+    // A zoomed iPhone 17's Settings > Accessibility row, on iOS 27.2.
+    let o = zoomed([1206.0, 2622.0], [320.0, 693.0], [0.0, 0.0, 320.0, 693.0], [16.0, 479.75, 288.0, 52.0]);
+    let whole = Bounds { x: 0, y: 0, width: 1206, height: 2622 };
+    assert_eq!(boxes(&o), (Some(whole), Some(Bounds::from_corners(60, 1815, 1146, 2012))));
+    assert_eq!(o.scale, Some(3.76875));
+    // On its side: the long side is across.
+    let o = zoomed([1206.0, 2622.0], [320.0, 693.0], [0.0, 0.0, 693.0, 320.0], [100.0, 100.0, 100.0, 100.0]);
+    assert_eq!(boxes(&o), (Some(Bounds { x: 0, y: 0, width: 2622, height: 1206 }), Some(Bounds::from_corners(378, 377, 757, 754))));
+    // A window drawn in pixels: of the picture iOS stretches, 960x2079.
+    let o = zoomed([1206.0, 2622.0], [320.0, 693.0], [0.0, 0.0, 960.0, 2079.0], [48.0, 0.0, 864.0, 2079.0]);
+    assert_eq!(boxes(&o), (Some(whole), Some(Bounds::from_corners(60, 0, 1146, 2622))));
+}
+
+#[test]
+fn an_unzoomed_or_another_screen_converts_as_before() {
+    let (window, button) = ([0.0, 0.0, 402.0, 874.0], [16.0, 100.0, 100.0, 50.0]);
+    let want = (Some(Bounds { x: 0, y: 0, width: 1206, height: 2622 }), Some(Bounds { x: 48, y: 300, width: 300, height: 150 }));
+    let o = zoomed([1206.0, 2622.0], [402.0, 874.0], window, button);
+    assert_eq!((boxes(&o), o.scale), (want, Some(3.0)));
+    // Another display than the one asked about, and points no screen has: the device type's scale.
+    for (px, pt) in [([2007.0, 2853.0], [669.0, 951.0]), ([1206.0, 2622.0], [0.0, 0.0])] {
+        let o = zoomed(px, pt, window, button);
+        assert_eq!((boxes(&o), o.scale), (want, None), "{px:?} {pt:?}");
+    }
 }
