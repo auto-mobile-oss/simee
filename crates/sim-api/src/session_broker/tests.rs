@@ -453,6 +453,11 @@ fn session_close_lists_what_the_reset_removed() {
     t.reset_answer = json!({"clean": true, "uninstalled": ["com.mine"], "cleared": ["com.base"], "failed": [],
         "files_removed": ["/sdcard/DCIM/simee/a.jpg"]});
     let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    // Nothing compared is null, not an empty list.
+    let next = open(&mut t, &dir, &want(), 2_500).expect("opens")["session"].clone();
+    t.reset_answer["files_removed"] = Value::Null;
+    let none = close(&mut t, &dir, &json!({"session": next}), 2_600).expect("closes");
+    assert_eq!(none.get("files_removed"), Some(&Value::Null), "{none}");
     let lists = json!([out["uninstalled"], out["cleared"], out["failed"], out["files_removed"]]);
     assert_eq!(lists, json!([["com.mine"], ["com.base"], [], ["/sdcard/DCIM/simee/a.jpg"]]), "{out}");
     let again = close(&mut t, &dir, &json!({"session": id}), 3_000).expect("closes again");
@@ -829,6 +834,21 @@ fn session_open_records_a_baseline_on_a_device_that_has_none() {
         let second = t.open(&dir, &p).expect("opens again");
         assert_eq!(second["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "recorded"}));
         assert_eq!(t.resets("capture"), 1, "a device with a baseline keeps it");
+        // One without the names of the files in shared storage says so.
+        close(&mut t, &dir, &json!({"session": second["session"]}), 3_000).expect("closes");
+        let old = sim_core::device_baseline::Baseline { platform: "android".into(), device: "a".into(), ..Default::default() };
+        std::fs::write(dir.join("baselines/android/a.json"), json!(old).to_string()).expect("record");
+        let third = t.open(&dir, &p).expect("opens again");
+        let baseline = &third["receipt"]["acquisition"]["reset_baseline"];
+        assert!(
+            baseline["kind"] == "recorded" && baseline["error"].as_str().is_some_and(|e| e.contains("no names of the files")),
+            "{baseline}"
+        );
+        t.reset_answer = json!({"clean": true, "files_error": "no /sdcard"});
+        std::fs::remove_file(dir.join("baselines/android/a.json")).expect("forget");
+        close(&mut t, &dir, &json!({"session": third["session"]}), 4_000).expect("closes");
+        let fourth = t.open(&dir, &p).expect("opens again");
+        assert_eq!(fourth["receipt"]["acquisition"]["reset_baseline"]["error"], "no /sdcard", "{fourth}");
     }
 }
 

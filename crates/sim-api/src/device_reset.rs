@@ -69,6 +69,24 @@ pub(crate) fn recorded(state: &Path, platform: &str, device: &str) -> bool {
     record_path(&state.join("baselines").join(platform), device).is_ok_and(|p| p.is_file())
 }
 
+/// Whether the baseline on record holds no names of the files in shared storage, where it could: a reset then removes none.
+pub(crate) fn lacks_files(state: &Path, platform: &str, device: &str) -> bool {
+    platform == "android" && load(&state.join("baselines").join(platform), device).is_ok_and(|b| b.files.is_none())
+}
+
+/// `t`'s files, given a few seconds to appear: shared storage can be mounted a moment after the device answers.
+fn files_once_mounted(t: &dyn Target) -> Result<Option<BTreeSet<String>>, String> {
+    let mut files = t.files();
+    for _ in 0..4 {
+        if files.is_ok() {
+            break;
+        }
+        std::thread::sleep(if cfg!(test) { Duration::ZERO } else { Duration::from_secs(1) });
+        files = t.files();
+    }
+    files
+}
+
 fn load(dir: &Path, device: &str) -> Result<Baseline, String> {
     let path = record_path(dir, device)?;
     sweep(dir, STALE_TEMP);
@@ -207,7 +225,7 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
         "capture" => {
             let now = read_state(t)?;
             // A device whose shared storage can't be read still has a baseline; its files are then left alone.
-            let (files, files_error) = match t.files() {
+            let (files, files_error) = match files_once_mounted(t) {
                 Ok(files) => (files, None),
                 Err(e) => (None, Some(e)),
             };

@@ -1435,7 +1435,7 @@ fn took_away(end: &mut Value, reset: &Value, apps_gone: Vec<String>) {
     let mut uninstalled: Vec<Value> = reset["uninstalled"].as_array().cloned().unwrap_or_default();
     uninstalled.extend(apps_gone.into_iter().map(Value::from));
     end["uninstalled"] = json!(uninstalled);
-    // `files_removed: null`: the baseline has no file names to compare with, so files may be left.
+    // `files_removed: null`: nothing to compare with (no names in the baseline, or no listing now), so files may be left.
     for list in ["cleared", "failed", "files_removed"] {
         if let Some(value) = reset.get(list) {
             end[list] = value.clone();

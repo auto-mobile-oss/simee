@@ -195,7 +195,9 @@ fn reset_baseline(
 ) -> Result<ResetBaseline, Fail> {
     let is = |kind| ResetBaseline { kind, unverified: false, error: None };
     if !target.created && crate::device_reset::recorded(state, target.platform.as_str(), target.id) {
-        return Ok(is(ResetBaselineKind::Recorded));
+        let lacks = crate::device_reset::lacks_files(state, target.platform.as_str(), target.id);
+        let error = lacks.then(|| "it holds no names of the files in shared storage, so a reset leaves those: capture it again".to_owned());
+        return Ok(ResetBaseline { error, ..is(ResetBaselineKind::Recorded) });
     }
     let taken = t.call("reset", &json!({"device": target.id, "action": "capture", "owner": target.owner}));
     deadline.check("recording the device's baseline")?;

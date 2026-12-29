@@ -181,18 +181,20 @@ pub(crate) fn place(
 ) -> Result<(Vec<Placed>, Vec<String>), String> {
     let mut commands = Vec::new();
     let (listed, _) = t.run(&if replace { cmd::list_marked(dir) } else { cmd::list(dir) })?;
+    // The files a name given here may overwrite: with `replace` those that were there, but no folder.
     let (mut taken, mut there) = (media::parse_list(&listed), std::collections::HashSet::new());
     if replace {
-        // A folder of that name isn't a file to overwrite.
-        (there, taken) = taken.into_iter().partition(|name| !name.ends_with('/'));
+        there = taken.iter().filter(|name| !name.ends_with('/')).cloned().collect();
         taken = taken.iter().map(|name| name.trim_end_matches('/').to_owned()).collect();
     }
     let mut added: Vec<Placed> = Vec::new();
     for (path, described) in files {
         let fallback = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = media::unique_name(&media::safe_name(&fallback), &mut taken);
+        let name = media::safe_name(&fallback);
+        // Once: a second file of that name in the call gets a number no file has.
+        let replaced = there.remove(&name.to_ascii_lowercase());
+        let name = if replaced { name } else { media::unique_name(&name, &mut taken) };
         let remote = format!("{dir}/{name}");
-        let replaced = there.contains(&name.to_ascii_lowercase());
         t.push(path, &remote).map_err(|e| partial(&added, e))?;
         commands.push(format!("adb push {} {remote}", path.display()));
         // `scan` is the command that was taken, or null: from API 30 a refused call leaves the
@@ -348,10 +350,11 @@ mod tests {
             };
             Ok(match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["getprop", "ro.build.version.sdk"] => (format!("{}\n", self.sdk), Some(0)),
-                ["ls", "-1" | "-1p", dir] => {
+                ["ls", flags @ ("-1" | "-1p"), dir] => {
                     let prefix = format!("{dir}/");
-                    let names: Vec<String> =
-                        self.files.borrow().keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned)).collect();
+                    // A key that ends in `/` is a folder; only `-p` marks it.
+                    let shown = |k: &str| if *flags == "-1p" { k.to_owned() } else { k.trim_end_matches('/').to_owned() };
+                    let names: Vec<String> = self.files.borrow().keys().filter_map(|k| k.strip_prefix(&prefix).map(shown)).collect();
                     if names.is_empty() {
                         (format!("ls: {dir}: No such file or directory\n"), Some(1))
                     } else {
@@ -534,6 +537,14 @@ mod tests {
             r["added"].as_array().expect("added").iter().map(|e| (e["name"].as_str().expect("name"), e["replaced"] == true)).collect();
         assert_eq!(names, [("a.jpg", true), ("a-2.jpg", false)]);
         assert_eq!(g.files.borrow().get("/sdcard/DCIM/simee/a.jpg").map(Vec::as_slice), Some(JPEG));
+        // Two of one name in a call: the second gets a number that no file on the device has.
+        let twin = f.0.join("twin");
+        std::fs::create_dir_all(&twin).expect("dir");
+        std::fs::write(twin.join("a.jpg"), JPEG).expect("file");
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a-2.jpg".into(), Vec::new());
+        let r = go(&g, Some(34), json!({"paths": [&a, twin.join("a.jpg")], "replace": true})).expect("add");
+        let got: Vec<_> = r["added"].as_array().expect("added").iter().map(|a| (a["name"].clone(), a["replaced"].clone())).collect();
+        assert_eq!(got, [(json!("a.jpg"), json!(true)), (json!("a-3.jpg"), Value::Null)], "{r}");
         // A folder of that name keeps it.
         let b = f.put("b.jpg", JPEG);
         g.files.borrow_mut().insert("/sdcard/DCIM/simee/b.jpg/".into(), Vec::new());

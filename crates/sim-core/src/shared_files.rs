@@ -18,12 +18,18 @@ const END: &str = "simee:end";
 /// How many files one removal names, so its command line stays short.
 const CHUNK: usize = 50;
 
-/// The shell line that lists every file under [`ROOTS`], each name ended by a NUL. A folder is skipped only when
-/// /sdcard's own listing doesn't have it: one that can't be read ends the listing, never passes for an empty one.
+/// The shell line that lists every file under [`ROOTS`], each name ended by a NUL. A folder is skipped only when it isn't
+/// there and /sdcard's own listing doesn't have it: one that can't be read ends the listing, never passes for an empty
+/// one. So does storage that isn't mounted or still encrypted: there neither `Android` nor one of the folders shows.
+/// The shell matches the names itself, since `echo` may read a backslash in one and `grep` may fail to start.
 pub fn list_command() -> String {
+    let mounted: Vec<String> = ROOTS.iter().chain(&["Android"]).map(|d| format!("*\"${{nl}}{d}${{nl}}\"*")).collect();
     format!(
-        "cd /sdcard/ && top=$(ls -1 .) || exit 1; for d in {}; do if echo \"$top\" | grep -qx \"$d\"; then \
-         find \"$d\" -mindepth 1 -type f -print0 || exit 1; fi; done; ls -1 . >/dev/null && printf {END}",
+        "cd /sdcard/ && top=$(ls -1 .) || exit 1; nl='\n'; top=\"$nl$top$nl\"; \
+         case \"$top\" in {}) ;; *) exit 1 ;; esac; \
+         for d in {}; do here=; [ -e \"$d\" ] && here=1; case \"$top\" in *\"$nl$d$nl\"*) here=1 ;; esac; \
+         if [ -n \"$here\" ]; then find \"$d\" -mindepth 1 -type f -print0 || exit 1; fi; done; ls -1 . >/dev/null && printf {END}",
+        mounted.join("|"),
         ROOTS.join(" ")
     )
 }
@@ -64,7 +70,12 @@ fn before_trash(file: &str) -> Option<String> {
 /// it, isn't new, nor one whose name changed only in case: `/sdcard` ignores it, so an overwritten `A.jpg` may come back as `a.jpg`.
 pub fn added(was: &BTreeSet<String>, now: &BTreeSet<String>) -> Vec<String> {
     let was: BTreeSet<String> = was.iter().map(|f| untrashed(f).to_lowercase()).collect();
-    now.iter().filter(|f| !was.contains(&untrashed(f).to_lowercase()) && !maybe_cut(f)).cloned().collect()
+    let long: BTreeSet<Vec<u8>> = was.iter().filter_map(|f| cut_start(f)).collect();
+    let there = |f: &String| {
+        let f = untrashed(f).to_lowercase();
+        was.contains(&f) || cut_start(&f).is_some_and(|start| long.contains(&start))
+    };
+    now.iter().filter(|f| !there(f)).cloned().collect()
 }
 
 /// `file` under the name it has outside the trash.
@@ -72,9 +83,12 @@ fn untrashed(file: &str) -> String {
     before_trash(file).unwrap_or_else(|| file.to_owned())
 }
 
-/// A trashed name so long that the media provider may have cut it to fit: whose it was can't be told, so it stays.
-fn maybe_cut(file: &str) -> bool {
-    before_trash(file).is_some() && file.rsplit('/').next().is_some_and(|name| name.len() > 240)
+/// The start of a name so long that `.trashed-<when>-` before it passes the 255 bytes a name may have: the media
+/// provider then cuts it in the middle, and it keeps the cut name when it comes back. Long names of one folder with
+/// the same start may be one file, so they count as one; that can leave a session's file, never take one of the capture's.
+fn cut_start(file: &str) -> Option<Vec<u8>> {
+    let (dir, name) = file.rsplit_once('/')?;
+    (name.len() > 220).then(|| [dir.as_bytes(), b"/", &name.as_bytes()[..80]].concat())
 }
 
 /// The shell lines that remove `files` ([`added`]'s), then their rows in the media store, which
@@ -126,7 +140,18 @@ mod tests {
         // In the trash at the capture, then restored, or trashed again.
         let trashed = set(&["DCIM/.trashed-1-b.jpg"]);
         assert!(added(&trashed, &set(&["DCIM/b.jpg"])).is_empty() && added(&trashed, &set(&["DCIM/.trashed-2-b.jpg"])).is_empty());
-        assert!(added(&was, &set(&[&format!("DCIM/.trashed-1799-{}.jpg", "n".repeat(235))])).is_empty(), "a name that may have been cut");
+    }
+
+    #[test]
+    fn a_long_name_the_media_provider_cut_is_still_the_captures() {
+        let was = set(&[&format!("DCIM/{}.jpg", "n".repeat(246))]);
+        let cut = format!("{}...{}.jpg", "n".repeat(113), "n".repeat(112));
+        for now in [format!("DCIM/.trashed-1799999999-{cut}"), format!("DCIM/{cut}")] {
+            assert!(added(&was, &set(&[&now])).is_empty(), "{now}");
+        }
+        for new in [format!("DCIM/{}.jpg", "m".repeat(246)), format!("Movies/{cut}"), "DCIM/nnn.jpg".to_owned()] {
+            assert_eq!(added(&was, &set(&[&new])), [new]);
+        }
     }
 
     #[test]
@@ -162,6 +187,9 @@ mod tests {
         for name in odd {
             std::fs::write(dir.join("DCIM").join(name), b"x").expect("file");
         }
+        // A name beside the folders that `echo` would read as an escape hides none of them.
+        std::fs::write(dir.join("A\\cB"), b"x").expect("file");
+        assert!(listed().expect("lists").contains("DCIM/before.jpg"));
         // A folder that is there but can't be read isn't an empty one.
         let refuse = "find() { return 1; }; ";
         let out = sh(&format!("{refuse}{}", list_command()));
@@ -176,6 +204,23 @@ mod tests {
         }
         assert_eq!(listed().expect("lists"), was);
         assert!(dir.join("private/keep").exists() && dir.join("DCIM/out.jpg").exists());
+    }
+
+    /// Storage that isn't mounted, or shows only encrypted names, isn't storage without files.
+    #[cfg(unix)]
+    #[test]
+    fn storage_that_is_not_there_yet_is_not_listed_as_empty() {
+        let dir = crate::scratch::Scratch::short("shared-unmounted");
+        let list = || {
+            let line = list_command().replace("/sdcard/", &quote(&dir.display().to_string()));
+            let out = std::process::Command::new("/bin/sh").args(["-c", &line]).output().expect("sh");
+            parse_list(out.status.success(), &String::from_utf8_lossy(&out.stdout))
+        };
+        assert!(list().is_err(), "empty");
+        std::fs::create_dir(dir.join("x9Qm,AAAA")).expect("dir");
+        assert!(list().is_err(), "encrypted names");
+        std::fs::create_dir(dir.join("Android")).expect("dir");
+        assert_eq!(list().expect("lists"), BTreeSet::new());
     }
 
     /// The listing against a real shell and real files.
