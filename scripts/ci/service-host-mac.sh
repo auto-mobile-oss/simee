@@ -97,7 +97,8 @@ config ''
 sudo launchctl kill SIGHUP "system/$unit"
 
 echo "== the pool warms and the host is ready"
-until_readyz 1200 '^200 .*"ready": ?true'
+# A new simulator's first boot took 17 minutes on a hosted Mac (2026-12-28).
+until_readyz 2100 '^200 .*"ready": ?true'
 [ -n "$(simulator)" ] || fail "no simulator runs"
 
 echo "== the ceiling is full"

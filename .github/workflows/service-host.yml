@@ -74,7 +74,7 @@ jobs:
   mac:
     name: a Mac from one file
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -91,7 +91,7 @@ jobs:
       - name: Build simee
         run: cargo build --locked -p simee
       - name: The host
-        timeout-minutes: 45
+        timeout-minutes: 65
         run: scripts/ci/service-host-mac.sh target/debug/simee host
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
