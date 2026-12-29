@@ -45,7 +45,7 @@ jobs:
           build fixed
           git checkout -q fcc3d8dd7522a4df19c1eadb0ecc612946ef32c2 -- crates/emu-x86run/src crates/emu-x86gen/src
           build main
-          ! cmp speed-main speed-fixed
+          if cmp speed-main speed-fixed; then exit 1; fi
           speed() { "./speed-$1" --ignored --exact --nocapture --test-threads=1 speed_of_calls_between_pages_that_share_a_place speed_of_calls_into_one_line | grep -o '[^.]*: [0-9.]* ns a call.*' | sed "s/^/SPEED $1 $2: /"; }
           for n in 1 2 3 4 5 6 7; do
             if [ $((n % 2)) = 1 ]; then speed fixed "$n"; speed main "$n"; else speed main "$n"; speed fixed "$n"; fi
