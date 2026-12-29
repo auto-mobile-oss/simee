@@ -9,6 +9,8 @@
 //!   `ensure_checked` reads the toggle first: one already in that state isn't tapped (`skipped:
 //!   already-checked`), and one that is tapped is read again (AutoMobile's 750 ms of polls) until it
 //!   flipped, an error when it didn't. A row whose one toggle is inside it counts as that toggle.
+//! - **After a `launch`** by this process, the first `tap` (or `type`'s) on an iOS device is held
+//!   until its target has kept its place for [`HOLD_MS`] (#5927), and says so in `after_launch`.
 //! - **`type`** taps the field unless it has the focus already, waits for the focus, then types: text
 //!   never goes to whatever else had it.
 //! - **`swipe`** and **`scroll`** take `direction`, across 80% of the `container` or of the
@@ -20,13 +22,16 @@
 //! keeps, the backend asked for), so a selector adds a read, never a second way to send a gesture.
 //! The read is `observe`'s, of the main display; on Android it takes the call's `backend`.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use sim_core::a11y::Role;
 use sim_core::a11y::wire::{Node, ObserveFrame};
+use sim_core::a11y::{Bounds, Role};
 use sim_core::platform::Platform;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
+use sim_core::selector::stable_tap::same_place;
 use sim_core::selector::{self as lookup, Intent, Query, Resolved};
 
 use crate::act_around::{Found, with_found};
@@ -51,6 +56,33 @@ const CHECKED_POLLS_MS: [u64; 4] = [50, 100, 200, 400];
 const SWITCH_HOLD_MS: u64 = 80;
 /// How long a tapped field has to take the focus.
 const FOCUS_MS: u64 = 3_000;
+/// How long the first element tapped after an iOS `launch` must keep its place. For about half a second
+/// after an app can first be read it may drop a touch, or move its rows (iOS 27.2's Settings, #5927).
+const HOLD_MS: u64 = 500;
+/// The most the time between two reads counts for: a read that takes longer means the app was busy, and
+/// says nothing of where its rows were meanwhile. That makes the hold 0.6 to 0.8 s of real time, which it
+/// takes: in 24 launches of Settings the rows moved 0.3 to 1 s after the first read on an iPad and 0.2 to
+/// 0.8 s on an iPhone (iOS 27.2), and 500 ms of plain time ends before that in 10 of 24 and 2 of 24.
+const HOLD_GAP_MS: u64 = 200;
+/// The longest that tap is held. It is sent then all the same.
+const HOLD_LIMIT_MS: u64 = 4_000;
+/// How long after a launch a first tap is still held: an app this long up is ready.
+const LAUNCH_FRESH: Duration = Duration::from_secs(30);
+/// When this process last launched an app on each iOS device (its UDID in lower case, as leases have it) whose first tap hasn't come.
+static LAUNCHED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// An app was launched on the iOS device `udid`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only a Mac launches on iOS"))]
+pub(crate) fn launched(udid: &str) {
+    LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).insert(udid.to_ascii_lowercase(), Instant::now());
+}
+
+/// Whether the next tap on `udid` is the first after a launch not long before `now`. True once.
+fn take_launch(udid: &str, now: Instant) -> bool {
+    let at = LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner).remove(&udid.to_ascii_lowercase());
+    at.is_some_and(|at| now.saturating_duration_since(at) < LAUNCH_FRESH)
+}
+
 /// How long a search's swipe takes: slow, so the list doesn't fling past the element.
 const SEARCH_SWIPE_MS: u64 = 600;
 /// How much of the container one swipe covers.
@@ -271,6 +303,10 @@ pub(crate) trait Io {
     fn sleep_ms(&mut self, ms: u64);
     /// Whether the caller asked to stop.
     fn canceled(&mut self) -> bool;
+    /// Whether this tap is the first since this process launched an app here. Asking uses it up.
+    fn just_launched(&mut self) -> bool {
+        false
+    }
 }
 
 /// The session's device, through `route`: the method table past the lease and the unpark.
@@ -313,6 +349,11 @@ impl Io for Live<'_> {
     fn canceled(&mut self) -> bool {
         crate::act_around::canceled()
     }
+
+    fn just_launched(&mut self) -> bool {
+        self.platform == Platform::Ios
+            && crate::lease::device_key(self.session, self.params).is_ok_and(|udid| take_launch(&udid, Instant::now()))
+    }
 }
 
 /// How many of the screen's texts an answer or an error names.
@@ -327,8 +368,9 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, method: &str, p: &Value) 
     match ask {
         Ask::Tap { target, search_ms, checked: None } => {
             let seen = look(io, &target, search_ms, Goal::Tap)?;
+            let (seen, held) = hold(io, &target, Goal::Tap, seen)?;
             let answer = tap(io, call, &seen)?;
-            Ok(with_target(answer, seen.at))
+            Ok(with_held(with_target(answer, seen.at), held))
         }
         Ask::Tap { target, search_ms, checked: Some(want) } => ensure_checked(io, call, &target, search_ms, want),
         Ask::Type { target, search_ms } => type_into(io, platform, call, &target, search_ms),
@@ -362,6 +404,7 @@ struct Seen {
     frame: Value,
     typed: ObserveFrame,
     point: (i64, i64),
+    bounds: Bounds,
     /// `target` in the answer.
     at: Value,
 }
@@ -419,7 +462,8 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
             Ok(found) => match found.tap_point(&typed) {
                 Ok(point) => {
                     let at = describe(&found, point);
-                    return Ok(Seen { point, at, frame, typed });
+                    let bounds = found.bounds;
+                    return Ok(Seen { point, bounds, at, frame, typed });
                 }
                 Err(why) => format!("selector {}: {why}", target.name),
             },
@@ -441,6 +485,41 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
         }
         io.sleep_ms(POLL_MS.min(search_ms - spent));
     }
+}
+
+/// `seen`, found again until it has kept its place for [`HOLD_MS`] when this is the first tap after a
+/// launch, with what the answer says of that. Past [`HOLD_LIMIT_MS`] the tap goes where the element was
+/// last seen, `held_still: false`; one that is gone or covered by then is a miss as ever.
+fn hold(io: &mut dyn Io, target: &Target, goal: Goal, first: Seen) -> Result<(Seen, Option<Value>), String> {
+    if !io.just_launched() {
+        return Ok((first, None));
+    }
+    let start = io.now_ms();
+    let (mut seen, mut kept_ms, mut reads) = (Ok(first), 0, 0u32);
+    loop {
+        if io.canceled() {
+            return Err(format!("{}: canceled while waiting for {} to hold still", sim_android::ui::NOT_SENT, target.name));
+        }
+        let read_at = io.now_ms();
+        let waited = read_at.saturating_sub(start);
+        let still = seen.is_ok() && kept_ms >= HOLD_MS;
+        if still || waited >= HOLD_LIMIT_MS {
+            return seen.map(|s| (s, Some(json!({"held_still": still, "waited_ms": waited, "reads": reads}))));
+        }
+        io.sleep_ms(POLL_MS);
+        let next = look(io, target, 0, goal);
+        reads += 1;
+        let kept = matches!((&seen, &next), (Ok(a), Ok(b)) if same_place(a.bounds, b.bounds));
+        kept_ms = if kept { kept_ms + io.now_ms().saturating_sub(read_at).min(HOLD_GAP_MS) } else { 0 };
+        seen = next;
+    }
+}
+
+fn with_held(mut answer: Value, held: Option<Value>) -> Value {
+    if let Some(held) = held {
+        answer["after_launch"] = held;
+    }
+    answer
 }
 
 /// The texts of the main display a person can see, so a miss says what was there instead.
@@ -540,11 +619,12 @@ pub(crate) fn ensure_checked(
     search_ms: u64,
     want: bool,
 ) -> Result<Value, String> {
-    let mut seen = look(io, target, search_ms, Goal::Tap)?;
+    let seen = look(io, target, search_ms, Goal::Tap)?;
+    let (mut seen, held) = hold(io, target, Goal::Tap, seen)?;
     let found = lookup::resolve(&seen.typed, &target.query, Intent::Tap).map_err(|e| lookup_error(&target.name, &e))?;
     let knob = toggle(&seen.typed, &found).map_err(|e| format!("selector {}: {e}; nothing was sent", target.name))?;
     if knob.checked == Some(want) {
-        return Ok(json!({"skipped": "already-checked", "checked": want, "target": seen.at}));
+        return Ok(with_held(json!({"skipped": "already-checked", "checked": want, "target": seen.at}), held));
     }
     // On iOS only the switch itself flips; Android's row and switch both do.
     if seen.typed.platform == "ios" {
@@ -564,7 +644,7 @@ pub(crate) fn ensure_checked(
         if now == Some(want) {
             let mut answer = with_target(answer, seen.at);
             answer["checked"] = json!(want);
-            return Ok(answer);
+            return Ok(with_held(answer, held));
         }
     }
     let state = now.map_or_else(|| "not on screen".to_owned(), |c| format!("checked: {c}"));
@@ -605,10 +685,12 @@ pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result
 }
 
 fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, target: &Target, search_ms: u64) -> Result<Value, String> {
-    let seen = look(io, target, search_ms, Goal::Field)?;
-    let mut alerts = None;
-    let key = seen.at["key"].as_str().unwrap_or_default().to_owned();
+    let mut seen = look(io, target, search_ms, Goal::Field)?;
+    let (mut alerts, mut held) = (None, None);
+    let mut key = seen.at["key"].as_str().unwrap_or_default().to_owned();
     if !has_focus(&seen.typed, &key, seen.point) {
+        (seen, held) = hold(io, target, Goal::Field, seen)?;
+        seen.at["key"].as_str().unwrap_or_default().clone_into(&mut key);
         let keys: &[&str] = if platform == Platform::Android {
             &["device", "platform", "system_alerts"]
         } else {
@@ -636,7 +718,7 @@ fn type_into(io: &mut dyn Io, platform: Platform, call: Map<String, Value>, targ
     if let Some(alerts) = alerts {
         answer["focus_system_alerts"] = alerts;
     }
-    Ok(answer)
+    Ok(with_held(answer, held))
 }
 
 fn drag(io: &mut dyn Io, mut call: Map<String, Value>, from: End, to: End, search_ms: u64) -> Result<Value, String> {

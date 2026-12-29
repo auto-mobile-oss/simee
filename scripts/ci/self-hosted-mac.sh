@@ -147,6 +147,9 @@ setup() {
   local job="$RUNNER_TEMP/simee-job"
   local state="$job/state"
   mkdir -p "$job/home" "$job/tmp" "$state"
+  # The owner's cargo-nextest, on the runner's PATH: the workflow downloads its own only when the versions differ.
+  local nextest
+  nextest=$(cargo-nextest nextest --version 2>/dev/null | sed -n '1s/^cargo-nextest \([0-9.]*\).*/\1/p') || nextest=
   {
     # The owner's toolchains, read-only: the `rust-toolchain` action checks them (`toolchain`
     # below) instead of installing, and rustup's proxies don't install a missing one.
@@ -165,6 +168,7 @@ setup() {
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
     # The owner's build scheduler, which mac-grant.sh asks for cores: its socket is under the owner's HOME.
     echo "SIMEE_CI_WAAAGH_DIR=$HOME/.claude/orchestrate"
+    echo "SIMEE_MAC_NEXTEST=cargo-nextest@$nextest"
     echo "HOME=$job/home"
     echo "TMPDIR=$job/tmp"
     echo "SIMEE_STATE_DIR=$state/state"

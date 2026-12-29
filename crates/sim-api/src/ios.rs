@@ -1372,6 +1372,35 @@ fn settle_one_shot_home(udid: &str) {
     }
 }
 
+/// How long after a turn a touch waits. The device drops touches while its interface turns, though
+/// the accessibility tree shows the turned screen by then: every tap was lost from 0.2 to 0.4 s after
+/// `rotate`, some up to 0.8 s on an iPad and 0.6 s on an iPhone (a half turn takes longest), none at
+/// 1 s (iOS 27.2).
+const TURN_SETTLE: Duration = Duration::from_secs(1);
+/// When this process last turned each device to another orientation.
+static TURNED: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What is left at `now` of the wait after a turn at `turned`.
+fn turn_settle_left(turned: Option<Instant>, now: Instant) -> Duration {
+    turned.map_or(Duration::ZERO, |at| TURN_SETTLE.saturating_sub(now.saturating_duration_since(at)))
+}
+
+/// Waits until `udid` takes touches again after this process's last turn of it.
+fn settle_turn(udid: &str) {
+    let turned = TURNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(udid).copied();
+    std::thread::sleep(turn_settle_left(turned, Instant::now()));
+}
+
+/// Whether the input call `method` puts fingers on the screen: what a turning device would drop. A
+/// `touch` does at its start alone; the rest of it follows a finger that is already down.
+fn puts_fingers_down(method: &str, p: &Value) -> bool {
+    match method {
+        "tap" | "swipe" | "scroll" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => true,
+        "touch" => str_param(p, "phase") == Some("down"),
+        _ => false,
+    }
+}
+
 /// Whether pressing `button` for `hold` locks an unlocked device.
 fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
     matches!(button, Button::Lock | Button::Side) && hold.is_none_or(|h| h < LONG_PRESS)
@@ -3405,6 +3434,9 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
+    if puts_fingers_down(method, p) {
+        settle_turn(&udid);
+    }
     let extra = input_allowance(method, p);
     let (method, params) = (method.to_owned(), p.clone());
     let repair = opt_bool(p, "repair")?.unwrap_or(false);
@@ -4035,6 +4067,7 @@ fn applied_answer(p: &Value, keys: &[&str]) -> Value {
 /// addmedia` (in the device's own set). Either way the library is read back ([`photo_library`], #5590).
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
     crate::android_media::refuse_ios_album(p)?;
+    crate::android_media::refuse_ios_replace(p)?;
     let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: media is added to a booted device's Photos library".into());
@@ -4930,7 +4963,8 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Without an orientation, one step from where the device is now: backboardd's own (a turn
     // made by another process or tool counts), simee's cache only when that can't be read.
-    let next = wanted.unwrap_or_else(|| next_step(device.orientation().ok().flatten(), known_orientation(&info.udid)));
+    let held = device.orientation().ok().flatten();
+    let next = wanted.unwrap_or_else(|| next_step(held, known_orientation(&info.udid)));
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
@@ -4938,6 +4972,13 @@ fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String>
     TURNS.fetch_add(1, Ordering::AcqRel);
     sent?;
     remember_orientation(&info.udid, next);
+    if held != Some(next) {
+        TURNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(info.udid.clone(), Instant::now());
+        // A process that ends with this call: the next one's touch won't know of the turn.
+        if !crate::holds_across_calls() {
+            settle_turn(&info.udid);
+        }
+    }
     Ok(json!({"orientation": next.as_str()}))
 }
 
@@ -8103,6 +8144,27 @@ mod tests {
         let again = Instant::now();
         super::settle_home_press(udid);
         assert!(again.elapsed() < super::HOME_SETTLE, "waited for once");
+    }
+
+    /// A touch right after a turn waits for what is left of it; keys, buttons and a drag under way don't.
+    #[test]
+    fn a_touch_waits_out_a_turn_and_nothing_else_does() {
+        let now = std::time::Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms));
+        assert_eq!(super::turn_settle_left(None, now), Duration::ZERO, "no turn");
+        assert_eq!(super::turn_settle_left(Some(now), now), super::TURN_SETTLE);
+        assert_eq!(super::turn_settle_left(ago(300), now), super::TURN_SETTLE - Duration::from_millis(300));
+        assert_eq!(super::turn_settle_left(ago(5000), now), Duration::ZERO, "long done");
+        let udid = "a-touch-waits-out-a-turn";
+        super::TURNED.lock().expect("turns").insert(udid.to_owned(), now);
+        super::settle_turn(udid);
+        assert!(now.elapsed() >= super::TURN_SETTLE);
+
+        let down = |method: &str, p: Value| super::puts_fingers_down(method, &p);
+        let waits: Vec<&str> = super::INPUT_METHODS.iter().copied().filter(|m| down(m, json!({}))).collect();
+        assert_eq!(waits, ["tap", "swipe", "scroll", "pinch", "multi_touch", "drag_path", "drag_and_drop"]);
+        assert!(down("touch", json!({"phase": "down"})));
+        assert!(!down("touch", json!({"phase": "move"})) && !down("touch", json!({"phase": "up"})));
     }
 
     /// A `UISwitch` ignores a touch that begins and ends within one display frame.

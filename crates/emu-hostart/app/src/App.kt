@@ -30,6 +30,18 @@ class App(from: File, data: File, private val framework: File, private val allow
 
   /** Its APKs, the base first. */
   val apks: List<File> = (listOf(pkg.baseCodePath) + splits.orEmpty()).map(::File)
+
+  /** The APKs whose dex files the runtime has opened for the app, for which it checked each byte of them. */
+  fun opened(): List<String> {
+    val loader = android.app.ActivityThread.currentApplication()?.classLoader
+    val kind = dalvik.system.BaseDexClassLoader::class.java
+    // Not `is`: R8 can't read the framework, takes this for no kind of ClassLoader and makes the answer false.
+    if (!kind.isInstance(loader)) return emptyList()
+    val list = field(kind, "pathList").get(loader)!!
+    val elements = field(list.javaClass, "dexElements").get(list) as Array<*>
+    return elements.mapNotNull { e -> (field(e!!.javaClass, "dexFile").get(e) as dalvik.system.DexFile?)?.name }
+  }
+
   private val state = FrameworkPackageUserState.DEFAULT
 
   /** What the manifest says of Back, by activity, and for the whole app by "": PackageParser is older than that. */

@@ -245,6 +245,17 @@ with tempfile.TemporaryDirectory() as root:
     filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
     expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
 
+# windows-desktop-smoke.yml's push paths hold every crate the desktop builds, and no crate that is gone.
+smoke_crates = cs.at_root(cs.ROOT, cs.workspace)
+smoke_local = cs.desktop_deps(smoke_crates)
+smoke = cs.read(cs.DESKTOP_SMOKE)
+line = '      - "crates/sim-core/**"\n'
+expect("desktop smoke: the paths are complete", cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke) == [])
+expect("desktop smoke: a missing crate is named", smoke.count(line) == 1 and
+       ["crates/sim-core;" in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, ""))] == [True])
+expect("desktop smoke: a crate that is gone is named",
+       ["crates/gone," in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, line + line.replace("sim-core", "gone")))] == [True])
+
 # `mac`: `lint` narrowed to what the Mac can tell apart from Linux. Over a synthetic workspace: `base`
 # is depended on by `dispatch` (a module declared once per platform, so the Mac keeps all its
 # tests); `leaf` and `other` have no kept-whole dependent.

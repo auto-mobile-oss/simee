@@ -7046,6 +7046,9 @@ fn print_boot_many(r: &Value, n: usize, json: bool, out: &mut dyn Write, err: &m
         let unsettled = r["unsettled"].as_u64().unwrap_or(0);
         writeln!(out, "all_s={} concurrency={} failed={} unsettled={unsettled}", r["all_s"], r["concurrency"], r["failed"])?;
     }
+    if let Some(why) = r["concurrency_why"].as_str().filter(|_| !json) {
+        writeln!(err, "simee: at most {} booted at once: {why}", r["concurrency"])?;
+    }
     for d in items(&r["devices"]).iter().filter(|d| d["settled"] == json!(false)) {
         writeln!(err, "{}", not_settled_line(d))?;
     }

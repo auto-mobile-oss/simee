@@ -464,6 +464,8 @@ enum PrototypeLimits {
                     "confirm",
                     "dismiss",
                     "action",
+                    "menu",
+                    "items",
                 ] {
                     if let child = object[key] { try guardReferences(child) }
                 }
@@ -484,6 +486,7 @@ enum PrototypeLimits {
             "confirm",
             "dismiss",
             "action",
+            "split",
         ] {
             if let value = fields[key] { try guardReferences(value) }
         }

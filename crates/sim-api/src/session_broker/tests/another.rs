@@ -164,6 +164,17 @@ struct World {
     ceiling: Option<u64>,
     /// Opens that are over.
     over: usize,
+    platform: &'static str,
+    /// The next `create` or `clone` goes on only once this is `Making::Done`.
+    making: Making,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Making {
+    /// It is to stop once its device is listed.
+    Stops,
+    Stopped,
+    Done,
 }
 
 /// `opens` callers at once; a boot goes on until another open is over, so that they overlap.
@@ -178,6 +189,8 @@ impl Shared {
                 leases: held.iter().map(|d| ((*d).to_owned(), "someone".to_owned())).collect(),
                 ceiling,
                 over: 0,
+                platform: "android",
+                making: Making::Done,
             }),
             Condvar::new(),
         )))
@@ -203,6 +216,40 @@ impl Shared {
         })
     }
 
+    /// An open of `p` stopped after its device is listed and before `create` or `clone` answers, what
+    /// `requirement_resolve` and an open of any device answer meanwhile, and the first's own answer.
+    fn open_while_one_makes(&self, dir: &Path, p: &Value, any: &Value) -> (Result<Value, String>, Value, Result<Value, String>) {
+        {
+            let mut w = self.0.0.lock().expect("world");
+            w.making = Making::Stops;
+            // No boot waits for another open to be over.
+            w.over = 1;
+        }
+        let open = |p: &Value| open_clocked(&mut self.clone(), dir, &mut FakeProviders(None), p, &|| 1_000);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| open(p));
+            let w = self.0.0.lock().expect("world");
+            let (w, late) = self.0.1.wait_timeout_while(w, Duration::from_secs(30), |w| w.making == Making::Stops).expect("world");
+            drop(w);
+            let foreseen = super::super::resolve::resolve(&mut self.clone(), dir, any, false).expect("answers");
+            let second = open(any);
+            self.0.0.lock().expect("world").making = Making::Done;
+            self.0.1.notify_all();
+            assert!(!late.timed_out(), "nothing was made");
+            (first.join().expect("no panic"), foreseen, second)
+        })
+    }
+
+    /// Lists the device just made, and stops there when the test says so.
+    fn made(&self, mut w: std::sync::MutexGuard<'_, World>, id: &str) {
+        w.devices.insert(id.to_owned(), false);
+        if w.making == Making::Stops {
+            w.making = Making::Stopped;
+            self.0.1.notify_all();
+            drop(self.0.1.wait_while(w, |w| w.making == Making::Stopped).expect("world"));
+        }
+    }
+
     fn running(&self) -> usize {
         self.0.0.lock().expect("world").devices.values().filter(|on| **on).count()
     }
@@ -212,28 +259,39 @@ impl Methods for Shared {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let mut w = self.0.0.lock().expect("world");
         let id = params["device"].as_str().unwrap_or_default().to_owned();
+        let platform = w.platform;
+        // A clone's id is a new one, as a simulator's is.
         let row = |id: &str, on: bool| {
-            json!({"udid": id, "name": id, "state": if on { "Booted" } else { "Shutdown" }, "platform": "android",
+            json!({"udid": id, "name": id.trim_start_matches("UDID-"), "state": if on { "Booted" } else { "Shutdown" }, "platform": platform,
             "form_factor": "phone", "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
             "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
         };
         match method {
+            "golden_list" if platform == "ios" => Ok(json!([{"udid": "GOLD", "name": "golden-17", "valid": true}])),
             "golden_list" | "apps" => Ok(json!([])),
+            "device_snapshot" => Ok(json!({"snapshots": []})),
             "devices" => Ok(w.devices.iter().map(|(id, on)| row(id, *on)).collect()),
             "farm_status" => {
                 let on: Vec<Value> = w.devices.iter().filter(|(_, on)| **on).map(|(id, _)| json!({"id": id})).collect();
                 let limits = w.ceiling.map(|c| json!({"scope": "host", "remaining": c.saturating_sub(on.len() as u64)}));
                 Ok(json!({"ceiling": w.ceiling, "running": on.len(), "devices": on, "limits": limits.into_iter().collect::<Vec<_>>(),
-                    "headroom": [{"platform": "android", "form_factor": "phone", "verdict": "admit", "admissible": 64}]}))
+                    "headroom": [{"platform": platform, "form_factor": "phone", "verdict": "admit", "admissible": 64}]}))
             }
             "runtimes" | "device_types" => {
                 drop(w);
-                Fake::new(&[]).call(method, params)
+                let mut t = Fake::new(&[]);
+                t.platform = platform;
+                t.call(method, params)
             }
             "create" => {
                 let name = params["name"].as_str().expect("name").to_owned();
-                w.devices.insert(name.clone(), false);
+                self.made(w, &name);
                 Ok(row(&name, false))
+            }
+            "clone" => {
+                let id = format!("UDID-{}", params["name"].as_str().expect("name"));
+                self.made(w, &id);
+                Ok(row(&id, false))
             }
             "boot" => {
                 // It runs only at the end: until then `farm_status` doesn't count it.
@@ -264,6 +322,12 @@ impl Methods for Shared {
     }
 }
 
+/// One of two opens at once was refused, for the ceiling, with one of `codes`.
+fn refused_for_the_ceiling(answers: &[Result<Value, String>], codes: &[&str]) {
+    let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("one is refused");
+    assert!(codes.iter().any(|c| refused.starts_with(c)) && refused.contains("farm_ceiling"), "{refused}");
+}
+
 #[test]
 fn two_opens_at_once_never_pass_the_ceiling() {
     // One phone runs and is held; the ceiling leaves one place.
@@ -272,16 +336,19 @@ fn two_opens_at_once_never_pass_the_ceiling() {
     let made: Vec<&Value> = answers.iter().filter_map(|a| a.as_ref().ok()).collect();
     assert_eq!((made.len(), host.running()), (1, 2), "{answers:?}");
     assert_eq!(made[0]["created"], true);
-    let refused = answers.iter().find_map(|a| a.as_ref().err()).expect("the other");
-    assert!(refused.starts_with("device_cap: every matching device is held") && refused.contains("farm_ceiling"), "{refused}");
-    // The same without any match, and for two devices that are off.
+    // Whatever moment the other looked at, every match was held (#5960).
+    let held = "device_cap: every matching device is held";
+    refused_for_the_ceiling(&answers, &[held]);
+    // The same without any match, and for two devices that are off: there the other may look before a device is made,
+    // or find one that is free and has no room to boot.
     let host = Shared::new(&[], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-none"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
-    assert!(answers.iter().any(|a| a.as_ref().is_err_and(|e| e.starts_with("host_hold:"))), "{answers:?}");
+    refused_for_the_ceiling(&answers, &[held, "host_hold: "]);
     let host = Shared::new(&[("x", false), ("y", false)], &[], Some(1));
     let answers = host.two_opens(&state_dir("together-off"));
     assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running()), (1, 1), "{answers:?}");
+    refused_for_the_ceiling(&answers, &[held, "host_hold: "]);
 }
 
 #[test]
@@ -299,4 +366,82 @@ fn two_opens_at_once_each_get_a_device_when_there_is_room() {
     let host = Shared::new(&[("a", true)], &["a"], Some(3));
     let ids = devices(&host.two_opens(&state_dir("together-room")));
     assert!(!ids.contains("a") && host.running() == 3);
+}
+
+/// The case of #5960: the second open lists the device while the first is still making it.
+#[test]
+fn a_device_being_made_for_a_session_is_held() {
+    // A clone is made for its golden's state, and it is any iPhone too.
+    let golden = json!({"requirements": {"platform": "ios", "state": "golden-17"}});
+    let iphone = json!({"requirements": {"platform": "ios"}});
+    for (tag, p, any) in [("create", want(), want()), ("clone", golden, iphone)] {
+        let host = |ceiling: u64| {
+            let clone = tag == "clone";
+            let host = Shared::new(if clone { &[("GOLD", false)] } else { &[] }, &[], Some(ceiling));
+            host.0.0.lock().expect("world").platform = if clone { "ios" } else { "android" };
+            host
+        };
+        // Room for both: each gets its own.
+        let both = host(2);
+        let (first, foreseen, second) = both.open_while_one_makes(&state_dir(&format!("making-{tag}-room")), &p, &any);
+        let (first, second) = (first.expect("the first"), second.expect("the second"));
+        assert_eq!((&first["created"], &second["created"]), (&json!(true), &json!(true)), "{tag}");
+        assert_ne!(first["device"], second["device"], "{tag}");
+        assert_eq!(both.running(), 2, "{tag}");
+        assert_eq!((foreseen["matches"][0]["held"].clone(), foreseen["create"].is_object()), (json!(true), true), "{foreseen}");
+        // Room for one: the second waits for a held device, not for the host.
+        let one = host(1);
+        let (first, foreseen, second) = one.open_while_one_makes(&state_dir(&format!("making-{tag}-full")), &p, &any);
+        assert_eq!(first.expect("the first")["created"], true, "{tag}");
+        let refused = second.expect_err("no room");
+        assert!(refused.starts_with("device_cap: every matching device is held") && refused.contains("farm_ceiling"), "{tag}: {refused}");
+        assert_eq!((&foreseen["matches"][0]["held"], &foreseen["refusal"]["code"]), (&json!(true), &json!("device_cap")), "{foreseen}");
+        assert_eq!(one.running(), 1, "{tag}");
+    }
+}
+
+/// Only a live open's place holds a device: not a boot's, a dead process's or one in a book nobody can read.
+#[test]
+fn what_is_no_live_opens_place_holds_no_device() {
+    let opened = |dir: &Path, on: bool| {
+        let host = Shared::new(&[("x", on)], &[], Some(2));
+        host.0.0.lock().expect("world").over = 1;
+        let out = open_clocked(&mut host.clone(), dir, &mut FakeProviders(None), &want(), &|| 1_000).expect("opens");
+        out["device"].as_str().expect("a device").to_owned()
+    };
+    let phone = sim_host::farm::Running { platform: DevicePlatform::Android, form_factor: Some(FormFactor::Phone), vcpus: None };
+    let taken = |dir: &Path, method: &str| {
+        let book = crate::places::book(dir);
+        let mut place = crate::places::Place::take(&book, method, vec![phone], vec!["X".into()]).expect("a place");
+        place.admitted();
+        place
+    };
+    let dir = state_dir("place-open");
+    let live = taken(&dir, "session_open");
+    assert_ne!(opened(&dir, false), "x", "another open's");
+    drop(live);
+    for method in ["boot", "boot_many"] {
+        let dir = state_dir(&format!("place-{method}"));
+        let _live = taken(&dir, method);
+        assert_eq!(opened(&dir, false), "x", "{method}");
+    }
+    // The files a process that died leaves: nobody has the lock.
+    let dir = state_dir("place-dead");
+    let live = taken(&dir, "session_open");
+    let files: Vec<_> = std::fs::read_dir(dir.join("broker/places"))
+        .expect("the book")
+        .map(|e| e.expect("an entry").path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ticket-")))
+        .map(|p| (p.clone(), std::fs::read(&p).unwrap_or_default()))
+        .collect();
+    assert_eq!(files.len(), 2, "its text and its lock");
+    drop(live);
+    for (path, text) in files {
+        std::fs::write(path, text).expect("left behind");
+    }
+    assert_eq!(opened(&dir, false), "x");
+    let dir = state_dir("place-unread");
+    std::fs::create_dir_all(dir.join("broker")).expect("broker");
+    std::fs::write(dir.join("broker/places"), "").expect("a file, not a directory");
+    assert_eq!(opened(&dir, true), "x", "a running device needs no place");
 }

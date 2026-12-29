@@ -10,6 +10,8 @@ use super::*;
 
 mod alerts;
 mod another;
+#[cfg(unix)]
+mod boots;
 mod feed;
 mod liveness;
 mod requests;
@@ -444,6 +446,26 @@ fn session_close_resets_and_releases_the_lease() {
     assert_eq!(open(&mut t, &dir, &want(), 4_000).expect("reopens")["device"], "a");
 }
 
+/// The close says what it took away (#5587), and says it again when it is asked again.
+#[test]
+fn session_close_lists_what_the_reset_removed() {
+    let dir = state_dir("took");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = open(&mut t, &dir, &want(), 1_000).expect("opens")["session"].clone();
+    t.reset_answer = json!({"clean": true, "uninstalled": ["com.mine"], "cleared": ["com.base"], "failed": [],
+        "files_removed": ["/sdcard/DCIM/simee/a.jpg"]});
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    // Nothing compared is null, not an empty list.
+    let next = open(&mut t, &dir, &want(), 2_500).expect("opens")["session"].clone();
+    t.reset_answer["files_removed"] = Value::Null;
+    let none = close(&mut t, &dir, &json!({"session": next}), 2_600).expect("closes");
+    assert_eq!(none.get("files_removed"), Some(&Value::Null), "{none}");
+    let lists = json!([out["uninstalled"], out["cleared"], out["failed"], out["files_removed"]]);
+    assert_eq!(lists, json!([["com.mine"], ["com.base"], [], ["/sdcard/DCIM/simee/a.jpg"]]), "{out}");
+    let again = close(&mut t, &dir, &json!({"session": id}), 3_000).expect("closes again");
+    assert_eq!(again["uninstalled"], json!(["com.mine"]), "{again}");
+}
+
 /// `reset` answering `clean: false` is not a clean close: it says so, and what was left.
 #[test]
 fn session_close_says_the_device_is_not_clean_when_reset_did() {
@@ -814,6 +836,21 @@ fn session_open_records_a_baseline_on_a_device_that_has_none() {
         let second = t.open(&dir, &p).expect("opens again");
         assert_eq!(second["receipt"]["acquisition"]["reset_baseline"], json!({"kind": "recorded"}));
         assert_eq!(t.resets("capture"), 1, "a device with a baseline keeps it");
+        // One without the names of the files in shared storage says so.
+        close(&mut t, &dir, &json!({"session": second["session"]}), 3_000).expect("closes");
+        let old = sim_core::device_baseline::Baseline { platform: "android".into(), device: "a".into(), ..Default::default() };
+        std::fs::write(dir.join("baselines/android/a.json"), json!(old).to_string()).expect("record");
+        let third = t.open(&dir, &p).expect("opens again");
+        let baseline = &third["receipt"]["acquisition"]["reset_baseline"];
+        assert!(
+            baseline["kind"] == "recorded" && baseline["error"].as_str().is_some_and(|e| e.contains("no names of the files")),
+            "{baseline}"
+        );
+        t.reset_answer = json!({"clean": true, "files_error": "no /sdcard"});
+        std::fs::remove_file(dir.join("baselines/android/a.json")).expect("forget");
+        close(&mut t, &dir, &json!({"session": third["session"]}), 4_000).expect("closes");
+        let fourth = t.open(&dir, &p).expect("opens again");
+        assert_eq!(fourth["receipt"]["acquisition"]["reset_baseline"]["error"], "no /sdcard", "{fourth}");
     }
 }
 
@@ -924,6 +961,33 @@ fn requirement_resolve_says_what_an_open_does_and_does_nothing() {
         let reads = matches!(method.as_str(), "devices" | "runtimes" | "device_types" | "farm_status") || params["action"] == "status";
         assert!(reads, "{method} {params}");
     }
+}
+
+/// The releases an `os` can name (#5919), whichever way the answer goes.
+#[test]
+fn requirement_resolve_lists_the_runtimes_its_hardware_runs_on() {
+    let dir = state_dir("resolve-runtimes");
+    let mut t = Fake::new(&[("on", "Booted")]);
+    let image = |api: u64| format!("system-images;android-{api};google_apis;arm64-v8a");
+    let listed =
+        json!([{"runtime": image(36), "release": "16", "api_level": 36}, {"runtime": image(35), "release": "15", "api_level": 35}]);
+    for (more, outcome) in [
+        (json!({}), "device"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 35}}), "create"),
+        (json!({"form_factor": "tablet", "os": {"api_level": 21}}), "refusal"),
+    ] {
+        let mut requirement = json!({"platform": "android"});
+        requirement.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        let found = resolve(&mut t, &dir, requirement);
+        assert!(found["runtimes"] == listed && found.get(outcome).is_some(), "{found}");
+    }
+    let unknown = resolve(&mut t, &dir, json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}));
+    assert_eq!((&unknown["refusal"]["code"], &unknown["runtimes"]), (&json!("unsupported_hardware"), &json!([])));
+    assert!(resolve(&mut t, &dir, json!({"platform": "android", "state": "nope"})).get("runtimes").is_none());
+    let mut limited = json!({"requirements": {"platform": "android"}});
+    limited[crate::WITHIN] = json!({"devices": ["on"], "create": false});
+    let found = super::resolve::resolve(&mut t, &dir, &limited, false).expect("answers");
+    assert_eq!((&found["device"], found.get("runtimes")), (&json!("on"), None));
 }
 
 /// A namespace's device set isn't made by asking (#5505). A set's path is a Mac's: Windows paths are refused.

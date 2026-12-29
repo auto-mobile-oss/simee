@@ -143,7 +143,7 @@ the result itself.
 | Themed icon | The image's outline where it has transparency, else the letter |
 | Color behind the icon | `--icon-background`, else the theme's `primary`, else its `seed`, else the template's gray |
 | Splash screen color | `--icon-background`, else the theme's `background`, else its `surface`, else the template's gray. One color for light and dark: the `light` colors, or the `dark` ones when the theme's `mode` is `dark` |
-| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, and `INTERNET`, which every AutoMobile prototype app declares |
+| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, `POST_PROMOTED_NOTIFICATIONS` for a `progress` with `promote: true`, and `INTERNET`, which every AutoMobile prototype app declares |
 | Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
 | Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
 
@@ -162,6 +162,8 @@ says which it was in `template.name`. `scripts/ondevice-build.sh android` builds
 
 Both are the Bazel builds of 2026-12-28, with all four ABIs: `libmaplibre.so`, compressed, is 17.9 MB of the
 `map` one. The app stamped from a template is about its size.
+Stamping one takes 20 ms with `base` and 47 ms with `map` on an M3 Max
+([benchmarks.md](benchmarks.md#prototypes-stamping-an-app)).
 
 R8 shrinks their code, not their resources, which stamping finds by name, and renames nothing (#5729). Without it
 `base` was 25,557,679 B. A prototype names its icons in its spec, where R8 can't see them, so
@@ -469,6 +471,34 @@ recording if one runs. The level can't be simulated. On simee's own Android emul
 CtrlProxy, the stamped app shell and the agent of `prototype_launch` advertise `prototype_platform_audioRecorder_v1`. On
 Android those two are the only ones that link `ondevice/android/prototype-recorder`, where the recorder is.
 ProtoViewer, the iOS Viewer and saved prototypes don't record.
+
+## Scheduled notifications
+
+`notifications.schedule` takes what `notifications.post` takes and `delaySeconds`, 1 to 604800. Until it is due the
+notification is under `pending` in `inspect`'s report, with its `fireAt`, and counts toward the limit of active ones.
+`notifications.cancel` removes it, and a `post` with its id replaces it. When it comes, `notifications.scheduledFired`
+runs; if the prototype is closed by then, it runs when the prototype is next shown.
+
+On Android (#4092):
+
+- It comes on time while the app is on screen. In the background Android may deliver it late, by up to three quarters
+  of the delay and at most an hour: an exact alarm there needs a permission that these apps don't ask for.
+- It comes even if Android has ended the app's process. After a restart of the device, or after "Force stop", it comes
+  when the prototype is next shown.
+- Its text and pictures wait in the app's private files, outside backups, and are deleted when it comes or is canceled.
+
+## Live updates on Android
+
+`"progress": {"value": {"value": 0.4, "promote": true}}` asks Android 16 to show the notification as a live update:
+a chip in the status bar and a place at the top of the shade (#4092). Post it again with the same id to move the bar.
+
+- `promote` makes the notification ongoing, so it stays until it is posted without `promote` or canceled.
+- The system decides. `inspect` has `promoted: true` on the notification while it is shown as one. Android refuses it for
+  the `bigPicture`, `inbox` and `messaging` styles, on a channel of importance `min`, and when the user turned live
+  updates off for the app.
+- Before Android 16 it is a notification with a progress bar. iOS shows neither the bar nor a Live Activity.
+- In a stamped app, `promote: true` has to be somewhere in the spec. One that only a response brings isn't shown as a
+  live update, because the app then lacks the permission.
 
 ## Bluetooth Low Energy
 

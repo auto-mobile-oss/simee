@@ -182,6 +182,7 @@ class _AddFilesResultAddedItem(TypedDict):
 class AddFilesResultAddedItem(_AddFilesResultAddedItem, total=False):
     indexed: bool
     listed: bool
+    replaced: bool
     scan: Optional[str]
 
 
@@ -207,6 +208,7 @@ class AddMediaResultAddedItem(_AddMediaResultAddedItem, total=False):
     indexed: Optional[bool]
     name: str
     reason: str
+    replaced: bool
     scan: Optional[str]
     uri: Optional[str]
     warning: str
@@ -395,12 +397,14 @@ class AppInfoResult(_AppInfoResult, total=False):
     entitlements: Dict[str, Any]
     executable: Optional[str]
     fallback_reason: str
+    hidden: Optional[bool]
     intent_filters: List[AppInfoResultIntentFiltersItem]
     launcher_activities: List[str]
     min_sdk: Optional[float]
     minimum_os: Optional[str]
     name: Optional[str]
     sdk: Optional[str]
+    suspended: Optional[bool]
     target_sdk: Optional[float]
     update_time: Optional[str]
     url_schemes: List[str]
@@ -835,6 +839,7 @@ class BootManyResult(_BootManyResult, total=False):
     admission: Admission
     canceled: bool
     cloned: List[BootManyResultClonedItem]
+    concurrency_why: str
     pacing: Pacing
     parked: float
 
@@ -6335,6 +6340,7 @@ class RequirementResolveResult(_RequirementResolveResult, total=False):
     device: str
     refusal: RequirementResolveResultRefusal
     requirement: Dict[str, Any]
+    runtimes: List[RequirementResolveResultRuntimesItem]
 
 
 class RequirementResolveResultCreate(TypedDict, total=False):
@@ -6368,6 +6374,15 @@ class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=Fa
     retry_after_ms: float
 
 
+class _RequirementResolveResultRuntimesItem(TypedDict):
+    runtime: str
+
+
+class RequirementResolveResultRuntimesItem(_RequirementResolveResultRuntimesItem, total=False):
+    api_level: float
+    release: str
+
+
 class _ResetResult(TypedDict):
     action: str
     device: str
@@ -6384,6 +6399,10 @@ class ResetResult(_ResetResult, total=False):
     cleared: List[str]
     default_action: bool
     failed: List[ResetResultFailedItem]
+    files: Optional[float]
+    files_error: str
+    files_ms: float
+    files_removed: Optional[List[str]]
     forgot: bool
     ignored: List[str]
     kept: List[str]
@@ -7092,13 +7111,23 @@ class _SessionCloseResult(TypedDict):
 
 class SessionCloseResult(_SessionCloseResult, total=False):
     already_closed: bool
+    cleared: List[str]
     created: bool
+    failed: List[SessionCloseResultFailedItem]
+    files_removed: Optional[List[str]]
     installed: List[str]
     label: str
     reset_error: str
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
+    uninstalled: List[str]
+
+
+class SessionCloseResultFailedItem(TypedDict):
+    error: str
+    step: str
+    target: str
 
 
 class SessionCloseResultLease(TypedDict):
@@ -7190,7 +7219,10 @@ class _SessionStatusResult(TypedDict):
 class SessionStatusResult(_SessionStatusResult, total=False):
     admission: Literal["reuse", "create"]
     clean: bool
+    cleared: List[str]
     close_reason: str
+    failed: List[SessionStatusResultFailedItem]
+    files_removed: Optional[List[str]]
     label: str
     released: bool
     reset: bool
@@ -7198,10 +7230,17 @@ class SessionStatusResult(_SessionStatusResult, total=False):
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
+    uninstalled: List[str]
 
 
 class SessionStatusResult2(TypedDict):
     state: Literal["opening"]
+
+
+class SessionStatusResultFailedItem(TypedDict):
+    error: str
+    step: str
+    target: str
 
 
 class SessionStatusResultLease(TypedDict):
@@ -7284,7 +7323,10 @@ class _SessionsResultSessionsItem(TypedDict):
 class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     admission: Literal["reuse", "create"]
     clean: bool
+    cleared: List[str]
     close_reason: str
+    failed: List[SessionsResultSessionsItemFailedItem]
+    files_removed: Optional[List[str]]
     label: str
     released: bool
     reset: bool
@@ -7292,6 +7334,13 @@ class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     reset_left: Dict[str, Any]
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
+    uninstalled: List[str]
+
+
+class SessionsResultSessionsItemFailedItem(TypedDict):
+    error: str
+    step: str
+    target: str
 
 
 class SessionsResultSessionsItemLease(TypedDict):
@@ -7915,6 +7964,7 @@ class SystemResultAnimationScales(TypedDict):
 
 
 class TapResult(TypedDict, total=False):
+    after_launch: Dict[str, Any]
     backend_used: str
     checked: bool
     fallback_reason: str

@@ -226,7 +226,7 @@ impl Looper {
                 self.woken();
                 continue;
             }
-            let Some(w) = held(&self.files).get(&t.data).copied() else { continue };
+            let Some(w) = held(&self.files).get(&{ t.data }).copied() else { continue };
             if w.call.is_some() {
                 self.call(t.data, t.events);
                 answer = CALLED;
@@ -271,6 +271,10 @@ pub extern "C" fn poll_all(milliseconds: c_int, file: *mut c_void, events: *mut 
 
 /// What `post` had the Looper run.
 #[cfg_attr(in_process, unsafe(no_mangle))]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code, reason = "ART calls it by its name; the tests that call it are the Mac's")
+)]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_simee_host_Natives_ready(_e: Env, _class: Object, key: i64, events: i64) {
     let looper = held(&ALL).get(&(key as u64)).copied();

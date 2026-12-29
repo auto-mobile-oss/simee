@@ -39,6 +39,15 @@ pub fn variable(handler: u64, which: u64, enter: u64) -> Vec<Unit> {
     native(handler, which, enter)
 }
 
+/// What a library's JNI environment has for a function that only needs ART's environment in place of its own: the
+/// library's environment keeps ART's after its table (`jni::Guest`), so this loads it into rdi and jumps through the
+/// function `n` of ART's table. Every other register is left as the library passed it.
+pub fn forwarding(n: u32) -> Vec<Unit> {
+    let mut code = vec![0x48, 0x8b, 0x7f, 0x08, 0x48, 0x8b, 0x07, 0xff, 0xa0];
+    code.extend((n * 8).to_le_bytes());
+    code
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +58,13 @@ mod tests {
         assert_eq!(movabs(0, 1)[..2], [0x48, 0xb8]);
         assert_eq!(movabs(10, 1)[..2], [0x49, 0xba]);
         assert_eq!(movabs(11, 1)[..2], [0x49, 0xbb]);
+    }
+
+    #[test]
+    fn a_forwarding_piece_loads_arts_environment_and_jumps_through_its_table() {
+        // mov rdi, [rdi + 8]; mov rax, [rdi]; jmp [rax + 8 * 215]
+        assert_eq!(forwarding(215), [0x48, 0x8b, 0x7f, 0x08, 0x48, 0x8b, 0x07, 0xff, 0xa0, 0xb8, 0x06, 0x00, 0x00]);
+        assert!(forwarding(0).len() <= EACH);
     }
 
     #[test]

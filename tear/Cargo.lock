@@ -2055,6 +2055,7 @@ version = "0.7.0"
 name = "simee-emu-elfload"
 version = "0.7.0"
 dependencies = [
+ "serde_json",
  "simee-emu-elfmath",
  "simee-emu-libset",
  "simee-emu-x86dec",
@@ -2225,6 +2226,7 @@ dependencies = [
  "gdbstub",
  "gdbstub_arch",
  "libc",
+ "memchr",
  "rustix",
  "simee-camera",
  "simee-core",

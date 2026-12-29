@@ -719,7 +719,8 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
    here), and uploads nothing. Merging is the release, so this is where a target that can't build
    shows: v0.5.0's failed only after its tag.
-4. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
+4. Merging it runs [release.yml](../.github/workflows/release.yml), which ships the dry run's files when main hasn't moved since
+   ([release-packages.md](release-packages.md#not-built-twice)), and builds them otherwise: binaries for
    `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin`
    (compiled on Apple silicon, started on an Intel Mac) and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
@@ -1800,8 +1801,8 @@ checkout and at the end):
   `rust-toolchain` action's check running before any `cargo` or `rustc`. A step that runs cargo
   before that check, or a toolchain override the check doesn't read (`RUSTUP_TOOLCHAIN`, a nested
   `rust-toolchain.toml`), would install into the owner's `~/.rustup`. After a toolchain bump, the Mac's jobs fail saying what to run on the Mac
-  (`rustup toolchain install` in a simee checkout, or `rustup component add`). `cargo-nextest`
-  installs into the job's home, not `~/.cargo/bin`;
+  (`rustup toolchain install` in a simee checkout, or `rustup component add`). The jobs use the Mac's
+  own `cargo-nextest` when it's the pinned version, and otherwise install one into the job's home, not `~/.cargo/bin`;
 - `DEVELOPER_DIR` is set for the job (`scripts/xcode-env.sh`, then the current selection, pinned),
   never `xcode-select`;
 - every step that builds or tests waits its turn in the Mac's own build queue, waaagh
