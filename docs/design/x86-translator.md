@@ -378,9 +378,9 @@ Such a block is never copied (section 4): at another address of its page another
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
   The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
   four in the same 64 bytes, or of the four in its other line, which follows from its bits 5:0, and never two. The first place is looked at
-  first, and the other line last. A page keeps note of its lines, both of each address's, not of its entries, so what drops a page's jumps
-  looks at all of them. With both lines full the new address gets its first place, and one of the four that were there goes to its own other
-  line, by chance: the addresses that run then all find places in the end, whatever was there before.
+  first, and the other line last. A new address goes in its first line. When that is full it gets its first place, and one of the four that
+  were there goes to its own other line, by chance: the addresses that run then all find places in the end, whatever was there before. A page
+  keeps note of the lines that have had entries of it, not of the entries, so what drops a page's jumps looks at all of those lines.
 - **What the four places gained.** Two functions in the same 16 bytes, called in turns through a register: 13.3 ns a call in place of 115. A hit in
   any place and a miss cost what they did. Five addresses or more in one line still put each other out, about as often as before (Xeon 6973P-C,
   `speed_of_calls_into_one_line`, run 51898288344). API 36 with 4 vCPUs, four alternated rounds, 2026-12-26: a first boot looked for 31.5

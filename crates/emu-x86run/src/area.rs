@@ -937,37 +937,53 @@ impl Area {
         }
         self.mark.found(block.id());
         let (view, _, jumps) = self.code_tables(table);
-        let at = jumps + self.jump_place(view, jumps, key.pc);
+        let at = jumps + self.jump_place(table, view, jumps, key.pc);
         self.put_in(view, at, key.pc);
         self.put_in(view, at + 8, u64::from(key.mode.0) | u64::from(block.entry()) << 32);
     }
 
-    /// The address that each entry a jump cache may have `va` in is for, and where it is: the first place, the others of its line, and the
-    /// other line's.
-    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> [(u64, usize); 2 * JUMPS_IN_LINE] {
-        std::array::from_fn(|n| {
-            let line = if n < JUMPS_IN_LINE { 0 } else { area::jump_other(va) };
-            let at = area::jump_offset(va) ^ line ^ (16 * (n % JUMPS_IN_LINE));
+    /// The address that each entry in the line of the one at `first` is for, and where it is, from that one on.
+    fn jump_line(&self, view: usize, jumps: usize, first: usize) -> [(u64, usize); JUMPS_IN_LINE] {
+        std::array::from_fn(|way| {
+            let at = first ^ (16 * way);
             // SAFETY: an entry's address, in a view of the area that only this thread uses.
             (unsafe { self.pages.view(view).add(jumps + at).cast::<u64>().read() }, at)
         })
     }
 
-    /// Where the entry for `va` goes: where one is already, so that there are never two, or else to an empty place. With both lines full it
-    /// gets its first place, and one of the four that were in that line, by chance, goes to its own other line, where another goes for good,
-    /// by chance too. So as many addresses as there are places all get one in the end, whatever ran before; in turns, or with the one from
-    /// the first place always kept, they can go round for ever with an address too many that nobody asks for.
-    fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
-        let places = self.jump_places(view, jumps, va);
-        let there = places.iter().find(|(tag, _)| *tag == va);
-        if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+    /// The same for each entry that a jump cache may have `va` in: the first place, the others of its line, and the other line's.
+    fn jump_places(&self, view: usize, jumps: usize, va: u64) -> impl Iterator<Item = (u64, usize)> {
+        let first = area::jump_offset(va);
+        let lines = [self.jump_line(view, jumps, first), self.jump_line(view, jumps, first ^ area::jump_other(va))];
+        lines.into_iter().flatten()
+    }
+
+    /// Where the entry for `va` goes: where one is already, so that there are never two, or else in its first line, where it is found sooner.
+    /// When that is full it gets its first place, and one of the four that were there, by chance, goes to its own other line, to an empty
+    /// place or to that of another, by chance too, which goes for good. So as many addresses as there are places all get one in the end,
+    /// whatever ran before, and what nobody asks for any more makes room; in turns, or with the one from the first place always kept, they
+    /// can go round for ever with an address too many.
+    fn jump_place(&mut self, table: Option<usize>, view: usize, jumps: usize, va: u64) -> usize {
+        let line = self.jump_line(view, jumps, area::jump_offset(va));
+        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va) {
             return *at;
         }
-        let (was, first) = places[0];
-        let (moves, from) = places[roll(&mut self.dice)];
-        // Its page has both of its lines noted.
-        let line = (from ^ area::jump_other(moves)) & !(16 * JUMPS_IN_LINE - 1);
-        let to = line + 16 * roll(&mut self.dice);
+        // Most pages have none there, and another cache line isn't read for them.
+        if self.code_pages(table).may_be_in_other_line(va) {
+            let other = self.jump_line(view, jumps, area::jump_offset(va) ^ area::jump_other(va));
+            if let Some((_, at)) = other.iter().find(|(tag, _)| *tag == va) {
+                return *at;
+            }
+        }
+        let empty = |line: &[(u64, usize); JUMPS_IN_LINE]| line.iter().find(|(tag, at)| *tag == empty_jump(at / 16)).map(|(_, at)| *at);
+        if let Some(at) = empty(&line) {
+            return at;
+        }
+        let (was, first) = line[0];
+        let (moves, from) = line[roll(&mut self.dice)];
+        let other = self.jump_line(view, jumps, area::jump_offset(moves) ^ area::jump_other(moves));
+        let to = empty(&other).unwrap_or_else(|| other[roll(&mut self.dice)].1);
+        self.code_pages(table).note_move(moves);
         self.move_jump(view, jumps, from, to, moves);
         if from != first {
             self.move_jump(view, jumps, first, from, was);
@@ -986,7 +1002,7 @@ impl Area {
     /// The entry of the block that the jump cache has for `va` in `mode`: an offset in the code memory.
     pub(crate) fn jump(&self, va: u64, mode: CodeMode) -> Option<u32> {
         let (view, _, jumps) = self.code_tables(self.table_for(mode));
-        let (_, at) = self.jump_places(view, jumps, va).into_iter().find(|(tag, _)| *tag == va)?;
+        let (_, at) = self.jump_places(view, jumps, va).find(|(tag, _)| *tag == va)?;
         // SAFETY: an entry's other half, in a view of the area that only this thread uses.
         let block = unsafe { self.pages.view(view).add(jumps + at + 8).cast::<u64>().read() };
         (block as u32 == mode.0).then_some((block >> 32) as u32)
@@ -996,7 +1012,7 @@ impl Area {
     pub fn why_no_jump(&self, va: u64, mode: CodeMode) -> &'static str {
         let table = self.table_for(mode);
         let (view, _, jumps) = self.code_tables(table);
-        let places = self.jump_places(view, jumps, va);
+        let places: Vec<_> = self.jump_places(view, jumps, va).collect();
         let code = table.map_or(&self.kernel, |view| &self.views[view].code);
         let page = code.at(area::page_offset(va) / 4).page;
         if page != 0 && (page ^ va) & PAGE_MASK != 0 {

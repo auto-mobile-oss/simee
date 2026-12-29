@@ -293,22 +293,28 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                     };
                     let block = Block { of, id: BlockId(0), entry: r.next(1 << 20) as u32 };
                     area.set_jump(&Key { pc, ..key }, block);
-                    // To where it is, or the first empty place of its two lines, or the first. Then one of its line goes to its other line,
-                    // and what was in the first place to where that was.
-                    let ways: [_; 8] = std::array::from_fn(|n| {
-                        let line = if n < 4 { 0 } else { area::jump_other(pc) / 16 };
-                        (table, (area::jump_offset(pc) / 16) ^ line ^ (n % 4))
-                    });
+                    // To where it is, or an empty place of its first line, or the first. Then one of that line goes to its other line, and
+                    // what was in the first place to where that was.
+                    let line = |pc: u64, other: bool| {
+                        let first = (area::jump_offset(pc) ^ if other { area::jump_other(pc) } else { 0 }) / 16;
+                        std::array::from_fn::<_, 4, _>(|way| (table, first ^ way))
+                    };
+                    let [first, other] = [line(pc, false), line(pc, true)];
                     let there = |k: &&(Option<usize>, usize)| then.jumps.get(k).is_some_and(|[va, _]| *va == pc);
-                    let to = ways.iter().find(there).or_else(|| ways.iter().find(|k| !then.jumps.contains_key(k)));
-                    let to = to.copied().unwrap_or_else(|| {
+                    let empty = |k: &&(Option<usize>, usize)| !then.jumps.contains_key(k);
+                    let to = first.iter().chain(&other).find(there).or_else(|| first.iter().find(empty)).copied();
+                    let to = to.unwrap_or_else(|| {
                         *dropped.entry(("a jump", "full line")).or_default() += 1;
-                        let from = ways[roll(&mut dice)];
-                        let (was, moves) = (then.jumps[&ways[0]], then.jumps[&from]);
-                        let to = (table, ((from.1 ^ (area::jump_other(moves[0]) / 16)) & !3) + roll(&mut dice));
+                        let from = first[roll(&mut dice)];
+                        let (was, moves) = (then.jumps[&first[0]], then.jumps[&from]);
+                        let other = line(moves[0], true);
+                        let to = other.iter().find(empty).copied().unwrap_or_else(|| {
+                            *dropped.entry(("a jump", "full other line")).or_default() += 1;
+                            other[roll(&mut dice)]
+                        });
                         then.jumps.insert(to, moves);
                         then.jumps.insert(from, was);
-                        ways[0]
+                        first[0]
                     });
                     then.jumps.insert(to, [pc, u64::from(key.mode.0) | u64::from(block.entry) << 32]);
                 }
@@ -493,7 +499,7 @@ fn an_area_drops_what_a_plain_model_drops() {
     let page = kinds.map(|kind| ("flush a page", kind));
     let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
     let aside = ["aside", "back", "put out", "alone"].map(|kind| ("a page", kind));
-    let others = others.into_iter().chain([("a jump", "full line")]).chain(aside);
+    let others = others.into_iter().chain([("a jump", "full line"), ("a jump", "full other line")]).chain(aside);
     let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry")];
     // Whatever takes an entry takes the groups that used it, and most of the others go on.
     let groups =

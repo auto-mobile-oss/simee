@@ -3,12 +3,12 @@ Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -959,7 +959,7 @@ impl Area {
-     /// the first place always kept, they can go round for ever with an address too many that nobody asks for.
-     fn jump_place(&mut self, view: usize, jumps: usize, va: u64) -> usize {
-         let places = self.jump_places(view, jumps, va);
--        let there = places.iter().find(|(tag, _)| *tag == va);
-+        let there = places.iter().find(|(tag, _)| *tag == va && false);
-         if let Some((_, at)) = there.or_else(|| places.iter().find(|(tag, at)| *tag == empty_jump(at / 16))) {
+@@ -965,7 +965,7 @@ impl Area {
+     /// can go round for ever with an address too many.
+     fn jump_place(&mut self, table: Option<usize>, view: usize, jumps: usize, va: u64) -> usize {
+         let line = self.jump_line(view, jumps, area::jump_offset(va));
+-        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va) {
++        if let Some((_, at)) = line.iter().find(|(tag, _)| *tag == va && false) {
              return *at;
          }
+         // Most pages have none there, and another cache line isn't read for them.
