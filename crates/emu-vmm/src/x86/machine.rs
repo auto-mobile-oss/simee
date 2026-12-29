@@ -22,6 +22,7 @@ use emu_hvf::GuestRam;
 use crate::bus::Bus;
 use crate::clock::GuestClock;
 use crate::devices::goldfish_as::{self, GoldfishAddressSpace};
+use crate::devices::intel_hda::{self, IntelHda};
 use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciBus, PciFunction};
 use crate::irq::IrqLine;
 use crate::vcpu::Cpus;
@@ -271,6 +272,24 @@ impl Board {
         });
         self.pci.add(slot, 0, Arc::new(Mutex::new(config)));
         self.mmio.insert(regs, goldfish_as::REGS_SIZE, dev);
+    }
+
+    /// Puts an Intel HDA at 00:`slot`.0, its registers in the slot's window of the PCI hole and its INTA on
+    /// the slot's GSI: `card` makes the device on that line.
+    pub fn add_hda(&mut self, slot: u8, card: impl FnOnce(Arc<dyn IrqLine>) -> std::io::Result<IntelHda>) -> std::io::Result<()> {
+        let (regs, _) = pci_slot_bars(slot);
+        let function = PciFunction {
+            vendor: intel_hda::VENDOR,
+            device: intel_hda::DEVICE,
+            class: intel_hda::CLASS,
+            bars: vec![(0, Bar { kind: BarKind::Mem32, addr: regs, size: intel_hda::BAR_SIZE })],
+        };
+        let (vendor, device) = intel_hda::SUBSYSTEM;
+        let config = ConfigSpace::with_interrupt_pin(function, 1).with_subsystem(vendor, device);
+        let card = card(self.ioapic.gsi(pci_intx_gsi(slot, 0)))?;
+        self.pci.add(slot, 0, Arc::new(Mutex::new(config)));
+        self.mmio.insert(regs, intel_hda::BAR_SIZE, Arc::new(card));
+        Ok(())
     }
 
     /// Lets the guest suspend to RAM (S3): its write to the PM block returns when the CMOS alarm goes off, someone rouses the guest
@@ -1496,6 +1515,40 @@ mod tests {
         let mut feature = [0u8; 4];
         assert!(t.board.mmio.read_at(cfg + 4, &mut feature).is_some(), "the common config answers");
         assert!(t.board.mmio.read_at(msix, &mut feature).is_some(), "the MSI-X table answers");
+    }
+
+    /// The Intel HDA of API 29 to 31 (#6080): the driver finds it by class, asks for its INTA and reads its
+    /// registers, and the line it raises is the one the DSDT names for the slot.
+    #[test]
+    fn an_hda_card_is_reachable_and_interrupts_on_its_slots_line() {
+        use crate::x86::layout::HDA_SLOT;
+        let mut t = board();
+        let mem = Arc::new(GuestRam::new(0, 0x10_0000).expect("ram"));
+        let mut line = None;
+        let opts = crate::audio::Options { output: false, input: false, verbose: false };
+        t.board
+            .add_hda(HDA_SLOT, |irq| {
+                line = Some(irq.clone());
+                IntelHda::new(mem, irq, opts, Arc::default(), Arc::default())
+            })
+            .expect("card");
+        let cfg32 = |reg: u32| {
+            assert!(t.board.pio.write(PCI_ADDRESS, &(0x8000_0000 | (u32::from(HDA_SLOT) << 11) | reg).to_le_bytes()));
+            let mut d = [0u8; 4];
+            assert!(t.board.pio.read(PCI_DATA, &mut d));
+            u32::from_le_bytes(d)
+        };
+        assert_eq!((cfg32(0), cfg32(8) >> 8, cfg32(0x2c)), (0x2668_8086, 0x04_03_00, 0x1100_1af4), "an ICH6 in QEMU");
+        assert_eq!(cfg32(0x3c) >> 8 & 0xff, 1, "INTA");
+        let (regs, _) = pci_slot_bars(HDA_SLOT);
+        assert_eq!(cfg32(0x10), regs as u32, "BAR0 where the VMM put it");
+        let mut version = [0u8; 4];
+        assert!(t.board.mmio.read_at(regs, &mut version).is_some());
+        assert_eq!(version[3], 1, "VMAJ: HD Audio 1.0");
+        let gsi = pci_intx_gsi(HDA_SLOT, 0);
+        route(&t.board, gsi, 0x41);
+        line.expect("line").set(true);
+        assert_eq!(t.inject.take(), [0x41]);
     }
 
     /// Adds virtio-rng at slot 8, brings it up through the buses as a driver would (its queue's MSI-X

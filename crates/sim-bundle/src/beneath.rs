@@ -150,8 +150,16 @@ mod other {
             Ok(Beneath { path: root.to_path_buf() })
         }
 
+        /// `rel` under the destination, refused unless the join stays there.
+        fn join(&self, rel: &str) -> Result<PathBuf> {
+            if !crate::manifest::windows_host_path(rel) {
+                return Err(Error::Path(rel.to_owned()));
+            }
+            Ok(self.path.join(rel))
+        }
+
         pub(crate) fn create(&self, rel: &str) -> Result<fs::File> {
-            let p = self.path.join(rel);
+            let p = self.join(rel)?;
             if let Some(dir) = p.parent() {
                 fs::create_dir_all(dir).map_err(|e| Error::Io(dir.to_path_buf(), e))?;
             }
@@ -159,7 +167,7 @@ mod other {
         }
 
         pub(crate) fn open(&self, rel: &str) -> Result<fs::File> {
-            let p = self.path.join(rel);
+            let p = self.join(rel)?;
             fs::OpenOptions::new().read(true).write(true).open(&p).map_err(|e| Error::Io(p, e))
         }
 

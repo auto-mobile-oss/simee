@@ -501,6 +501,132 @@ extern "C" fn swap_damaged(display: P, s: P, _rects: Attributes, _count: c_int) 
     swap(display, s)
 }
 
+/// This thread's context; null while it has none, or when no app has asked for OpenGL.
+pub fn context_now() -> P {
+    if libraries().is_none() { std::ptr::null_mut() } else { context() }
+}
+
+pub const UNSIGNED_BYTE: u32 = 0x1401;
+type Pixels = (c_int, c_int, u32, u32);
+
+fn get(what: u32) -> c_int {
+    let mut value = 0;
+    // SAFETY: each that is asked for is one number.
+    unsafe { host!(c"glGetIntegerv": fn(u32, *mut c_int))(what, &mut value) };
+    value
+}
+/// The version of OpenGL ES this thread's context has.
+fn version() -> c_int {
+    let mut version = 2;
+    // SAFETY: a place for one. EGL_CONTEXT_CLIENT_VERSION
+    unsafe {
+        host!(c"eglQueryContext": fn(P, P, c_int, *mut c_int) -> u32)(get_display(std::ptr::null_mut()), context(), 0x3098, &mut version)
+    };
+    version
+}
+pub fn bind(target: u32, name: u32) {
+    // SAFETY: numbers.
+    unsafe { host!(c"glBindTexture": fn(u32, u32))(target, name) }
+}
+pub fn delete(name: u32) {
+    // SAFETY: one name.
+    unsafe { host!(c"glDeleteTextures": fn(c_int, *const u32))(1, &name) }
+}
+/// Has the texture bound to `target` be the image.
+pub fn made_of(target: u32, image: P) {
+    // SAFETY: an image of `image_of`'s that is there.
+    unsafe { host!(c"glEGLImageTargetTexture2DOES": fn(u32, P))(target, image) }
+}
+pub fn egl_error() -> u32 {
+    // SAFETY: takes nothing.
+    unsafe { host!(c"eglGetError": fn() -> u32)() }
+}
+pub fn destroy_image(image: P) {
+    // SAFETY: ANGLE looks for it among its own.
+    unsafe { host!(c"eglDestroyImageKHR": fn(P, P) -> u32)(get_display(std::ptr::null_mut()), image) };
+}
+
+/// Has `f` work on a texture of its own, which is gone after it, with the pixels it hands over read as they are; the
+/// context is then as it was.
+fn aside<T>(f: impl FnOnce(u32) -> T) -> T {
+    // GL_UNPACK_ALIGNMENT, and since version 3 GL_UNPACK_ROW_LENGTH, _SKIP_ROWS and _SKIP_PIXELS.
+    let three = version() >= 3;
+    let store: Vec<(u32, c_int)> = if three { &[0xcf5, 0xcf2, 0xcf3, 0xcf4][..] } else { &[0xcf5] }.iter().map(|&w| (w, get(w))).collect();
+    // GL_PIXEL_UNPACK_BUFFER
+    let buffer = if three { get(0x88ef) } else { 0 };
+    let bound = get(0x8069);
+    let mut name = 0;
+    // SAFETY: numbers, and a place for one name.
+    unsafe {
+        let set = host!(c"glPixelStorei": fn(u32, c_int));
+        let from = host!(c"glBindBuffer": fn(u32, u32));
+        store.iter().for_each(|s| set(s.0, c_int::from(s.0 == 0xcf5)));
+        if buffer != 0 {
+            from(0x88ec, 0);
+        }
+        host!(c"glGenTextures": fn(c_int, *mut u32))(1, &mut name);
+        bind(0xde1, name);
+        let done = f(name);
+        delete(name);
+        bind(0xde1, bound as u32);
+        if buffer != 0 {
+            from(0x88ec, buffer as u32);
+        }
+        store.iter().for_each(|s| set(s.0, s.1));
+        done
+    }
+}
+
+/// An `EGLImage` with these pixels, which outlives the texture it is made with; null when there is none.
+pub fn image_of((width, height, colors, kind): Pixels, pixels: &[u8]) -> P {
+    aside(|name| {
+        // SAFETY: that many pixels, says the caller, and a list that ends. GL_TEXTURE_MIN_FILTER is GL_LINEAR, as there are
+        // no smaller pictures; EGL_GL_TEXTURE_2D_KHR, with EGL_IMAGE_PRESERVED_KHR.
+        unsafe {
+            host!(c"glTexParameteri": fn(u32, u32, c_int))(0xde1, 0x2801, 0x2601);
+            host!(c"glTexImage2D": fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, P))(
+                0xde1,
+                0,
+                colors as c_int,
+                width,
+                height,
+                0,
+                colors,
+                kind,
+                pixels.as_ptr().cast_mut().cast(),
+            );
+            host!(c"eglCreateImageKHR": fn(P, P, u32, P, Attributes) -> P)(
+                get_display(std::ptr::null_mut()),
+                context(),
+                0x30b1,
+                name as usize as P,
+                [0x30d2, 1, 0x3038].as_ptr(),
+            )
+        }
+    })
+}
+
+/// Copies other pixels of the same shape to an image.
+pub fn fill(image: P, (width, height, colors, kind): Pixels, pixels: &[u8]) {
+    aside(|_| {
+        made_of(0xde1, image);
+        // SAFETY: that many pixels, says the caller.
+        unsafe {
+            host!(c"glTexSubImage2D": fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, P))(
+                0xde1,
+                0,
+                0,
+                0,
+                width,
+                height,
+                colors,
+                kind,
+                pixels.as_ptr().cast_mut().cast(),
+            );
+        }
+    });
+}
+
 /// The last row first: OpenGL counts them from below.
 pub fn turned(pixels: &mut [u8], row: usize) {
     let (top, bottom) = pixels.split_at_mut(pixels.len() / row / 2 * row);
@@ -511,12 +637,6 @@ pub fn turned(pixels: &mut [u8], row: usize) {
 
 /// Reads what this thread's context drew in its surface, and leaves the context as it was.
 fn picture(size: (c_int, c_int), to: P) {
-    let get = |what: u32| {
-        let mut value = 0;
-        // SAFETY: each of these is one number.
-        unsafe { host!(c"glGetIntegerv": fn(u32, *mut c_int))(what, &mut value) };
-        value
-    };
     let bind = |target: u32, n: c_int| {
         // SAFETY: numbers.
         unsafe { host!(c"glBindFramebuffer": fn(u32, u32))(target, n as u32) }
@@ -529,11 +649,7 @@ fn picture(size: (c_int, c_int), to: P) {
         // SAFETY: numbers.
         unsafe { host!(c"glBindBuffer": fn(u32, u32))(0x88eb, buffer as u32) }
     };
-    let mut version = 2;
-    // SAFETY: a place for one. EGL_CONTEXT_CLIENT_VERSION
-    unsafe {
-        host!(c"eglQueryContext": fn(P, P, c_int, *mut c_int) -> u32)(get_display(std::ptr::null_mut()), context(), 0x3098, &mut version)
-    };
+    let version = version();
     // GL_FRAMEBUFFER and what is bound to it, or since version 3 GL_READ_FRAMEBUFFER.
     let (target, binding) = if version >= 3 { (0x8ca8, 0x8caa) } else { (0x8d40, 0x8ca6) };
     let framebuffer = get(binding);

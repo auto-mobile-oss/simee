@@ -664,7 +664,7 @@ type BootParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Boot calls `boot`: Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits Platforms: Android, iOS.
+// Boot calls `boot`: Boot and wait. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse unless admitted, or wait Platforms: Android, iOS.
 func (c *Client) Boot(ctx context.Context, params BootParams) (result BootResult, err error) {
 	err = c.do(ctx, "boot", params, params.Extra, true, &result)
 	return result, err
@@ -699,7 +699,7 @@ type BootManyParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// BootMany calls `boot_many`: Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole Platforms: Android, iOS.
+// BootMany calls `boot_many`: Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes none; `warning` when the golden was kept unsettled); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them; on Android each spare that booted is settled first, with `settled` and `settle_s` or `settle_error`). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set); balloon(_mib) as boot's. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason. Linked devices listed together are one unit, phone first: admitted and paced whole Platforms: Android, iOS.
 func (c *Client) BootMany(ctx context.Context, params BootManyParams) (result BootManyResult, err error) {
 	err = c.do(ctx, "boot_many", params, params.Extra, false, &result)
 	return result, err
@@ -1157,6 +1157,8 @@ type GoldenEnsureParams struct {
 	DeviceType string  `json:"device_type"`
 	Runtime    string  `json:"runtime"`
 	Name       *string `json:"name,omitzero"`
+	// One of "delete", "keep".
+	OnUnsettled *string `json:"on_unsettled,omitzero"`
 	// One of "slim", "slim-wallpaper", "automobile".
 	Profile          *string  `json:"profile,omitzero"`
 	Rebuild          *bool    `json:"rebuild,omitzero"`
@@ -1170,7 +1172,7 @@ type GoldenEnsureParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// GoldenEnsure calls `golden_ensure`: The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, the Xcode, the date and its UDID (`built: true`, `build_s`, the boot's timings). A golden whose runtime build changed, or whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. profile is the golden's recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle deletes the device and fails. `devices` labels goldens, `tooling_inventory` lists them as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one Platforms: iOS.
+// GoldenEnsure calls `golden_ensure`: The golden of a device type on a runtime in the device set (#1100): the device farm clones are made from (`boot_many {clone_from, count}`). Returns the recorded one while it is valid (`built: false`); otherwise creates it, boots it once until it settles, shuts it down and records it in `<state dir>/ios-goldens.json` with the runtime's identifier and build, the Xcode, the date and its UDID (`built: true`, `build_s`, the boot's timings). A golden whose runtime build changed, or whose device is gone, is stale: deleted and rebuilt (`replaced` says why); rebuild forces that. profile is the golden's recipe (#2736): its one boot runs with that launchd profile, so it stores what that profile's first boot leaves (slim on iOS 27.2: no MobileAsset downloads or wallpaper poster and widget state; the wallpaper is black and widgets are blank), and every clone inherits that data, not the profile's disables (boot clones with `profile` too). A golden built with another profile than the one asked for (none when absent) is rebuilt with it. One build at a time per host; a boot that doesn't settle in settle_timeout_s deletes the device and fails, naming the busiest process; on_unsettled keep records it all the same (`golden.settled: false`, its last load in `golden.unsettled`; `boot_many {clone_from}` warns), and a later call boots that one again until it settles instead of a new one (`settled_again`). A canceled call, or one whose client has gone, shuts down the boot it started at the next settle sample and answers `canceled` with the timings so far. `devices` labels goldens, `tooling_inventory` lists them as `ios_golden`, `tooling_cleanup` never offers them and `boot_many` never boots one Platforms: iOS.
 func (c *Client) GoldenEnsure(ctx context.Context, params GoldenEnsureParams) (result GoldenEnsureResult, err error) {
 	err = c.do(ctx, "golden_ensure", params, params.Extra, false, &result)
 	return result, err
@@ -1183,7 +1185,7 @@ type GoldenListParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// GoldenList calls `golden_list`: The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, created_unix, and whether each can still be cloned (`valid`, else `stale_reason`) Platforms: iOS.
+// GoldenList calls `golden_list`: The goldens recorded for the device set (`golden_ensure`): UDID, name, device type, runtime and build, Xcode, created_unix, whether each can still be cloned (`valid`, else `stale_reason`), and whether its boot settled (`settled`, else its last load in `unsettled`) Platforms: iOS.
 func (c *Client) GoldenList(ctx context.Context, params GoldenListParams) (result []Golden, err error) {
 	err = c.do(ctx, "golden_list", params, params.Extra, false, &result)
 	return result, err
@@ -3419,7 +3421,7 @@ type TypeParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Type calls `type`: Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so Platforms: Android, iOS.
+// Type calls `type`: Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; mode ime commits it through CtrlProxy's input method, ime_keys as its key events, as a soft keyboard; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call (`hardware_keyboard` says so) Platforms: Android, iOS.
 func (c *Client) Type(ctx context.Context, params TypeParams) (result *TypeResult, err error) {
 	err = c.do(ctx, "type", params, params.Extra, true, &result)
 	return result, err
@@ -3445,7 +3447,7 @@ type KeyParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Key calls `key`: Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input` Platforms: Android, iOS.
+// Key calls `key`: Press a key by HID usage (iOS: down and up 3 ms apart); Android: also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input` Platforms: Android, iOS.
 func (c *Client) Key(ctx context.Context, params KeyParams) (result *KeyResult, err error) {
 	err = c.do(ctx, "key", params, params.Extra, true, &result)
 	return result, err
@@ -3746,7 +3748,7 @@ type AppsParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Apps calls `apps`: Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels Platforms: Android, iOS.
+// Apps calls `apps`: Installed bundle ids (third-party; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type defaults to launchable, and Android's stock path has no labels Platforms: Android, iOS.
 func (c *Client) Apps(ctx context.Context, params AppsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "apps", params, params.Extra, true, &result)
 	return result, err
@@ -3787,7 +3789,7 @@ type AppearanceParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Appearance calls `appearance`: Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used} Platforms: Android, iOS.
+// Appearance calls `appearance`: Light or dark UI, or the host's with follow_host (macOS), followed while leased. The lease's end restores the old mode. With neither, only reads the mode: {mode, backend_used} Platforms: Android, iOS.
 func (c *Client) Appearance(ctx context.Context, params AppearanceParams) (result *AppearanceResult, err error) {
 	err = c.do(ctx, "appearance", params, params.Extra, true, &result)
 	return result, err
@@ -3827,7 +3829,7 @@ type LocationParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Location calls `location`: Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one Platforms: Android, iOS.
+// Location calls `location`: Simulated location, by latitude and longitude. clear: true removes it: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), but apps can still read the last known Platforms: Android, iOS.
 func (c *Client) Location(ctx context.Context, params LocationParams) error {
 	return c.do(ctx, "location", params, params.Extra, true, nil)
 }
@@ -7792,7 +7794,7 @@ type RotaryParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Rotary calls `rotary`: Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS.
+// Rotary calls `rotary`: Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, and negative back. On an Apple Watch a tick is 10 Digital Crown units: a page moves about 8 px, and a list that snaps to its rows needs 8 ticks in one call to move a row (fewer spring back). Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or selects Platforms: Android, iOS.
 func (c *Client) Rotary(ctx context.Context, params RotaryParams) (result *RotaryResult, err error) {
 	err = c.do(ctx, "rotary", params, params.Extra, true, &result)
 	return result, err

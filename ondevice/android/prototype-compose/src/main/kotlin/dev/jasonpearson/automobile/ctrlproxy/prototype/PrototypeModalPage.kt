@@ -19,6 +19,7 @@ import dev.jasonpearson.automobile.protocol.PrototypeTooltipNode
 internal fun PrototypeModalPage(
   modals: List<PrototypeRenderNode>,
   covered: Boolean = false,
+  modifier: Modifier = Modifier,
   content: @Composable () -> Unit,
 ) {
   val pageFocus = remember { FocusRequester() }
@@ -35,7 +36,7 @@ internal fun PrototypeModalPage(
   }
   // The page box takes the fill: it is the root's parent and must measure the window.
   Box(
-    Modifier.focusRequester(pageFocus)
+    modifier.focusRequester(pageFocus)
       .focusGroup()
       .then(if (LocalPrototypeFillsWindow.current) Modifier.fillWhenEmpty() else Modifier)
       .then(if (pageBlocked) Modifier.clearAndSetSemantics {} else Modifier),

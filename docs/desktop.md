@@ -521,7 +521,7 @@ The toolbar follows the form factor:
 | Device | Controls |
 | --- | --- |
 | iPhone / iPad | Home, Lock, Rotate, Appearance |
-| Apple Watch | Crown press, Side button, Crown up / down |
+| Apple Watch | Crown press, Side button, Crown up / down (10 ticks each, enough to move a list that snaps by one row) |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
 | Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
 | Android phone | Back, Home, Recents, Power, Rotate, Android Auto |
@@ -1411,7 +1411,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 
 | Variable | Effect |
 | --- | --- |
-| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path. While nothing has made the set, the list is empty, names the path and offers New device, which makes it. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |

@@ -281,6 +281,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // golden_ensure and boot_many's clones of a golden (#1100)
         "clone_from" => Str,
         "rebuild" if method == "golden_ensure" => Bool,
+        "on_unsettled" => Str,
         // Android's logs filters (#158)
         "tag" | "min_level" => Str,
         // logs' buffers and line pattern (#2477); its `since` is Unix ms (the Int below), `clear` a Bool.

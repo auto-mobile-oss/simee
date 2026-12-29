@@ -7,6 +7,16 @@ use std::fmt;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// What becomes of a device whose boot was canceled, for the backend that launched it and still waits
+/// for it (#6042).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undo {
+    /// It is the call's to stop: nothing else could yet.
+    Stop,
+    /// Somebody else has it: it runs on, and only the wait ends.
+    Leave,
+}
+
 /// How far a boot got, in order. Each is a `call_step` phase of the boot call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {

@@ -135,6 +135,34 @@ impl Made {
         m
     }
 
+    /// An x86-64 library of the same layout: JNI_OnLoad answers 0x10001, and six symbols, the sixth the exported
+    /// function `pick` (STT_GNU_IFUNC, whose resolver is at `CODE + 0x20`). `CODE + 0x10` is `seven`, which answers 7,
+    /// and the resolver answers its address. Nothing is relocated.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn x86_64() -> Made {
+        let mut m = Made::new();
+        m.put(16, 62 << 16 | 3);
+        m.bytes_at(CODE, &[0; 16]);
+        m.bytes_at(CODE, &[0xb8, 1, 0, 1, 0, 0xc3]); // mov eax, 0x10001; ret
+        m.bytes_at(CODE + 0x10, &[0xb8, 7, 0, 0, 0, 0xc3]); // mov eax, 7; ret
+        m.bytes_at(CODE + 0x20, &[0x48, 0x8d, 0x05, 0xe9, 0xff, 0xff, 0xff, 0xc3]); // lea rax, [rip - 0x17]; ret
+        m.bytes_at(NAMES + 34, b"pick\0");
+        m.tag(10, 39);
+        m.symbol(5, 34, 0x1a, 1, CODE + 0x20);
+        m.put(SYMBOLS + 5 * 24 + 16, 8);
+        m.put(HASHES, 6 << 32 | 1);
+        // One section of code: the names and tables beside it are not scanned for instructions.
+        m.put(40, SECTIONS);
+        m.put(56, 3 | 64 << 16 | 1 << 32);
+        (0..).zip([1 << 32, 6, CODE, CODE, 0x30]).for_each(|(i, v)| m.put(SECTIONS + 8 * i, v));
+        m
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn bytes_at(&mut self, at: u64, bytes: &[u8]) {
+        self.bytes[at as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+
     /// With some of everything, to be changed: the C tests' own.
     pub fn full() -> Made {
         let mut m = Made::new();

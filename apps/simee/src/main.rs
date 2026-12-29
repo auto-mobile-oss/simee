@@ -3253,10 +3253,14 @@ enum GoldenCmd {
         /// Seconds the boot may take to settle (default 600).
         #[arg(long)]
         settle_timeout: Option<u64>,
+        /// What becomes of a golden whose boot doesn't settle in time: `delete` (the default) or `keep`,
+        /// which records it as unsettled; the next `ensure` boots it again until it settles.
+        #[arg(long, value_parser = ["delete", "keep"])]
+        on_unsettled: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// The recorded goldens, one per line: UDID, runtime build, valid or why not, name.
+    /// The recorded goldens, one per line: UDID, runtime build, valid (or unsettled) or why not, name.
     List {
         #[arg(long)]
         json: bool,
@@ -6675,7 +6679,7 @@ fn demo(command: DemoCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, ou
 /// `simee golden ensure|list`.
 fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     match command {
-        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, json } => {
+        GoldenCmd::Ensure { device_type, runtime, name, rebuild, profile, settle_timeout, on_unsettled, json } => {
             let mut params = json!({"device_type": device_type, "runtime": runtime, "rebuild": rebuild});
             if let Some(n) = name {
                 params["name"] = json!(n);
@@ -6685,6 +6689,9 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
             }
             if let Some(t) = settle_timeout {
                 params["settle_timeout_s"] = json!(t);
+            }
+            if let Some(o) = on_unsettled {
+                params["on_unsettled"] = json!(o);
             }
             let r = call("golden_ensure", params)?;
             if json {
@@ -6702,6 +6709,12 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
                     r["build_s"]
                 )?;
             }
+            if r["settled_again"] == json!(true) {
+                writeln!(err, "simee: settled the kept golden {} in {} s", text(&g["udid"]), r["build_s"])?;
+            }
+            if g["settled"] == json!(false) {
+                writeln!(err, "simee: warning: kept unsettled: {}", text(&g["unsettled"]["settle_error"]))?;
+            }
             if let Some(why) = r["replaced"]["why"].as_str() {
                 writeln!(err, "simee: replaced {}: {why}", text(&r["replaced"]["udid"]))?;
             }
@@ -6714,7 +6727,11 @@ fn golden(command: GoldenCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>
                 return Ok(());
             }
             for g in r.as_array().into_iter().flatten() {
-                let state = if g["valid"] == json!(true) { "valid".to_owned() } else { format!("stale ({})", text(&g["stale_reason"])) };
+                let state = match (g["valid"] == json!(true), g["settled"] == json!(false)) {
+                    (true, false) => "valid".to_owned(),
+                    (true, true) => "unsettled".to_owned(),
+                    (false, _) => format!("stale ({})", text(&g["stale_reason"])),
+                };
                 writeln!(out, "{} {} {} {}", text(&g["udid"]), text(&g["runtime_build"]), state, text(&g["name"]))?;
             }
         }
@@ -10396,6 +10413,11 @@ mod tests {
             parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--profile", "slim"]),
             Ok(Cmd::Golden { command: GoldenCmd::Ensure { profile: Some(ref p), rebuild: false, .. } }) if p == "slim"
         ));
+        assert!(matches!(
+            parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--on-unsettled", "keep"]),
+            Ok(Cmd::Golden { command: GoldenCmd::Ensure { on_unsettled: Some(ref o), .. } }) if o == "keep"
+        ));
+        assert!(parse(&["golden", "ensure", "iPhone 17", "iOS 27.2", "--on-unsettled", "x"]).is_err());
         assert!(matches!(parse(&["demo", "list"]), Ok(Cmd::Demo { command: DemoCmd::List { json: false, dir: None, .. } })));
         assert!(matches!(
             parse(&["demo", "render", "demos/scene/spin.yaml", "--out", "o.mp4", "--quality", "draft"]),

@@ -130,6 +130,20 @@ fn a_retry_waits_for_the_open_under_way_and_gets_its_outcome() {
     let [same, other] = while_held(&|first| first.over(&Err("device_cap: every matching device is held".into())));
     assert_eq!((code(same), code(other)), ("device_cap".into(), "request_id_conflict".into()));
     assert!(Store::new(&dir).read().expect("reads").is_empty());
+    // It is canceled, its client's connection lost: the retry on a new one opens the session.
+    let canceled = |first: Underway| {
+        let hooks = crate::CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
+        crate::with_call_hooks(hooks, || first.over(&Err("not_ready: canceled".into())));
+    };
+    {
+        let first = Underway::take(&dir, &request, &hour(&|| 0)).expect("takes");
+        let waiting = retry(asked(json!({})));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        canceled(first);
+        let opened = waiting.join().expect("joins").expect("opens for itself");
+        assert!(opened.get("replayed").is_none(), "{opened}");
+        std::fs::remove_dir_all(dir.join("broker")).expect("a clean start");
+    }
     // Its process dies: one of those that waited opens the session, and the other sees that one.
     let results = while_held(&|first| drop(first));
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");

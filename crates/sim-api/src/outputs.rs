@@ -273,7 +273,14 @@ const DEFS: &[(&str, &str)] = &[
     (
         "golden",
         "{udid: string, name: string, device_type: string, runtime: string, runtime_build: string, xcode: string|null, created_unix: integer,
-            set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null}",
+            set: string|null, profile?: string|null, valid: boolean, stale_reason: string|null, settled: boolean, unsettled?: {settle_error: string, cpu_pct: number|null,
+            foreground_cpu_pct: number|null, busiest: [@busy]}}",
+    ),
+    // A process of an unsettled boot, by the CPU the settle rule judges (#6023). `boot` lists the same
+    // ones as plain objects, for the core tools/list's size budget.
+    (
+        "busy",
+        "{name: string|null, pid: integer, cpu_pct: number}",
     ),
     (
         "parked_fields",
@@ -479,18 +486,20 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "boot",
         "{device?: string, boot_s?: number, was_booted?: boolean, profile?: object, settled?: boolean, settle_s?: number,
-            settle_error?: string, waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
+            settle_error?: string, busiest?: [object], waited_s?: number, ...@load, admission?: @admission, pacing?: @pacing}",
     ),
     (
         "boot_many",
         "{concurrency: integer, concurrency_why?: string, all_s: number, failed: integer, unsettled: integer, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: integer,
-            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
-            parked?: integer, cloned?: [{device: string, name: string, clone_s: number}], admission?: @admission, pacing?: @pacing}",
+            serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, busiest?: [@busy], parked?: @parked,
+            park_error?: string}],
+            parked?: integer, cloned?: [{device: string, name: string, clone_s: number}], warning?: string, admission?: @admission,
+            pacing?: @pacing}",
     ),
     (
         "golden_ensure",
-        "{golden: @golden, built: boolean, build_s?: number, boot?: object, replaced?: {udid: string, runtime_build: string, why: string}}",
+        "{golden: @golden, built: boolean, settled_again?: boolean, build_s?: number, boot?: object, replaced?: {udid: string, runtime_build: string, why: string}}",
     ),
     ("golden_list", "[@golden]"),
     ("park", "{...@parked_fields, settle_check_s?: number}"),

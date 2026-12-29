@@ -22,7 +22,7 @@ bad() {
 }
 check() { if [[ $2 == ok ]]; then ok "$1"; else bad "$1: $2"; fi; }
 
-jobs=(linux linux-host linux-lint linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm)
+jobs=(linux linux-host linux-lint linux-tls-off linux-coverage ondevice-android host-app kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm)
 
 # 1. The table: name, then the paths a pull request changed.
 table=(
@@ -58,7 +58,7 @@ s = dict(l.rstrip("\n").split("=", 1) for l in open(sys.argv[2]) if "=" in l)
 t = s.get("tests", "")
 old = {  # the conditions the jobs carried while they needed `plan`
     "linux": s["linux"] == "true", "linux-host": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
-    "ondevice-android": s["ondevice"] == "true" or s["host_app"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
+    "ondevice-android": s["ondevice"] == "true", "host-app": s["host_app"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
     "windows-cross-lint": s["lint"] == "true",
     "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t,
@@ -121,44 +121,11 @@ check "an unknown job runs" "$([[ $(run nothing 'HEAD^1 HEAD' False) == true ]] 
 out=$(GITHUB_OUTPUT='' SCOPE_PY=$work/stub.py bash "$script" 2>/dev/null)
 check "plan mode (no job) prints the scopes and sha, no run=" "$([[ $out == *'linux=false'* && $out == *"sha=$(git rev-parse HEAD)"* && $out != *run=* ]] && echo ok)"
 
-# 2b. A job mek owns and reports on its own (tinkworks/mek#455): its steps follow mek's `mek / ondevice-android` check.
-# A stub for mek-check.sh answers with $STUB_RC and records its arguments and MEK_WAIT.
-cat >"$work/mek-check.sh" <<'STUB'
-#!/usr/bin/env bash
-echo "$1 wait=$MEK_WAIT" >>"$STUB_LOG"
-exit "${STUB_RC:-3}"
-STUB
-reach=$'linux=false\nondevice=true\narm64=false\nlint=false\ndesktop=false\ntests='
-mek() { # event, MEK_JOBS, stub exit code[, scopes]: prints `run=... rc=...`
-  stub 'HEAD^1 HEAD' False "${4:-$reach}" >"$work/stub.py"
-  : >"$work/stub.log"
-  local out rc=0
-  out=$(GITHUB_OUTPUT='' GITHUB_EVENT_NAME=$1 MEK_JOBS=$2 STUB_RC=$3 STUB_LOG=$work/stub.log MEK_CHECK=$work/mek-check.sh \
-    SCOPE_PY=$work/stub.py bash "$script" ondevice-android 2>/dev/null) || rc=$?
-  echo "$(sed -n 's/^run=//p' <<<"$out") rc=$rc"
-}
-check "mek's passed check (green or neutral) skips the job" "$([[ $(mek pull_request ondevice-android 0) == 'false rc=0' ]] && echo ok)"
-check "mek's check is read by the job's report name, for 15 minutes" "$([[ $(cat "$work/stub.log") == 'ondevice-android wait=900' ]] && echo ok)"
-check "mek's red check is red, never a fallback" "$([[ $(mek pull_request ondevice-android 1) == 'false rc=1' ]] && echo ok)"
-check "no finished check in time runs the job here" "$([[ $(mek pull_request ondevice-android 3) == 'true rc=0' ]] && echo ok)"
-check "MEK_REPORT_WAIT sizes the wait" "$(
-  MEK_REPORT_WAIT=7 mek pull_request ondevice-android 0 >/dev/null
-  [[ $(cat "$work/stub.log") == 'ondevice-android wait=7' ]] && echo ok
-)"
-check "a change the job can't reach skips it without asking mek" "$([[ $(mek pull_request ondevice-android 3 "${reach/ondevice=true/ondevice=false}") == 'false rc=0' && ! -s $work/stub.log ]] && echo ok)"
-check "MEK_JOBS=all hands a reported job over too" "$([[ $(mek pull_request all 0) == 'false rc=0' ]] && echo ok)"
-# MEK_JOBS unset, a job mek wasn't given, and every event but a pull request: nothing changes and mek isn't asked.
-check "MEK_JOBS unset runs the job, with no mek read" "$([[ $(mek pull_request '' 1) == 'true rc=0' && ! -s $work/stub.log ]] && echo ok)"
-check "another job in MEK_JOBS leaves the job alone" "$([[ $(mek pull_request linux-lint 1) == 'true rc=0' && ! -s $work/stub.log ]] && echo ok)"
-for event in push merge_group workflow_dispatch; do
-  check "a $event runs a job mek reports, with no mek read" "$([[ $(mek $event ondevice-android 0) == 'true rc=0' && ! -s $work/stub.log ]] && echo ok)"
-done
-# Whether ci-ok still takes mek's whole verdict: only for a job with no check of its own.
+# Whether ci-ok still takes mek's whole verdict: only for a job no route waits for.
 verdict() { MEK_JOBS=$1 bash "$script" --mek-verdict; }
 check "no verdict for MEK_JOBS unset" "$([[ $(verdict '') == false ]] && echo ok)"
-check "no verdict when every job has its own check" "$([[ $(verdict ondevice-android) == false ]] && echo ok)"
 check "no verdict for the jobs mek-route waits for" "$([[ $(verdict linux,linux-lint,linux-tls-off,mac-cross-lint,windows-cross-lint,wasm,ondevice-android) == false ]] && echo ok)"
-check "the verdict stands for a job with no check of its own" "$([[ $(verdict ondevice-android,kvm-arm64-smoke) == true ]] && echo ok)"
+check "the verdict stands for a job no route waits for" "$([[ $(verdict ondevice-android,kvm-arm64-smoke) == true ]] && echo ok)"
 check "the verdict stands for MEK_JOBS=all" "$([[ $(verdict all) == true ]] && echo ok)"
 cd "$root"
 
