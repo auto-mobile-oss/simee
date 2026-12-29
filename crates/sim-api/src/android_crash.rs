@@ -23,6 +23,7 @@ const DUMP: sim_android::procs::ExecLimits = sim_android::procs::ExecLimits { ti
 
 /// `crash_reports` for the running device `d`: every crash report, or `bundle_id`'s app's.
 pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    crash_reports_request(p)?;
     let (app, wait) = (watched_app(p)?, crash_drain::wait_ms(p)?);
     // Best effort: a log that can't be read leaves the reports as they are, and `stand_ins` says why.
     let stand_ins = || crate::android_stand_ins::read(android, d, &json!({})).map(|(found, _)| found).unwrap_or_default();
@@ -36,6 +37,9 @@ pub(crate) fn crash_reports(android: &Android, d: &sim_android::Device, p: &Valu
 /// What `crash_reports` refuses by its parameters alone ([`crate::android::EARLY`]).
 pub(crate) fn crash_reports_request(p: &Value) -> Result<(), String> {
     watched_app(p)?;
+    if crate::params::opt_bool(p, "details")? == Some(true) {
+        return Err("`details` is only for iOS: each Android report's first line has its time, tag, process and pid".into());
+    }
     crash_drain::wait_ms(p).map(drop)
 }
 

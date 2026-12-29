@@ -27980,7 +27980,7 @@
       "android": "neutral"
     },
     "textField": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "switch": {
@@ -28022,7 +28022,7 @@
       "android": "material"
     },
     "iconButton": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "fab": {
@@ -28046,8 +28046,9 @@
       "android": "material"
     },
     "progress": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's bar and spinner. iOS has no bar without a value and no ring that fills, so those two are drawn."
     },
     "dialog": {
       "ios": "convention",
@@ -28092,8 +28093,9 @@
       "why": "A presented system sheet would cover a dialog opened from it and the host's dismiss control. The node is drawn like one."
     },
     "searchBar": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's search field belongs to a navigation bar and has no room for a spec's results and buttons. The node is drawn like one."
     },
     "stack": {
       "ios": "neutral",
