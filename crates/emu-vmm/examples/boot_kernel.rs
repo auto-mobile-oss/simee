@@ -70,7 +70,7 @@ fn main() -> std::process::ExitCode {
         console: Box::new(std::io::stdout()),
         console_in: None,
         logcat: None,
-        log_port: false,
+        log_port: None,
         launched: Some(launched),
     };
     match simee_emu_vmm::run(cfg, Arc::new(AtomicBool::new(false))) {

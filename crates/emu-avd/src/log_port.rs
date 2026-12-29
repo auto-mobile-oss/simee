@@ -2,8 +2,11 @@
 //!
 //! The images' `goldfish-logcat` service runs `logcat -f /dev/hvc1`. That is a terminal: its driver writes the text before
 //! each tab, each tab and each line end by itself, and waits for the host at each of those writes, so a stack trace costs up to
-//! four stops a line. A named virtio port takes a log entry whole. Every process may write to one (`qemu_device`), and
-//! `qemu-props` names it in a property, which the service here reads, with the terminal where there is no such property.
+//! four stops a line. A plain virtio port takes a log entry whole, and every process may write to one (`qemu_device`).
+//!
+//! The port's device is `/dev/vport<device>p<port>`, where the kernel counts the devices. The images' SELinux policy lets
+//! `qemu-props` publish the paths of the ports it knows and of no other, so the service here starts from the modem's, port 1:
+//! with a `1` after it, it is the path of [`PORT`]. Where there is no such property the same `1` ends `/dev/hvc1`, the terminal.
 //!
 //! The init script is rewritten in place and in memory, as [`crate::vendor_fix`] does: the longer path takes its room from the
 //! script's comments. An image whose script or vendor partition is another keeps the terminal.
@@ -12,14 +15,14 @@ use std::path::Path;
 
 use crate::vendor_fix::{Patch, rewrite};
 
-/// The port's name; the guest publishes its device as `vendor.qemu.vport.<name>`.
-pub const PORT: &str = "logcat";
+/// The port's number: the modem's (1), then a `1`.
+pub const PORT: u32 = 11;
 
 /// `EMU_GUEST_LOG=stock` leaves the log on its way through the terminal.
 pub const ENV: &str = "EMU_GUEST_LOG";
 
 const TERMINAL: &str = "service goldfish-logcat /system/bin/logcat -f /dev/hvc1 ";
-const THROUGH_PORT: &str = "service goldfish-logcat /system/bin/logcat -f ${vendor.qemu.vport.logcat:-/dev/hvc1} ";
+const THROUGH_PORT: &str = "service goldfish-logcat /system/bin/logcat -f ${vendor.qemu.vport.modem:-/dev/hvc}1 ";
 
 /// Whether a boot sends the log through the port, `var` being [`ENV`]'s value.
 pub fn wanted(var: Option<&str>) -> Result<bool, String> {
@@ -92,9 +95,20 @@ mod tests {
         assert_eq!(new.len(), RC.len(), "the file keeps its size");
         let mut want = statements(RC.as_bytes());
         let service = want.iter_mut().find(|l| l.starts_with("service goldfish")).expect("the service");
-        *service = format!("service goldfish-logcat /system/bin/logcat -f ${{vendor.qemu.vport.{PORT}:-/dev/hvc1}} ${{ro.boot.logcat}}");
+        *service = "service goldfish-logcat /system/bin/logcat -f ${vendor.qemu.vport.modem:-/dev/hvc}1 ${ro.boot.logcat}".into();
         assert_eq!(statements(&new), want);
         assert_eq!(through_port(&new), None, "once is enough");
+    }
+
+    /// What init makes of the path: the port's with the modem's property, the terminal without.
+    #[test]
+    fn the_path_is_the_ports_or_the_terminals() {
+        let path = THROUGH_PORT.trim_end().rsplit(' ').next().expect("the path");
+        let (property, rest) = path.strip_prefix("${").and_then(|p| p.split_once('}')).expect("a property");
+        let (name, without) = property.split_once(":-").expect("a default");
+        assert_eq!(name, "vendor.qemu.vport.modem");
+        assert_eq!(format!("/dev/vport7p1{rest}"), format!("/dev/vport7p{PORT}"));
+        assert_eq!(format!("{without}{rest}"), TERMINAL.trim_end().rsplit(' ').next().expect("the terminal"));
     }
 
     #[test]

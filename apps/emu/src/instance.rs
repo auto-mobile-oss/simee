@@ -860,7 +860,7 @@ impl Instance {
             console,
             console_in: self.console_in.clone(),
             logcat,
-            log_port,
+            log_port: log_port.then_some(emu_avd::log_port::PORT),
             launched: opts.verbose.then_some(launched),
         })
     }
