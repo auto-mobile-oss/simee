@@ -2388,6 +2388,7 @@ dependencies = [
  "simee-core",
  "simee-coresim",
  "simee-encode",
+ "simee-recording",
  "simee-rtc",
 ]
 

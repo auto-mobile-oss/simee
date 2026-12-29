@@ -68,6 +68,7 @@ const HELPERS: &[Helper] = &[
     ("the icon drag shim", IOS, icon_drag_shim),
     ("the CarPlay shim", IOS, carplay_shim),
     ("the Siri tool", IOS, super::siri::built),
+    ("the notification settings tool", IOS, super::privacy::built_notify_tool),
     ("the display tool", IOS, crate::duo::built_display_tool),
     ("the hinge relay", IOS, crate::duo::built_hinge_relay),
     ("the Apple Pencil", IOS, built_pencil),

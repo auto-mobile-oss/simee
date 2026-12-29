@@ -58,8 +58,8 @@ mod mac {
         match device {
             Device::Ios { udid } => {
                 let context = sim_coresim::Context::new().map_err(|e| e.to_string())?;
-                let display = context.device(&udid).and_then(|d| d.display()).map_err(|e| e.to_string())?;
-                publish(IosSource::new(display).map_err(|e| e.to_string())?, config, &whip, seconds)
+                let device = context.device(&udid).map_err(|e| e.to_string())?;
+                publish(IosSource::new(device).map_err(|e| e.to_string())?, config, &whip, seconds)
             }
             Device::Android { dir, .. } => publish(AndroidSource::connect(&dir, 0).map_err(|e| e.to_string())?, config, &whip, seconds),
         }
