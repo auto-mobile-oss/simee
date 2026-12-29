@@ -11,8 +11,9 @@ use crate::sys;
 static KEPT: AtomicI32 = AtomicI32::new(2);
 
 /// Holds on to standard error, before any code of the app's runs.
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code, reason = "`loads` calls it, and is not built here yet"))]
 pub fn keep() {
-    const F_DUPFD_CLOEXEC: c_int = 67;
+    const F_DUPFD_CLOEXEC: c_int = sys::F_DUPFD_CLOEXEC;
     // Above the numbers an app's own files get, some of which it may close unseen.
     // SAFETY: another number for an open file.
     let kept = unsafe { sys::fcntl(2, F_DUPFD_CLOEXEC, 200 as c_int) };

@@ -9,6 +9,8 @@ mod java;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod mac;
 // Most of what it makes is for the tests that load it, on a Mac.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 mod made;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

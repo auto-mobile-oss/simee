@@ -742,3 +742,4 @@ freeifaddrs	same	yes	ifaddrs	measured
 putenv	ours	yes	-	read	pairs with getenv: the overlay getenv reads (process.rs)
 __pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
 __pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
+__tls_get_addr	ours	no	-	read	x86-64 only: where a thread-local variable of a library is, from its module and offset (os/linux/thread.rs)

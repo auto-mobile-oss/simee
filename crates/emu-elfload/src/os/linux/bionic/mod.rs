@@ -1,0 +1,203 @@
+//! Android's C library on x86-64 Linux, over glibc.
+//!
+//! `abi/names.tsv` says for each name what it is there (`docs/research/elfload-abi.md`), and this module does what it
+//! says: a `same` name is glibc's own function, found by name in the process (never a list of addresses copied here),
+//! and a `struct`, `shim` or `ours` name is a function written in this directory and listed in [`written`]. A name that
+//! has none, or that the table calls `missing` or doesn't have, stays missing, and a call to it ends the run with its
+//! name ([`crate::android::stop`]); nothing answers 0 in its place.
+//!
+//! # Safety
+//!
+//! A library's compiled code calls these, never Rust. Each asks of its caller what bionic's documentation asks: that a
+//! string ends, that a pointer is to a structure of Android's layout, that a buffer has the size it says. That can't be
+//! checked here any more than it can on Android, so it is said once, for every function of these modules.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use crate::sys;
+
+pub(crate) mod loaded;
+mod printf;
+mod threads;
+
+/// What a name is on this host, as `abi/names.tsv` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// glibc's function, as it is.
+    Same,
+    /// glibc's function, with a structure through it that differs: a function written here converts it.
+    Struct,
+    /// glibc has no such function, or its meaning differs: written here.
+    Shim,
+    /// Nothing of the host's is used: written here.
+    Ours,
+    /// No answer yet.
+    Missing,
+}
+
+/// The table, the file itself: it is the one source of what each name is.
+const TABLE: &str = include_str!("../../../../abi/names.tsv");
+
+/// Each name's class. `None` for a name the table doesn't have.
+pub fn class(name: &str) -> Option<Class> {
+    static CLASSES: OnceLock<HashMap<&'static str, Class>> = OnceLock::new();
+    CLASSES.get_or_init(|| parse(TABLE)).get(name).copied()
+}
+
+/// The rows of a table: name, class, and what the rest of the line says. A row that isn't one is left out.
+fn parse(table: &'static str) -> HashMap<&'static str, Class> {
+    table
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut fields = l.split('\t');
+            let (name, class) = (fields.next()?, fields.next()?);
+            let class = match class {
+                "same" => Class::Same,
+                "struct" => Class::Struct,
+                "shim" => Class::Shim,
+                "ours" => Class::Ours,
+                "missing" => Class::Missing,
+                _ => return None,
+            };
+            Some((name, class))
+        })
+        .collect()
+}
+
+/// A function was asked for something that it doesn't do here: ends the process, and says what.
+pub(crate) fn unsupported(function: &str, what: &str, value: i64) -> ! {
+    say!("{function}: {what} {value} is not supported on the host");
+    sys::end()
+}
+
+/// The host's function or variable for a name of Android's C library.
+pub fn find(name: &CStr) -> Option<u64> {
+    let text = name.to_str().ok()?;
+    match class(text)? {
+        Class::Same => sys::symbol(name).map(|at| at as u64),
+        Class::Missing => None,
+        Class::Struct | Class::Shim | Class::Ours => written(name.to_bytes()),
+    }
+}
+
+/// The functions written here, by name.
+#[rustfmt::skip]
+fn written(name: &[u8]) -> Option<u64> {
+    macro_rules! names {
+        ($($name:literal => $what:expr,)*) => {
+            match name { $($name => $what as *const () as u64,)* _ => return None }
+        };
+    }
+    use {printf as f, threads as p};
+    // glibc's `__errno_location` answers what `__errno` does: the address of the thread's `errno`.
+    if name == b"__errno" {
+        return sys::symbol(c"__errno_location").map(|at| at as u64);
+    }
+    Some(names! {
+        b"__assert2" => assert2, b"__cxa_atexit" => cxa_atexit, b"__cxa_finalize" => cxa_finalize,
+        b"__stack_chk_fail" => stack_chk_fail, b"__tls_get_addr" => crate::os::host::thread::tls_get_addr,
+        b"abort" => abort, b"android_set_abort_message" => set_abort_message, b"dl_iterate_phdr" => loaded::iterate,
+        b"asprintf" => f::asprintf, b"fprintf" => f::fprintf, b"printf" => f::printf, b"snprintf" => f::snprintf, b"sprintf" => f::sprintf,
+        b"vasprintf" => f::vasprintf, b"vfprintf" => f::vfprintf, b"vsnprintf" => f::vsnprintf, b"vsprintf" => f::vsprintf,
+        b"__vsnprintf_chk" => f::vsnprintf_chk, b"__vsprintf_chk" => f::vsprintf_chk,
+        b"strtold" => f::strtold,
+        b"pthread_mutex_destroy" => p::mutex_destroy, b"pthread_mutex_init" => p::mutex_init, b"pthread_mutex_lock" => p::mutex_lock,
+        b"pthread_mutex_trylock" => p::mutex_trylock, b"pthread_mutex_unlock" => p::mutex_unlock,
+        b"pthread_cond_broadcast" => p::cond_broadcast, b"pthread_cond_destroy" => p::cond_destroy, b"pthread_cond_init" => p::cond_init,
+        b"pthread_cond_signal" => p::cond_signal, b"pthread_cond_timedwait" => p::cond_timedwait, b"pthread_cond_wait" => p::cond_wait,
+        b"pthread_rwlock_destroy" => p::rwlock_destroy, b"pthread_rwlock_init" => p::rwlock_init, b"pthread_rwlock_rdlock" => p::rwlock_rdlock,
+        b"pthread_rwlock_tryrdlock" => p::rwlock_tryrdlock, b"pthread_rwlock_trywrlock" => p::rwlock_trywrlock,
+        b"pthread_rwlock_unlock" => p::rwlock_unlock, b"pthread_rwlock_wrlock" => p::rwlock_wrlock,
+    })
+}
+
+/// Nothing is ever unloaded, and the process ends without running what is registered.
+extern "C" fn cxa_atexit(_f: *const c_void, _argument: *const c_void, _library: *const c_void) -> c_int {
+    0
+}
+
+extern "C" fn cxa_finalize(_library: *const c_void) {}
+
+extern "C" fn stack_chk_fail() -> ! {
+    say!("a library's stack guard was overwritten");
+    sys::end()
+}
+
+static ABORT_MESSAGE: Mutex<Option<String>> = Mutex::new(None);
+
+unsafe extern "C" fn set_abort_message(message: *const c_char) {
+    if !message.is_null() {
+        // SAFETY: a string that ends.
+        let message = unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned();
+        *ABORT_MESSAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+    }
+}
+
+extern "C" fn abort() -> ! {
+    // It may be called while the message is being set.
+    let message = ABORT_MESSAGE.try_lock().ok().and_then(|mut m| m.take());
+    say!("a library called abort: {}", message.as_deref().unwrap_or("it gave no reason"));
+    sys::end()
+}
+
+/// `__assert2(file, line, function, message)`: a library's `assert` failed.
+unsafe extern "C" fn assert2(file: *const c_char, line: c_int, function: *const c_char, message: *const c_char) -> ! {
+    // SAFETY: strings that end, as `assert` passes them.
+    let [file, function, message] = [file, function, message].map(|s| unsafe { CStr::from_ptr(s) }.to_string_lossy());
+    say!("{file}:{line}: {function}: assertion \"{message}\" failed");
+    abort()
+}
+
+/// What `is_code` is for on a Mac, where a signal's handler has to tell a library's code from the host's: here the
+/// host's own handlers see what they would.
+pub(crate) mod signals {
+    pub fn is_code(_start: u64, _end: u64) {}
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_is_read() {
+        assert_eq!(class("malloc"), Some(Class::Same));
+        assert_eq!(class("snprintf"), Some(Class::Shim));
+        assert_eq!(class("pthread_mutex_lock"), Some(Class::Struct));
+        assert_eq!(class("__cxa_atexit"), Some(Class::Ours));
+        assert_eq!(class("__sF"), Some(Class::Missing));
+        assert_eq!(class("no_such_function"), None);
+    }
+
+    #[test]
+    fn a_same_name_is_glibcs_own_by_its_name() {
+        let malloc = find(c"malloc").unwrap();
+        assert_eq!(malloc, sys::symbol(c"malloc").unwrap() as u64);
+        assert_eq!(find(c"strlen"), sys::symbol(c"strlen").map(|a| a as u64));
+    }
+
+    #[test]
+    fn a_missing_name_stays_missing() {
+        assert_eq!(find(c"__sF"), None, "the table calls it missing");
+        assert_eq!(find(c"no_such_function"), None, "the table doesn't have it");
+        // A `shim` that nothing here writes yet is missing too, and does not answer 0.
+        assert_eq!(find(c"strtold_l"), None);
+    }
+
+    #[test]
+    fn every_written_name_is_in_the_table_as_one_that_is_written() {
+        // The names `written` lists, read from this file.
+        let source = include_str!("mod.rs");
+        let listed = source.split("Some(names! {").nth(1).and_then(|t| t.split("\n    })").next()).unwrap();
+        let mut n = 0;
+        for name in listed.split("b\"").skip(1).filter_map(|s| s.split('"').next()) {
+            n += 1;
+            assert!(matches!(class(name), Some(Class::Struct | Class::Shim | Class::Ours)), "{name}");
+            assert!(find(&std::ffi::CString::new(name).unwrap()).is_some(), "{name}");
+        }
+        assert!(n > 30);
+    }
+}

@@ -97,10 +97,16 @@ fn entries() -> Vec<Entry> {
         .collect()
 }
 
-/// The names of `bionic::find`'s table, as the source writes them.
+/// The names of `bionic::find`'s table, as the source writes them, and of the functions written for Linux
+/// (`os/linux/bionic/mod.rs`), whose `__tls_get_addr` is the one name that Android's arm64 libraries don't import.
 fn source_names() -> BTreeSet<String> {
-    let source = text("src/bionic/mod.rs");
-    let table = source.split("Some(names! {").nth(1).and_then(|t| t.split("\n    })").next()).expect("find's `names!` table");
+    let mut found = names_in(&text("src/bionic/mod.rs"), "Some(names! {", "\n    })");
+    found.extend(names_in(&text("src/os/linux/bionic/mod.rs"), "Some(names! {", "\n    })"));
+    found
+}
+
+fn names_in(source: &str, start: &str, end: &str) -> BTreeSet<String> {
+    let table = source.split(start).nth(1).and_then(|t| t.split(end).next()).expect("a `names!` table");
     let mut found = BTreeSet::new();
     for line in table.lines() {
         let line = line.split("//").next().unwrap_or_default();
