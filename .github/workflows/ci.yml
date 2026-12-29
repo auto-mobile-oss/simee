@@ -1705,7 +1705,7 @@ jobs:
 
   # The nightly run's red alert: when the full macOS `lint-test` of a scheduled run fails, opens one
   # issue (or comments on the open one with the same title) naming the first failing step, the
-  # commits since the last green nightly and the run. Never closes one. The only job allowed to
+  # commits since the last green nightly and the run. Never closes one. The only job here allowed to
   # write issues; it runs this repository's script from the run's own commit (main).
   nightly-red:
     needs: lint-test
