@@ -6,6 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-recording",
     crate_name = "sim_recording",
+    ffmpeg = True,
     deps = [
         "//crates/sim-core:simee-core",
     ],
