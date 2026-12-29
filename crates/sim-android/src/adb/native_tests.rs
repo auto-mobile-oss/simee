@@ -499,11 +499,8 @@ impl Svc<'_> {
     }
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("simee-native-adb-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("dir");
-    dir
+fn scratch(tag: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("simee-native-adb-{tag}"))
 }
 
 #[test]
@@ -556,7 +553,6 @@ fn push_and_pull_round_trip_a_file_split_to_a_small_max_payload() {
     assert!(pulled.ok, "{pulled:?}");
     assert_eq!(std::fs::read(&back).expect("read"), bytes);
     assert_eq!(adbd.state().connections, 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -571,7 +567,6 @@ fn push_into_a_directory_and_pull_into_one_use_the_file_name() {
     std::fs::create_dir_all(&into).expect("dir");
     assert!(adb.pull("/sdcard/note.txt", &into, LIMIT).expect("pull").ok);
     assert_eq!(std::fs::read(into.join("note.txt")).expect("pulled"), b"hi");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -587,7 +582,6 @@ fn failed_copies_say_why_and_leave_no_partial_file() {
     assert!(!dir.join("none").exists());
     // The connection is still good after both.
     assert_eq!(adb.shell("echo ok", LIMIT).map(|r| r.text), Ok("ok\n".into()));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -597,7 +591,6 @@ fn a_directory_push_or_pull_is_left_to_the_binary() {
     let dir = scratch("dirpush");
     assert!(matches!(adb.push(&dir, "/sdcard", LIMIT), Err(OpError::NotRun(_))));
     assert!(matches!(adb.pull("/sdcard", &dir, LIMIT), Err(OpError::NotRun(_))));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -614,7 +607,6 @@ fn install_pushes_runs_pm_and_removes_the_copy() {
     std::fs::write(dir.join("bad.apk"), b"not a zip").expect("write");
     let bad = adb.install(&dir.join("bad.apk"), LIMIT).expect("ran");
     assert!(!bad.ok && bad.text.contains("INSTALL_FAILED_INVALID_APK"), "{bad:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -660,7 +652,6 @@ fn install_removes_the_copy_after_a_failed_push_a_dropped_one_and_a_failed_pm() 
     let adbd = FakeAdbd::start(Opts::default());
     assert!(matches!(adbd.client().install(&dir.join("missing.apk"), LIMIT), Err(OpError::NotRun(_))));
     assert!(!removed(&adbd));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -683,7 +674,6 @@ fn install_streams_into_cmd_package_with_no_copy_on_the_device() {
         let bad = adbd.client().install(&apk(&dir, "bad.apk", b"nope"), LIMIT).expect("ran");
         assert!(!bad.ok && bad.text.contains("INSTALL_FAILED_INVALID_APK"), "{bad:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -696,7 +686,6 @@ fn a_session_streams_through_the_client() {
     assert_eq!(crate::install::install_session(&adb, &[file], &options, LIMIT), Ok(()));
     assert_eq!(adbd.state().services, ["exec:cmd package install -r -d -S 11"]);
     assert_eq!(adbd.state().installed.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Handshaken connections to `adbd` that are dead on our side, put in the pool.
@@ -750,7 +739,6 @@ fn a_push_to_a_device_that_stops_reading_fails_within_its_deadline() {
     let err = adbd.client().push(&local, "/data/local/tmp/big.bin", Duration::from_millis(500)).expect_err("stalled");
     assert!(matches!(&err, OpError::Failed(m) if m.contains("timed out")), "{err:?}");
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -779,7 +767,6 @@ fn a_device_that_asks_for_no_signature_never_reads_or_makes_the_host_key() {
     let nobody = NativeAdb { key_dir: Some(android.clone()), ..NativeAdb::new(port, "emulator-x", true) };
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
     assert!(!android.exists(), "a refused connect touches no key either");
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -792,7 +779,6 @@ fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
     let adb = NativeAdb { key_dir: Some(android), ..NativeAdb::new(adbd.port, "emulator-test", true) };
     assert_eq!(adb.shell_output("echo hi", LIMIT).expect("signed with the host key").stdout, b"hi\n");
     assert!(!adbd.state().offered_key);
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused at
@@ -1083,7 +1069,6 @@ mod via {
 
         // A call phase 1 doesn't move runs the binary even with a native client.
         assert_eq!(native.run(&["get-state"], LIMIT).map(|r| r.0), Ok(false));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A fake `adb` binary that answers `exec-out` with `binary:` and its command, and logs the call.
@@ -1123,7 +1108,6 @@ mod via {
             Adb { native: Some(NativeAdb { fallback: false, ..dead }), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
         assert!(alone.exec_out("cat x", 64).is_err());
         assert!(!calls.exists(), "no binary when fallback is off");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A fake `adb` binary that logs every call and fails it.
@@ -1162,7 +1146,6 @@ mod via {
         let fallback = Adb { native: Some(dead), ..Adb::bound(fake_logging_binary(&dir), "emulator-test".into()) };
         assert!(fallback.exec("true", &[], &[], limits).is_err(), "the fake binary fails it");
         assert!(std::fs::read_to_string(&calls).expect("log").contains("-s emulator-test shell"), "nothing ran natively: the binary did");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1178,7 +1161,6 @@ mod via {
         assert!(!err.contains("s3cr3t-value") && !err.contains("argsecret"), "names the program only: {err}");
         assert!(err.contains("shell true"), "{err}");
         assert!(!calls.exists(), "the binary never re-ran a native run that started");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1188,7 +1170,6 @@ mod via {
         let adb = Adb { native: Some(adbd.client()), ..Adb::bound(fake_binary(&dir), "emulator-test".into()) };
         let err = adb.run(&["shell", "sleep"], Duration::from_millis(300)).expect_err("timeout");
         assert!(err.contains("timed out") && !err.contains("binary"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1239,7 +1220,6 @@ fn device() {
     assert!(pulled.ok, "{pulled:?}");
     assert_eq!(std::fs::read(dir.join("back.bin")).expect("read"), bytes, "10 MiB round trip");
     assert_eq!(adb.shell("rm /data/local/tmp/l2237-ten.bin && echo gone", LIMIT).map(|r| r.text), Ok("gone\n".into()));
-    let _ = std::fs::remove_dir_all(&dir);
     println!("native: 10 MiB push {push_ms:.0} ms, pull {pull_ms:.0} ms");
 
     let median = |mut v: Vec<f64>| {

@@ -3008,7 +3008,8 @@ fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_re
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
     let shown = dir.join("dumpsys-window-displays-nocutout-api36.txt");
     let shown = shown.to_str().expect("utf-8 path");
-    let hidden = hidden_status_bar_dump(&dir);
+    let scratch = sim_core::scratch::Scratch::new("simee-insets");
+    let hidden = hidden_status_bar_dump(&dir, &scratch);
     let hidden = hidden.to_str().expect("utf-8 path");
     let out = run_harness_with(&tools, &java, "SimeeUiInsetsReadHarness", &[shown, hidden, shown, "throw", shown, "garbage"]);
     let frames: Vec<Value> = out.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).expect("json")).collect();
@@ -3031,13 +3032,13 @@ fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_re
 /// The recorded no-cutout dump with the status bar hidden, as an immersive app leaves it: the three
 /// status bar sources (`4c6a....`: the bar, its mandatory gesture area and its tappable element)
 /// not visible. Edited from the recording, not recorded.
-fn hidden_status_bar_dump(dir: &Path) -> PathBuf {
-    hide(dir, &["id=4c6a"], "hidden-status")
+fn hidden_status_bar_dump(dir: &Path, scratch: &Path) -> PathBuf {
+    hide(dir, &["id=4c6a"], &scratch.join("hidden-status.txt"))
 }
 
 /// The recorded no-cutout dump with the sources whose line has any of `ids` not visible, written
-/// to a file of the test's own.
-fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
+/// to `path`.
+fn hide(dir: &Path, ids: &[&str], path: &Path) -> PathBuf {
     let text = std::fs::read_to_string(dir.join("dumpsys-window-displays-nocutout-api36.txt")).expect("recorded dump");
     let edited: Vec<String> = text
         .lines()
@@ -3050,9 +3051,8 @@ fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
         })
         .collect();
     assert_ne!(edited.join("\n"), text.trim_end(), "the recorded dump has no source with {ids:?}");
-    let path = std::env::temp_dir().join(format!("simee-insets-{name}-{}.txt", std::process::id()));
-    std::fs::write(&path, edited.join("\n")).expect("edited dump");
-    path
+    std::fs::write(path, edited.join("\n")).expect("edited dump");
+    path.to_owned()
 }
 
 /// A hidden bar is not in `system_bars.visible`, `tappable_element` or `mandatory_system_gestures`,
@@ -3088,8 +3088,9 @@ fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
             }),
         ),
     ];
+    let scratch = sim_core::scratch::Scratch::new("simee-insets");
     for (name, ids, expected) in cases {
-        let path = hide(&dir, &ids, name);
+        let path = hide(&dir, &ids, &scratch.join(name));
         let out =
             run_harness_with(&tools, &java, "SimeeUiInsetsHarness", &[path.to_str().expect("utf-8 path"), "0", "720", "1280", "none"]);
         let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {out}"));
@@ -3098,7 +3099,6 @@ fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
         }
         // What is hidden for the bars is not for the gesture areas or the cutout.
         assert_eq!(got["system_gestures"], edges(0, 0, 60, 60), "{name}");
-        let _ = std::fs::remove_file(path);
     }
 }
 
