@@ -5964,6 +5964,27 @@ class PushFileResult(_PushFileResult, total=False):
     fallback_reason: str
 
 
+class _PushReadinessResult(TypedDict):
+    backend_used: Literal["native", "stock"]
+    bundle_id: str
+    checks: List[PushReadinessResultChecksItem]
+    failing: List[str]
+    platform: Literal["android", "ios"]
+    ready: bool
+    unknown: List[str]
+
+
+class PushReadinessResult(_PushReadinessResult, total=False):
+    fallback_reason: str
+
+
+class PushReadinessResultChecksItem(TypedDict):
+    hint: Optional[str]
+    name: str
+    ok: Optional[bool]
+    value: Any
+
+
 Rate = TypedDict("Rate", {
     "1m": "Optional[float]",
     "1s": "Optional[float]",

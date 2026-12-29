@@ -899,6 +899,21 @@ fn session_open_takes_a_family_and_an_api_level() {
     assert!(err.starts_with("unsupported_hardware:") && err.contains("pixel_tablet"), "{err}");
 }
 
+#[test]
+fn real_push_takes_a_device_with_play_services() {
+    let dir = state_dir("real-push");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let asked = |platform: &str| json!({"platform": platform, "capabilities": ["real_push"]});
+    assert_eq!(resolve(&mut t, &dir, asked("android"))["device"], "a", "a google_apis image");
+    let capable = |runtime: &str| {
+        let d = Listed::new(&json!({"udid": "a", "name": "a", "state": "Booted", "platform": "android", "runtime_id": runtime}))
+            .expect("a row");
+        satisfies(&requirement_of(&asked("android")).expect("reads"), &d, &[])
+    };
+    assert!(capable("system-images;android-36;google_apis_playstore;arm64-v8a"));
+    assert!(!capable("system-images;android-36;default;arm64-v8a") && !capable("android-36"));
+}
+
 /// A client limited to some devices is told of its own only.
 #[test]
 fn requirement_resolve_keeps_to_the_devices_it_is_told() {

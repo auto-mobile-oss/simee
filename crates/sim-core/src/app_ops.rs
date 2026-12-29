@@ -226,6 +226,8 @@ pub enum Command {
     Permission { package: String, grant: bool },
     /// `dumpsys package <package>`.
     DumpPackage { package: String },
+    /// `dumpsys activity service <component>`: what a running app service says of itself.
+    DumpService { component: String },
     /// `dumpsys notification --noredact`.
     DumpNotification,
     /// `getprop ro.build.version.sdk`.
@@ -257,6 +259,7 @@ impl Command {
             Command::Dnd { package, allow } => np::dnd_command(package, *allow),
             Command::Permission { package, grant } => np::permission_command(package, *grant),
             Command::DumpPackage { package } => np::package_command(package),
+            Command::DumpService { component } => format!("dumpsys activity service {}", quote(component)),
             Command::DumpNotification => "dumpsys notification --noredact".to_owned(),
             Command::Sdk => "getprop ro.build.version.sdk".to_owned(),
             Command::Post { tag, title, text, picture } => {
@@ -306,6 +309,7 @@ impl Command {
                 shell("package", vec![if *grant { "grant" } else { "revoke" }, package, crate::notification_policy::POST_PERMISSION])
             }
             Command::DumpPackage { package } => dump("package", vec![package]),
+            Command::DumpService { component } => dump("activity", vec!["service", component]),
             Command::DumpNotification => dump("notification", vec!["--noredact"]),
             Command::Sdk => json!({"op": "ping"}),
             Command::Post { tag, title, text, picture } => {
@@ -408,6 +412,11 @@ mod tests {
                 Command::DumpPackage { package: pkg.clone() },
                 "dumpsys package 'com.example.app'",
                 json!(["dump", "package", ["com.example.app"]]),
+            ),
+            (
+                Command::DumpService { component: "com.example.app/.Svc".into() },
+                "dumpsys activity service 'com.example.app/.Svc'",
+                json!(["dump", "activity", ["service", "com.example.app/.Svc"]]),
             ),
             (Command::DumpNotification, "dumpsys notification --noredact", json!(["dump", "notification", ["--noredact"]])),
             (

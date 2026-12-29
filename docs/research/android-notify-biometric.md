@@ -21,7 +21,7 @@ the alert as the app's own, and the app's delegate is called.
 | Route | What the app sees | Faithful? |
 | --- | --- | --- |
 | `cmd notification post [-t title] <tag> <text>` | Nothing. The notification is posted by `com.android.shell` and shown under the Shell app, not the target app ([`NotificationShellCmd`][notif-shell] posts as the calling package). | No: it tests the system tray, not the app. |
-| FCM through Google's servers | A real message. But it needs Play services on the image, a server key, and the app's registration token, which only the app itself can read. | Not host-side. |
+| FCM through Google's servers | A real message. But it needs Play services on the image, a server key, and the app's registration token, which only the app itself can read. | The real path. Sending isn't host-side, but whether the device can receive is, and `push_readiness` reads it: [push.md](../push.md) says how to test it. |
 | `am broadcast -n <pkg>/<FCM receiver> -a com.google.android.c2dm.intent.RECEIVE --es k v ...` as root | The Firebase SDK's `FirebaseInstanceIdReceiver` gets the same broadcast Play services sends for each message. `FirebaseMessagingService.onMessageReceived` runs with the data. A notification message is shown by the SDK as the app's own while the app is in the background. | Yes. |
 
 The broadcast is the faithful route. Play services delivers every FCM message to an app as the

@@ -20,6 +20,7 @@ ROOTS = [
     "simee",
     "simee-api",
     "simee-whep-tests",
+    "simee-emu",
     "simee-aap",
     "simee-aapframe",
     "simee-emu-container",
@@ -37,6 +38,7 @@ ROOTS = [
     "simee-emu-vsockcredit",
     "simee-emu-x86cache",
     "simee-emu-x86cpu",
+    "simee-emu-x86diff",
     "simee-emu-x86gen",
     "simee-emu-x86interp",
     "simee-emu-x86math",
@@ -69,6 +71,12 @@ SKIP = {
         # Checks a closed port stays closed, which another test thread of the same process can bind.
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
     ],
+    "simee-emu": [
+        # Reads Cargo.toml relative to the working directory.
+        "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
+        # Walks crates/ and apps/ for every `emu <flags>` an error names.
+        "args::tests::every_emu_command_in_an_error_parses",
+    ],
     "simee": [
         # Walks crates/, apps/ and desktop/src for every `simee <cmd>` an error names.
         "tests::every_simee_command_in_an_error_parses",
@@ -87,6 +95,11 @@ EXTRA = {
 # Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
 # grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
 OPTIMIZED = {"simee-emu-x86dec", "simee-emu-x86gen"}
+# What a crate's build script does on x86_64 Linux: set these cfgs. Bazel doesn't run the script.
+CFGS = {
+    "simee-emu": ["soft", "boots"],
+    "simee-emu-vmm": ["hv_x86", "hv_kvm_x86", "boots"],
+}
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
@@ -123,6 +136,9 @@ def literals(path):
         # `format!("{}/../../x", env!("CARGO_MANIFEST_DIR"))`: the hole is the crate's directory.
         if lit.startswith("{}/"):
             lit = lit[3:]
+        # `concat!(env!("CARGO_MANIFEST_DIR"), "/../../x")`: the same, joined.
+        elif lit.startswith("/../"):
+            lit = lit[1:]
         if "{" in lit:
             head = lit[: lit.index("{")]
             if "/" in head:
@@ -261,6 +277,8 @@ def main():
         ]
         if features:
             args.append(f"    crate_features = {json.dumps(features)},")
+        if n in CFGS:
+            args.append(f"    cfgs = {json.dumps(CFGS[n])},")
         if n in OPTIMIZED:
             args.append("    optimized = True,")
         if deps:

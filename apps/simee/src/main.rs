@@ -2350,6 +2350,16 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Whether a real push (FCM or APNs) can reach an app on this device, and what is in the way:
+    /// `push-readiness <device> com.example.app`. Reads only (docs/push.md).
+    PushReadiness {
+        device: String,
+        /// The app (its bundle id or package name).
+        bundle_id: String,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Android: an app's app ops: `app-ops <device> com.example.app` lists them, `--op
     /// POST_NOTIFICATION` reads one, and `--mode deny` sets it and reads it back.
     AppOps {
@@ -6181,6 +6191,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("app_compat", p)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
+        Cmd::PushReadiness { device, bundle_id, backend } => {
+            let r = call("push_readiness", json!({"device": device, "bundle_id": bundle_id, "backend": backend}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
         Cmd::AppOps { device, bundle_id, op, mode, backend } => {
             let r = call("app_ops", json!({"device": device, "bundle_id": bundle_id, "op": op, "mode": mode, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -9280,6 +9294,7 @@ mod tests {
             "ime",
             "app_compat",
             "app_ops",
+            "push_readiness",
             "notification_policy",
             "notifications",
             "notification",

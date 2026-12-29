@@ -5933,6 +5933,28 @@ type PushFileResult struct {
 	HostPath       string  `json:"host_path"`
 }
 
+// PushReadinessResult is part of a result.
+type PushReadinessResult struct {
+	// One of "native", "stock".
+	BackendUsed    string                          `json:"backend_used"`
+	BundleID       string                          `json:"bundle_id"`
+	Checks         []PushReadinessResultChecksItem `json:"checks"`
+	Failing        []string                        `json:"failing"`
+	FallbackReason *string                         `json:"fallback_reason,omitzero"`
+	// One of "android", "ios".
+	Platform string   `json:"platform"`
+	Ready    bool     `json:"ready"`
+	Unknown  []string `json:"unknown"`
+}
+
+// PushReadinessResultChecksItem is part of a result.
+type PushReadinessResultChecksItem struct {
+	Hint  *string `json:"hint"`
+	Name  string  `json:"name"`
+	Ok    *bool   `json:"ok"`
+	Value any     `json:"value"`
+}
+
 // Rate is part of a result.
 type Rate struct {
 	X1m *float64 `json:"1m"`
