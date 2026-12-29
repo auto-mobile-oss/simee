@@ -107,7 +107,7 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   Without `simee-emu-elfload`'s, Bazel's `simee` lacks the library that script puts in it for ART's process.
 - **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates on main
   and on a manual run (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
-  `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
+  `scripts/bazel-gen.py`: two read the whole source tree, three read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
   port stays closed (another test thread can take it), and the tests that run

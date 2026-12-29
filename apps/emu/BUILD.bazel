@@ -25,6 +25,11 @@ simee_binary(
         "//crates/sim-apple-tooling:simee-apple-tooling",
     ],
     test_data = [
+        "//:simee_emu_repo_files",
         "//crates/emu-sdk:testdata",
+    ],
+    test_skip = [
+        "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
+        "args::tests::every_emu_command_in_an_error_parses",
     ],
 )

@@ -71,6 +71,12 @@ SKIP = {
         # Checks a closed port stays closed, which another test thread of the same process can bind.
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
     ],
+    "simee-emu": [
+        # Reads Cargo.toml relative to the working directory.
+        "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
+        # Walks crates/ and apps/ for every `emu <flags>` an error names.
+        "args::tests::every_emu_command_in_an_error_parses",
+    ],
     "simee": [
         # Walks crates/, apps/ and desktop/src for every `simee <cmd>` an error names.
         "tests::every_simee_command_in_an_error_parses",
@@ -130,6 +136,9 @@ def literals(path):
         # `format!("{}/../../x", env!("CARGO_MANIFEST_DIR"))`: the hole is the crate's directory.
         if lit.startswith("{}/"):
             lit = lit[3:]
+        # `concat!(env!("CARGO_MANIFEST_DIR"), "/../../x")`: the same, joined.
+        elif lit.startswith("/../"):
+            lit = lit[1:]
         if "{" in lit:
             head = lit[: lit.index("{")]
             if "/" in head:
