@@ -1125,6 +1125,25 @@ fn an_expired_session_is_reset_in_the_set_its_device_is_in() {
     }
 }
 
+/// While a canceled call is undone nobody may reset its device (#6042), so the session ends once that is over.
+#[cfg(unix)]
+#[test]
+fn a_session_ends_only_once_the_undo_on_its_device_is_over() {
+    const ID: &str = "session-undone";
+    let dir = state_dir("undone");
+    let mut t = Fake::new(&[(ID, "Booted")]);
+    let id = t.open(&dir, &want()).expect("opens")["session"].clone();
+    let state = |t: &mut Fake| list(t, &dir, &json!({"session": id}), 1_000 + IDLE_MS).expect("lists")["sessions"][0].clone();
+    let undo = crate::undo::hold(Platform::Android, ID).map_err(drop).expect("free");
+    let refused = close(&mut t, &dir, &json!({"session": id}), 2_000).expect_err("refused");
+    assert!(refused.contains("try again in a few seconds"), "{refused}");
+    assert_eq!(state(&mut t)["state"], "open");
+    assert!(t.resets("apply") == 0 && t.leases.contains_key(ID));
+    drop(undo);
+    let ended = state(&mut t);
+    assert_eq!((&ended["close_reason"], &ended["clean"]), (&json!("idle_timeout"), &json!(true)), "{ended}");
+}
+
 /// One stored before sessions named their set ends as it did: closed, its reset failed.
 #[test]
 fn an_expired_session_without_a_set_still_closes() {

@@ -1369,6 +1369,11 @@ pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Refuses while the undo of a canceled call has the session's device ([`crate::undo`]): nobody may reset it then.
+fn undone(r: &Record) -> Result<(), String> {
+    if r.remote.is_some() { Ok(()) } else { crate::undo::refuse(r.platform, &r.device) }
+}
+
 /// Resets the device under the session's lease, releases the lease and marks the record closed. Of a
 /// session that ended already it only says how. `_ending` is the caller's right to: nobody else ends the session meanwhile.
 fn finish(
@@ -1384,6 +1389,8 @@ fn finish(
     if record.state != State::Open {
         return Ok(ended::again(&record));
     }
+    // It can't be reset now, so the session stays open: closed again, or ended by the next look once its time is up.
+    undone(&record)?;
     let t: &mut dyn Methods = &mut InSet::one(t, record.device_set.as_deref());
     // Before the reset, which takes the apps and their logs away.
     let captured = match (&record.artifacts, &record.capture) {
@@ -1780,6 +1787,9 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
         // Looked at again with the claim held: a call may have come and gone, or the session ended.
         let Some(r) = store.read()?.into_iter().find(|r| &r.session == session && r.state == State::Open) else { continue };
         let Some(why) = lapsed(&r) else { continue };
+        if undone(&r).is_err() {
+            continue;
+        }
         let why = match why {
             Lapse::Idle => "idle_timeout",
             Lapse::OwnerGone => "owner_lapsed",
