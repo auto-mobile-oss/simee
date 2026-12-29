@@ -280,7 +280,7 @@ fn a_web_view_is_empty() {
     let args = [apk, "--activity", "simee.fixture.broadcasts.Browsing", "--step", "swipe 500,1500 500,1490 7500", "--step", "observe"];
     let (passed, v) = host_app(&args);
     assert!(passed, "{v:#}");
-    let said = v["steps"][1]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
+    let said = v["steps"][1]["texts"][0].as_str().unwrap_or_default();
     let missing: Vec<&&str> = BROWSED.iter().filter(|b| !said.lines().any(|l| l == **b)).collect();
     assert!(missing.is_empty(), "missing {missing:#?} in {said}");
     assert!(v["stood_in"].to_string().contains("WebView: an empty one"), "{v:#}");
