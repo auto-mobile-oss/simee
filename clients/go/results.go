@@ -191,14 +191,17 @@ type AddMediaResult struct {
 
 // AddMediaResultAddedItem is part of a result.
 type AddMediaResultAddedItem struct {
+	AssetID    *string `json:"asset_id,omitzero"`
 	DevicePath *string `json:"device_path,omitzero"`
 	Format     string  `json:"format"`
 	Indexed    *bool   `json:"indexed,omitzero"`
 	Kind       string  `json:"kind"`
 	Name       *string `json:"name,omitzero"`
 	Path       string  `json:"path"`
+	Reason     *string `json:"reason,omitzero"`
 	Scan       *string `json:"scan,omitzero"`
 	URI        *string `json:"uri,omitzero"`
+	Warning    *string `json:"warning,omitzero"`
 }
 
 // Admission is part of a result.
