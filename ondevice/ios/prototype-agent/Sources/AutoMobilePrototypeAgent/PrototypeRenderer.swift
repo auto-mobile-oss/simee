@@ -1890,7 +1890,9 @@
                         NodeView(node: child, model: model)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) })
+                    .frame(
+                        height: current.map { CGFloat(min(max($0 - drag, 0), containerHeight)) }, alignment: .top
+                    )
                     .background(palette.sheetSurface.map { Color($0) } ?? Color(UIColor.systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .contentShape(Rectangle())
