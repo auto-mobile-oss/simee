@@ -3,7 +3,7 @@ atoi	same	yes	-	read
 calloc	same	yes	-	read	
 close	same	yes	-	read	
 free	same	yes	-	read	
-getenv	same	yes	-	read	
+getenv	ours	yes	-	read	answers ANDROID_ROOT and ANDROID_DATA as a phone does (process.rs)
 isatty	same	yes	-	read	
 malloc	same	yes	-	read	
 memchr	same	yes	-	read	
@@ -522,18 +522,18 @@ fchmod	same	yes	-	read
 fchmodat	same	yes	#file	measured	
 fdopendir	same	yes	-	read	
 fstat	same	yes	stat #file	measured	
-fstatat	same	yes	stat #file	measured	
+fstatat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 ftruncate	same	yes	off_t off64_t	measured	
 getcwd	same	yes	-	read	
 link	same	yes	-	read	
 lseek	same	yes	#file	measured	
-lstat	same	yes	stat #file	measured	
+lstat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 mkdir	same	yes	-	read	
 mkstemp	same	yes	-	read	
 mkstemp64	same	yes	-	read	
 readlinkat	same	yes	#file	measured	
-open	same	yes	#open #file	measured	
-openat	same	yes	#open #file	measured	
+open	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
+openat	shim	yes	#open #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 opendir	same	yes	-	read	
 pathconf	shim	yes	#pc	measured	other numbers: #pc
 pipe2	same	yes	-	read	
@@ -545,13 +545,13 @@ remove	same	yes	-	read
 rename	same	yes	-	read	
 rmdir	same	yes	-	read	
 sendfile	same	yes	off_t off64_t	measured	
-stat	same	yes	stat #file	measured	
+stat	shim	yes	stat #file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 statvfs	same	yes	statvfs	measured	
 statvfs64	same	yes	statvfs	measured	
 symlink	same	yes	#file	measured	
 truncate	same	yes	off_t off64_t	measured	
 umask	same	yes	-	read	
-access	same	yes	#file	measured	
+access	shim	yes	#file	measured	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 fchown	same	yes	-	read	
 fstat64	same	yes	stat #file	measured	
 ftruncate64	same	yes	off_t off64_t	measured	
@@ -607,7 +607,7 @@ ferror	same	yes	-	read
 fflush	same	yes	-	read	
 fgets	same	yes	-	read	
 fileno	same	yes	-	read	
-fopen	same	yes	-	read	
+fopen	shim	yes	-	read	answers /system/fonts and /system/etc/fonts.xml itself (fonts.rs), passes other paths to glibc
 fputc	same	yes	-	read	
 fputs	same	yes	-	read	
 fputwc	shim	yes	-	read	wide streams encode in the locale: glibc's C is ASCII
@@ -717,3 +717,28 @@ wmemset	same	yes	-	read
 AMEDIAFORMAT_KEY_*	ours	no	-	read	data.rs: names of NDK media keys, strings only
 SL_IID_*	ours	no	-	read	data.rs: OpenSL ES interface ids, data only
 zlib:*	missing	no	-	read	libz.so: the Mac links its own zlib; on Linux the host may have none, and nothing here is bundled
+ctime	same	yes	-	read	
+flockfile	same	yes	-	read	
+funlockfile	same	yes	-	read	
+getc_unlocked	same	yes	-	read	
+putc_unlocked	same	yes	-	read	
+lfind	same	yes	-	read	
+tsearch	same	yes	-	read	
+tfind	same	yes	-	read	
+tdelete	same	yes	-	read	
+twalk	same	yes	-	read	
+mkfifo	same	yes	-	read	
+scalbn	same	yes	-	read	
+scalbnf	same	yes	-	read	
+sleep	same	yes	-	read	
+stpcpy	same	yes	-	read	
+strsep	same	yes	-	read	
+strtok	same	yes	-	read	
+strcasestr	same	yes	-	read	
+wcschr	same	yes	-	read	
+wcscmp	same	yes	-	read	
+getifaddrs	same	yes	ifaddrs	measured	
+freeifaddrs	same	yes	ifaddrs	measured	
+putenv	ours	yes	-	read	pairs with getenv: the overlay getenv reads (process.rs)
+__pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
+__pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)

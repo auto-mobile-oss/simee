@@ -2,7 +2,7 @@
 
 `emu-elfload` gives an Android library the C functions it imports. On the Mac each is an adapter over the Mac's
 library. On x86-64 Linux the host library is glibc, whose names mostly match bionic's, so the question for each of the
-715 names of `bionic::find` is whether glibc's function can be handed over as it is. The
+740 names of `bionic::find` is whether glibc's function can be handed over as it is. The
 [way chosen](host-art-native-libraries.md) keeps ART's glibc and Android's code in one process, so a structure or a
 constant that differs between the two libraries is a bug that writes outside an object or passes the wrong number.
 
@@ -33,13 +33,13 @@ is opaque in its headers (API 23 and later), so there is no size to compare.
 
 | class | meaning | rows |
 |---|---|---|
-| `same` | glibc has the function and each structure and constant that goes through it agrees (below); the table's claim is "pass it on" | 492 |
+| `same` | glibc has the function and each structure and constant that goes through it agrees (below); the table's claim is "pass it on" | 506 |
 | `struct` | the function is the same and a structure through it differs: an adapter converts it (signals, `getaddrinfo`, `termios`, `jmp_buf`, `sem_t`, bionic's mutex, condition and read-write lock objects) | 45 |
-| `shim` | glibc has no such function, or its meaning, its constants or its text differ: an adapter or this crate's own code | 101 |
-| `ours` | no libc counterpart is used: this crate answers (the loader, assets, the looper, properties, the log, Android's users) | 75 |
+| `shim` | glibc has no such function, or its meaning, its constants or its text differ: an adapter or this crate's own code; `open`, `stat` and `fopen` and kin answer the phone's font paths themselves | 108 |
+| `ours` | no libc counterpart is used: this crate answers (the loader, assets, the looper, properties, the log, Android's users) | 79 |
 | `missing` | no answer exists yet: a call ends the run with the name, never a stub that returns 0 | 2 |
 
-The counts are of the 715 names; the three families `find` answers by prefix (`AMEDIAFORMAT_KEY_*`, `SL_IID_*` and zlib's names) add rows: two `ours`, one `missing`.
+The counts are of the 740 names; the three families `find` answers by prefix (`AMEDIAFORMAT_KEY_*`, `SL_IID_*` and zlib's names) add rows: two `ours`, one `missing`.
 
 The owner asked for a fourth class "same but for a structure". I read it as `struct`: the function is glibc's, and only
 a structure keeps it from being `same`. A name whose constants differ, as `sysconf`'s, is a `shim`.
