@@ -3381,7 +3381,7 @@ type KeyParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Key calls `key`: Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input` Platforms: Android, iOS.
+// Key calls `key`: Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input` Platforms: Android, iOS.
 func (c *Client) Key(ctx context.Context, params KeyParams) (result *KeyResult, err error) {
 	err = c.do(ctx, "key", params, params.Extra, true, &result)
 	return result, err
