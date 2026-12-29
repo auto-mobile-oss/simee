@@ -44,8 +44,11 @@ sealed interface PrototypeNotificationStyle {
   ) : PrototypeNotificationStyle
 }
 
-/** A null [fraction] is indeterminate. */
-data class PrototypeNotificationProgress(val fraction: Double?)
+/**
+ * A null [fraction] is indeterminate. [promote] asks Android 16 for a live update: a chip in the
+ * status bar and a place at the top of the shade and on the lock screen.
+ */
+data class PrototypeNotificationProgress(val fraction: Double?, val promote: Boolean = false)
 
 /** One `notifications.post` or `.schedule` with its arguments resolved. */
 data class PrototypeNotificationRequest(
@@ -98,10 +101,16 @@ data class PrototypeNotificationRequest(
         actions = args.objects("actions").map(::action),
         progress =
           (args["progress"] as? JsonObject)?.let {
-            PrototypeNotificationProgress((it["value"] as? JsonPrimitive)?.doubleOrNull)
+            PrototypeNotificationProgress(
+              (it["value"] as? JsonPrimitive)?.doubleOrNull,
+              it.flag("promote") == true,
+            )
           },
         silent = args.flag("silent") == true,
-        ongoing = args.flag("ongoing") == true,
+        // Android promotes only what is ongoing.
+        ongoing =
+          args.flag("ongoing") == true ||
+            (args["progress"] as? JsonObject)?.flag("promote") == true,
         args = args,
       )
 
@@ -154,6 +163,8 @@ data class PrototypeNotificationEntry(
   val actions: List<String> = emptyList(),
   /** Milliseconds since the epoch. */
   val postedAt: Long = 0,
+  /** The system shows it as a live update. */
+  val promoted: Boolean = false,
 )
 
 /** One scheduled notification that isn't due yet. */

@@ -293,6 +293,27 @@ class PrototypeNotificationsModuleTest {
   }
 
   @Test
+  fun `a promoted progress is ongoing and reported when the system shows it`() = runTest {
+    val module = module()
+    assertEquals(
+      success,
+      module.run("post", post("up", ""","progress":{"value":0.4,"promote":true}""")),
+    )
+    val request = source.requests.single()
+    assertEquals(PrototypeNotificationProgress(0.4, promote = true), request.progress)
+    assertTrue(request.ongoing)
+    fun promoted() =
+      checkNotNull(module.platformReport)
+        .getValue("active")
+        .jsonArray
+        .single()
+        .jsonObject["promoted"]
+    assertNull(promoted())
+    source.posted = source.posted.map { (id, entry) -> id to entry.copy(promoted = true) }
+    assertEquals(JsonPrimitive(true), promoted())
+  }
+
+  @Test
   fun `scheduled notifications count toward the limit`() = runTest {
     val module = module()
     repeat(PrototypeNotificationLimits.maxActive - 1) {

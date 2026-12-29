@@ -143,7 +143,7 @@ the result itself.
 | Themed icon | The image's outline where it has transparency, else the letter |
 | Color behind the icon | `--icon-background`, else the theme's `primary`, else its `seed`, else the template's gray |
 | Splash screen color | `--icon-background`, else the theme's `background`, else its `surface`, else the template's gray. One color for light and dark: the `light` colors, or the `dark` ones when the theme's `mode` is `dark` |
-| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, and `INTERNET`, which every AutoMobile prototype app declares |
+| Permissions | What `requires.permissions` are on Android (`contract/prototype-platform-permissions.json`), `USE_BIOMETRIC` for the `biometric` module, `POST_PROMOTED_NOTIFICATIONS` for a `progress` with `promote: true`, and `INTERNET`, which every AutoMobile prototype app declares |
 | Links | `amp-<id>://` opens the app at the spec's `links`. An id with anything but lowercase letters, digits and single dashes, or one that ends like a digest, gets the digest in its scheme too |
 | Signature | APK Signature Schemes v2 and v3, with an RSA key simee makes on first use in `prototype-apps/` in its state directory, readable by you alone. Deleting it means uninstalling the apps before a new stamp installs |
 
@@ -461,6 +461,19 @@ On Android (#4092):
 - It comes even if Android has ended the app's process. After a restart of the device, or after "Force stop", it comes
   when the prototype is next shown.
 - Its text and pictures wait in the app's private files, outside backups, and are deleted when it comes or is canceled.
+
+## Live updates on Android
+
+`"progress": {"value": {"value": 0.4, "promote": true}}` asks Android 16 to show the notification as a live update:
+a chip in the status bar and a place at the top of the shade (#4092). Post it again with the same id to move the bar.
+
+- `promote` makes the notification ongoing, so it stays until it is posted without `promote` or canceled.
+- The system decides. `inspect` has `promoted: true` on the notification while it is shown as one. Android refuses it for
+  the `bigPicture`, `inbox` and `messaging` styles, on a channel of importance `min`, and when the user turned live
+  updates off for the app.
+- Before Android 16 it is a notification with a progress bar. iOS shows neither the bar nor a Live Activity.
+- In a stamped app, `promote: true` has to be somewhere in the spec. One that only a response brings isn't shown as a
+  live update, because the app then lacks the permission.
 
 ## Bluetooth Low Energy
 

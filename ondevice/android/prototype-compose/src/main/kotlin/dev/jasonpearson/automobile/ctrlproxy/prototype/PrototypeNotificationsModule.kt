@@ -301,6 +301,7 @@ internal constructor(
         },
       )
     }
+    if (entry.promoted) put("promoted", true)
     put("actions", JsonArray(entry.actions.map(::JsonPrimitive)))
     put("postedAt", entry.postedAt)
   }

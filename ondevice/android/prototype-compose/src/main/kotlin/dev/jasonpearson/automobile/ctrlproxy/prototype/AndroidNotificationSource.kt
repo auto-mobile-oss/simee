@@ -121,6 +121,9 @@ internal constructor(
         },
       actions = extras.getStringArrayList(ACTIONS).orEmpty(),
       postedAt = posted.postTime,
+      promoted =
+        Build.VERSION.SDK_INT >= 36 &&
+          posted.notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0,
     )
   }
 
@@ -236,6 +239,7 @@ internal constructor(
         ((it.fraction ?: 0.0) * PROGRESS_STEPS).toInt(),
         it.fraction == null,
       )
+      if (it.promote) builder.setRequestPromotedOngoing(true)
     }
     style(request, bitmaps)?.let(builder::setStyle)
     request.actions.forEach { builder.addAction(action(request, it)) }
@@ -258,7 +262,7 @@ internal constructor(
     bitmaps: Map<String, Bitmap>,
   ): NotificationCompat.Style? =
     when (val style = request.style) {
-      null -> null
+      null -> request.progress?.takeIf { it.promote && Build.VERSION.SDK_INT >= 36 }?.let(::live)
       PrototypeNotificationStyle.BigText -> NotificationCompat.BigTextStyle().bigText(request.body)
       // A picture that isn't uploaded leaves the plain notification.
       is PrototypeNotificationStyle.BigPicture ->
@@ -270,6 +274,13 @@ internal constructor(
         }
       is PrototypeNotificationStyle.Messaging -> messaging(request, style)
     }
+
+  /** The template of a live update: the bar Android 16 draws for a progress. */
+  private fun live(progress: PrototypeNotificationProgress): NotificationCompat.Style =
+    NotificationCompat.ProgressStyle()
+      .addProgressSegment(NotificationCompat.ProgressStyle.Segment(PROGRESS_STEPS))
+      .setProgress(((progress.fraction ?: 0.0) * PROGRESS_STEPS).toInt())
+      .setProgressIndeterminate(progress.fraction == null)
 
   private fun messaging(
     request: PrototypeNotificationRequest,
