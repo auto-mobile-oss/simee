@@ -135,12 +135,12 @@ impl Clock for Fake {
 }
 
 fn stock(g: &Guest, p: Value) -> Result<Value, String> {
-    add(g, Some(g.sdk), &host_documents(&p)?, location(&p)?, &Fake::default())
+    add(g, Some(g.sdk), &host_documents(&p)?, location(&p)?, crate::android_media::replace(&p)?, &Fake::default())
 }
 
 fn native(g: &Guest, p: Value) -> (Result<Value, String>, Vec<Value>) {
     let t = AgentTarget { adb: g, agent: FakeAgent { guest: g, asked: RefCell::new(Vec::new()) } };
-    let r = host_documents(&p).and_then(|files| add(&t, Some(g.sdk), &files, location(&p)?, &Fake::default()));
+    let r = host_documents(&p).and_then(|files| add(&t, Some(g.sdk), &files, location(&p)?, false, &Fake::default()));
     (r, t.agent.asked.into_inner())
 }
 

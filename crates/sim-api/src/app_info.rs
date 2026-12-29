@@ -34,7 +34,9 @@ pub(crate) fn android(adb: &sim_android::apps::Adb, package: &str) -> Result<Val
     if signing.scheme.is_none() {
         signing = sim_core::apk_sign::v1_signers(&sources.v1_signatures);
     }
-    let mut v = sim_core::app_info::android_json(&pkg, Some(&signing));
+    // Which user is current matters only where there are several (a car, a work profile).
+    let user = if pkg.users.len() > 1 { adb.users().ok().and_then(|(_, current)| current) } else { None };
+    let mut v = sim_core::app_info::android_json(&pkg, Some(&signing), user);
     v["apk"] = json!(sources.base_apk);
     // As iOS's: UTC, where the device can say what its local time was (#4207).
     let local = [&pkg.first_install_time, &pkg.last_update_time].map(|t| t.as_deref().unwrap_or_default());
