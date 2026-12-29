@@ -80,7 +80,7 @@ class Methods:
         return self.call("runtimes", {k: v for k, v in params.items() if v is not None})
 
     def devices_partial(self, *, booted: Optional[bool] = None, brief: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> _r.DevicesPartialResult:
-        """`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS."""
+        """`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, `links` is absent when an Android device is linked with a simulator. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS."""
         params: Dict[str, Any] = {"booted": booted, "brief": brief, "form_factor": form_factor, "platform": platform, "set": set}
         params.update(extra)
         return self.call("devices_partial", {k: v for k, v in params.items() if v is not None})

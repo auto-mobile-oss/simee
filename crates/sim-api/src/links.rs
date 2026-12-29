@@ -141,6 +141,13 @@ impl Hosts<'_> {
     /// [`RecordHost::listing`] with the AVDs `avds` (`Android::listed_devices`), each one's file
     /// read from the state directory its description gave, and every simulator.
     fn listing_of(&mut self, avds: Vec<sim_android::Device>) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        let mut out = self.avd_listing(avds);
+        self.add_sims(&mut out)?;
+        Ok(out)
+    }
+
+    /// The Android side of a listing: files only, the simulator service isn't asked.
+    fn avd_listing(&mut self, avds: Vec<sim_android::Device>) -> Vec<(Dev, Vec<Record>)> {
         let mut out = Vec::new();
         for d in avds {
             let dev = android_dev(&d);
@@ -151,13 +158,19 @@ impl Hosts<'_> {
             let copy = copy.unwrap_or_else(|e| records::skipped(&dev, &e));
             out.push((dev, copy));
         }
+        out
+    }
+
+    /// The iOS side of a listing.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables, clippy::unused_self, clippy::unnecessary_wraps))]
+    fn add_sims(&mut self, out: &mut Vec<(Dev, Vec<Record>)>) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         for sim in crate::ios::link_devices(&mut self.0.ios)? {
             let dev = ios_dev(sim);
             let copy = self.read(&dev).unwrap_or_else(|e| records::skipped(&dev, &e));
             out.push((dev, copy));
         }
-        Ok(out)
+        Ok(())
     }
 
     /// adb bound to the running Android `dev`.
@@ -371,6 +384,26 @@ pub(crate) fn device_links_of(s: &mut Session, android: Option<Vec<sim_android::
         sim_core::serve_log::warn("sim_api", &format!("simee: devices' links skipped: {e}"));
         link::DeviceLinks::new()
     })
+}
+
+/// The links of the Android devices `avds`, for a listing without iOS rows (#5902). The simulator
+/// service is asked only when one of their records names an iOS member, whose state the link's
+/// depends on; with `ask_ios` false (it didn't answer already) that is `None`.
+pub(crate) fn android_links_of(s: &mut Session, avds: Vec<sim_android::Device>, ask_ios: bool) -> Option<link::DeviceLinks> {
+    let mut h = Hosts(s);
+    let mut listing = h.avd_listing(avds);
+    let mixed = listing.iter().flat_map(|(_, copy)| copy).flat_map(|r| &r.members).any(|m| m.platform == Platform::Ios.as_str());
+    let links = if !mixed {
+        records::views(&mut h, listing).map(|views| link::by_device(&views))
+    } else if ask_ios {
+        h.add_sims(&mut listing).and_then(|()| device_links_in(&mut h, listing))
+    } else {
+        return None;
+    };
+    Some(links.unwrap_or_else(|e| {
+        sim_core::serve_log::warn("sim_api", &format!("simee: devices' links skipped: {e}"));
+        link::DeviceLinks::new()
+    }))
 }
 
 /// `p` with `link_hints`: the links of the device `p` names as an export records them

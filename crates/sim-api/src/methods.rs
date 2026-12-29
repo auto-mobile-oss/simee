@@ -106,7 +106,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices_partial",
         "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
-        "`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices`",
+        "`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, `links` is absent when an Android device is linked with a simulator. A platform named in `platform` that doesn't answer is an error, as in `devices`",
     ),
     (
         "runtimes_partial",
@@ -6841,9 +6841,14 @@ fn list_devices(s: &mut Session, p: &Value, mut missing: Option<&mut Vec<Value>>
             .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
             .collect();
         // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-        // Watch pairs are the simulator service's: with that not answering, no row says `links`
-        // rather than claiming it has none.
-        let links = (ios_answered && !list.is_empty()).then(|| crate::links::device_links_of(s, avds));
+        // Rows of Android alone don't wait for the simulator service, which has the watch pairs. A
+        // link with an iOS member isn't known without it: then no row says `links`, rather than none.
+        let ios_listed = platform != Some(Platform::Android) && ios_answered;
+        let links = match avds {
+            _ if list.is_empty() => None,
+            Some(avds) if !ios_listed => crate::links::android_links_of(s, avds, ios_answered),
+            avds => Some(crate::links::device_links_of(s, avds)),
+        };
         // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
         let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
         for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
@@ -8060,7 +8065,42 @@ pub(crate) mod tests {
         }
         let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
         assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
-        assert!(r["devices"][0].get("links").is_none(), "its links weren't read: {r}");
+        assert_eq!(r["devices"][0]["links"], json!([]), "read from its file alone: {r}");
+    }
+
+    /// Android's rows never wait for the simulator service, their links included (#5902).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_android_devices_leaves_the_simulator_service_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut s, _root) = android_session("android-alone");
+        s.fake_env_set = Some(None);
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("the service doesn't answer".to_owned())
+        }));
+        make_pixel(&mut s);
+        let xr = json!({"platform": "android", "name": "visor", "system_image": "system-images;android-34;google-xr;arm64-v8a"});
+        call(&mut s, "create", &xr).expect("visor");
+        let avds = s.android.backend().listed_devices();
+        let visor = avds.iter().find(|d| d.info.udid == "visor").expect("visor");
+        let dir = visor.state_dir().expect("state dir");
+        asked.store(0, Ordering::SeqCst);
+        let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the service was asked");
+
+        // Linked with a simulator, whose state only the service knows.
+        let link = json!({"links": [{"id": "lnk-0000000a", "kind": "network", "mechanism": "udp", "rev": 1, "members": [
+            {"platform": "android", "device": "visor", "role": "peer"}, {"platform": "ios", "device": "SIM", "role": "peer"}]}]});
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::write(dir.join("links.json"), link.to_string()).expect("links.json");
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert!(asked.load(Ordering::SeqCst) > 0, "the simulator's side needs the service");
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        assert!(r["devices"].as_array().is_some_and(|d| d.len() == 2 && d.iter().all(|d| d.get("links").is_none())), "{r}");
     }
 
     /// The AVD folder: absent is no AVDs, one broken AVD is its own matter, unreadable is missing.

@@ -203,7 +203,7 @@ type DevicesPartialParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// DevicesPartial calls `devices_partial`: `devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS.
+// DevicesPartial calls `devices_partial`: `devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, `links` is absent when an Android device is linked with a simulator. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS.
 func (c *Client) DevicesPartial(ctx context.Context, params DevicesPartialParams) (result DevicesPartialResult, err error) {
 	err = c.do(ctx, "devices_partial", params, params.Extra, false, &result)
 	return result, err
