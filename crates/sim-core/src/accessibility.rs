@@ -535,7 +535,7 @@ pub fn voiceover_always_takes_touches(runtime_id: &str) -> bool {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (27, 2)
 }
 
-/// Whether a VoiceOver that runs was started to take touches ([`IOS_READER_TOUCHES`]).
+/// Whether a VoiceOver that runs was started to take touches (`IOS_READER_TOUCHES`).
 pub fn voiceover_takes_touches(sh: &mut impl Exec) -> Result<bool, String> {
     Ok(sh.read(&ios_defaults("read", IOS_READER_TOUCHES, None))?.trim() == "1")
 }
