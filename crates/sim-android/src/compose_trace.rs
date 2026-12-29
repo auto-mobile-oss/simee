@@ -22,6 +22,7 @@ use sim_trace::compose_trace::{self as sections, SdkHandshake, Summary};
 use sim_trace::perfetto;
 
 use crate::apps::{Adb, capture, failure, package_name, shell_quote};
+use crate::files::{END_MARK, whole_output};
 
 /// The most a capture may be: 1 MB/s of buffer at most 128 MB (`sections::config`), twice over.
 const MAX_TRACE: usize = 256 << 20;
@@ -228,7 +229,7 @@ impl Adb {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // perfetto's messages go to a file of this call's own: its stdout is the trace.
         let log = format!("/data/local/tmp/simee-compose-trace-{}-{}.log", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let script = format!("echo {} | perfetto -c - --txt -o - 2>{log}", shell_quote(&config.replace('\n', " ")));
+        let script = format!("echo {} | perfetto -c - --txt -o - 2>{log}{END_MARK}", shell_quote(&config.replace('\n', " ")));
         let what = format!("adb -s {} exec-out perfetto", self.serial);
         let limit = window.checked_add(SLACK).ok_or("the window is too long")?;
         let ran =
@@ -241,7 +242,8 @@ impl Adb {
         if ran.truncated {
             return Err(format!("the trace passed {} MB; measure a shorter window", MAX_TRACE >> 20));
         }
-        if ran.stdout.is_empty() {
+        let trace = whole_output(ran.stdout, &what)?;
+        if trace.is_empty() {
             let why = [said.as_str(), &String::from_utf8_lossy(&ran.stderr)]
                 .iter()
                 .flat_map(|t| t.lines())
@@ -251,7 +253,7 @@ impl Adb {
                 .to_owned();
             return Err(format!("perfetto wrote no trace: {why}"));
         }
-        Ok(ran.stdout)
+        Ok(trace)
     }
 
     /// The flushed copies of the app's own trace files: each one's name and size.
@@ -282,7 +284,7 @@ impl Adb {
                     return Err("the app's tracer flushed no trace".into());
                 }
                 capture(
-                    Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &tails.join("; ")]),
+                    Command::new(self.binary()?).args(["-s", &self.serial, "exec-out", &(tails.join("; ") + END_MARK)]),
                     None,
                     self.deadlines.install,
                     [MAX_TRACE, 1 << 16],
@@ -299,10 +301,11 @@ impl Adb {
         if read.timed_out || read.truncated {
             return Err("the app's own trace was too large to read".into());
         }
-        if read.stdout.is_empty() {
+        let trace = whole_output(read.stdout, &what)?;
+        if trace.is_empty() {
             return Err("the app's tracer wrote nothing in the window".into());
         }
-        Ok(read.stdout)
+        Ok(trace)
     }
 }
 
