@@ -2773,6 +2773,11 @@ enum Cmd {
     /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
     /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
     FocusNavigate(observe_cli::FocusNavigateArgs),
+    /// Turn TalkBack or VoiceOver on or off, move it with its own gestures (`next`, `prev`) and
+    /// `activate` the element it is on (iOS: an accessibility action). Prints the element that has
+    /// its focus and what it says as one JSON line, and exits 1 when `next` or `prev` found nothing
+    /// further
+    ScreenReader(observe_cli::ScreenReaderArgs),
     /// The system alert on top of the screen (a permission prompt; Android's ANR and crash dialogs;
     /// iOS's paste prompt and an app's own alert) as one JSON line, or `null`; `--press
     /// accept|deny|<label>` presses its button. An Android system process's ANR is only ever
@@ -6433,6 +6438,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
+        Cmd::ScreenReader(a) => observe_cli::screen_reader(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
         Cmd::ShareSheet(a) => observe_cli::share_sheet(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,

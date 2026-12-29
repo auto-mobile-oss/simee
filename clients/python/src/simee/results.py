@@ -1,7 +1,8 @@
 """What each API method answers, generated from the method table's output schemas.
 
 Do not edit: `cargo xtask docs` rewrites this file, and a test fails when it is stale. A result is a
-plain dict; these types name its keys for a type checker and an editor. A newer server may add keys.
+plain dict; these types name its keys for a type checker and an editor. A newer server may add keys, and
+strings to a `Literal`. An `int` is a number the server keeps as an integer.
 """
 from __future__ import annotations
 
@@ -10,12 +11,12 @@ from typing import Any, Dict, List, Literal, Optional, TypedDict, Union  # noqa:
 
 class _A11yAuditResult(TypedDict):
     fail_on: Literal["error", "warning", "never"]
-    findings: List[Dict[str, Any]]
+    findings: List[AuditFinding]
     level: Literal["aa", "aaa"]
     not_evaluated: List[A11yAuditResultNotEvaluatedItem]
     passed: bool
     source: str
-    summary: Dict[str, float]
+    summary: Dict[str, int]
 
 
 class A11yAuditResult(_A11yAuditResult, total=False):
@@ -36,7 +37,7 @@ class A11yAuditResultBaseline(TypedDict):
 class A11yAuditResultBaselineDiff(TypedDict):
     fixed: List[Dict[str, Any]]
     new: List[Dict[str, Any]]
-    unchanged: float
+    unchanged: int
 
 
 class A11yAuditResultNotEvaluatedItem(TypedDict):
@@ -52,16 +53,16 @@ class A11yAuditResultRegion(TypedDict):
 
 
 class A11yAuditResultTruncated(TypedDict):
-    omitted: float
-    omitted_by_rule: Dict[str, float]
-    total: float
+    omitted: int
+    omitted_by_rule: Dict[str, int]
+    total: int
 
 
 class _A11yElementResult(TypedDict):
     ancestors: List[Dict[str, Any]]
     element: Optional[Dict[str, Any]]
-    read_ms: float
-    source: Literal["ax", "uiautomator"]
+    read_ms: int
+    source: Literal["axserver", "ax", "uiautomator", "uiautomation"]
     x: float
     y: float
 
@@ -76,11 +77,11 @@ class A11yElementResultCenter(TypedDict):
 
 
 class _A11yTreeResult(TypedDict):
-    nodes: float
-    read_ms: float
-    source: Literal["ax", "uiautomator"]
-    total: float
-    truncated: float
+    nodes: int
+    read_ms: int
+    source: Literal["axserver", "ax", "uiautomator", "uiautomation"]
+    total: int
+    truncated: int
 
 
 class A11yTreeResult(_A11yTreeResult, total=False):
@@ -102,7 +103,7 @@ class _AccessibilityResetResultFieldsValue(TypedDict):
 
 
 class AccessibilityResetResultFieldsValue(_AccessibilityResetResultFieldsValue, total=False):
-    value: Optional[Union[str, bool, float]]
+    value: Optional[Union[str, bool, float]]  # None or absent: no value
 
 
 class _AccessibilityResult(TypedDict):
@@ -127,7 +128,7 @@ class _AccessibilityResultFieldsValue(TypedDict):
 
 
 class AccessibilityResultFieldsValue(_AccessibilityResultFieldsValue, total=False):
-    value: Optional[Union[str, bool, float]]
+    value: Optional[Union[str, bool, float]]  # None or absent: no value
 
 
 class _ActResult(TypedDict):
@@ -135,20 +136,20 @@ class _ActResult(TypedDict):
     action: str
     key: str
     offered: Optional[bool]
-    window: float
+    window: int
 
 
 class ActResult(_ActResult, total=False):
     at: ActResultAt
-    ax_error: float
+    ax_error: int
     backend_used: str
     custom_actions: List[str]
-    link: Optional[str]
+    link: Optional[str]  # None or absent: no value
     no_tap: str
     secure: bool
     settle: Dict[str, Any]
     system_alerts: Dict[str, Any]
-    value: Optional[str]
+    value: Optional[str]  # None or absent: no value
     verified: bool
     via: str
     warning: str
@@ -183,7 +184,7 @@ class AddFilesResultAddedItem(_AddFilesResultAddedItem, total=False):
     indexed: bool
     listed: bool
     replaced: bool
-    scan: Optional[str]
+    scan: Optional[str]  # None or absent: no value
 
 
 class _AddMediaResult(TypedDict):
@@ -203,14 +204,14 @@ class _AddMediaResultAddedItem(TypedDict):
 
 
 class AddMediaResultAddedItem(_AddMediaResultAddedItem, total=False):
-    asset_id: Optional[str]
+    asset_id: Optional[str]  # None or absent: no value
     device_path: str
-    indexed: Optional[bool]
+    indexed: Optional[bool]  # None or absent: no value
     name: str
     reason: str
     replaced: bool
-    scan: Optional[str]
-    uri: Optional[str]
+    scan: Optional[str]  # None or absent: no value
+    uri: Optional[str]  # None or absent: no value
     warning: str
 
 
@@ -225,24 +226,24 @@ class Admission(_Admission, total=False):
 
 
 class AdmissionPredicted(TypedDict, total=False):
-    admissible: float
+    admissible: int
     boot_cpu_pct: float
-    boot_memory_bytes: float
+    boot_memory_bytes: int
     costs: List[Dict[str, Any]]
-    cpu_idle_pct: Optional[Dict[str, Any]]
-    devices: float
+    cpu_idle_pct: Optional[Dict[str, Any]]  # None or absent: no value
+    devices: int
     idle_cpu_pct: float
-    idle_memory_bytes: float
-    load: Optional[Dict[str, Any]]
-    memory_available_bytes: Optional[Dict[str, Any]]
-    memory_used_pct: Optional[Dict[str, Any]]
+    idle_memory_bytes: int
+    load: Optional[Dict[str, Any]]  # None or absent: no value
+    memory_available_bytes: Optional[Dict[str, Any]]  # None or absent: no value
+    memory_used_pct: Optional[Dict[str, Any]]  # None or absent: no value
     subject: str
 
 
 class _AlarmsResult(TypedDict):
     alarms: List[AlarmsResultAlarmsItem]
     backend_used: Literal["native", "stock"]
-    count: float
+    count: int
     package: Optional[str]
 
 
@@ -257,12 +258,12 @@ class _AlarmsResultAlarmsItem(TypedDict):
 
 
 class AlarmsResultAlarmsItem(_AlarmsResultAlarmsItem, total=False):
-    flags: float
+    flags: int
     operation: str
-    repeat_interval_ms: float
+    repeat_interval_ms: int
     tag: str
-    trigger_in_ms: float
-    window_ms: float
+    trigger_in_ms: int
+    window_ms: int
 
 
 class ApkCheckResult(TypedDict):
@@ -272,14 +273,14 @@ class ApkCheckResult(TypedDict):
     not_checked: List[ApkCheckResultNotCheckedItem]
     package: Optional[str]
     verdict: Literal["will_fail", "may_fail", "nothing_found"]
-    version_code: Optional[float]
+    version_code: Optional[int]
 
 
 class ApkCheckResultDevice(TypedDict):
     abis: List[str]
-    api: Optional[float]
+    api: Optional[int]
     installed: Optional[bool]
-    page_size: Optional[float]
+    page_size: Optional[int]
 
 
 class _ApkCheckResultFindingsItem(TypedDict):
@@ -305,7 +306,7 @@ class ApkCheckResultNotCheckedItem(_ApkCheckResultNotCheckedItem, total=False):
 class AppCompatResult(TypedDict):
     bundle_id: Optional[str]
     changes: List[AppCompatResultChangesItem]
-    count: float
+    count: int
 
 
 class AppCompatResult2(TypedDict):
@@ -324,8 +325,8 @@ class AppCompatResult2ChangesItem(TypedDict):
 
 class AppCompatResultChangesItem(TypedDict):
     disabled: bool
-    enable_since_target_sdk: Optional[float]
-    id: float
+    enable_since_target_sdk: Optional[int]
+    id: int
     logging_only: bool
     name: Optional[str]
     overridable: bool
@@ -345,14 +346,14 @@ class _AppExportResult(TypedDict):
 
 
 class AppExportResult(_AppExportResult, total=False):
-    build: Optional[str]
+    build: Optional[str]  # None or absent: no value
     left_out: List[str]
-    version: Optional[str]
+    version: Optional[str]  # None or absent: no value
 
 
 class _AppExportResultPartsItem(TypedDict):
-    bytes: float
-    files: float
+    bytes: int
+    files: int
     kind: str
     layout: str
     path: str
@@ -374,9 +375,9 @@ _AppImportResult = TypedDict("_AppImportResult", {
 
 
 class AppImportResult(_AppImportResult, total=False):
-    build: Optional[str]
-    uid: float
-    version: Optional[str]
+    build: Optional[str]  # None or absent: no value
+    uid: int
+    version: Optional[str]  # None or absent: no value
 
 
 class _AppInfoResult(TypedDict):
@@ -392,21 +393,21 @@ class _AppInfoResult(TypedDict):
 
 
 class AppInfoResult(_AppInfoResult, total=False):
-    apk: Optional[str]
+    apk: Optional[str]  # None or absent: no value
     associated_domains: List[str]
     entitlements: Dict[str, Any]
-    executable: Optional[str]
+    executable: Optional[str]  # None or absent: no value
     fallback_reason: str
-    hidden: Optional[bool]
+    hidden: Optional[bool]  # None or absent: no value
     intent_filters: List[AppInfoResultIntentFiltersItem]
     launcher_activities: List[str]
-    min_sdk: Optional[float]
-    minimum_os: Optional[str]
-    name: Optional[str]
-    sdk: Optional[str]
-    suspended: Optional[bool]
-    target_sdk: Optional[float]
-    update_time: Optional[str]
+    min_sdk: Optional[int]  # None or absent: no value
+    minimum_os: Optional[str]  # None or absent: no value
+    name: Optional[str]  # None or absent: no value
+    sdk: Optional[str]  # None or absent: no value
+    suspended: Optional[bool]  # None or absent: no value
+    target_sdk: Optional[int]  # None or absent: no value
+    update_time: Optional[str]  # None or absent: no value
     url_schemes: List[str]
 
 
@@ -422,12 +423,12 @@ class AppInfoResultIntentFiltersItem(TypedDict):
 
 
 class AppInfoResultSigning(TypedDict, total=False):
-    cdhash: Optional[str]
+    cdhash: Optional[str]  # None or absent: no value
     certificates: List[AppInfoResultSigningCertificatesItem]
-    identifier: Optional[str]
+    identifier: Optional[str]  # None or absent: no value
     kind: Literal["adhoc", "certificate", "unsigned"]
-    scheme: Optional[str]
-    team_id: Optional[str]
+    scheme: Optional[str]  # None or absent: no value
+    team_id: Optional[str]  # None or absent: no value
 
 
 class AppInfoResultSigningCertificatesItem(TypedDict):
@@ -454,9 +455,9 @@ class _AppLinksResultLinksDomainsItem(TypedDict):
 
 
 class AppLinksResultLinksDomainsItem(_AppLinksResultLinksDomainsItem, total=False):
-    error: Optional[str]
-    last_checked: Optional[str]
-    mode: Optional[str]
+    error: Optional[str]  # None or absent: no value
+    last_checked: Optional[str]  # None or absent: no value
+    mode: Optional[str]  # None or absent: no value
     override: bool
     registered: bool
     site_approval: str
@@ -483,20 +484,20 @@ class AppOpsResult(_AppOpsResult, total=False):
     op: str
     ops: List[AppOpsResultOpsItem]
     previous_mode: str
-    scope: Optional[Union[Literal["uid"], Literal["package"]]]
+    scope: Optional[Literal["uid", "package"]]  # None or absent: no value
 
 
 class AppOpsResultOpsItem(TypedDict):
     detail: Optional[str]
     mode: str
     op: str
-    scope: Optional[Union[Literal["uid"], Literal["package"]]]
+    scope: Optional[Literal["uid", "package"]]
 
 
 class _AppStateResult(TypedDict):
     backend_used: Literal["native", "stock"]
     bundle_id: str
-    pid: Optional[float]
+    pid: Optional[int]
     running: bool
     state: Literal["foreground", "background", "suspended", "terminated"]
     suspended: Optional[bool]
@@ -519,9 +520,9 @@ class AppearanceResult(_AppearanceResult, total=False):
 class _AppleCheck(TypedDict):
     items: List[AppleCheckItemsItem]
     matches: List[SdkMatch]
-    mismatches: float
+    mismatches: int
     platform: Literal["ios"]
-    updates: float
+    updates: int
 
 
 class AppleCheck(_AppleCheck, total=False):
@@ -552,11 +553,11 @@ class _AppleInventory(TypedDict):
 
 
 class AppleInventory(_AppleInventory, total=False):
-    bytes: float
+    bytes: int
     developer_dir: Dict[str, Any]
     errors: List[str]
     helpers: List[AppleInventoryHelpersItem]
-    xcode_select: Optional[str]
+    xcode_select: Optional[str]  # None or absent: no value
 
 
 class _AppleInventoryDeviceSetsItem(TypedDict):
@@ -566,8 +567,8 @@ class _AppleInventoryDeviceSetsItem(TypedDict):
 
 
 class AppleInventoryDeviceSetsItem(_AppleInventoryDeviceSetsItem, total=False):
-    booted: float
-    devices: float
+    booted: int
+    devices: int
     error: str
 
 
@@ -591,24 +592,24 @@ class _AppleInventoryItemsItem(TypedDict):
 
 
 class AppleInventoryItemsItem(_AppleInventoryItemsItem, total=False):
-    bytes: float
-    last_used_unix: float
+    bytes: int
+    last_used_unix: int
     note: str
-    revision: Optional[str]
+    revision: Optional[str]  # None or absent: no value
 
 
 class _AppleInventoryTotalsValue(TypedDict):
-    count: float
+    count: int
 
 
 class AppleInventoryTotalsValue(_AppleInventoryTotalsValue, total=False):
-    bytes: float
+    bytes: int
 
 
 class AppsResult(TypedDict):
     apps: List[Dict[str, Any]]
     backend_used: str
-    installed: float
+    installed: int
 
 
 class _AudioCaptureStartResult(TypedDict):
@@ -628,35 +629,35 @@ class AudioCaptureStartResultPermission(TypedDict):
 
 
 class AudioCaptureStopResult(TypedDict, total=False):
-    channels: float
+    channels: int
     dbfs: float
     degraded: AudioCaptureStopResultDegraded
-    dropped_frames: float
-    duration_ms: float
+    dropped_frames: int
+    duration_ms: int
     error: str
-    format: Optional[str]
-    frames: float
-    gap_count: float
+    format: Optional[str]  # None or absent: no value
+    frames: int
+    gap_count: int
     gaps: List[AudioCaptureStopResultGapsItem]
-    path: Optional[str]
+    path: Optional[str]  # None or absent: no value
     peak: float
-    peak_hz: Optional[float]
+    peak_hz: Optional[float]  # None or absent: no value
     permission: AudioCaptureStopResultPermission
     rms: float
-    sample_rate: float
-    silence_ms: float
+    sample_rate: int
+    silence_ms: int
     warning: str
 
 
 class AudioCaptureStopResultDegraded(TypedDict):
-    failures: float
+    failures: int
     message: str
-    since_ms: float
+    since_ms: int
 
 
 class AudioCaptureStopResultGapsItem(TypedDict):
-    duration_ms: float
-    start_ms: float
+    duration_ms: int
+    start_ms: int
 
 
 class AudioCaptureStopResultPermission(TypedDict):
@@ -696,37 +697,37 @@ class AudioStateResult(TypedDict):
 
 class AudioSynthesizeResult(TypedDict):
     cached: bool
-    duration_ms: float
+    duration_ms: int
     engine: Literal["espeak-ng"]
     path: str
-    rate: float
+    rate: int
     voice: str
 
 
 class AudioTranscribeResult(TypedDict):
-    duration_ms: float
-    elapsed_ms: float
+    duration_ms: int
+    elapsed_ms: int
     language: Optional[str]
     model: str
     path: str
-    sample_rate: float
+    sample_rate: int
     segments: List[AudioTranscribeResultSegmentsItem]
     text: str
 
 
 class AudioTranscribeResultSegmentsItem(TypedDict):
-    end_ms: float
-    start_ms: float
+    end_ms: int
+    start_ms: int
     text: str
 
 
 class AudioWaitResult(TypedDict):
-    at_ms: Optional[float]
+    at_ms: Optional[int]
     device: str
-    duration_ms: Optional[float]
+    duration_ms: Optional[int]
     loudest_dbfs: float
     matched: bool
-    min_ms: float
+    min_ms: int
     peak: float
     peak_dbfs: float
     peak_hz: Optional[float]
@@ -734,20 +735,41 @@ class AudioWaitResult(TypedDict):
     rms_dbfs: float
     threshold_dbfs: float
     until: Literal["sound", "silence", "tone"]
-    waited_ms: float
+    waited_ms: int
     warning: Optional[str]
+
+
+class _AuditFinding(TypedDict):
+    criterion: str
+    fingerprint: str
+    message: str
+    node: str
+    rule: str
+    severity: Literal["error", "warning", "info"]
+
+
+class AuditFinding(_AuditFinding, total=False):
+    contrast: AuditFindingContrast
+    size: List[int]
+
+
+class AuditFindingContrast(TypedDict):
+    background: str
+    foreground: str
+    ratio: float
+    required: float
 
 
 class _BackgroundAppResult(TypedDict):
     backend_used: Literal["native", "stock"]
     bundle_id: str
     killed: bool
-    pid: Optional[float]
+    pid: Optional[int]
     pressed_home: bool
     running: bool
     state: Literal["foreground", "background", "suspended", "terminated"]
     suspended: Optional[bool]
-    waited_ms: float
+    waited_ms: int
     was: str
 
 
@@ -764,19 +786,19 @@ class BacklightResult(TypedDict):
 class BatteryResult(TypedDict):
     ac: bool
     health: str
-    level: float
+    level: int
     present: bool
     status: str
 
 
 class BiometricResult(TypedDict):
     enrolled: bool
-    enrolled_before: float
-    enrolled_count: float
-    finger_id: float
-    pin_entries: float
+    enrolled_before: int
+    enrolled_count: int
+    finger_id: int
+    pin_entries: int
     taps: List[str]
-    touches: float
+    touches: int
 
 
 class _BiometricResult2(TypedDict):
@@ -786,10 +808,10 @@ class _BiometricResult2(TypedDict):
 class BiometricResult2(_BiometricResult2, total=False):
     already: bool
     enrolled: bool
-    enrolled_before: float
-    enrolled_count: float
+    enrolled_before: int
+    enrolled_count: int
     face: bool
-    finger_id: float
+    finger_id: int
     note: str
 
 
@@ -818,7 +840,7 @@ class BlePeripheralResultServicesItemCharacteristicsItem(TypedDict):
 class _Body(TypedDict):
     data: str
     encoding: Literal["utf8", "base64"]
-    size: float
+    size: int
     truncated: bool
 
 
@@ -829,10 +851,10 @@ class Body(_Body, total=False):
 
 class _BootManyResult(TypedDict):
     all_s: float
-    concurrency: float
+    concurrency: int
     devices: List[BootManyResultDevicesItem]
-    failed: float
-    unsettled: float
+    failed: int
+    unsettled: int
 
 
 class BootManyResult(_BootManyResult, total=False):
@@ -841,7 +863,7 @@ class BootManyResult(_BootManyResult, total=False):
     cloned: List[BootManyResultClonedItem]
     concurrency_why: str
     pacing: Pacing
-    parked: float
+    parked: int
 
 
 class BootManyResultClonedItem(TypedDict):
@@ -856,7 +878,7 @@ class _BootManyResultDevicesItem(TypedDict):
 
 class BootManyResultDevicesItem(_BootManyResultDevicesItem, total=False):
     boot_s: float
-    console_port: float
+    console_port: int
     done_s: float
     error: str
     park_error: str
@@ -870,15 +892,15 @@ class BootManyResultDevicesItem(_BootManyResultDevicesItem, total=False):
 
 class BootResult(TypedDict, total=False):
     admission: Admission
-    background_cpu_pct: Optional[float]
+    background_cpu_pct: Optional[float]  # None or absent: no value
     background_cpu_s: float
     boot_s: float
-    cpu_pct: Optional[float]
+    cpu_pct: Optional[float]  # None or absent: no value
     cpu_s: float
     device: str
-    foreground_cpu_pct: Optional[float]
+    foreground_cpu_pct: Optional[float]  # None or absent: no value
     pacing: Pacing
-    procs: float
+    procs: int
     profile: Dict[str, Any]
     settle_error: str
     settle_s: float
@@ -887,14 +909,21 @@ class BootResult(TypedDict, total=False):
     was_booted: bool
 
 
+class Bounds(TypedDict):
+    height: int
+    width: int
+    x: int
+    y: int
+
+
 class _BuildAppResult(TypedDict):
     built: bool
     command: List[str]
-    duration_ms: float
+    duration_ms: int
     output: str
     output_truncated: bool
     status: Literal["built", "failed", "timeout", "no_artifact"]
-    target_os: Optional[Union[Literal["ios"], Literal["tvos"], Literal["watchos"], Literal["visionos"], Literal["android"]]]
+    target_os: Optional[Literal["ios", "tvos", "watchos", "visionos", "android"]]
     tool: Literal["xcode", "gradle", "bazel"]
 
 
@@ -902,7 +931,7 @@ class BuildAppResult(_BuildAppResult, total=False):
     artifact: str
     artifacts: List[str]
     errors: List[str]
-    exit_code: float
+    exit_code: int
 
 
 class _ButtonResult(TypedDict):
@@ -914,7 +943,7 @@ class ButtonResult(_ButtonResult, total=False):
 
 
 class CaDebugStateResultItem(TypedDict):
-    id: float
+    id: int
     label: str
     on: Any
     option: str
@@ -930,7 +959,7 @@ class _CameraLink(TypedDict):
 
 class CameraLink(_CameraLink, total=False):
     fix: str
-    live: Optional[str]
+    live: Optional[str]  # None or absent: no value
     name: str
 
 
@@ -997,10 +1026,10 @@ class _CameraSourcesResultSourcesItem(TypedDict):
 class CameraSourcesResultSourcesItem(_CameraSourcesResultSourcesItem, total=False):
     description: str
     formats: List[Dict[str, Any]]
-    manufacturer: Optional[str]
-    model: Optional[str]
+    manufacturer: Optional[str]  # None or absent: no value
+    model: Optional[str]  # None or absent: no value
     supported: bool
-    transport: Optional[str]
+    transport: Optional[str]  # None or absent: no value
 
 
 class CameraUnlinkResult(TypedDict):
@@ -1041,13 +1070,13 @@ class CarPrepareResultStepsItem(TypedDict):
 
 
 class _CarStartResult(TypedDict):
-    dpi: float
+    dpi: int
     forward: str
-    forward_port: float
+    forward_port: int
     handshake: str
     headless: bool
     input: str
-    pid: float
+    pid: int
     resolution: str
     serial: str
     server_restarted: bool
@@ -1060,7 +1089,7 @@ class CarStartResult(_CarStartResult, total=False):
 
 class CarStopResult(TypedDict):
     forward_removed: bool
-    pid: float
+    pid: int
     was_running: bool
 
 
@@ -1076,7 +1105,7 @@ class _CellularResult(TypedDict):
 
 
 class CellularResult(_CellularResult, total=False):
-    rssi: float
+    rssi: int
 
 
 class _CertInstallResult(TypedDict):
@@ -1117,8 +1146,8 @@ class _CertsResult(TypedDict):
     inspection_ca: CertsResultInspectionCa
     notes: List[str]
     platform: Literal["android", "ios"]
-    system: float
-    user: float
+    system: int
+    user: int
 
 
 class CertsResult(_CertsResult, total=False):
@@ -1132,8 +1161,8 @@ class _CertsResultCertsItem(TypedDict):
     is_ca: bool
     issuer: str
     label: str
-    not_after: float
-    not_before: float
+    not_after: int
+    not_before: int
     removable: bool
     sha256: str
     simee: bool
@@ -1143,9 +1172,9 @@ class _CertsResultCertsItem(TypedDict):
 
 class CertsResultCertsItem(_CertsResultCertsItem, total=False):
     added: bool
-    declared: bool
-    disabled: bool
-    file: str
+    declared: Optional[bool]  # None or absent: no value
+    disabled: Optional[bool]  # None or absent: no value
+    file: Optional[str]  # None or absent: no value
 
 
 class CertsResultInspectionCa(TypedDict):
@@ -1166,15 +1195,20 @@ class ClipboardGetResult(_ClipboardGetResult, total=False):
     url: str
 
 
+class ClipboardSetResult(TypedDict, total=False):
+    unparked: bool
+    warning: str
+
+
 class ClockResult(TypedDict):
     auto_time: Optional[bool]
     commands: List[str]
-    epoch_s: float
-    host_epoch_s: float
-    skew_s: float
+    epoch_s: int
+    host_epoch_s: int
+    skew_s: int
     time_zone: Optional[str]
     utc_offset: Optional[str]
-    utc_offset_s: Optional[float]
+    utc_offset_s: Optional[int]
 
 
 class _CloneResult(TypedDict):
@@ -1183,7 +1217,7 @@ class _CloneResult(TypedDict):
     form_factor: Optional[str]
     name: str
     platform: Literal["ios", "android"]
-    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runner: Optional[Literal["stock", "simee"]]
     runtime_id: str
     state: str
     sub_platform: Optional[str]
@@ -1198,11 +1232,11 @@ class CloneResult(_CloneResult, total=False):
 
 
 class _CloneResultRelocated(TypedDict):
-    checkpointed: float
-    files: float
-    links: float
+    checkpointed: int
+    files: int
+    links: int
     relocate_s: float
-    verified: float
+    verified: int
 
 
 class CloneResultRelocated(_CloneResultRelocated, total=False):
@@ -1212,7 +1246,7 @@ class CloneResultRelocated(_CloneResultRelocated, total=False):
 
 class _ConnectionsResultItem(TypedDict):
     local: str
-    pid: Optional[float]
+    pid: Optional[int]
     process: str
     protocol: str
     remote: str
@@ -1220,19 +1254,19 @@ class _ConnectionsResultItem(TypedDict):
 
 
 class ConnectionsResultItem(_ConnectionsResultItem, total=False):
-    bytes_in: float
-    bytes_out: float
+    bytes_in: int
+    bytes_out: int
     host: str
-    opened: float
-    uid: float
+    opened: int
+    uid: int
 
 
 class ConnectionsResultItem2(TypedDict):
     addresses: List[str]
-    answered: Optional[float]
-    asked: Optional[float]
+    answered: Optional[int]
+    asked: Optional[int]
     cnames: List[str]
-    id: float
+    id: int
     kind: str
     name: str
     rcode: Optional[str]
@@ -1256,10 +1290,10 @@ class ConnectivityResult(_ConnectivityResult, total=False):
 
 class ContainersResultItem(TypedDict):
     bundle: Optional[str]
-    bundle_bytes: Optional[float]
+    bundle_bytes: Optional[int]
     bundle_id: str
     data: Optional[str]
-    data_bytes: Optional[float]
+    data_bytes: Optional[int]
 
 
 class _ContentResult(TypedDict):
@@ -1270,12 +1304,12 @@ class _ContentResult(TypedDict):
 
 
 class ContentResult(_ContentResult, total=False):
-    bundle: Optional[Dict[str, Optional[str]]]
+    bundle: Optional[Dict[str, Optional[str]]]  # None or absent: no value
     columns: List[str]
-    count: float
+    count: int
     fallback_reason: str
     output: str
-    result: Optional[str]
+    result: Optional[str]  # None or absent: no value
     rows: List[Dict[str, Optional[str]]]
 
 
@@ -1287,19 +1321,19 @@ class ContentSizeResult(_ContentSizeResult, total=False):
     backend_used: Literal["native", "stock"]
     commands: List[str]
     fallback_reason: str
-    font_scale: Optional[float]
+    font_scale: Optional[float]  # None or absent: no value
     shared_scale_with: List[str]
 
 
 class _ContrastCheckResult(TypedDict):
-    failing: float
+    failing: int
     scale: float
     scale_source: Literal["param", "device", "assumed"]
 
 
 class ContrastCheckResult(_ContrastCheckResult, total=False):
     appearances: Dict[str, Dict[str, Any]]
-    checked: float
+    checked: int
     findings: List[Finding]
     height: float
     path: str
@@ -1312,11 +1346,11 @@ class _CrashAppResult(TypedDict):
     backend_used: Literal["native", "stock"]
     bundle_id: str
     crashed: bool
-    pid: float
+    pid: int
     report: Optional[str]
     signal: str
     state: str
-    waited_ms: float
+    waited_ms: int
 
 
 class CrashAppResult(_CrashAppResult, total=False):
@@ -1339,7 +1373,7 @@ class _CrashReportsResultItem(TypedDict):
     at: Optional[str]
     kind: Literal["crash", "watchdog", "anr", "native_crash", "incomplete"]
     package: Optional[str]
-    pid: Optional[float]
+    pid: Optional[int]
     process: Optional[str]
     summary: Optional[str]
     tag: Optional[str]
@@ -1351,7 +1385,7 @@ class CrashReportsResultItem(_CrashReportsResultItem, total=False):
 
 
 class CrashReportsResultUnreportedItem(TypedDict):
-    pid: float
+    pid: int
     process: str
     reason: str
 
@@ -1362,7 +1396,7 @@ class _CreateResult(TypedDict):
     form_factor: Optional[str]
     name: str
     platform: Literal["ios", "android"]
-    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runner: Optional[Literal["stock", "simee"]]
     runtime_id: str
     state: str
     sub_platform: Optional[str]
@@ -1388,37 +1422,37 @@ class CtrlproxyResult(_CtrlproxyResult, total=False):
     apk: str
     bound: bool
     changed: bool
-    device_id: Optional[str]
+    device_id: Optional[str]  # None or absent: no value
     disabled: bool
     enabled: bool
     fallback_reason: str
-    host_bundle_id: Optional[str]
-    installed: Optional[Union[bool, List[str]]]
-    log: Optional[str]
-    pid: Optional[float]
-    port: Optional[float]
-    probe_error: Optional[str]
-    probe_port: Optional[float]
-    runner_bundle_id: Optional[str]
+    host_bundle_id: Optional[str]  # None or absent: no value
+    installed: Optional[Union[bool, List[str]]]  # None or absent: no value
+    log: Optional[str]  # None or absent: no value
+    pid: Optional[int]  # None or absent: no value
+    port: Optional[int]  # None or absent: no value
+    probe_error: Optional[str]  # None or absent: no value
+    probe_port: Optional[int]  # None or absent: no value
+    runner_bundle_id: Optional[str]  # None or absent: no value
     running: bool
     services: List[str]
     services_before: List[str]
     starting: bool
     state: Literal["missing", "installed", "enabled", "bound", "answering", "version_mismatch"]
     stopped: bool
-    supported_commands: Optional[float]
+    supported_commands: Optional[int]  # None or absent: no value
     uninstalled: bool
-    version_code: Optional[float]
+    version_code: Optional[int]  # None or absent: no value
     version_mismatch: bool
-    version_name: Optional[str]
-    waited_ms: float
+    version_name: Optional[str]  # None or absent: no value
+    waited_ms: int
     was_starting: bool
-    ws_url: Optional[str]
+    ws_url: Optional[str]  # None or absent: no value
 
 
 class DbExecResult(TypedDict):
     app: Literal["untouched", "stopped"]
-    changes: Optional[float]
+    changes: Optional[int]
     columns: List[str]
     note: str
     rows: List[List[Any]]
@@ -1428,18 +1462,18 @@ class DbExecResult(TypedDict):
 
 
 class DbListResultItem(TypedDict):
-    bytes: float
+    bytes: int
     container: str
     empty: Optional[bool]
     name: str
     path: str
     readable: Optional[bool]
-    wal_bytes: Optional[float]
+    wal_bytes: Optional[int]
 
 
 class _DbQueryResult(TypedDict):
     columns: List[str]
-    row_count: float
+    row_count: int
     rows: List[List[Any]]
     token: Optional[str]
     truncated: bool
@@ -1447,7 +1481,7 @@ class _DbQueryResult(TypedDict):
 
 class DbQueryResult(_DbQueryResult, total=False):
     note: str
-    other_sets: float
+    other_sets: int
 
 
 class DbQueryResult2(TypedDict):
@@ -1470,21 +1504,26 @@ class _DbTablesResultItemColumnsItem(TypedDict):
     default: Any
     name: Any
     not_null: bool
-    pk: float
+    pk: int
     type: Any
 
 
 class DbTablesResultItemColumnsItem(_DbTablesResultItemColumnsItem, total=False):
     attribute: str
-    attribute_type: Optional[str]
+    attribute_type: Optional[str]  # None or absent: no value
     relationship: str
+
+
+class DeleteResult(TypedDict, total=False):
+    teardown: List[Dict[str, Any]]
+    unlinked: List[str]
 
 
 class DemoListResult(TypedDict):
     benchmarks: str
     clips: List[DemoListResultClipsItem]
     dir: str
-    invalid: float
+    invalid: int
 
 
 class _DemoListResultClipsItem(TypedDict):
@@ -1496,17 +1535,17 @@ class DemoListResultClipsItem(_DemoListResultClipsItem, total=False):
     error: str
     feature: str
     needs: List[Literal["macos", "ios-simulator", "android-emulator", "synthetic"]]
-    steps: float
+    steps: int
     synthetic: bool
     title: str
 
 
 class _DemoRenderResult(TypedDict):
     clip: str
-    duration_ms: float
+    duration_ms: int
     duration_s: float
     fps: float
-    frames: float
+    frames: int
     height: float
     quality: Literal["draft", "final"]
     renderer: Literal["software"]
@@ -1516,9 +1555,9 @@ class _DemoRenderResult(TypedDict):
 
 
 class DemoRenderResult(_DemoRenderResult, total=False):
-    bytes: float
+    bytes: int
     path: str
-    rendered: float
+    rendered: int
 
 
 class Device(TypedDict):
@@ -1527,7 +1566,7 @@ class Device(TypedDict):
     form_factor: Optional[str]
     name: str
     platform: Literal["ios", "android"]
-    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runner: Optional[Literal["stock", "simee"]]
     runtime_id: str
     state: str
     sub_platform: Optional[str]
@@ -1587,9 +1626,9 @@ class _DeviceIncidentsResultIncidentsItem(TypedDict):
     detection: Literal["watched_process_exit", "discovery_miss", "adb_transport_failure", "adb_server_reset", "serial_reuse"]
     device: str
     id: str
-    observed_at_ms: float
+    observed_at_ms: int
     recovery: DeviceIncidentsResultIncidentsItemRecovery
-    updated_at_ms: float
+    updated_at_ms: int
 
 
 class DeviceIncidentsResultIncidentsItem(_DeviceIncidentsResultIncidentsItem, total=False):
@@ -1604,7 +1643,7 @@ class DeviceIncidentsResultIncidentsItem(_DeviceIncidentsResultIncidentsItem, to
 
 
 class _DeviceIncidentsResultIncidentsItemProcessExit(TypedDict):
-    code: Optional[float]
+    code: Optional[int]
 
 
 class DeviceIncidentsResultIncidentsItemProcessExit(_DeviceIncidentsResultIncidentsItemProcessExit, total=False):
@@ -1621,19 +1660,19 @@ class DeviceIncidentsResultIncidentsItemRecovery(_DeviceIncidentsResultIncidents
 
 
 class DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem(TypedDict):
-    attempt: float
+    attempt: int
     outcome: Literal["failed", "succeeded"]
 
 
 class DeviceIncidentsResultIncidentsItemRecoveryPolicy(TypedDict):
-    max_attempts: float
+    max_attempts: int
     on_loss: bool
 
 
 class DeviceIncidentsResultIncidentsItemSession(TypedDict):
     has_received_heartbeat: bool
-    heartbeat_timeout_ms: float
-    last_heartbeat_ms: float
+    heartbeat_timeout_ms: int
+    last_heartbeat_ms: int
     session: str
     state: Literal["recovering", "active", "awaiting_device", "released"]
 
@@ -1645,22 +1684,22 @@ class _DeviceLeaseResult(TypedDict):
 
 
 class DeviceLeaseResult(_DeviceLeaseResult, total=False):
-    holder: Optional[DeviceLeaseResultHolder]
-    observers: float
+    holder: Optional[DeviceLeaseResultHolder]  # None or absent: no value
+    observers: int
     observing: bool
-    previous: Optional[DeviceLeaseResultPrevious]
+    previous: Optional[DeviceLeaseResultPrevious]  # None or absent: no value
     released: bool
     restored: List[DeviceLeaseResultRestoredItem]
 
 
 class DeviceLeaseResultHolder(TypedDict):
-    expires_in_s: float
+    expires_in_s: int
     owner: str
     persist: bool
 
 
 class DeviceLeaseResultPrevious(TypedDict):
-    expires_in_s: float
+    expires_in_s: int
     owner: str
     persist: bool
 
@@ -1672,7 +1711,7 @@ class _DeviceLeaseResultRestoredItem(TypedDict):
 
 
 class DeviceLeaseResultRestoredItem(_DeviceLeaseResultRestoredItem, total=False):
-    diverged: float
+    diverged: int
     error: str
 
 
@@ -1700,43 +1739,43 @@ class _DeviceSnapshotResult(TypedDict):
 class DeviceSnapshotResult(_DeviceSnapshotResult, total=False):
     added: List[str]
     apps: List[str]
-    bytes: float
-    capture_ms: float
+    bytes: int
+    capture_ms: int
     clean: bool
-    count: float
+    count: int
     deleted: bool
     dir: str
     failed: List[Dict[str, Any]]
-    foreground: Optional[str]
+    foreground: Optional[str]  # None or absent: no value
     ignored: List[str]
     kept_rows: List[str]
     kind: str
     missing: List[str]
     name: str
     os: str
-    restore_ms: float
-    settings_deleted: float
+    restore_ms: int
+    settings_deleted: int
     settings_path: str
-    settings_put: float
-    settings_rows: float
+    settings_put: int
+    settings_rows: int
     snapshots: List[DeviceSnapshotResultSnapshotsItem]
-    time_ms: float
-    total_bytes: float
+    time_ms: int
+    total_bytes: int
 
 
 class _DeviceSnapshotResultSnapshotsItem(TypedDict):
-    bytes: float
+    bytes: int
     name: str
 
 
 class DeviceSnapshotResultSnapshotsItem(_DeviceSnapshotResultSnapshotsItem, total=False):
     apps: List[str]
     error: str
-    foreground: Optional[str]
+    foreground: Optional[str]  # None or absent: no value
     kind: str
     os: str
-    settings_rows: float
-    time_ms: float
+    settings_rows: int
+    time_ms: int
 
 
 class _DeviceTypesResultItem(TypedDict):
@@ -1766,7 +1805,7 @@ class _DevicesPartialResultDevicesItem(TypedDict):
     form_factor: Optional[str]
     name: str
     platform: Literal["ios", "android"]
-    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runner: Optional[Literal["stock", "simee"]]
     runtime_id: str
     state: str
     sub_platform: Optional[str]
@@ -1777,10 +1816,10 @@ class DevicesPartialResultDevicesItem(_DevicesPartialResultDevicesItem, total=Fa
     boot_blocker: str
     displays: List[DevicesPartialResultDevicesItemDisplaysItem]
     golden: DevicesPartialResultDevicesItemGolden
-    lease: Optional[Lease]
+    lease: Optional[Lease]  # None: nobody holds the device. Absent: the leases couldn't be read, so take it as held.
     links: List[Dict[str, Any]]
     parked: bool
-    parked_since: Optional[str]
+    parked_since: Optional[str]  # None or absent: no value
     remote: bool
 
 
@@ -1794,7 +1833,7 @@ class DevicesPartialResultDevicesItemDisplaysItem(TypedDict):
 
 
 class DevicesPartialResultDevicesItemGolden(TypedDict):
-    created_unix: float
+    created_unix: int
     runtime: str
     runtime_build: str
     xcode: Optional[str]
@@ -1811,7 +1850,7 @@ class _DevicesResultItem(TypedDict):
     form_factor: Optional[str]
     name: str
     platform: Literal["ios", "android"]
-    runner: Optional[Union[Literal["stock"], Literal["simee"]]]
+    runner: Optional[Literal["stock", "simee"]]
     runtime_id: str
     state: str
     sub_platform: Optional[str]
@@ -1822,10 +1861,10 @@ class DevicesResultItem(_DevicesResultItem, total=False):
     boot_blocker: str
     displays: List[DevicesResultItemDisplaysItem]
     golden: DevicesResultItemGolden
-    lease: Optional[Lease]
+    lease: Optional[Lease]  # None: nobody holds the device. Absent: the leases couldn't be read, so take it as held.
     links: List[Dict[str, Any]]
     parked: bool
-    parked_since: Optional[str]
+    parked_since: Optional[str]  # None or absent: no value
     remote: bool
 
 
@@ -1839,7 +1878,7 @@ class DevicesResultItemDisplaysItem(TypedDict):
 
 
 class DevicesResultItemGolden(TypedDict):
-    created_unix: float
+    created_unix: int
     runtime: str
     runtime_build: str
     xcode: Optional[str]
@@ -1849,7 +1888,7 @@ class _DevicesUsageResult(TypedDict):
     available: bool
     devices: List[Usage]
     host: Dict[str, Any]
-    samples: float
+    samples: int
     simee: Usage
     window_s: Rate
 
@@ -1869,12 +1908,12 @@ class DevtoolsResult(_DevtoolsResult, total=False):
 
 
 class _DevtoolsResultHost(TypedDict):
-    age_ms: float
-    pid: float
+    age_ms: int
+    pid: int
 
 
 class DevtoolsResultHost(_DevtoolsResultHost, total=False):
-    version: float
+    version: int
 
 
 class DevtoolsResultPanelsItem(TypedDict):
@@ -1886,10 +1925,10 @@ class DevtoolsResultPanelsItem(TypedDict):
 
 class DisplayDensityResult(TypedDict):
     commands: List[str]
-    dpi: Optional[float]
-    override_dpi: Optional[float]
+    dpi: Optional[int]
+    override_dpi: Optional[int]
     override_resolution: Optional[str]
-    physical_dpi: Optional[float]
+    physical_dpi: Optional[int]
     physical_resolution: Optional[str]
     resolution: Optional[str]
 
@@ -1921,7 +1960,7 @@ class DisplayProfileResultPrevious(TypedDict):
 
 class DoctorResult(TypedDict):
     arch: str
-    chip: Dict[str, Any]
+    chip: DoctorResultChip
     directories: List[DoctorResultDirectoriesItem]
     encoder: DoctorResultEncoder
     features: List[DoctorResultFeaturesItem]
@@ -1929,11 +1968,18 @@ class DoctorResult(TypedDict):
     floors: List[Dict[str, Any]]
     health: Optional[Dict[str, Any]]
     hypervisor: Dict[str, Any]
-    macos: Dict[str, Any]
+    macos: DoctorResultMacos
     os: Literal["mac_os", "linux", "windows"]
     summary: DoctorResultSummary
     volumes: List[DoctorResultVolumesItem]
-    xcode: Dict[str, Any]
+    xcode: DoctorResultXcode
+
+
+class DoctorResultChip(TypedDict):
+    cpu: Optional[str]
+    family: Optional[str]
+    model: Optional[str]
+    translated: Optional[bool]
 
 
 class DoctorResultDirectoriesItem(TypedDict):
@@ -1980,24 +2026,29 @@ class DoctorResultFindingsItemFix3(TypedDict):
     kind: Literal["doc"]
 
 
+class DoctorResultMacos(TypedDict):
+    build: Optional[str]
+    version: Optional[str]
+
+
 class DoctorResultSummary(TypedDict):
-    fail: float
-    info: float
-    ok: float
+    fail: int
+    info: int
+    ok: int
     ready: bool
-    warn: float
+    warn: int
 
 
 class DoctorResultVolumesItem(TypedDict):
     case_sensitive: Optional[bool]
     clones: Optional[bool]
     exec: Optional[bool]
-    free_bytes: Optional[float]
+    free_bytes: Optional[int]
     fsync: Optional[bool]
     holes: Optional[bool]
     kind: Optional[str]
     largest_device: Optional[DoctorResultVolumesItemLargestDevice]
-    locks: Optional[Union[Literal["work"], Literal["refused"], Literal["shared"]]]
+    locks: Optional[Literal["work", "refused", "shared"]]
     modes: Optional[bool]
     network: Optional[bool]
     path: str
@@ -2006,19 +2057,28 @@ class DoctorResultVolumesItem(TypedDict):
     rename: Optional[bool]
     sockets: Optional[bool]
     uses: List[Literal["avd", "sdk", "state", "cache"]]
-    write_bytes_per_s: Optional[float]
+    write_bytes_per_s: Optional[int]
 
 
 class DoctorResultVolumesItemLargestDevice(TypedDict):
-    bytes: float
+    bytes: int
     name: str
+
+
+class DoctorResultXcode(TypedDict):
+    build: Optional[str]
+    developer_dir: Optional[str]
+    reason: Optional[str]
+    selected_by: Optional[str]
+    tried: Optional[List[Dict[str, Any]]]
+    version: Optional[str]
 
 
 class _DragAndDropResult(TypedDict):
     distance: float
-    duration_ms: float
-    hold_ms: float
-    release_hold_ms: float
+    duration_ms: int
+    hold_ms: int
+    release_hold_ms: int
 
 
 class DragAndDropResult(_DragAndDropResult, total=False):
@@ -2031,7 +2091,7 @@ class DragPathResult(TypedDict, total=False):
 
 
 class DuResult(TypedDict):
-    bytes: float
+    bytes: int
 
 
 class _EnvironmentResult(TypedDict):
@@ -2070,13 +2130,13 @@ class EnvironmentResultGait(TypedDict):
 
 
 class _ExecResult(TypedDict):
-    pid: Optional[float]
+    pid: Optional[int]
     stderr: str
     stdout: str
 
 
 class ExecResult(_ExecResult, total=False):
-    exit_code: Optional[float]
+    exit_code: Optional[int]  # None or absent: no value
     truncated: bool
 
 
@@ -2086,14 +2146,14 @@ class _ExploreResult(TypedDict):
 
 class ExploreResult(_ExploreResult, total=False):
     coverage: ExploreResultCoverage
-    current: Optional[str]
+    current: Optional[str]  # None or absent: no value
     dry_run: bool
-    duration_ms: float
-    found: float
-    holds: float
-    interactions: float
+    duration_ms: int
+    found: int
+    holds: int
+    interactions: int
     new_screens: List[str]
-    new_transitions: float
+    new_transitions: int
     plan: List[ExploreResultPlanItem]
     screens: List[str]
     stopped: str
@@ -2101,9 +2161,9 @@ class ExploreResult(_ExploreResult, total=False):
 
 
 class ExploreResultCoverage(TypedDict):
-    found: float
-    percent: float
-    pressed: float
+    found: int
+    percent: int
+    pressed: int
 
 
 class ExploreResultPlanItem(TypedDict):
@@ -2118,7 +2178,7 @@ _ExploreResultTransitionsItem = TypedDict("_ExploreResultTransitionsItem", {
     "ended": "Optional[str]",
     "from": "str",
     "holds": "bool",
-    "id": "float",
+    "id": "int",
     "to": "str",
 })
 
@@ -2164,7 +2224,7 @@ class _FailuresWatchResultFailuresItem(TypedDict):
     at: str
     kind: Literal["crash", "anr", "native_crash", "watchdog"]
     package: Optional[str]
-    pid: Optional[float]
+    pid: Optional[int]
     process: Optional[str]
     report: str
     summary: Optional[str]
@@ -2176,51 +2236,65 @@ class FailuresWatchResultFailuresItem(_FailuresWatchResultFailuresItem, total=Fa
 
 
 class FarmCeilingResult(TypedDict):
-    android: Optional[float]
-    android_boots: Optional[float]
-    android_vcpus: Optional[float]
-    by_form_factor: Dict[str, float]
-    ceiling: Optional[float]
-    ios: Optional[float]
-    ios_boots: Optional[float]
+    android: Optional[int]
+    android_boots: Optional[int]
+    android_vcpus: Optional[int]
+    by_form_factor: Dict[str, int]
+    ceiling: Optional[int]
+    ios: Optional[int]
+    ios_boots: Optional[int]
     sleep_hold: str
 
 
+class _FarmDevice(TypedDict):
+    id: str
+
+
+class FarmDevice(_FarmDevice, total=False):
+    cpu_pct: Optional[Rate]  # None or absent: no value
+    footprint_bytes: Optional[int]  # None or absent: no value
+    form_factor: Optional[str]  # None or absent: no value
+    kind: Optional[Literal["simulator", "emu", "emulator"]]  # None or absent: no value
+    name: str
+    platform: Optional[str]  # None or absent: no value
+    vcpus: Optional[int]  # None or absent: no value
+
+
 class FarmStatusResult(TypedDict):
-    ceiling: Optional[float]
-    devices: List[Dict[str, Any]]
+    ceiling: Optional[int]
+    devices: List[FarmDevice]
     dir: Optional[str]
     headroom: List[FarmStatusResultHeadroomItem]
     limits: List[FarmStatusResultLimitsItem]
     queue: List[FarmStatusResultQueueItem]
     recordings: Optional[FarmStatusResultRecordings]
-    running: float
+    running: int
     sleep_hold: Optional[FarmStatusResultSleepHold]
 
 
 class FarmStatusResultHeadroomItem(TypedDict):
-    admissible: float
-    booted: Optional[float]
+    admissible: int
+    booted: Optional[int]
     form_factor: str
-    held: Optional[float]
+    held: Optional[int]
     platform: str
     reasons: List[str]
-    reusable: Optional[float]
+    reusable: Optional[int]
     verdict: Literal["admit", "hold", "backoff"]
 
 
 class FarmStatusResultLimitsItem(TypedDict):
-    limit: float
-    remaining: float
+    limit: int
+    remaining: int
     scope: str
-    used: float
+    used: int
 
 
 class _FarmStatusResultQueueItem(TypedDict):
     devices: List[str]
     method: str
-    pid: float
-    position: float
+    pid: int
+    position: int
     state: Literal["waiting", "booting"]
     subject: str
     waited_s: float
@@ -2232,17 +2306,17 @@ class FarmStatusResultQueueItem(_FarmStatusResultQueueItem, total=False):
 
 class FarmStatusResultRecordings(TypedDict):
     backlog: FarmStatusResultRecordingsBacklog
-    bytes: float
+    bytes: int
     dir: str
-    kept_bytes: float
-    quota: float
-    recordings: float
+    kept_bytes: int
+    quota: int
+    recordings: int
 
 
 class FarmStatusResultRecordingsBacklog(TypedDict):
-    bytes: float
-    ceiling: float
-    recordings: float
+    bytes: int
+    ceiling: int
+    recordings: int
 
 
 class _FarmStatusResultSleepHold(TypedDict):
@@ -2252,8 +2326,8 @@ class _FarmStatusResultSleepHold(TypedDict):
 
 class FarmStatusResultSleepHold(_FarmStatusResultSleepHold, total=False):
     error: str
-    pid: float
-    since: float
+    pid: int
+    since: int
 
 
 class _FaultResult(TypedDict):
@@ -2264,10 +2338,10 @@ class _FaultResult(TypedDict):
 
 class FaultResult(_FaultResult, total=False):
     already: bool
-    ballast_bytes: float
+    ballast_bytes: int
     bucket: str
-    inactive: Optional[bool]
-    memory_mb: float
+    inactive: Optional[bool]  # None or absent: no value
+    memory_mb: int
     note: str
     on: bool
     profile: str
@@ -2278,13 +2352,13 @@ class FaultResult(_FaultResult, total=False):
 class _FaultResultState(TypedDict):
     active: List[str]
     always_finish_activities: Optional[bool]
-    ballast_bytes: Optional[float]
+    ballast_bytes: Optional[int]
     battery_saver: Optional[bool]
     data_readonly: Optional[bool]
     data_saver: Optional[bool]
     doze: Optional[bool]
     idle_state: Optional[str]
-    memory_pressure_mb: Optional[float]
+    memory_pressure_mb: Optional[int]
     packages: List[FaultResultStatePackagesItem]
     selinux: Optional[str]
     storage: Optional[FaultResultStateStorage]
@@ -2326,20 +2400,20 @@ class FaultResultStateProfilesItem(TypedDict):
 
 
 class FaultResultStateStorage(TypedDict):
-    free_bytes: float
-    total_bytes: float
+    free_bytes: int
+    total_bytes: int
 
 
 class _FaultStateResult(TypedDict):
     active: List[str]
     always_finish_activities: Optional[bool]
-    ballast_bytes: Optional[float]
+    ballast_bytes: Optional[int]
     battery_saver: Optional[bool]
     data_readonly: Optional[bool]
     data_saver: Optional[bool]
     doze: Optional[bool]
     idle_state: Optional[str]
-    memory_pressure_mb: Optional[float]
+    memory_pressure_mb: Optional[int]
     packages: List[FaultStateResultPackagesItem]
     selinux: Optional[str]
     storage: Optional[FaultStateResultStorage]
@@ -2381,8 +2455,8 @@ class FaultStateResultProfilesItem(TypedDict):
 
 
 class FaultStateResultStorage(TypedDict):
-    free_bytes: float
-    total_bytes: float
+    free_bytes: int
+    total_bytes: int
 
 
 class Finding(TypedDict):
@@ -2398,45 +2472,45 @@ class Finding(TypedDict):
 
 
 class _Flow(TypedDict):
-    bytes_down: float
-    bytes_up: float
+    bytes_down: int
+    bytes_up: int
     host: str
     method: str
-    millis: float
+    millis: int
     outcome: str
-    port: float
-    proxy_id: float
-    seq: float
-    started: float
-    started_ms: float
+    port: int
+    proxy_id: int
+    seq: int
+    started: int
+    started_ms: int
 
 
 class Flow(_Flow, total=False):
     breakpoint: str
     bundle_id: str
-    client_port: float
+    client_port: int
     content_type: str
     inspect: Literal["decrypted", "plain", "pinned", "passthrough"]
     inspect_note: str
     mocked: str
     path: str
-    pid: float
+    pid: int
     process: str
     protocol: str
-    replay_of: float
+    replay_of: int
     request_body: Body
-    request_body_size: float
+    request_body_size: int
     request_headers: List[List[str]]
     response_body: Body
-    response_body_size: float
+    response_body_size: int
     response_headers: List[List[str]]
     scheme: str
-    status: float
-    ttfb_ms: float
+    status: int
+    ttfb_ms: int
     url: str
-    ws_dropped: float
+    ws_dropped: int
     ws_frames: List[WsFrame]
-    ws_next: float
+    ws_next: int
     ws_open: bool
 
 
@@ -2446,7 +2520,7 @@ class _FocusNavigateResult(TypedDict):
     path: List[FocusNavigateResultPathItem]
     selected: bool
     status: Literal["focused", "max_steps", "stuck"]
-    steps: float
+    steps: int
     success: bool
 
 
@@ -2458,9 +2532,9 @@ class FocusNavigateResult(_FocusNavigateResult, total=False):
 
 
 class _FocusNavigateResultPathItem(TypedDict):
-    bounds: Dict[str, Any]
+    bounds: Bounds
     node: str
-    window: float
+    window: int
 
 
 class FocusNavigateResultPathItem(_FocusNavigateResultPathItem, total=False):
@@ -2471,20 +2545,20 @@ class FocusNavigateResultPathItem(_FocusNavigateResultPathItem, total=False):
 
 
 class FoldResult(TypedDict, total=False):
-    angle: Optional[float]
+    angle: Optional[float]  # None or absent: no value
     angle_source: str
-    band: Optional[str]
+    band: Optional[str]  # None or absent: no value
     device_state: str
     display: str
     display_source: str
-    duration: Optional[float]
+    duration: Optional[float]  # None or absent: no value
     folded: bool
     height: float
     motion: str
-    orientation: Optional[str]
+    orientation: Optional[str]  # None or absent: no value
     posture: str
     postures: List[str]
-    profile: Optional[str]
+    profile: Optional[str]  # None or absent: no value
     seconds: float
     springboard_posture: str
     target: float
@@ -2499,12 +2573,12 @@ class _ForegroundResult(TypedDict):
     keyguard_showing: Optional[bool]
     locked: Optional[bool]
     orientation: Optional[str]
-    pid: Optional[float]
+    pid: Optional[int]
     rotation: Optional[float]
     screen_on: Optional[bool]
     secure: Optional[bool]
-    task_id: Optional[float]
-    user: Optional[float]
+    task_id: Optional[int]
+    user: Optional[int]
 
 
 class ForegroundResult(_ForegroundResult, total=False):
@@ -2522,7 +2596,7 @@ class FormFactorsResultItem(_FormFactorsResultItem, total=False):
     label: str
     profile: Profile
     reason: str
-    sub_platform: Optional[str]
+    sub_platform: Optional[str]  # None or absent: no value
 
 
 class FormFactorsResultItemInputsItem(TypedDict):
@@ -2541,15 +2615,15 @@ class Frame(_Frame, total=False):
 
 
 class FrameStatsResult(TypedDict):
-    age_ms: float
-    deadline_missed: float
+    age_ms: int
+    deadline_missed: int
     device: str
     fps_moving: Optional[float]
-    high_input_latency: float
-    idle_gaps: float
-    janky_frames: float
+    high_input_latency: int
+    idle_gaps: int
+    janky_frames: int
     janky_pct: Optional[float]
-    missed_vsync: float
+    missed_vsync: int
     moving_s: float
     p50_ms: Optional[float]
     p90_ms: Optional[float]
@@ -2559,35 +2633,35 @@ class FrameStatsResult(TypedDict):
     platform: str
     refresh_hz: Optional[float]
     reset: bool
-    slow_bitmap_uploads: float
-    slow_draw_commands: float
-    slow_ui_thread: float
+    slow_bitmap_uploads: int
+    slow_draw_commands: int
+    slow_ui_thread: int
     source: str
-    total_frames: float
+    total_frames: int
 
 
 class FramesResult(TypedDict):
     device: str
     fps: float
-    frames: float
+    frames: int
     idle: bool
     idle_s: float
     interval_p50_ms: Optional[float]
     interval_p95_ms: Optional[float]
     interval_p99_ms: Optional[float]
     jank: str
-    long: float
+    long: int
     platform: str
     since_s: float
     source: str
-    total: float
+    total: int
     vsync_hz: float
     window_s: float
 
 
 class _GetpropResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    count: float
+    count: int
     properties: Dict[str, Optional[str]]
 
 
@@ -2606,7 +2680,7 @@ class GlobalActionResult(_GlobalActionResult, total=False):
 
 
 class _Golden(TypedDict):
-    created_unix: float
+    created_unix: int
     device_type: str
     name: str
     runtime: str
@@ -2619,7 +2693,7 @@ class _Golden(TypedDict):
 
 
 class Golden(_Golden, total=False):
-    profile: Optional[str]
+    profile: Optional[str]  # None or absent: no value
 
 
 class _GoldenEnsureResult(TypedDict):
@@ -2640,16 +2714,16 @@ class GoldenEnsureResultReplaced(TypedDict):
 
 
 _GymCheckResult = TypedDict("_GymCheckResult", {
-    "errors": "float",
-    "failed": "float",
-    "judged": "float",
+    "errors": "int",
+    "failed": "int",
+    "judged": "int",
     "params": "Dict[str, str]",
     "pass": "bool",
-    "passed": "float",
+    "passed": "int",
     "results": "List[GymCheckResultResultsItem]",
     "score": "float",
     "task": "Optional[str]",
-    "total": "float",
+    "total": "int",
     "which": "Literal[\"success\", \"precondition\"]",
 })
 
@@ -2663,7 +2737,7 @@ class GymCheckResult(_GymCheckResult, total=False):
 
 class _GymCheckResultResultsItem(TypedDict):
     detail: str
-    index: float
+    index: int
     kind: str
     passed: bool
     status: Literal["pass", "fail", "error", "judge"]
@@ -2676,30 +2750,30 @@ class GymCheckResultResultsItem(_GymCheckResultResultsItem, total=False):
 
 class _HangWatchResult(TypedDict):
     bundle_id: Optional[str]
-    pid: float
+    pid: int
     watching: bool
 
 
 class HangWatchResult(_HangWatchResult, total=False):
     events: List[HangWatchResultEventsItem]
-    threshold_ms: float
+    threshold_ms: int
 
 
 class _HangWatchResultEventsItem(TypedDict):
-    at_ms: float
+    at_ms: int
     bundle_id: Optional[str]
     error: Optional[str]
     kind: str
-    pid: float
-    seq: float
+    pid: int
+    seq: int
     stack: Optional[str]
-    threshold_ms: float
+    threshold_ms: int
 
 
 class HangWatchResultEventsItem(_HangWatchResultEventsItem, total=False):
     source: str
     stall_kind: str
-    stalled_ms: float
+    stalled_ms: int
 
 
 class _HapticsResult(TypedDict):
@@ -2711,39 +2785,39 @@ class _HapticsResult(TypedDict):
 
 
 class HapticsResult(_HapticsResult, total=False):
-    collapsed: float
-    count: float
+    collapsed: int
+    count: int
     fallback_reason: str
     since: str
-    unparsed: float
+    unparsed: int
     unparsed_lines: List[str]
 
 
 class _HapticsResultEventsItem(TypedDict):
     amplitude: Optional[float]
-    at_ms: float
-    duration_ms: Optional[float]
+    at_ms: int
+    duration_ms: Optional[int]
     kind: Literal["oneshot", "waveform", "predefined", "composed", "other"]
     source: Literal["vibrator_service"]
     time: str
 
 
 class HapticsResultEventsItem(_HapticsResultEventsItem, total=False):
-    collapsed_before: float
+    collapsed_before: int
     effect: str
     package: str
     pattern: List[HapticsResultEventsItemPatternItem]
-    played_ms: float
+    played_ms: int
     reason: str
-    repeat: float
+    repeat: int
     status: str
-    uid: float
+    uid: int
     usage: str
 
 
 class HapticsResultEventsItemPatternItem(TypedDict):
     amplitude: Optional[float]
-    duration_ms: float
+    duration_ms: int
 
 
 class HardwareKeyboardResult(TypedDict):
@@ -2781,11 +2855,11 @@ class HelpResultItemPhysical(_HelpResultItemPhysical, total=False):
 
 class HighlightResult(TypedDict):
     backend_used: Literal["native"]
-    count: float
+    count: int
     device: str
-    expires_in_ms: float
+    expires_in_ms: int
     shapes: List[HighlightResultShapesItem]
-    ttl_ms: float
+    ttl_ms: int
 
 
 class _HighlightResultShapesItem(TypedDict):
@@ -2816,18 +2890,18 @@ class HitTestResult(TypedDict):
     hit: bool
     key: Optional[str]
     node: Optional[Dict[str, Any]]
-    seq: float
-    window: Optional[float]
+    seq: int
+    window: Optional[int]
 
 
 class _HostAppResult(TypedDict):
     backend_used: Literal["native"]
-    duration_ms: float
+    duration_ms: int
     exact: bool
     ok: bool
     output: str
     output_truncated: bool
-    pid: float
+    pid: int
     platform: Literal["android", "ios"]
     runtime: HostAppResultRuntime
     sandboxed: bool
@@ -2835,7 +2909,7 @@ class _HostAppResult(TypedDict):
     status: Literal["done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash"]
     steps: List[HostAppResultStepsItem]
     stood_in: List[HostAppResultStoodInItem]
-    timeout_s: float
+    timeout_s: int
 
 
 class HostAppResult(_HostAppResult, total=False):
@@ -2846,7 +2920,7 @@ class HostAppResult(_HostAppResult, total=False):
     package: str
     refused: HostAppResultRefused
     stack: str
-    start_ms: float
+    start_ms: int
 
 
 class _HostAppResultRefused(TypedDict):
@@ -2868,22 +2942,22 @@ class _HostAppResultRuntime(TypedDict):
 
 
 class HostAppResultRuntime(_HostAppResultRuntime, total=False):
-    api: float
+    api: int
     build: str
 
 
 class _HostAppResultScreen(TypedDict):
-    height: float
-    width: float
+    height: int
+    width: int
 
 
 class HostAppResultScreen(_HostAppResultScreen, total=False):
-    dpi: float
+    dpi: int
     scale: float
 
 
 class _HostAppResultStepsItem(TypedDict):
-    ms: float
+    ms: int
     ok: bool
     step: str
     texts: List[str]
@@ -2930,7 +3004,7 @@ class HostAppResultStoodInItem(_HostAppResultStoodInItem, _HostAppResultStoodInI
 
 
 class _HostResult(TypedDict):
-    averages: List[Dict[str, Any]]
+    averages: List[HostResultAveragesItem]
     cpu_idle_pct: Optional[HostResultCpuIdlePct]
     hogs: List[HostResultHogsItem]
     load1: Optional[HostResultLoad1]
@@ -2938,7 +3012,7 @@ class _HostResult(TypedDict):
     reasons: List[str]
     snapshot: Dict[str, Any]
     thermal_state: Optional[str]
-    thresholds: Dict[str, Any]
+    thresholds: HostResultThresholds
     verdict: HostResultVerdict
 
 
@@ -2948,16 +3022,35 @@ class HostResult(_HostResult, total=False):
     hogs_unavailable: str
 
 
+class HostResultAveragesItem(TypedDict):
+    battery_samples: int
+    free_percent: Optional[float]
+    load1: Optional[float]
+    samples: int
+    thermal_samples: HostResultAveragesItemThermalSamples
+    throttle_events: Optional[int]
+    window_s: int
+    worst_level: Literal["normal", "warning", "critical"]
+
+
+class HostResultAveragesItemThermalSamples(TypedDict):
+    critical: int
+    fair: int
+    nominal: int
+    serious: int
+    unknown: int
+
+
 class HostResultCpuIdlePct(TypedDict):
     judged: float
     now: float
 
 
 class _HostResultHogsItem(TypedDict):
-    pid: float
+    pid: int
     process: str
     respawns_per_min: float
-    since: float
+    since: int
 
 
 class HostResultHogsItem(_HostResultHogsItem, total=False):
@@ -2970,6 +3063,13 @@ class HostResultLoad1(TypedDict):
     now: float
 
 
+class HostResultThresholds(TypedDict):
+    backoff_free_gb: float
+    max_load_per_cpu: float
+    min_free_gb: float
+    min_idle_pct: float
+
+
 class HostResultVerdict(TypedDict):
     load_limit: Optional[float]
     reason: str
@@ -2978,40 +3078,40 @@ class HostResultVerdict(TypedDict):
 
 
 class _HostTestResult(TypedDict):
-    assumption_failures: float
+    assumption_failures: int
     backend_used: Literal["native", "stock"]
-    duration_ms: float
+    duration_ms: int
     ending: HostTestResultEnding
-    errors: float
-    failures: float
-    ignored: float
-    ok: float
+    errors: int
+    failures: int
+    ignored: int
+    ok: int
     output: str
     output_truncated: bool
     passed: bool
     results: List[HostTestResultResultsItem]
     status: Literal["passed", "failed", "timeout", "exit", "crash", "no_tests"]
     summary: str
-    tests: float
-    timeout_s: float
+    tests: int
+    timeout_s: int
 
 
 class HostTestResult(_HostTestResult, total=False):
     bazel: HostTestResultBazel
     fallback_reason: str
     gradle: HostTestResultGradle
-    jobs: float
+    jobs: int
     notes: List[str]
-    pids: List[float]
-    prepare_ms: float
+    pids: List[int]
+    prepare_ms: int
     runtime: HostTestResultRuntime
-    shards: float
+    shards: int
 
 
 class HostTestResultBazel(TypedDict):
     command: str
     target: str
-    test_ms: Optional[float]
+    test_ms: Optional[int]
 
 
 class _HostTestResultEnding(TypedDict):
@@ -3020,9 +3120,9 @@ class _HostTestResultEnding(TypedDict):
 
 class HostTestResultEnding(_HostTestResultEnding, total=False):
     during: HostTestResultEndingDuring
-    exit_code: float
-    signal: float
-    timeout_s: float
+    exit_code: int
+    signal: int
+    timeout_s: int
 
 
 HostTestResultEndingDuring = TypedDict("HostTestResultEndingDuring", {
@@ -3033,15 +3133,15 @@ HostTestResultEndingDuring = TypedDict("HostTestResultEndingDuring", {
 
 class HostTestResultGradle(TypedDict):
     command: str
-    reports: float
+    reports: int
     task: str
 
 
 _HostTestResultResultsItem = TypedDict("_HostTestResultResultsItem", {
     "class": "str",
-    "code": "float",
-    "current": "float",
-    "duration_ms": "float",
+    "code": "int",
+    "current": "int",
+    "duration_ms": "int",
     "status": "Literal[\"ok\", \"failure\", \"error\", \"ignored\", \"assumption_failure\"]",
     "test": "str",
 })
@@ -3052,7 +3152,7 @@ class HostTestResultResultsItem(_HostTestResultResultsItem, total=False):
 
 
 class HostTestResultRuntime(TypedDict):
-    api: Optional[float]
+    api: Optional[int]
     path: str
     profile: Literal["jvm", "framework"]
     release: str
@@ -3065,6 +3165,7 @@ class IdentityResult(TypedDict):
     env: str
     exe: Optional[str]
     state_dir: Optional[str]
+    table_hash: str
     version: str
 
 
@@ -3098,7 +3199,7 @@ class _ImeResult(TypedDict):
 class ImeResult(_ImeResult, total=False):
     fallback_reason: str
     installed: List[str]
-    previous: Optional[str]
+    previous: Optional[str]  # None or absent: no value
 
 
 class _ImportResult(TypedDict):
@@ -3111,7 +3212,7 @@ class _ImportResult(TypedDict):
 
 class ImportResult(_ImportResult, total=False):
     guest_identity: Dict[str, Any]
-    mismatch: Optional[str]
+    mismatch: Optional[str]  # None or absent: no value
     note: str
     notes: List[str]
     resume: str
@@ -3136,21 +3237,21 @@ class _InfoResult(TypedDict):
 
 
 class InfoResult(_InfoResult, total=False):
-    avd_dir: Optional[str]
+    avd_dir: Optional[str]  # None or absent: no value
     data_path: str
     disk_full: List[InfoResultDiskFullItem]
-    input: Optional[Dict[str, Any]]
-    profile: Optional[Profile]
-    running: Optional[Dict[str, Any]]
-    runtime_root: Optional[str]
-    system_image: Optional[str]
+    input: Optional[Dict[str, Any]]  # None or absent: no value
+    profile: Optional[Profile]  # None or absent: no value
+    running: Optional[Dict[str, Any]]  # None or absent: no value
+    runtime_root: Optional[str]  # None or absent: no value
+    system_image: Optional[str]  # None or absent: no value
 
 
 class InfoResultDiskFullItem(TypedDict):
     disk: str
     image: str
-    seconds: float
-    writes: float
+    seconds: int
+    writes: int
 
 
 class _InspectCaResult(TypedDict):
@@ -3169,8 +3270,8 @@ class InspectCaResultCa(TypedDict):
     expires: str
     issuer: str
     label: str
-    not_after: float
-    not_before: float
+    not_after: int
+    not_before: int
     sha256: str
     subject: str
 
@@ -3180,10 +3281,10 @@ class InspectCaResultDevicesItem(TypedDict):
     current: bool
     device: str
     inspecting: bool
-    pid: float
+    pid: int
     platform: str
-    proxy_port: Optional[float]
-    since_ms: float
+    proxy_port: Optional[int]
+    since_ms: int
 
 
 class _IntegrityResult(TypedDict):
@@ -3219,11 +3320,11 @@ class IntentResult(_IntentResult, total=False):
     handlers: List[IntentResultHandlersItem]
     intent: str
     launch_state: str
-    preferred: Optional[IntentResultPreferred]
-    resolved: Optional[IntentResultResolved]
-    result: float
+    preferred: Optional[IntentResultPreferred]  # None or absent: no value
+    resolved: Optional[IntentResultResolved]  # None or absent: no value
+    result: int
     status: str
-    total_time_ms: float
+    total_time_ms: int
     warning: str
 
 
@@ -3253,10 +3354,10 @@ class _JobsResult(TypedDict):
 
 
 class JobsResult(_JobsResult, total=False):
-    count: float
+    count: int
     fallback_reason: str
     forced: bool
-    job_id: float
+    job_id: int
     jobs: List[JobsResultJobsItem]
     namespace: str
     output: str
@@ -3266,7 +3367,7 @@ class JobsResult(_JobsResult, total=False):
 
 
 class _JobsResultJobsItem(TypedDict):
-    job_id: float
+    job_id: int
     package: str
     pending: bool
     periodic: bool
@@ -3274,15 +3375,15 @@ class _JobsResultJobsItem(TypedDict):
     running: bool
     service: str
     unsatisfied_constraints: List[str]
-    user_id: float
+    user_id: int
     work_manager: bool
 
 
 class JobsResultJobsItem(_JobsResultJobsItem, total=False):
-    earliest_run_in_ms: float
-    flex_ms: float
-    interval_ms: float
-    latest_run_in_ms: float
+    earliest_run_in_ms: int
+    flex_ms: int
+    interval_ms: int
+    latest_run_in_ms: int
     namespace: str
     network_type: str
     worker_class: str
@@ -3296,7 +3397,7 @@ class _JobsResultWorker(TypedDict):
 
 
 class JobsResultWorker(_JobsResultWorker, total=False):
-    job_id: float
+    job_id: int
     unique_name: str
 
 
@@ -3308,12 +3409,12 @@ class _JobsResultWorkersItem(TypedDict):
 
 
 class JobsResultWorkersItem(_JobsResultWorkersItem, total=False):
-    job_id: float
+    job_id: int
     unique_name: str
 
 
 class JournalResult(TypedDict):
-    count: float
+    count: int
     device: str
     dirty: bool
     entries: List[JournalResultEntriesItem]
@@ -3330,13 +3431,13 @@ class JournalResultEntriesItem(TypedDict):
     method: str
     owner: str
     prior: Dict[str, Any]
-    seq: float
+    seq: int
     state: str
 
 
 class JournalRevertResult(TypedDict):
     device: str
-    reverted: float
+    reverted: int
     steps: List[JournalRevertResultStepsItem]
 
 
@@ -3345,7 +3446,7 @@ class _JournalRevertResultStepsItem(TypedDict):
     key: str
     kind: str
     outcome: Literal["reverted", "diverged", "revert_failed"]
-    seq: float
+    seq: int
 
 
 class JournalRevertResultStepsItem(_JournalRevertResultStepsItem, total=False):
@@ -3354,14 +3455,14 @@ class JournalRevertResultStepsItem(_JournalRevertResultStepsItem, total=False):
 
 class _KeyResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    keycodes: List[float]
+    keycodes: List[int]
     keys: List[str]
     long_press: bool
 
 
 class KeyResult(_KeyResult, total=False):
     fallback_reason: str
-    hold_ms: float
+    hold_ms: int
 
 
 class _KeyboardLayoutResult(TypedDict):
@@ -3386,7 +3487,7 @@ class _KeyboardProfilesResult(TypedDict):
 
 
 class KeyboardProfilesResult(_KeyboardProfilesResult, total=False):
-    previous: Optional[str]
+    previous: Optional[str]  # None or absent: no value
 
 
 class KeyboardProfilesResultProfilesItem(TypedDict):
@@ -3404,7 +3505,7 @@ class _KeyboardResult(TypedDict):
     return_label: Optional[str]
     shown: bool
     type: Optional[str]
-    window: Optional[float]
+    window: Optional[int]
 
 
 class KeyboardResult(_KeyboardResult, total=False):
@@ -3439,7 +3540,7 @@ _KeychainItemsResultItemsItem = TypedDict("_KeychainItemsResultItemsItem", {
 class KeychainItemsResultItemsItem(_KeychainItemsResultItemsItem, total=False):
     account: str
     label: str
-    port: float
+    port: int
     server: str
     service: str
     tag: str
@@ -3461,11 +3562,11 @@ class KeystoreResult(_KeystoreResult, total=False):
 class KeystoreResultAttestation(TypedDict):
     app: Optional[KeystoreResultAttestationApp]
     attestation_security_level: str
-    attestation_version: float
+    attestation_version: int
     chain: List[KeystoreResultAttestationChainItem]
     challenge: str
     keymaster_security_level: str
-    keymaster_version: float
+    keymaster_version: int
     root_of_trust: Optional[KeystoreResultAttestationRootOfTrust]
 
 
@@ -3476,7 +3577,7 @@ class KeystoreResultAttestationApp(TypedDict):
 
 class KeystoreResultAttestationAppPackagesItem(TypedDict):
     name: str
-    version: float
+    version: int
 
 
 class KeystoreResultAttestationChainItem(TypedDict):
@@ -3492,7 +3593,7 @@ class KeystoreResultAttestationRootOfTrust(TypedDict):
 
 
 class _LaunchResult(TypedDict):
-    pid: Optional[float]
+    pid: Optional[int]
 
 
 class LaunchResult(_LaunchResult, total=False):
@@ -3502,7 +3603,7 @@ class LaunchResult(_LaunchResult, total=False):
 
 
 class _Lease(TypedDict):
-    expires_in_s: float
+    expires_in_s: int
     owner: str
     persist: bool
 
@@ -3528,8 +3629,8 @@ class Link(_Link, total=False):
 
 class LinkForwardsItem(TypedDict):
     device: str
-    host_port: Optional[float]
-    port: float
+    host_port: Optional[int]
+    port: int
 
 
 class _LinkHint(TypedDict):
@@ -3586,7 +3687,7 @@ class _LocaleResult(TypedDict):
 
 class LocaleResult(_LocaleResult, total=False):
     bundle_id: str
-    restart_ms: float
+    restart_ms: int
 
 
 class _LocationRouteResult(TypedDict):
@@ -3601,14 +3702,14 @@ class LocationRouteResult(_LocationRouteResult, total=False):
     elapsed_s: float
     error: str
     fix: LocationRouteResultFix
-    interval_ms: float
-    lap: float
-    leg: float
+    interval_ms: int
+    lap: int
+    leg: int
     loop: bool
-    points: float
+    points: int
     progress: float
     total_distance_m: float
-    updates: float
+    updates: int
 
 
 class LocationRouteResultFix(TypedDict):
@@ -3648,7 +3749,7 @@ class LogsWatchResult(_LogsWatchResult, total=False):
 
 
 class LsResultItem(TypedDict):
-    bytes: float
+    bytes: int
     dir: bool
     name: str
 
@@ -3658,11 +3759,11 @@ class _ManufacturerProfileResult(TypedDict):
 
 
 class ManufacturerProfileResult(_ManufacturerProfileResult, total=False):
-    applied: Optional[str]
+    applied: Optional[str]  # None or absent: no value
     oem: str
     profile: Dict[str, Any]
     profiles: List[Dict[str, Any]]
-    replaced: Optional[str]
+    replaced: Optional[str]  # None or absent: no value
     status: Literal["applied", "partial"]
     steps: List[ManufacturerProfileResultStepsItem]
 
@@ -3674,7 +3775,7 @@ class _ManufacturerProfileResultStepsItem(TypedDict):
 
 class ManufacturerProfileResultStepsItem(_ManufacturerProfileResultStepsItem, total=False):
     detail: str
-    value: Optional[Union[str, Dict[str, Any]]]
+    value: Optional[Union[str, Dict[str, Any]]]  # None or absent: no value
 
 
 class _MediaSessionResult(TypedDict):
@@ -3685,14 +3786,14 @@ class _MediaSessionResult(TypedDict):
 
 class MediaSessionResult(_MediaSessionResult, total=False):
     fallback_reason: str
-    handled_by: Optional[Dict[str, Any]]
+    handled_by: Optional[Dict[str, Any]]  # None or absent: no value
     key: str
     matched: bool
     previous_state: str
     restore: str
     state: str
     state_changed: bool
-    waited_ms: float
+    waited_ms: int
 
 
 class _MediaSessionResultSessionsItem(TypedDict):
@@ -3701,49 +3802,49 @@ class _MediaSessionResultSessionsItem(TypedDict):
     package: str
     state: str
     tag: str
-    user_id: float
+    user_id: int
 
 
 class MediaSessionResultSessionsItem(_MediaSessionResultSessionsItem, total=False):
     actions: List[str]
     metadata: Dict[str, Any]
-    position_ms: float
+    position_ms: int
     speed: float
 
 
 class _MemAllocSitesResult(TypedDict):
-    live_bytes: float
+    live_bytes: int
     note: str
-    pid: float
-    record_count: float
-    site_count: float
+    pid: int
+    record_count: int
+    site_count: int
     sites: List[MemAllocSitesResultSitesItem]
-    total_bytes: float
+    total_bytes: int
     truncated: bool
 
 
 class MemAllocSitesResult(_MemAllocSitesResult, total=False):
     identifier: str
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     warnings: List[str]
 
 
 class MemAllocSitesResultSitesItem(TypedDict):
-    bytes: float
-    count: float
+    bytes: int
+    count: int
     sizes: List[MemAllocSitesResultSitesItemSizesItem]
     stack: List[MemAllocSitesResultSitesItemStackItem]
-    zygote_count: float
+    zygote_count: int
 
 
 class MemAllocSitesResultSitesItemSizesItem(TypedDict):
-    count: float
-    size: float
+    count: int
+    size: int
 
 
 class _MemAllocSitesResultSitesItemStackItem(TypedDict):
@@ -3757,7 +3858,7 @@ class MemAllocSitesResultSitesItemStackItem(_MemAllocSitesResultSitesItemStackIt
 
 class _MemArtifact(TypedDict):
     app: Optional[str]
-    bytes: float
+    bytes: int
     device: str
     file: str
     format: str
@@ -3765,7 +3866,7 @@ class _MemArtifact(TypedDict):
     kind: Literal["hprof", "memgraph", "mem_report"]
     path: str
     platform: Literal["ios", "android"]
-    time: float
+    time: int
     tool: str
 
 
@@ -3775,13 +3876,13 @@ class MemArtifact(_MemArtifact, total=False):
 
 
 class MemArtifactDeleteResult(TypedDict):
-    bytes: float
+    bytes: int
     deleted: str
 
 
 class _MemArtifactResult(TypedDict):
     app: Optional[str]
-    bytes: float
+    bytes: int
     device: str
     file: str
     format: str
@@ -3789,7 +3890,7 @@ class _MemArtifactResult(TypedDict):
     kind: Literal["hprof", "memgraph", "mem_report"]
     path: str
     platform: Literal["ios", "android"]
-    time: float
+    time: int
     tool: str
 
 
@@ -3797,7 +3898,7 @@ class MemArtifactResult(_MemArtifactResult, total=False):
     base64: str
     evicted: List[str]
     note: str
-    size: float
+    size: int
     summary: Any
     text: str
     truncated: bool
@@ -3805,53 +3906,53 @@ class MemArtifactResult(_MemArtifactResult, total=False):
 
 class MemArtifactsResult(TypedDict):
     artifacts: List[MemArtifact]
-    budget_bytes: float
-    total_bytes: float
+    budget_bytes: int
+    total_bytes: int
 
 
 class _MemHeapResult(TypedDict):
     classes: List[Dict[str, Any]]
-    pid: float
+    pid: int
 
 
 class MemHeapResult(_MemHeapResult, total=False):
-    bytes: Optional[float]
-    class_count: float
+    bytes: Optional[int]  # None or absent: no value
+    class_count: int
     heaps: List[MemHeapResultHeapsItem]
     identifier: str
-    nodes: Optional[float]
+    nodes: Optional[int]  # None or absent: no value
     note: str
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     record: Record
     retained: Dict[str, Any]
     retained_error: str
     warnings: List[str]
-    zones: Optional[float]
+    zones: Optional[int]  # None or absent: no value
 
 
 class MemHeapResultHeapsItem(TypedDict):
-    bytes: float
+    bytes: int
     heap: str
-    nodes: float
+    nodes: int
 
 
 class _MemHistoryResult(TypedDict):
     address: str
     events: List[MemHistoryResultEventsItem]
-    pid: float
+    pid: int
 
 
 class MemHistoryResult(_MemHistoryResult, total=False):
     identifier: str
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     warnings: List[str]
@@ -3860,30 +3961,30 @@ class MemHistoryResult(_MemHistoryResult, total=False):
 class MemHistoryResultEventsItem(TypedDict):
     end: str
     event: str
-    size: Optional[float]
+    size: Optional[int]
     stack: List[Frame]
     start: str
 
 
 class _MemLeaksResult(TypedDict):
-    leak_count: float
+    leak_count: int
     leaks: List[Dict[str, Any]]
-    pid: float
+    pid: int
     stacks: bool
 
 
 class MemLeaksResult(_MemLeaksResult, total=False):
     abi: str
     identifier: str
-    leaked_bytes: Optional[float]
-    listed_count: float
-    malloced_bytes: Optional[float]
-    nodes: Optional[float]
+    leaked_bytes: Optional[int]  # None or absent: no value
+    listed_count: int
+    malloced_bytes: Optional[int]  # None or absent: no value
+    nodes: Optional[int]  # None or absent: no value
     note: str
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     truncated: bool
@@ -3892,38 +3993,38 @@ class MemLeaksResult(_MemLeaksResult, total=False):
 
 class _MemMeminfoResult(TypedDict):
     categories: List[Dict[str, Any]]
-    objects: Dict[str, float]
-    pid: float
+    objects: Dict[str, int]
+    pid: int
     total: Dict[str, Any]
-    total_pss_bytes: float
+    total_pss_bytes: int
 
 
 class MemMeminfoResult(_MemMeminfoResult, total=False):
     dalvik_details: List[Dict[str, Any]]
     identifier: str
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     warnings: List[str]
 
 
 class _MemVmmapResult(TypedDict):
-    pid: float
+    pid: int
     regions: List[Dict[str, Any]]
     total: Optional[Dict[str, Any]]
 
 
 class MemVmmapResult(_MemVmmapResult, total=False):
     identifier: str
-    malloc_total: Optional[Dict[str, Any]]
+    malloc_total: Optional[Dict[str, Any]]  # None or absent: no value
     malloc_zones: List[Dict[str, Any]]
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
     path: str
-    physical_footprint_bytes: Optional[float]
-    physical_footprint_peak_bytes: Optional[float]
+    physical_footprint_bytes: Optional[int]  # None or absent: no value
+    physical_footprint_peak_bytes: Optional[int]  # None or absent: no value
     process: str
     raw: str
     readonly_libraries: Dict[str, Any]
@@ -3934,27 +4035,27 @@ class MemVmmapResult(_MemVmmapResult, total=False):
 
 class MemoryResult(TypedDict):
     balloon: Literal["none", "waiting", "no_driver", "active"]
-    balloon_bytes: float
+    balloon_bytes: int
     guest: MemoryResultGuest
-    guest_ram_resident_bytes: Optional[float]
-    host_rss_bytes: Optional[float]
-    released_bytes: float
-    reported_bytes: float
+    guest_ram_resident_bytes: Optional[int]
+    host_rss_bytes: Optional[int]
+    released_bytes: int
+    reported_bytes: int
     reporting: bool
-    target_bytes: float
+    target_bytes: int
 
 
 class MemoryResultGuest(TypedDict):
-    available_bytes: Optional[float]
-    caches_bytes: Optional[float]
-    free_bytes: Optional[float]
-    total_bytes: Optional[float]
+    available_bytes: Optional[int]
+    caches_bytes: Optional[int]
+    free_bytes: Optional[int]
+    total_bytes: Optional[int]
 
 
 class _MemorySampleResult(TypedDict):
     available: bool
     devices: List[MemorySampleResultDevicesItem]
-    host_bytes: float
+    host_bytes: int
 
 
 class MemorySampleResult(_MemorySampleResult, total=False):
@@ -3962,8 +4063,8 @@ class MemorySampleResult(_MemorySampleResult, total=False):
 
 
 class MemorySampleResultDevicesItem(TypedDict):
-    footprint_bytes: float
-    processes: float
+    footprint_bytes: int
+    processes: int
     udid: str
 
 
@@ -3978,34 +4079,34 @@ class MemoryWarningResult(_MemoryWarningResult, total=False):
 
 class MethodTraceResult(TypedDict):
     app: str
-    calls: float
-    composable_calls: float
+    calls: int
+    composable_calls: int
     composables: List[TraceNode]
-    composables_truncated: float
-    duration_ms: float
+    composables_truncated: int
+    duration_ms: int
     exact: bool
     framework: str
     limits: List[str]
     methods: List[TraceNode]
-    methods_truncated: float
-    pid: float
+    methods_truncated: int
+    pid: int
     platform: str
-    records: float
+    records: int
     source: str
     threads: List[MethodTraceResultThreadsItem]
-    trace_bytes: float
+    trace_bytes: int
 
 
 class MethodTraceResultThreadsItem(TypedDict):
-    calls: float
-    id: float
+    calls: int
+    id: int
     name: str
 
 
 class _MicSourceResult(TypedDict):
     bundle_id: Optional[str]
-    delay_ms: Optional[float]
-    duration_ms: Optional[float]
+    delay_ms: Optional[int]
+    duration_ms: Optional[int]
     gain: Optional[float]
     hz: Optional[float]
     loop: Optional[bool]
@@ -4015,33 +4116,33 @@ class _MicSourceResult(TypedDict):
 
 
 class MicSourceResult(_MicSourceResult, total=False):
-    heard_ms: float
+    heard_ms: int
     state: Literal["off", "waiting", "playing", "ended"]
 
 
 class MotionTraceResult(TypedDict):
-    duration_ms: float
-    interval_ms: float
+    duration_ms: int
+    interval_ms: int
     samples: List[MotionTraceResultSamplesItem]
     sensors: List[str]
 
 
 class MotionTraceResult2(TypedDict):
-    duration_ms: float
+    duration_ms: int
     restored: bool
-    samples: float
+    samples: int
     sensors: List[str]
 
 
 class MotionTraceResultSamplesItem(TypedDict):
     sensor: str
-    t_ms: float
+    t_ms: int
     values: List[float]
 
 
 class _MultiTouchResult(TypedDict):
     finger_spacing: float
-    fingers: float
+    fingers: int
 
 
 class MultiTouchResult(_MultiTouchResult, total=False):
@@ -4060,19 +4161,19 @@ class NavGraphResult(TypedDict):
 
 class NavGraphResultScreensItem(TypedDict):
     activity: Optional[str]
-    first_seen_ms: float
+    first_seen_ms: int
     id: str
-    last_seen_ms: float
+    last_seen_ms: int
     source: str
-    visits: float
+    visits: int
 
 
 NavGraphResultTransitionsItem = TypedDict("NavGraphResultTransitionsItem", {
-    "count": "float",
-    "failures": "float",
+    "count": "int",
+    "failures": "int",
     "from": "str",
-    "id": "float",
-    "last_seen_ms": "float",
+    "id": "int",
+    "last_seen_ms": "int",
     "method": "str",
     "params": "Dict[str, Any]",
     "replayable": "bool",
@@ -4082,11 +4183,11 @@ NavGraphResultTransitionsItem = TypedDict("NavGraphResultTransitionsItem", {
 
 class _NavigateToResult(TypedDict):
     current: Optional[str]
-    duration_ms: float
+    duration_ms: int
     path: List[str]
     reached: bool
     screen: str
-    steps: float
+    steps: int
 
 
 class NavigateToResult(_NavigateToResult, total=False):
@@ -4095,19 +4196,19 @@ class NavigateToResult(_NavigateToResult, total=False):
 
 class _NetFail(TypedDict):
     ended: bool
-    hits: float
+    hits: int
     kind: Literal["refused", "dns"]
 
 
 class NetFail(_NetFail, total=False):
     duration_s: float
     host: str
-    limit: float
+    limit: int
 
 
 class _NetworkBreakpointsResult(TypedDict):
     inspecting: bool
-    rules: float
+    rules: int
 
 
 class NetworkBreakpointsResult(_NetworkBreakpointsResult, total=False):
@@ -4121,10 +4222,10 @@ class NetworkClearResult(TypedDict):
 
 
 class _NetworkFlowsResult(TypedDict):
-    dropped: float
-    first_seq: float
+    dropped: int
+    first_seq: int
     flows: List[Flow]
-    next_seq: float
+    next_seq: int
 
 
 class NetworkFlowsResult(_NetworkFlowsResult, total=False):
@@ -4134,15 +4235,15 @@ class NetworkFlowsResult(_NetworkFlowsResult, total=False):
 
 class _NetworkHarResult(TypedDict):
     bodies: bool
-    bodies_dropped: float
-    bodies_truncated: float
-    bytes: float
-    entries: float
-    flows_dropped: float
-    headers_dropped: float
+    bodies_dropped: int
+    bodies_truncated: int
+    bytes: int
+    entries: int
+    flows_dropped: int
+    headers_dropped: int
     path: str
     reveal: bool
-    tunnels_skipped: float
+    tunnels_skipped: int
 
 
 class NetworkHarResult(_NetworkHarResult, total=False):
@@ -4154,13 +4255,13 @@ class _NetworkInspectResult(TypedDict):
 
 
 class NetworkInspectResult(_NetworkInspectResult, total=False):
-    body_limit: float
+    body_limit: int
     ca: NetworkInspectResultCa
     ca_removed: bool
     guest_proxy: str
     note: str
     proxy_cleared: bool
-    proxy_port: float
+    proxy_port: int
     recovered: bool
     trust: str
     trust_note: str
@@ -4170,7 +4271,7 @@ class NetworkInspectResult(_NetworkInspectResult, total=False):
 class NetworkInspectResultCa(TypedDict):
     certificate: str
     label: str
-    not_after: float
+    not_after: int
     sha256: str
     subject: str
 
@@ -4178,7 +4279,7 @@ class NetworkInspectResultCa(TypedDict):
 class _NetworkMockResult(TypedDict):
     file: Optional[str]
     inspecting: bool
-    rules: float
+    rules: int
 
 
 class NetworkMockResult(_NetworkMockResult, total=False):
@@ -4195,7 +4296,7 @@ class NetworkMocksResult(TypedDict):
 
 class NetworkMocksResultHitsItem(TypedDict):
     ended: bool
-    hits: float
+    hits: int
     id: str
 
 
@@ -4207,27 +4308,27 @@ class NetworkPausedResult(TypedDict):
 
 class _NetworkPausedResultPausedItem(TypedDict):
     breakpoint: str
-    held_ms: float
+    held_ms: int
     host: str
     id: str
     method: str
     path: str
-    remaining_ms: float
+    remaining_ms: int
     request_headers: List[List[str]]
     stage: Literal["request", "response"]
-    started_ms: float
-    timeout_ms: float
+    started_ms: int
+    timeout_ms: int
 
 
 class NetworkPausedResultPausedItem(_NetworkPausedResultPausedItem, total=False):
     response_headers: List[List[str]]
-    status: float
+    status: int
 
 
 class NetworkReleaseResult(TypedDict):
     breakpoint: str
     edited: bool
-    held_ms: float
+    held_ms: int
     released: str
     stage: Literal["request", "response"]
 
@@ -4235,20 +4336,20 @@ class NetworkReleaseResult(TypedDict):
 class NetworkReplayResult(TypedDict):
     content_type: Optional[str]
     error: Optional[str]
-    flow: float
+    flow: int
     method: str
-    millis: float
-    new_flow: Optional[float]
+    millis: int
+    new_flow: Optional[int]
     outcome: str
     protocol: str
-    request_body_size: float
+    request_body_size: int
     response_body: Optional[Body]
-    response_body_size: Optional[float]
+    response_body_size: Optional[int]
     response_headers: List[List[str]]
-    status: Optional[float]
+    status: Optional[int]
     status_text: Optional[str]
-    trailers_dropped: float
-    ttfb_ms: Optional[float]
+    trailers_dropped: int
+    ttfb_ms: Optional[int]
     url: str
 
 
@@ -4256,7 +4357,7 @@ class _NetworkShapeResult(TypedDict):
     inject_mode: Literal["none", "launchd", "boot"]
     injected: bool
     profile: Shape
-    proxy_port: Optional[float]
+    proxy_port: Optional[int]
 
 
 class NetworkShapeResult(_NetworkShapeResult, total=False):
@@ -4273,12 +4374,12 @@ class _NetworkStateResult(TypedDict):
     boot_injected: bool
     injected: bool
     profile: Shape
-    proxy_port: Optional[float]
+    proxy_port: Optional[int]
 
 
 class NetworkStateResult(_NetworkStateResult, total=False):
     fail: NetFail
-    inspected_by: float
+    inspected_by: int
     inspecting: bool
     network_status: List[str]
     pinned: List[str]
@@ -4292,53 +4393,53 @@ class _NetworkStateResultStale(TypedDict):
 
 class NetworkStateResultStale(_NetworkStateResultStale, total=False):
     ca_sha256: List[str]
-    guest_proxy: Optional[str]
-    pid: float
-    proxy_port: Optional[float]
-    since_ms: float
+    guest_proxy: Optional[str]  # None or absent: no value
+    pid: int
+    proxy_port: Optional[int]  # None or absent: no value
+    since_ms: int
     trusted: bool
 
 
 class NetworkStatsResult(TypedDict):
-    avg_ms: Optional[float]
-    bytes_down: float
-    bytes_up: float
-    dropped: float
+    avg_ms: Optional[int]
+    bytes_down: int
+    bytes_up: int
+    dropped: int
     error_rate: float
-    errors: float
+    errors: int
     hosts: List[NetworkStatsResultHostsItem]
-    next_seq: float
-    p50_ms: Optional[float]
-    p95_ms: Optional[float]
-    requests: float
+    next_seq: int
+    p50_ms: Optional[int]
+    p95_ms: Optional[int]
+    requests: int
 
 
 class NetworkStatsResultHostsItem(TypedDict):
-    avg_ms: Optional[float]
-    bytes_down: float
-    bytes_up: float
+    avg_ms: Optional[int]
+    bytes_down: int
+    bytes_up: int
     endpoints: List[NetworkStatsResultHostsItemEndpointsItem]
     error_rate: float
-    errors: float
+    errors: int
     host: str
-    p50_ms: Optional[float]
-    p95_ms: Optional[float]
-    port: float
-    requests: float
+    p50_ms: Optional[int]
+    p95_ms: Optional[int]
+    port: int
+    requests: int
     scheme: Optional[str]
 
 
 class NetworkStatsResultHostsItemEndpointsItem(TypedDict):
-    avg_ms: Optional[float]
-    bytes_down: float
-    bytes_up: float
+    avg_ms: Optional[int]
+    bytes_down: int
+    bytes_up: int
     error_rate: float
-    errors: float
+    errors: int
     method: str
-    p50_ms: Optional[float]
-    p95_ms: Optional[float]
+    p50_ms: Optional[int]
+    p95_ms: Optional[int]
     path: Optional[str]
-    requests: float
+    requests: int
 
 
 class _NotificationPolicyResult(TypedDict):
@@ -4350,11 +4451,11 @@ class _NotificationPolicyResult(TypedDict):
 
 class NotificationPolicyResult(_NotificationPolicyResult, total=False):
     bundle_id: str
-    channels: Optional[List[NotificationPolicyResultChannelsItem]]
+    channels: Optional[List[NotificationPolicyResultChannelsItem]]  # None or absent: no value
     channels_error: str
     fallback_reason: str
-    importance: Optional[str]
-    notifications_enabled: Optional[bool]
+    importance: Optional[str]  # None or absent: no value
+    notifications_enabled: Optional[bool]  # None or absent: no value
     notifications_error: str
 
 
@@ -4368,7 +4469,7 @@ class NotificationPolicyResultChangesItem(TypedDict, total=False):
 
 class NotificationPolicyResultChannelsItem(TypedDict):
     id: str
-    importance: Optional[float]
+    importance: Optional[int]
     name: Optional[str]
 
 
@@ -4402,18 +4503,18 @@ class NotificationPostResultNotification(TypedDict):
     conversation_title: Optional[str]
     entries: List[NotificationPostResultNotificationEntriesItem]
     group_summary: bool
-    id: float
-    importance: Optional[float]
+    id: int
+    importance: Optional[int]
     key: str
     lines: List[str]
     ongoing: bool
     picture: bool
-    posted_ms: Optional[float]
+    posted_ms: Optional[int]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
-    updated_ms: Optional[float]
+    updated_ms: Optional[int]
 
 
 class NotificationPostResultNotificationEntriesItem(TypedDict):
@@ -4423,7 +4524,7 @@ class NotificationPostResultNotificationEntriesItem(TypedDict):
 
 class _NotificationResult(TypedDict):
     action: Literal["find", "wait", "tap", "dismiss", "reply", "clear_all"]
-    waited_ms: float
+    waited_ms: int
 
 
 class NotificationResult(_NotificationResult, total=False):
@@ -4433,7 +4534,7 @@ class NotificationResult(_NotificationResult, total=False):
     cleared: List[Dict[str, Any]]
     cursor: str
     fallback_reason: str
-    kept: float
+    kept: int
     locked: bool
     notification: Dict[str, Any]
     source: Literal["store", "screen"]
@@ -4442,7 +4543,7 @@ class NotificationResult(_NotificationResult, total=False):
 
 class _NotificationsResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    count: float
+    count: int
     notifications: List[NotificationsResultNotificationsItem]
 
 
@@ -4452,7 +4553,7 @@ class NotificationsResult(_NotificationsResult, total=False):
 
 class NotificationsResult2(TypedDict):
     backend_used: Literal["native"]
-    count: float
+    count: int
     notifications: List[NotificationsResult2NotificationsItem]
     source: Literal["store"]
 
@@ -4462,16 +4563,16 @@ class NotificationsResult2NotificationsItem(TypedDict):
     bundle_id: str
     identifier: str
     key: str
-    posted_ms: float
+    posted_ms: int
     subtitle: Optional[str]
     text: Optional[str]
     thread: Optional[str]
     title: Optional[str]
-    updated_ms: float
+    updated_ms: int
 
 
 class _NotificationsResult3(TypedDict):
-    count: float
+    count: int
     notifications: List[NotificationsResult3NotificationsItem]
     source: Literal["screen"]
 
@@ -4499,18 +4600,18 @@ class NotificationsResultNotificationsItem(TypedDict):
     conversation_title: Optional[str]
     entries: List[NotificationsResultNotificationsItemEntriesItem]
     group_summary: bool
-    id: float
-    importance: Optional[float]
+    id: int
+    importance: Optional[int]
     key: str
     lines: List[str]
     ongoing: bool
     picture: bool
-    posted_ms: Optional[float]
+    posted_ms: Optional[int]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
-    updated_ms: Optional[float]
+    updated_ms: Optional[int]
 
 
 class NotificationsResultNotificationsItemEntriesItem(TypedDict):
@@ -4543,12 +4644,12 @@ class NotificationsWatchResult2AddedItem(TypedDict):
     bundle_id: str
     identifier: str
     key: str
-    posted_ms: float
+    posted_ms: int
     subtitle: Optional[str]
     text: Optional[str]
     thread: Optional[str]
     title: Optional[str]
-    updated_ms: float
+    updated_ms: int
 
 
 class NotificationsWatchResult2RemovedItem(TypedDict):
@@ -4566,18 +4667,18 @@ class NotificationsWatchResultAddedItem(TypedDict):
     conversation_title: Optional[str]
     entries: List[NotificationsWatchResultAddedItemEntriesItem]
     group_summary: bool
-    id: float
-    importance: Optional[float]
+    id: int
+    importance: Optional[int]
     key: str
     lines: List[str]
     ongoing: bool
     picture: bool
-    posted_ms: Optional[float]
+    posted_ms: Optional[int]
     sub_text: Optional[str]
     tag: Optional[str]
     text: Optional[str]
     title: Optional[str]
-    updated_ms: Optional[float]
+    updated_ms: Optional[int]
 
 
 class NotificationsWatchResultAddedItemEntriesItem(TypedDict):
@@ -4598,35 +4699,35 @@ class NotifyResult(TypedDict):
 
 class _ObserveResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    captured_ns: float
+    captured_ns: int
     device: str
-    device_uptime_ms: float
+    device_uptime_ms: int
     displays: List[Dict[str, Any]]
     epoch: str
-    focus: Optional[Dict[str, Any]]
+    focus: Optional[ObserveResultFocus]
     frame: str
     platform: str
-    read_ms: float
-    seq: float
+    read_ms: int
+    seq: int
     source: str
     windows: List[ObserveResultWindowsItem]
-    wire: float
+    wire: int
 
 
 class ObserveResult(_ObserveResult, total=False):
-    a11y_focus: Optional[ObserveResultA11yFocus]
+    a11y_focus: Optional[ObserveResultA11yFocus]  # None or absent: no value
     automation: bool
     covered: List[ObserveResultCoveredItem]
-    covered_omitted: float
+    covered_omitted: int
     errors: List[ObserveResultErrorsItem]
-    foreground_activity: Optional[str]
+    foreground_activity: Optional[str]  # None or absent: no value
     hidden_regions: List[ObserveResultHiddenRegionsItem]
     incomplete: str
     keyboard: Dict[str, Any]
     other_displays: List[Dict[str, Any]]
-    primary_window: Optional[ObserveResultPrimaryWindow]
+    primary_window: Optional[ObserveResultPrimaryWindow]  # None or absent: no value
     scope: ObserveResultScope
-    screen_identity: Optional[ObserveResultScreenIdentity]
+    screen_identity: Optional[ObserveResultScreenIdentity]  # None or absent: no value
     screenshot: ObserveResultScreenshot
     sources: List[str]
     suggestions: List[ObserveResultSuggestionsItem]
@@ -4638,50 +4739,55 @@ class ObserveResult(_ObserveResult, total=False):
 
 class ObserveResultA11yFocus(TypedDict):
     node: str
-    window: float
+    window: int
 
 
 class _ObserveResultCoveredItem(TypedDict):
-    bounds: Dict[str, Any]
+    bounds: Bounds
     by: ObserveResultCoveredItemBy
     label: str
     node: str
     nodes: List[Dict[str, Any]]
-    window: float
+    window: int
 
 
 class ObserveResultCoveredItem(_ObserveResultCoveredItem, total=False):
-    nodes_omitted: float
+    nodes_omitted: int
 
 
 class ObserveResultCoveredItemBy(TypedDict):
     label: str
     node: str
-    window: float
+    window: int
 
 
 class ObserveResultErrorsItem(TypedDict):
     app: Optional[str]
     error: str
-    pid: float
+    pid: Optional[int]
+
+
+class ObserveResultFocus(TypedDict):
+    node: str
+    window: int
 
 
 class ObserveResultHiddenRegionsItem(TypedDict):
     area_percent: float
-    bounds: Dict[str, Any]
+    bounds: Bounds
     reason: str
-    window: float
+    window: int
 
 
 class ObserveResultPrimaryWindow(TypedDict):
     app: Optional[str]
-    window: float
+    window: int
 
 
 class _ObserveResultScope(TypedDict):
     applied: List[str]
-    nodes_after: float
-    nodes_before: float
+    nodes_after: int
+    nodes_before: int
 
 
 class ObserveResultScope(_ObserveResultScope, total=False):
@@ -4710,10 +4816,10 @@ class ObserveResultScreenIdentityComponents(TypedDict, total=False):
 
 
 class _ObserveResultScreenshot(TypedDict):
-    captured_ns: float
+    captured_ns: int
     height: float
-    seq: float
-    skew_ms: Optional[float]
+    seq: int
+    skew_ms: Optional[int]
     width: float
 
 
@@ -4730,7 +4836,7 @@ class ObserveResultSuggestionsItem(TypedDict):
     method: Literal["tap", "swipe"]
     params: Dict[str, Any]
     type: Literal["input", "toggle", "scroll", "navigation", "action"]
-    window: float
+    window: int
 
 
 class _ObserveResultSupplement(TypedDict):
@@ -4738,17 +4844,17 @@ class _ObserveResultSupplement(TypedDict):
 
 
 class ObserveResultSupplement(_ObserveResultSupplement, total=False):
-    nodes: float
+    nodes: int
     package: str
     reason: str
     source: str
     why: str
-    window: float
+    window: int
 
 
 class ObserveResultView(TypedDict):
-    api: Optional[float]
-    display: float
+    api: Optional[int]
+    display: int
     name: Literal["automobile", "raw"]
 
 
@@ -4760,18 +4866,18 @@ ObserveResultWindowState = TypedDict("ObserveResultWindowState", {
 
 class _ObserveResultWindowsItem(TypedDict):
     active: bool
-    app: Optional[str]
-    bounds: Dict[str, Any]
-    display: float
+    bounds: Bounds
+    display: int
     focused: bool
     hash: str
-    id: float
+    id: int
     kind: str
-    layer: float
+    layer: int
     root: Optional[Dict[str, Any]]
 
 
 class ObserveResultWindowsItem(_ObserveResultWindowsItem, total=False):
+    app: Optional[str]  # None or absent: no value
     incomplete: str
 
 
@@ -4795,12 +4901,12 @@ class _ParkResult(TypedDict):
 class ParkResult(_ParkResult, total=False):
     errors: List[str]
     frozen: bool
-    gone: float
+    gone: int
     note: str
-    passes: float
-    procs: float
+    passes: int
+    procs: int
     settle_check_s: float
-    stopped: float
+    stopped: int
 
 
 class _Parked(TypedDict):
@@ -4811,25 +4917,25 @@ class _Parked(TypedDict):
 class Parked(_Parked, total=False):
     errors: List[str]
     frozen: bool
-    gone: float
+    gone: int
     note: str
-    passes: float
-    procs: float
-    stopped: float
+    passes: int
+    procs: int
+    stopped: int
 
 
 _PerfBaselineResult = TypedDict("_PerfBaselineResult", {
-    "created": "float",
+    "created": "int",
     "device": "str",
     "expired": "bool",
-    "expires": "float",
-    "from": "float",
+    "expires": "int",
+    "from": "int",
     "host_load": "Optional[float]",
     "metrics": "Dict[str, PerfBaselineResultMetricsValue]",
     "name": "str",
-    "runs": "float",
-    "to": "float",
-    "updated": "float",
+    "runs": "int",
+    "to": "int",
+    "updated": "int",
     "weight": "float",
 })
 
@@ -4842,7 +4948,7 @@ class PerfBaselineResult(_PerfBaselineResult, total=False):
 
 
 class _PerfBaselineResultMetricsValue(TypedDict):
-    samples: float
+    samples: int
     spread: Dict[str, float]
     stats: Dict[str, float]
 
@@ -4864,16 +4970,16 @@ class PerfBaselinesResult2(TypedDict):
 
 PerfBaselinesResultBaselinesItem = TypedDict("PerfBaselinesResultBaselinesItem", {
     "app": "Optional[str]",
-    "created": "float",
+    "created": "int",
     "device": "str",
     "expired": "bool",
-    "expires": "float",
-    "from": "float",
+    "expires": "int",
+    "from": "int",
     "metrics": "List[str]",
     "name": "str",
-    "runs": "float",
-    "to": "float",
-    "updated": "float",
+    "runs": "int",
+    "to": "int",
+    "updated": "int",
 })
 
 
@@ -4884,7 +4990,7 @@ _PerfCheckResult = TypedDict("_PerfCheckResult", {
     "device": "str",
     "fail_on": "Literal[\"error\", \"warning\", \"never\"]",
     "form_factor": "Optional[str]",
-    "from": "float",
+    "from": "int",
     "host_load": "Optional[float]",
     "host_load_source": "Literal[\"window\", \"now\"]",
     "host_loaded": "bool",
@@ -4894,7 +5000,7 @@ _PerfCheckResult = TypedDict("_PerfCheckResult", {
     "platform": "Literal[\"ios\", \"android\"]",
     "record": "Optional[Dict[str, Any]]",
     "results": "List[PerfCheckResultResultsItem]",
-    "to": "float",
+    "to": "int",
     "verdict": "Literal[\"pass\", \"fail\", \"not_evaluated\"]",
 })
 
@@ -4904,10 +5010,10 @@ class PerfCheckResult(_PerfCheckResult, total=False):
 
 
 PerfCheckResultCounts = TypedDict("PerfCheckResultCounts", {
-    "fail": "float",
-    "not_evaluated": "float",
-    "pass": "float",
-    "warn": "float",
+    "fail": "int",
+    "not_evaluated": "int",
+    "pass": "int",
+    "warn": "int",
 })
 
 
@@ -4922,7 +5028,7 @@ class PerfCheckResultResultsItem(TypedDict):
     op: Literal["<=", "<", ">=", ">"]
     reason: Optional[str]
     rule: str
-    samples: float
+    samples: int
     score: Optional[float]
     severity: Literal["warning", "error"]
     stat: str
@@ -4944,7 +5050,7 @@ class PerfMetricsResult(_PerfMetricsResult, total=False):
 class PerfMetricsResultDevicesItem(TypedDict):
     device: str
     metrics: List[PerfMetricsResultDevicesItemMetricsItem]
-    records: float
+    records: int
 
 
 class PerfMetricsResultDevicesItemMetricsItem(TypedDict):
@@ -4954,33 +5060,33 @@ class PerfMetricsResultDevicesItemMetricsItem(TypedDict):
 
 
 PerfMetricsResultDevicesItemMetricsItemTiersItem = TypedDict("PerfMetricsResultDevicesItemMetricsItemTiersItem", {
-    "from": "float",
-    "points": "float",
+    "from": "int",
+    "points": "int",
     "tier": "Literal[\"raw\", \"mid\", \"long\"]",
-    "to": "float",
+    "to": "int",
 })
 
 
 class _PerfRecord(TypedDict):
-    bytes: float
+    bytes: int
     device: str
     format: str
     id: str
     kind: str
     path: str
     platform: Literal["ios", "android"]
-    t0: float
-    t1: float
+    t0: int
+    t1: int
     tool: str
 
 
 class PerfRecord(_PerfRecord, total=False):
-    app: Optional[str]
+    app: Optional[str]  # None or absent: no value
     artifact: str
     dir: str
-    open_with: Optional[str]
+    open_with: Optional[str]  # None or absent: no value
     summary: Any
-    tool_version: Optional[str]
+    tool_version: Optional[str]  # None or absent: no value
 
 
 class _PerfRecordCompareResult(TypedDict):
@@ -4989,7 +5095,7 @@ class _PerfRecordCompareResult(TypedDict):
     changes: List[PerfRecordCompareResultChangesItem]
     device: str
     id: str
-    omitted: float
+    omitted: int
     other: str
     query: Literal["compare"]
 
@@ -5011,7 +5117,7 @@ class PerfRecordCompareResultChangesItem(_PerfRecordCompareResultChangesItem, to
 
 
 class PerfRecordDeleteResult(TypedDict):
-    bytes: float
+    bytes: int
     deleted: str
 
 
@@ -5032,18 +5138,18 @@ class _PerfRecordQueryResult(TypedDict):
 class PerfRecordQueryResult(_PerfRecordQueryResult, total=False):
     basis: str
     frame_timeline: Dict[str, Any]
-    frames: float
+    frames: int
     functions: List[PerfRecordQueryResultFunctionsItem]
     gc: Dict[str, Any]
     hangs: Any
-    late: float
+    late: int
     late_reasons: List[PerfRecordQueryResultLateReasonsItem]
-    omitted: float
+    omitted: int
     roots: List[Dict[str, Any]]
-    samples: float
+    samples: int
     source: Literal["perfetto", "xctrace"]
     top: List[Dict[str, Any]]
-    total_weight: float
+    total_weight: int
     truncated: PerfRecordQueryResultTruncated
     unavailable: str
     unit: Literal["samples", "nanos"]
@@ -5053,9 +5159,9 @@ class PerfRecordQueryResult(_PerfRecordQueryResult, total=False):
 class _PerfRecordQueryResultFunctionsItem(TypedDict):
     function: str
     self_pct: float
-    self_weight: float
+    self_weight: int
     total_pct: float
-    total_weight: float
+    total_weight: int
 
 
 class PerfRecordQueryResultFunctionsItem(_PerfRecordQueryResultFunctionsItem, total=False):
@@ -5063,12 +5169,12 @@ class PerfRecordQueryResultFunctionsItem(_PerfRecordQueryResultFunctionsItem, to
 
 
 class PerfRecordQueryResultLateReasonsItem(TypedDict):
-    frames: float
+    frames: int
     reason: str
 
 
 class _PerfRecordQueryResultTruncated(TypedDict):
-    events: float
+    events: int
 
 
 class PerfRecordQueryResultTruncated(_PerfRecordQueryResultTruncated, total=False):
@@ -5084,9 +5190,9 @@ class PerfRecordsResult(_PerfRecordsResult, total=False):
 
 
 class PerfRetention(TypedDict):
-    long_d: float
-    mid_d: float
-    raw_h: float
+    long_d: int
+    mid_d: int
+    raw_h: int
     records_gb: float
 
 
@@ -5101,18 +5207,18 @@ class PerfRetentionResult(_PerfRetentionResult, total=False):
 
 
 class PerfRetentionResultPruned(TypedDict):
-    record_bytes: float
-    records: float
-    segment_bytes: float
-    segments: float
+    record_bytes: int
+    records: int
+    segment_bytes: int
+    segments: int
 
 
 _PerfSeriesResult = TypedDict("_PerfSeriesResult", {
     "device": "str",
-    "from": "float",
+    "from": "int",
     "records": "List[PerfRecord]",
     "series": "List[PerfSeriesResultSeriesItem]",
-    "to": "float",
+    "to": "int",
 })
 
 
@@ -5124,18 +5230,18 @@ class PerfSeriesResultSeriesItem(TypedDict):
     metric: str
     points: List[PerfSeriesResultSeriesItemPointsItem]
     raw: bool
-    step_ms: float
+    step_ms: int
     tier: Literal["raw", "mid", "long"]
     unit: Optional[str]
 
 
 class PerfSeriesResultSeriesItemPointsItem(TypedDict):
-    count: float
+    count: int
     max: float
     mean: float
     min: float
     p95: float
-    t: float
+    t: int
 
 
 class _PerfWatchResult(TypedDict):
@@ -5151,7 +5257,7 @@ class PerfWatchResult(_PerfWatchResult, total=False):
 
 
 class PerfWatchResultSamplesItem(TypedDict):
-    t: float
+    t: int
     values: Dict[str, Any]
 
 
@@ -5179,7 +5285,7 @@ class PlanCancelResult(TypedDict):
 
 
 class PlanListResult(TypedDict):
-    count: float
+    count: int
     dir: str
     plans: List[PlanListResultPlansItem]
 
@@ -5192,17 +5298,17 @@ class _PlanListResultPlansItem(TypedDict):
 class PlanListResultPlansItem(_PlanListResultPlansItem, total=False):
     error: str
     name: str
-    steps: float
+    steps: int
 
 
 class _PlanRunResult(TypedDict):
     device: str
-    duration_ms: float
-    ended_ms: float
-    pid: float
+    duration_ms: int
+    ended_ms: int
+    pid: int
     plan: str
     run: str
-    started_ms: float
+    started_ms: int
     status: Literal["passed", "failed", "canceled", "interrupted", "skipped"]
     steps: List[PlanRunResultStepsItem]
 
@@ -5212,12 +5318,12 @@ class PlanRunResult(_PlanRunResult, total=False):
 
 
 class _PlanRunResultStepsItem(TypedDict):
-    attempts: float
+    attempts: int
     calls: List[PlanRunResultStepsItemCallsItem]
-    duration_ms: float
-    end_ms: float
-    index: float
-    start_ms: float
+    duration_ms: int
+    end_ms: int
+    index: int
+    start_ms: int
     status: Literal["passed", "skipped", "failed", "interrupted"]
     tool: str
 
@@ -5251,16 +5357,16 @@ class PlanRunResultStepsItemExpectationsItem(_PlanRunResultStepsItemExpectations
 
 
 class PlanRunResultStepsItemSection(TypedDict):
-    device_count: float
-    hold_ms: float
+    device_count: int
+    hold_ms: int
     lock: str
     steps: List[PlanRunResultStepsItemSectionStepsItem]
-    wait_ms: float
+    wait_ms: int
 
 
 class _PlanRunResultStepsItemSectionStepsItem(TypedDict):
-    attempts: float
-    index: float
+    attempts: int
+    index: int
     status: str
     tool: str
 
@@ -5272,50 +5378,50 @@ class PlanRunResultStepsItemSectionStepsItem(_PlanRunResultStepsItemSectionSteps
 
 
 class PlanRunsResult(TypedDict):
-    days: float
+    days: int
     failures: List[PlanRunsResultFailuresItem]
     plans: List[PlanRunsResultPlansItem]
     runs: List[PlanRunsResultRunsItem]
-    total: float
+    total: int
 
 
 class PlanRunsResultFailuresItem(TypedDict):
-    count: float
+    count: int
     devices: List[str]
     error: str
-    first_started_ms: float
-    index: Optional[float]
+    first_started_ms: int
+    index: Optional[int]
     label: Optional[str]
     last_run: str
-    last_started_ms: float
+    last_started_ms: int
     plan: str
     tool: Optional[str]
 
 
 class PlanRunsResultPlansItem(TypedDict):
-    average_ms: Optional[float]
-    deviation_ms: Optional[float]
-    failed: float
-    last_ms: float
-    last_started_ms: float
+    average_ms: Optional[int]
+    deviation_ms: Optional[int]
+    failed: int
+    last_ms: int
+    last_started_ms: int
     last_status: str
     pass_rate: Optional[float]
-    passed: float
+    passed: int
     plan: str
-    runs: float
+    runs: int
     steps: List[PlanRunsResultPlansItemStepsItem]
 
 
 class _PlanRunsResultPlansItemStepsItem(TypedDict):
-    average_ms: Optional[float]
-    deviation_ms: Optional[float]
-    failed: float
-    index: float
-    last_ms: float
-    last_started_ms: float
+    average_ms: Optional[int]
+    deviation_ms: Optional[int]
+    failed: int
+    index: int
+    last_ms: int
+    last_started_ms: int
     last_status: str
     pass_rate: Optional[float]
-    passed: float
+    passed: int
     tool: str
 
 
@@ -5327,20 +5433,20 @@ class _PlanRunsResultRunsItem(TypedDict):
     device: Optional[str]
     plan: Optional[str]
     run: str
-    started_ms: float
+    started_ms: int
     status: str
-    steps: float
+    steps: int
 
 
 class PlanRunsResultRunsItem(_PlanRunsResultRunsItem, total=False):
-    duration_ms: float
-    ended_ms: float
+    duration_ms: int
+    ended_ms: int
     error: str
     failed_step: PlanRunsResultRunsItemFailedStep
 
 
 class _PlanRunsResultRunsItemFailedStep(TypedDict):
-    index: float
+    index: int
     tool: str
 
 
@@ -5355,43 +5461,43 @@ class _PlanStatusResult(TypedDict):
 
 class PlanStatusResult(_PlanStatusResult, total=False):
     device: str
-    duration_ms: float
-    ended_ms: float
+    duration_ms: int
+    ended_ms: int
     error: str
     plan: str
-    started_ms: float
+    started_ms: int
     steps: List[Dict[str, Any]]
 
 
 class PlanSuiteResult(TypedDict):
-    canceled: float
+    canceled: int
     device: str
     dir: str
-    duration_ms: float
-    errors: float
-    failed: float
-    interrupted: float
-    not_run: float
-    passed: float
+    duration_ms: int
+    errors: int
+    failed: int
+    interrupted: int
+    not_run: int
+    passed: int
     report: str
     reruns: List[str]
     results: List[PlanSuiteResultResultsItem]
-    skipped: float
-    started_ms: float
+    skipped: int
+    started_ms: int
     status: Literal["passed", "failed"]
     suite: str
-    total: float
+    total: int
 
 
 class _PlanSuiteResultResultsItem(TypedDict):
-    index: float
+    index: int
     path: str
     plan: str
     status: Literal["passed", "skipped", "failed", "canceled", "interrupted", "error", "not_run"]
 
 
 class PlanSuiteResultResultsItem(_PlanSuiteResultResultsItem, total=False):
-    duration_ms: float
+    duration_ms: int
     error: str
     name: str
     record: str
@@ -5451,17 +5557,17 @@ class PoolSetResult(TypedDict):
 
 class _PoolSetResultPool(TypedDict):
     candidates: List[str]
-    idle_ttl_s: float
-    max_uses: float
+    idle_ttl_s: int
+    max_uses: int
     park: bool
     platform: Literal["android", "ios"]
-    quarantine_after: float
+    quarantine_after: int
     reset: str
-    warm_min: float
+    warm_min: int
 
 
 class PoolSetResultPool(_PoolSetResultPool, total=False):
-    max: float
+    max: int
     requirements: Dict[str, Any]
 
 
@@ -5477,31 +5583,31 @@ class PoolsResultPoolsItem(_PoolsResultPoolsItem, total=False):
     candidates: List[str]
     draining: bool
     error: str
-    held_by: Optional[str]
-    idle_ttl_s: float
-    max: Optional[float]
-    max_uses: float
+    held_by: Optional[str]  # None or absent: no value
+    idle_ttl_s: int
+    max: Optional[int]  # None or absent: no value
+    max_uses: int
     members: List[PoolsResultPoolsItemMembersItem]
     next: List[PoolsResultPoolsItemNextItem]
     park: bool
     platform: Literal["android", "ios"]
-    quarantine_after: float
-    requirements: Optional[Dict[str, Any]]
+    quarantine_after: int
+    requirements: Optional[Dict[str, Any]]  # None or absent: no value
     reset: str
     verdict: Literal["admit", "hold", "backoff"]
-    warm_min: float
+    warm_min: int
 
 
 class PoolsResultPoolsItemMembersItem(TypedDict):
     created: bool
-    failures: float
+    failures: int
     id: str
-    idle_since_s: float
+    idle_since_s: int
     lost: bool
     parked: bool
     platform: Literal["android", "ios"]
     state: Literal["creating", "warming", "idle", "assigned", "resetting", "quarantined", "destroying"]
-    uses: float
+    uses: int
 
 
 class _PoolsResultPoolsItemNextItem(TypedDict):
@@ -5509,7 +5615,7 @@ class _PoolsResultPoolsItemNextItem(TypedDict):
 
 
 class PoolsResultPoolsItemNextItem(_PoolsResultPoolsItemNextItem, total=False):
-    count: float
+    count: int
     id: str
     reason: str
 
@@ -5525,13 +5631,13 @@ class PortReverseResult(_PortReverseResult, total=False):
 
 class _PortReverseResultReversesItem(TypedDict):
     active: Optional[bool]
-    device_port: float
-    host_port: float
+    device_port: int
+    host_port: int
     recorded: bool
 
 
 class PortReverseResultReversesItem(_PortReverseResultReversesItem, total=False):
-    reachable: Optional[bool]
+    reachable: Optional[bool]  # None or absent: no value
     unreachable_reason: str
 
 
@@ -5573,7 +5679,7 @@ class _PrefsWatchResult(TypedDict):
 
 class PrefsWatchResult(_PrefsWatchResult, total=False):
     ended: bool
-    missed: float
+    missed: int
     reset: bool
 
 
@@ -5611,21 +5717,21 @@ class PrivacyResult(_PrivacyResult, total=False):
     fallback_reason: str
     installed: bool
     permissions: Dict[str, Optional[bool]]
-    target_sdk: Optional[float]
+    target_sdk: Optional[int]  # None or absent: no value
 
 
 class _PrivacyResultStatesValue(TypedDict):
-    state: Optional[Union[Literal["granted"], Literal["denied"], Literal["limited"], Literal["provisional"], Literal["ephemeral"], Literal["not_determined"]]]
+    state: Optional[Literal["granted", "denied", "limited", "provisional", "ephemeral", "not_determined"]]
 
 
 class PrivacyResultStatesValue(_PrivacyResultStatesValue, total=False):
-    auth_value: Optional[float]
-    authorization: Optional[float]
+    auth_value: Optional[int]  # None or absent: no value
+    authorization: Optional[int]  # None or absent: no value
     error: str
     flags: List[str]
-    granted: Optional[bool]
+    granted: Optional[bool]  # None or absent: no value
     service: str
-    settings: Optional[PrivacyResultStatesValueSettings]
+    settings: Optional[PrivacyResultStatesValueSettings]  # None or absent: no value
 
 
 class PrivacyResultStatesValueSettings(TypedDict):
@@ -5642,13 +5748,13 @@ class _ProcessesResultItem(TypedDict):
     elapsed: str
     name: str
     path: str
-    pid: float
-    ppid: float
-    rss_kb: float
+    pid: int
+    ppid: int
+    rss_kb: int
 
 
 class ProcessesResultItem(_ProcessesResultItem, total=False):
-    package: Optional[str]
+    package: Optional[str]  # None or absent: no value
 
 
 class Profile(TypedDict):
@@ -5680,56 +5786,56 @@ class _ProfileResult(TypedDict):
 
 
 class ProfileResult(_ProfileResult, total=False):
-    already: float
-    disabled: float
-    enabled: float
+    already: int
+    disabled: int
+    enabled: int
     not_loaded: List[str]
-    posters_stopped: float
+    posters_stopped: int
 
 
 class ProfileVmResult(TypedDict):
-    dropped: float
-    duration_ms: float
+    dropped: int
+    duration_ms: int
     folded: str
     kernel_symbols: bool
     limits: List[str]
-    missed_rounds: float
+    missed_rounds: int
     overhead: ProfileVmResultOverhead
     platform: str
     rate_hz: float
     raw: str
     requested_hz: float
-    rounds: float
-    samples: float
+    rounds: int
+    samples: int
     shares: ProfileVmResultShares
-    slowed: float
+    slowed: int
     top: List[ProfileVmResultTopItem]
     trace: str
-    unreadable: float
-    vcpus: float
+    unreadable: int
+    vcpus: int
 
 
 class ProfileVmResultOverhead(TypedDict):
     fraction: float
-    per_sample_ns: float
+    per_sample_ns: int
 
 
 class ProfileVmResultShares(TypedDict):
-    idle: float
-    kernel: float
+    idle: int
+    kernel: int
     kernel_of_busy: float
-    user: float
+    user: int
 
 
 class ProfileVmResultTopItem(TypedDict):
     function: str
     kind: Literal["kernel", "native", "jit", "unknown"]
-    samples: float
+    samples: int
     share_of_busy: float
 
 
 class _PrototypeExportResult(TypedDict):
-    bytes: float
+    bytes: int
     format: Literal["compose", "swiftui", "embed", "web"]
     id: Any
     sha256: str
@@ -5738,7 +5844,7 @@ class _PrototypeExportResult(TypedDict):
 
 class PrototypeExportResult(_PrototypeExportResult, total=False):
     device: str
-    device_revision: float
+    device_revision: int
     frame: str
     icons_missing: List[str]
     images_missing: List[str]
@@ -5746,22 +5852,22 @@ class PrototypeExportResult(_PrototypeExportResult, total=False):
     package: str
     path: str
     requires: List[str]
-    revision: float
-    revisions: List[float]
+    revision: int
+    revisions: List[int]
     source: str
 
 
 class PrototypeLaunchResult(TypedDict):
     backend_used: str
-    pid: float
+    pid: int
     prototype: PrototypeLaunchResultPrototype
 
 
 class _PrototypeLaunchResultPrototype(TypedDict):
     agent_version: str
     capabilities: List[str]
-    port: float
-    protocol_version: float
+    port: int
+    protocol_version: int
     token: str
 
 
@@ -5774,49 +5880,49 @@ class _PrototypeResult(TypedDict):
 
 
 class PrototypeResult(_PrototypeResult, total=False):
-    advanced_ms: float
-    bytes: float
-    cleared: float
+    advanced_ms: int
+    bytes: int
+    cleared: int
     connected: bool
     deleted: bool
     delivered: str
-    device: Dict[str, Any]
-    device_revision: Optional[float]
+    device: Union[str, Dict[str, Any]]
+    device_revision: Optional[int]  # None or absent: no value
     dismissed: List[str]
     ended: List[str]
-    event: Optional[PrototypeResultEvent]
-    fired: Optional[float]
+    event: Optional[PrototypeResultEvent]  # None or absent: no value
+    fired: Optional[int]  # None or absent: no value
     id: str
     into: str
     item: str
     items: List[Dict[str, Any]]
     media_sent: str
     path: str
-    pin: Optional[Dict[str, Any]]
+    pin: Optional[Dict[str, Any]]  # None or absent: no value
     pin_error: str
     preview: PrototypeResultPreview
     prototypes: Union[List[PrototypeResultPrototypesItem], Dict[str, Any]]
     queued: str
     removed: List[str]
     restarted: bool
-    revision: float
-    saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]
-    screen: Optional[PrototypeResultScreen]
+    revision: int
+    saved: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]]  # None or absent: no value
+    screen: Optional[PrototypeResultScreen]  # None or absent: no value
     sha256: str
     simulated: bool
     stood_in: List[Dict[str, Any]]
-    supported_commands: Optional[List[str]]
+    supported_commands: Optional[List[str]]  # None or absent: no value
     timed_out: bool
     uploaded: List[str]
     via: Literal["host_art", "ctrlproxy", "prototype_agent"]
-    waited_ms: float
+    waited_ms: int
 
 
 class PrototypeResultEvent(TypedDict):
     kind: str
     name: Optional[str]
     payload: Any
-    sequence: float
+    sequence: int
 
 
 class _PrototypeResultPreview(TypedDict):
@@ -5825,30 +5931,30 @@ class _PrototypeResultPreview(TypedDict):
 
 class PrototypeResultPreview(_PrototypeResultPreview, total=False):
     page_url: str
-    port: float
+    port: int
     url: str
 
 
 class PrototypeResultPrototypesItem(TypedDict):
     events: Optional[PrototypeResultPrototypesItemEvents]
     id: str
-    revision: Optional[float]
+    revision: Optional[int]
     revisions: List[PrototypeResultPrototypesItemRevisionsItem]
     shown: bool
 
 
 class PrototypeResultPrototypesItemEvents(TypedDict):
-    dropped: float
-    last_sequence: Optional[float]
-    pending: float
+    dropped: int
+    last_sequence: Optional[int]
+    pending: int
 
 
 class PrototypeResultPrototypesItemRevisionsItem(TypedDict):
-    bytes: float
-    device_revision: Optional[float]
+    bytes: int
+    device_revision: Optional[int]
     operation: Literal["show", "patch"]
-    revision: float
-    time_ms: float
+    revision: int
+    time_ms: int
 
 
 class PrototypeResultScreen(TypedDict):
@@ -5907,7 +6013,7 @@ class PrototypeRunResultStepsItem(_PrototypeRunResultStepsItem, total=False):
 class _PrototypeStampResult(TypedDict):
     assets: List[str]
     assets_missing: List[str]
-    duration_ms: float
+    duration_ms: int
     icon: Literal["asset", "monogram", "template"]
     icon_background: str
     id: str
@@ -5921,7 +6027,7 @@ class _PrototypeStampResult(TypedDict):
 
 class PrototypeStampResult(_PrototypeStampResult, total=False):
     bundle_id: str
-    bytes: float
+    bytes: int
     package: str
     sha256: str
     signer: str
@@ -5941,21 +6047,21 @@ class _PullFileResult(TypedDict):
 class PullFileResult(_PullFileResult, total=False):
     apks: List[PullFileResultApksItem]
     bundle_id: str
-    bytes: float
+    bytes: int
     device_path: str
     fallback_reason: str
     host_path: str
 
 
 class PullFileResultApksItem(TypedDict):
-    bytes: float
+    bytes: int
     device_path: str
     host_path: str
 
 
 class _PushFileResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    bytes: float
+    bytes: int
     device_path: str
     host_path: str
 
@@ -5993,12 +6099,12 @@ Rate = TypedDict("Rate", {
 
 class ReadResult(TypedDict):
     base64: str
-    bytes: float
+    bytes: int
     text: Optional[str]
 
 
 class Reading(TypedDict):
-    area_id: float
+    area_id: int
     id: str
     property: str
     status: str
@@ -6017,31 +6123,107 @@ class ReadyResultCapacity(TypedDict):
 
 
 class ReadyResultCapacityAndroid(TypedDict):
-    free: Optional[float]
-    max: Optional[float]
+    free: Optional[int]
+    max: Optional[int]
 
 
 class ReadyResultCapacityIos(TypedDict):
-    free: Optional[float]
-    max: Optional[float]
+    free: Optional[int]
+    max: Optional[int]
+
+
+class _Receipt(TypedDict):
+    profile: str
+    session: str
+
+
+class Receipt(_Receipt, total=False):
+    acquisition: ReceiptAcquisition
+    label: str
+    owner: str
+    release: ReceiptRelease
+
+
+class _ReceiptAcquisition(TypedDict):
+    admission: Literal["reuse", "create"]
+    outcome: Literal["pending", "ready", "failed"]
+    started_at_ms: int
+
+
+class ReceiptAcquisition(_ReceiptAcquisition, total=False):
+    admission_wait_ms: int
+    api_level: int
+    apps_ms: int
+    baseline: ReceiptAcquisitionBaseline
+    boot_ms: int
+    completed_at_ms: int
+    create_ms: int
+    device_type: str
+    queue_ms: int
+    ready_ms: int
+    reasons: List[str]
+    reset_baseline: ReceiptAcquisitionResetBaseline
+    restore_ms: int
+    settle_ms: int
+    total_ms: int
+    verdict: str
+
+
+class _ReceiptAcquisitionBaseline(TypedDict):
+    kind: Literal["snapshot", "golden"]
+    name: str
+
+
+class ReceiptAcquisitionBaseline(_ReceiptAcquisitionBaseline, total=False):
+    golden: str
+
+
+class _ReceiptAcquisitionResetBaseline(TypedDict):
+    kind: Literal["created", "recorded", "admission", "no_baseline"]
+
+
+class ReceiptAcquisitionResetBaseline(_ReceiptAcquisitionResetBaseline, total=False):
+    error: str
+    unverified: bool
+
+
+class _ReceiptRelease(TypedDict):
+    disposition: str
+    outcome: str
+    revert: ReceiptReleaseRevert
+    started_at_ms: int
+
+
+class ReceiptRelease(_ReceiptRelease, total=False):
+    completed_at_ms: int
+    fallback_reason: str
+    phases: Dict[str, int]
+    retired: bool
+    total_ms: int
+
+
+class ReceiptReleaseRevert(TypedDict):
+    diverged: int
+    revert_failed: int
+    reverted: int
 
 
 class _ReclaimResult(TypedDict):
-    count: float
+    count: int
     dry_run: bool
     kept: List[ReclaimResultKeptItem]
     note: str
     notes: List[str]
     plan_token: str
-    reclaimable_bytes: float
+    reclaimable_bytes: int
     rule: Dict[str, Any]
     selected: List[StorageItem]
 
 
 class ReclaimResult(_ReclaimResult, total=False):
-    done: float
+    done: int
     executed: bool
-    freed_bytes: float
+    freed_bytes: int
     needs_confirmation: bool
     next: str
     results: List[ReclaimResultResultsItem]
@@ -6050,7 +6232,7 @@ class ReclaimResult(_ReclaimResult, total=False):
 
 
 class ReclaimResultKeptItem(TypedDict):
-    bytes: Optional[float]
+    bytes: Optional[int]
     id: str
     kind: Optional[str]
     name: str
@@ -6067,13 +6249,13 @@ class _ReclaimResultResultsItem(TypedDict):
 
 
 class ReclaimResultResultsItem(_ReclaimResultResultsItem, total=False):
-    freed_bytes: float
+    freed_bytes: int
     reason: str
 
 
 class Record(TypedDict):
     app: Optional[str]
-    bytes: float
+    bytes: int
     device: str
     file: str
     format: str
@@ -6083,8 +6265,8 @@ class Record(TypedDict):
     path: str
     platform: str
     summary: Dict[str, Any]
-    t0: float
-    t1: float
+    t0: int
+    t1: int
     tool: str
     tool_version: Optional[str]
 
@@ -6096,28 +6278,28 @@ class _RecordCallsResult(TypedDict):
 
 class RecordCallsResult(_RecordCallsResult, total=False):
     already_active: bool
-    calls: float
-    duration_ms: float
-    name: Optional[str]
+    calls: int
+    duration_ms: int
+    name: Optional[str]  # None or absent: no value
     plan: str
-    started_ms: float
-    steps: float
+    started_ms: int
+    steps: int
     touches: bool
     warnings: List[str]
 
 
 class _RecordMarkResult(TypedDict):
-    t_ns: Optional[float]
+    t_ns: Optional[int]
 
 
 class RecordMarkResult(_RecordMarkResult, total=False):
     marked: List[RecordMarkResultMarkedItem]
-    ring_t_ns: float
+    ring_t_ns: int
 
 
 class RecordMarkResultMarkedItem(TypedDict):
     id: str
-    t_ns: float
+    t_ns: int
 
 
 class _RecordRingResult(TypedDict):
@@ -6126,37 +6308,37 @@ class _RecordRingResult(TypedDict):
 
 
 class RecordRingResult(_RecordRingResult, total=False):
-    bytes: float
+    bytes: int
     error: str
-    evicted: float
-    fill: float
-    held_ns: float
+    evicted: int
+    fill: int
+    held_ns: int
     logs: bool
-    markers: float
+    markers: int
     note: str
-    owner: float
-    saves: float
-    seconds: float
-    segments: float
-    video: Dict[str, Any]
+    owner: int
+    saves: int
+    seconds: int
+    segments: int
+    video: Video
 
 
 class RecordSaveResult(TypedDict):
-    bytes: float
+    bytes: int
     device: str
     dir: str
     id: str
     keep: bool
-    markers: float
+    markers: int
     origin: Dict[str, Any]
-    segments: float
+    segments: int
     span: RecordSaveResultSpan
-    tfdt_base_ns: float
+    tfdt_base_ns: int
 
 
 class RecordSaveResultSpan(TypedDict):
-    t0_ns: float
-    t1_ns: float
+    t0_ns: int
+    t1_ns: int
 
 
 class _RecordStartResult(TypedDict):
@@ -6164,16 +6346,16 @@ class _RecordStartResult(TypedDict):
     dir: str
     fps: float
     id: str
-    lease_s: Optional[float]
+    lease_s: Optional[int]
     lease_token: str
-    max_duration_s: Optional[float]
+    max_duration_s: Optional[int]
     max_size: Optional[float]
     shared_encoder: bool
     state: str
 
 
 class RecordStartResult(_RecordStartResult, total=False):
-    bitrate: float
+    bitrate: int
     bitrate_note: str
     reason: str
     screen_note: str
@@ -6183,13 +6365,13 @@ class _RecordStatusResult(TypedDict):
     device: str
     id: str
     keep: bool
-    markers: float
+    markers: int
     name: str
     shared_encoder: bool
     span: RecordStatusResultSpan
     state: Literal["recording", "finalizing", "complete", "partial"]
-    t_ns: float
-    video: Optional[Dict[str, Any]]
+    t_ns: int
+    video: Optional[Video]
     warnings: List[str]
 
 
@@ -6198,7 +6380,7 @@ class RecordStatusResult(_RecordStatusResult, total=False):
     elsewhere: bool
     error: str
     lease_expires_in_s: float
-    lease_s: Optional[float]
+    lease_s: Optional[int]  # None or absent: no value
 
 
 class RecordStatusResult2(TypedDict):
@@ -6210,13 +6392,13 @@ class _RecordStatusResult2TakesItem(TypedDict):
     device: str
     id: str
     keep: bool
-    markers: float
+    markers: int
     name: str
     shared_encoder: bool
     span: RecordStatusResult2TakesItemSpan
     state: Literal["recording", "finalizing", "complete", "partial"]
-    t_ns: float
-    video: Optional[Dict[str, Any]]
+    t_ns: int
+    video: Optional[Video]
     warnings: List[str]
 
 
@@ -6225,17 +6407,17 @@ class RecordStatusResult2TakesItem(_RecordStatusResult2TakesItem, total=False):
     elsewhere: bool
     error: str
     lease_expires_in_s: float
-    lease_s: Optional[float]
+    lease_s: Optional[int]  # None or absent: no value
 
 
 class RecordStatusResult2TakesItemSpan(TypedDict):
-    t0_ns: float
-    t1_ns: float
+    t0_ns: int
+    t1_ns: int
 
 
 class RecordStatusResultSpan(TypedDict):
-    t0_ns: float
-    t1_ns: float
+    t0_ns: int
+    t1_ns: int
 
 
 class RecordingAttachResult(TypedDict):
@@ -6248,8 +6430,8 @@ class _RecordingAttachResultAttached(TypedDict):
     kind: str
     name: str
     path: str
-    t0_ns: float
-    t1_ns: float
+    t0_ns: int
+    t1_ns: int
 
 
 class RecordingAttachResultAttached(_RecordingAttachResultAttached, total=False):
@@ -6275,7 +6457,7 @@ class RecordingEventsResult(_RecordingEventsResult, total=False):
 
 
 class _RecordingExportResult(TypedDict):
-    bytes: float
+    bytes: int
     format: Literal["har", "perfetto", "automobile_plan", "webm", "mp4", "bundle"]
     id: str
     path: str
@@ -6285,28 +6467,28 @@ class _RecordingExportResult(TypedDict):
 
 class RecordingExportResult(_RecordingExportResult, total=False):
     audio: bool
-    clipped: float
+    clipped: int
     copied: bool
-    duration_ns: float
-    entries: float
+    duration_ns: int
+    entries: int
     rows: RecordingExportResultRows
-    skipped: float
-    start_ns: float
+    skipped: int
+    start_ns: int
 
 
 class RecordingExportResultRows(TypedDict):
-    events: float
-    flows: float
-    logs: float
-    samples: float
-    signposts: float
+    events: int
+    flows: int
+    logs: int
+    samples: int
+    signposts: int
 
 
 class _RecordingFrameResult(TypedDict):
     height: float
-    requested_t_ns: float
+    requested_t_ns: int
     source: Literal["segments", "webm"]
-    t_ns: float
+    t_ns: int
     width: float
 
 
@@ -6324,20 +6506,20 @@ class RecordingSummary(TypedDict):
     id: str
     keep: bool
     label: Optional[str]
-    markers: float
+    markers: int
     name: str
     origin: Dict[str, Any]
-    platform: Optional[Union[Literal["ios"], Literal["android"]]]
+    platform: Optional[Literal["ios", "android"]]
     span: RecordingSummarySpan
-    started_unix_ms: float
+    started_unix_ms: int
     state: str
-    video: Optional[Dict[str, Any]]
+    video: Optional[Video]
     warnings: List[str]
 
 
 class RecordingSummarySpan(TypedDict):
-    t0_ns: float
-    t1_ns: float
+    t0_ns: int
+    t1_ns: int
 
 
 class RecordingsResult(TypedDict):
@@ -6346,15 +6528,15 @@ class RecordingsResult(TypedDict):
 
 
 _RelocateResult = TypedDict("_RelocateResult", {
-    "bytes": "float",
+    "bytes": "int",
     "clones": "bool",
     "device": "str",
     "dry_run": "bool",
     "executed": "bool",
-    "files": "float",
+    "files": "int",
     "from": "str",
     "keeps_holes": "bool",
-    "needs_bytes": "float",
+    "needs_bytes": "int",
     "plan_token": "str",
     "resumes": "bool",
     "to": "str",
@@ -6366,7 +6548,7 @@ class RelocateResult(_RelocateResult, total=False):
     blocked: str
     copied: Literal["reflink", "sparse copy", "copy"]
     fallback_reason: str
-    free_bytes: float
+    free_bytes: int
     next: str
     note: str
     previous_udid: str
@@ -6376,11 +6558,11 @@ class RelocateResult(_RelocateResult, total=False):
 
 
 class _RelocateResultRelocated(TypedDict):
-    checkpointed: float
-    files: float
-    links: float
+    checkpointed: int
+    files: int
+    links: int
     relocate_s: float
-    verified: float
+    verified: int
 
 
 class RelocateResultRelocated(_RelocateResultRelocated, total=False):
@@ -6389,10 +6571,10 @@ class RelocateResultRelocated(_RelocateResultRelocated, total=False):
 
 
 class RelocateResultRepathed(TypedDict):
-    dropped: float
-    files: float
+    dropped: int
+    files: int
     left: List[str]
-    links: float
+    links: int
 
 
 class _RenameResult(TypedDict):
@@ -6408,7 +6590,7 @@ class RenameResult(_RenameResult, total=False):
 class RepairInputResult(TypedDict):
     after: RepairInputResultAfter
     before: RepairInputResultBefore
-    elapsed_ms: float
+    elapsed_ms: int
 
 
 class RepairInputResultAfter(TypedDict):
@@ -6421,6 +6603,33 @@ class RepairInputResultBefore(TypedDict):
     path: Literal["legacy", "dtuhidd", "unknown"]
 
 
+class _Requirement(TypedDict):
+    platform: Literal["android", "ios"]
+
+
+class Requirement(_Requirement, total=False):
+    apps: List[str]
+    form_factor: str
+    hardware: RequirementHardware
+    os: RequirementOs
+    state: str
+    sub_platform: str
+
+
+class RequirementHardware(TypedDict, total=False):
+    archetype: str
+    exact: str
+    family: str
+
+
+class RequirementOs(TypedDict, total=False):
+    api_level: int
+    api_level_min: int
+    exact: str
+    major: int
+    minimum: str
+
+
 class _RequirementResolveResult(TypedDict):
     matches: List[RequirementResolveResultMatchesItem]
 
@@ -6429,12 +6638,12 @@ class RequirementResolveResult(_RequirementResolveResult, total=False):
     create: RequirementResolveResultCreate
     device: str
     refusal: RequirementResolveResultRefusal
-    requirement: Dict[str, Any]
+    requirement: Requirement
     runtimes: List[RequirementResolveResultRuntimesItem]
 
 
 class RequirementResolveResultCreate(TypedDict, total=False):
-    api_level: float
+    api_level: int
     clone_of: str
     form_factor: str
     hardware: str
@@ -6448,7 +6657,7 @@ class _RequirementResolveResultMatchesItem(TypedDict):
 
 
 class RequirementResolveResultMatchesItem(_RequirementResolveResultMatchesItem, total=False):
-    api_level: float
+    api_level: int
     form_factor: str
     hardware: str
     runtime: str
@@ -6461,7 +6670,7 @@ class _RequirementResolveResultRefusal(TypedDict):
 
 
 class RequirementResolveResultRefusal(_RequirementResolveResultRefusal, total=False):
-    retry_after_ms: float
+    retry_after_ms: int
 
 
 class _RequirementResolveResultRuntimesItem(TypedDict):
@@ -6469,8 +6678,19 @@ class _RequirementResolveResultRuntimesItem(TypedDict):
 
 
 class RequirementResolveResultRuntimesItem(_RequirementResolveResultRuntimesItem, total=False):
-    api_level: float
+    api_level: int
     release: str
+
+
+class ResetLeft(TypedDict):
+    failed: Optional[List[ResetLeftFailedItem]]
+    missing: Optional[List[str]]
+
+
+class ResetLeftFailedItem(TypedDict):
+    error: str
+    step: str
+    target: str
 
 
 class _ResetResult(TypedDict):
@@ -6480,33 +6700,33 @@ class _ResetResult(TypedDict):
 
 class ResetResult(_ResetResult, total=False):
     apply_with: str
-    apps: float
-    apps_ms: float
+    apps: int
+    apps_ms: int
     at_baseline: bool
-    capture_ms: float
-    captured_unix: float
+    capture_ms: int
+    captured_unix: int
     clean: bool
     cleared: List[str]
     default_action: bool
     failed: List[ResetResultFailedItem]
-    files: Optional[float]
+    files: Optional[int]  # None or absent: no value
     files_error: str
-    files_ms: float
-    files_removed: Optional[List[str]]
+    files_ms: int
+    files_removed: Optional[List[str]]  # None or absent: no value
     forgot: bool
     ignored: List[str]
     kept: List[str]
     kept_rows: List[str]
     missing: List[str]
     plan: Dict[str, Any]
-    read_ms: float
+    read_ms: int
     record: str
-    reset_ms: float
-    settings_deleted: float
-    settings_ms: float
+    reset_ms: int
+    settings_deleted: int
+    settings_ms: int
     settings_path: str
-    settings_put: float
-    settings_rows: float
+    settings_put: int
+    settings_rows: int
     uninstalled: List[str]
 
 
@@ -6522,13 +6742,13 @@ class RotaryResult(TypedDict):
 
 class RotateResult(TypedDict, total=False):
     fallback_reason: str
-    locked: Optional[bool]
+    locked: Optional[bool]  # None or absent: no value
     note: str
     orientation: str
-    rotation: Optional[float]
+    rotation: Optional[float]  # None or absent: no value
     seconds: float
     shown: str
-    user_rotation: Optional[float]
+    user_rotation: Optional[float]  # None or absent: no value
     via: str
 
 
@@ -6615,13 +6835,13 @@ class SafeAreaResultInsets(TypedDict):
 class _Scene(TypedDict):
     camera: SceneCamera
     devices: Dict[str, SceneDevicesValue]
-    duration_ms: Optional[float]
+    duration_ms: Optional[int]
     ease: Optional[str]
     layout: str
     layouts: List[str]
     members: List[str]
     positions: Dict[str, ScenePositionsValue]
-    revision: float
+    revision: int
     views: List[str]
 
 
@@ -6659,7 +6879,7 @@ class SceneDescribeResult(TypedDict):
     placement: SceneDescribeResultPlacement
     platform: Literal["ios", "android"]
     projection: SceneDescribeResultProjection
-    scene_revision: float
+    scene_revision: int
     screens: List[SceneDescribeResultScreensItem]
     slot: SceneDescribeResultSlot
     turn: SceneDescribeResultTurn
@@ -6750,31 +6970,31 @@ class SceneDevicesValue(_SceneDevicesValue, total=False):
 
 
 class ScenePlayResult(TypedDict, total=False):
-    calls: float
+    calls: int
     devices: List[str]
-    done: float
+    done: int
     name: str
-    played: float
+    played: int
     running: bool
     state: Literal["planned", "finished", "stopped"]
-    steps: float
+    steps: int
     stopped: bool
     stopping: bool
     timeline: List[ScenePlayResultTimelineItem]
-    total_ms: float
+    total_ms: int
 
 
 class ScenePlayResultTimelineItem(TypedDict):
-    at_ms: float
+    at_ms: int
     set: Dict[str, Any]
-    step: float
+    step: int
 
 
 class _ScenePoint(TypedDict):
     at: List[float]
     device: str
     on_screen: bool
-    scene_revision: float
+    scene_revision: int
 
 
 class ScenePoint(_ScenePoint, total=False):
@@ -6796,25 +7016,25 @@ class ScenePositionsValue(TypedDict):
 
 
 class SceneRecordResult(TypedDict, total=False):
-    bytes: float
+    bytes: int
     device: str
-    done: float
-    duration_ms: float
+    done: int
+    duration_ms: int
     encoder: bool
     fps: float
-    frames: float
+    frames: int
     frames_dir: str
     handed_off: str
     height: float
     name: str
     path: str
-    rendered: float
+    rendered: int
     renderer: Literal["software", "gpu"]
     renderer_note: str
     running: bool
     source: Literal["synthetic", "live", "recording"]
     state: Literal["planned", "finished", "stopped"]
-    steps: float
+    steps: int
     stopped: bool
     stopping: bool
     warnings: List[str]
@@ -6827,7 +7047,7 @@ class _SceneRenderResult(TypedDict):
     frame: bool
     height: float
     renderer: str
-    scene_revision: float
+    scene_revision: int
     width: float
 
 
@@ -6843,13 +7063,13 @@ class SceneRenderResult(_SceneRenderResult, total=False):
 class _SceneSetResult(TypedDict):
     camera: SceneSetResultCamera
     devices: Dict[str, SceneSetResultDevicesValue]
-    duration_ms: Optional[float]
+    duration_ms: Optional[int]
     ease: Optional[str]
     layout: str
     layouts: List[str]
     members: List[str]
     positions: Dict[str, SceneSetResultPositionsValue]
-    revision: float
+    revision: int
     views: List[str]
 
 
@@ -6904,9 +7124,9 @@ class ScreenAwakeResult(_ScreenAwakeResult, total=False):
     commands: List[str]
     fallback_reason: str
     note: str
-    prior: Optional[Dict[str, Any]]
+    prior: Optional[Dict[str, Any]]  # None or absent: no value
     restored: List[str]
-    screen_timeout_ms: Optional[float]
+    screen_timeout_ms: Optional[int]  # None or absent: no value
     stay_on_while_plugged_in: float
 
 
@@ -6930,6 +7150,25 @@ class ScreenLockResult(_ScreenLockResult, total=False):
     fallback_reason: str
 
 
+class _ScreenReaderNavResult(TypedDict):
+    action: str
+    count: int
+    focused: Optional[Dict[str, Any]]
+    gesture: Optional[str]
+    moved: Optional[bool]
+    moves: int
+    reader: Literal["talkback", "voiceover"]
+    sent: int
+    via: Literal["gesture", "action"]
+
+
+class ScreenReaderNavResult(_ScreenReaderNavResult, total=False):
+    changed: bool
+    focus_error: str
+    note: str
+    visited: List[Dict[str, Any]]
+
+
 class ScreenResult(TypedDict):
     height: float
     width: float
@@ -6945,10 +7184,10 @@ class ScreenshotCompareResult(TypedDict):
 
 
 class _ScreenshotCompareResult2(TypedDict):
-    antialiased: float
+    antialiased: int
     changed_pct: float
-    compared: float
-    differing: float
+    compared: int
+    differing: int
     height: float
     masks: List[ScreenshotCompareResult2MasksItem]
     metric: Literal["pixel", "ssim", "delta_e"]
@@ -6963,13 +7202,13 @@ class ScreenshotCompareResult2(_ScreenshotCompareResult2, total=False):
     b: str
     baseline: str
     baseline_path: str
-    baseline_recorded_unix: float
-    diff_path: Optional[str]
+    baseline_recorded_unix: int
+    diff_path: Optional[str]  # None or absent: no value
     profile: VisualProfile
     recorded: bool
     target: ScreenshotCompareResult2Target
     text_changes: List[ScreenshotCompareResult2TextChangesItem]
-    text_changes_total: float
+    text_changes_total: int
 
 
 class ScreenshotCompareResult2MasksItem(TypedDict):
@@ -7013,13 +7252,13 @@ class ScreenshotCompareResult2Target(TypedDict):
 
 
 class _ScreenshotCompareResult2TextChangesItem(TypedDict):
-    bounds: Dict[str, Any]
+    bounds: Bounds
     kind: Literal["changed", "moved", "appeared", "disappeared"]
     text: str
 
 
 _ScreenshotCompareResult2TextChangesItemOptional = TypedDict("_ScreenshotCompareResult2TextChangesItemOptional", {
-    "from": "Dict[str, Any]",
+    "from": "Bounds",
 }, total=False)
 
 
@@ -7041,7 +7280,7 @@ class _ScreenshotResult(TypedDict):
 
 class ScreenshotResult(_ScreenshotResult, total=False):
     backend_used: str
-    captured_ns: float
+    captured_ns: int
     crop: ScreenshotResultCrop
     fallback_reason: str
     format: str
@@ -7072,13 +7311,13 @@ class ScreenshotResultCropScreen(TypedDict):
 
 
 class ScrollResult(TypedDict, total=False):
-    elapsed_ms: float
+    elapsed_ms: int
     element: Dict[str, Any]
     found: bool
-    moved_swipes: float
+    moved_swipes: int
     reached_end: bool
-    strokes: float
-    swipes: float
+    strokes: int
+    swipes: int
     target: Dict[str, Any]
     via: str
 
@@ -7105,7 +7344,7 @@ class SdkEventsResult(TypedDict):
     backend_used: Literal["native"]
     connected: bool
     cursor: Optional[str]
-    dropped: float
+    dropped: int
     events: List[SdkEventsResultEventsItem]
 
 
@@ -7113,7 +7352,7 @@ class SdkEventsResultEventsItem(TypedDict):
     bundle_id: str
     event: Dict[str, Any]
     kind: str
-    seq: float
+    seq: int
 
 
 class _SdkMatch(TypedDict):
@@ -7124,9 +7363,9 @@ class _SdkMatch(TypedDict):
 class SdkMatch(_SdkMatch, total=False):
     fix: str
     installed: List[Dict[str, Any]]
-    platform: Optional[str]
+    platform: Optional[str]  # None or absent: no value
     reason: str
-    runtime: Optional[str]
+    runtime: Optional[str]  # None or absent: no value
     sdk: str
     sdk_build: str
 
@@ -7153,17 +7392,17 @@ class SeedResult(_SeedResult, total=False):
 
 
 class SeedResultInserted(TypedDict, total=False):
-    calendar: float
-    call_log: float
-    contacts: float
-    sms_inbox: float
+    calendar: int
+    call_log: int
+    contacts: int
+    sms_inbox: int
 
 
 class SeedResultRemoved(TypedDict, total=False):
-    calendar: float
-    call_log: float
-    contacts: float
-    sms_inbox: float
+    calendar: int
+    call_log: int
+    contacts: int
+    sms_inbox: int
 
 
 class SelectResult(TypedDict, total=False):
@@ -7191,9 +7430,9 @@ class _SessionCloseResult(TypedDict):
     liveness: SessionCloseResultLiveness
     owner: str
     platform: Literal["android", "ios"]
-    receipt: Dict[str, Any]
+    receipt: Receipt
     released: bool
-    requirement: Dict[str, Any]
+    requirement: Requirement
     reset: bool
     session: str
     state: Literal["closed", "failed"]
@@ -7204,11 +7443,11 @@ class SessionCloseResult(_SessionCloseResult, total=False):
     cleared: List[str]
     created: bool
     failed: List[SessionCloseResultFailedItem]
-    files_removed: Optional[List[str]]
+    files_removed: Optional[List[str]]  # None or absent: no value
     installed: List[str]
     label: str
     reset_error: str
-    reset_left: Dict[str, Any]
+    reset_left: ResetLeft
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
     uninstalled: List[str]
@@ -7225,13 +7464,13 @@ class SessionCloseResultLease(TypedDict):
 
 
 class _SessionCloseResultLiveness(TypedDict):
-    idle_s: float
+    idle_s: int
     one_shot: bool
 
 
 class SessionCloseResultLiveness(_SessionCloseResultLiveness, total=False):
-    heartbeat_s: float
-    owner_gone_s: float
+    heartbeat_s: int
+    owner_gone_s: int
 
 
 class SessionHeartbeatResult(TypedDict):
@@ -7245,8 +7484,8 @@ class _SessionOpenResult(TypedDict):
     liveness: SessionOpenResultLiveness
     owner: str
     platform: Literal["android", "ios"]
-    receipt: SessionOpenResultReceipt
-    requirement: Dict[str, Any]
+    receipt: Receipt
+    requirement: Requirement
     session: str
     state: Literal["open"]
 
@@ -7266,13 +7505,13 @@ class SessionOpenResultLease(TypedDict):
 
 
 class _SessionOpenResultLiveness(TypedDict):
-    idle_s: float
+    idle_s: int
     one_shot: bool
 
 
 class SessionOpenResultLiveness(_SessionOpenResultLiveness, total=False):
-    heartbeat_s: float
-    owner_gone_s: float
+    heartbeat_s: int
+    owner_gone_s: int
 
 
 class _SessionOpenResultMcp(TypedDict):
@@ -7284,24 +7523,14 @@ class SessionOpenResultMcp(_SessionOpenResultMcp, total=False):
     token_file: str
 
 
-class _SessionOpenResultReceipt(TypedDict):
-    profile: str
-    session: str
-
-
-class SessionOpenResultReceipt(_SessionOpenResultReceipt, total=False):
-    acquisition: Dict[str, Any]
-    release: Dict[str, Any]
-
-
 class _SessionStatusResult(TypedDict):
     device: str
     lease: SessionStatusResultLease
     liveness: SessionStatusResultLiveness
     owner: str
     platform: Literal["android", "ios"]
-    receipt: Dict[str, Any]
-    requirement: Dict[str, Any]
+    receipt: Receipt
+    requirement: Requirement
     session: str
     state: Literal["open", "closed", "failed"]
 
@@ -7312,12 +7541,12 @@ class SessionStatusResult(_SessionStatusResult, total=False):
     cleared: List[str]
     close_reason: str
     failed: List[SessionStatusResultFailedItem]
-    files_removed: Optional[List[str]]
+    files_removed: Optional[List[str]]  # None or absent: no value
     label: str
     released: bool
     reset: bool
     reset_error: str
-    reset_left: Dict[str, Any]
+    reset_left: ResetLeft
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
     uninstalled: List[str]
@@ -7338,13 +7567,13 @@ class SessionStatusResultLease(TypedDict):
 
 
 class _SessionStatusResultLiveness(TypedDict):
-    idle_s: float
+    idle_s: int
     one_shot: bool
 
 
 class SessionStatusResultLiveness(_SessionStatusResultLiveness, total=False):
-    heartbeat_s: float
-    owner_gone_s: float
+    heartbeat_s: int
+    owner_gone_s: int
 
 
 class _SessionTokenResult(TypedDict):
@@ -7356,7 +7585,7 @@ class _SessionTokenResult(TypedDict):
 
 
 class SessionTokenResult(_SessionTokenResult, total=False):
-    ttl_s: float
+    ttl_s: int
 
 
 class _SessionTokenResultMcp(TypedDict):
@@ -7379,7 +7608,7 @@ class SessionWatchResult(_SessionWatchResult, total=False):
 
 
 class _SessionWatchResultEventsItem(TypedDict):
-    at_ms: float
+    at_ms: int
     device: str
     event: Literal["opened", "closed", "lapsed", "device_lost", "recovered"]
     owner: str
@@ -7404,8 +7633,8 @@ class _SessionsResultSessionsItem(TypedDict):
     liveness: SessionsResultSessionsItemLiveness
     owner: str
     platform: Literal["android", "ios"]
-    receipt: Dict[str, Any]
-    requirement: Dict[str, Any]
+    receipt: Receipt
+    requirement: Requirement
     session: str
     state: Literal["open", "closed", "failed"]
 
@@ -7416,12 +7645,12 @@ class SessionsResultSessionsItem(_SessionsResultSessionsItem, total=False):
     cleared: List[str]
     close_reason: str
     failed: List[SessionsResultSessionsItemFailedItem]
-    files_removed: Optional[List[str]]
+    files_removed: Optional[List[str]]  # None or absent: no value
     label: str
     released: bool
     reset: bool
     reset_error: str
-    reset_left: Dict[str, Any]
+    reset_left: ResetLeft
     reset_reason: Literal["no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote"]
     system_alert_policy: Dict[str, Any]
     uninstalled: List[str]
@@ -7438,20 +7667,20 @@ class SessionsResultSessionsItemLease(TypedDict):
 
 
 class _SessionsResultSessionsItemLiveness(TypedDict):
-    idle_s: float
+    idle_s: int
     one_shot: bool
 
 
 class SessionsResultSessionsItemLiveness(_SessionsResultSessionsItemLiveness, total=False):
-    heartbeat_s: float
-    owner_gone_s: float
+    heartbeat_s: int
+    owner_gone_s: int
 
 
 class _SetUiStateResult(TypedDict):
-    changed: float
+    changed: int
     fields: List[SetUiStateResultFieldsItem]
     set: bool
-    waited_ms: float
+    waited_ms: int
 
 
 class SetUiStateResult(_SetUiStateResult, total=False):
@@ -7461,7 +7690,7 @@ class SetUiStateResult(_SetUiStateResult, total=False):
 
 class _SetUiStateResultFieldsItem(TypedDict):
     changed: bool
-    kind: Optional[Union[Literal["text"], Literal["switch"], Literal["wheel"], Literal["menu"]]]
+    kind: Optional[Literal["text", "switch", "wheel", "menu"]]
     ok: bool
     selector: Dict[str, Any]
     verified: Optional[bool]
@@ -7491,12 +7720,12 @@ class _SettingsResult(TypedDict):
 
 
 class SettingsResult(_SettingsResult, total=False):
-    count: float
-    deleted: Optional[bool]
+    count: int
+    deleted: Optional[bool]  # None or absent: no value
     key: str
     settings: Dict[str, Optional[str]]
-    user: Union[float, Literal["current"]]
-    value: Optional[str]
+    user: Union[int, Literal["current"]]
+    value: Optional[str]  # None or absent: no value
 
 
 class _SettleResult(TypedDict):
@@ -7505,13 +7734,13 @@ class _SettleResult(TypedDict):
 
 class SettleResult(_SettleResult, total=False):
     backend_used: Literal["native", "stock"]
-    background_cpu_pct: Optional[float]
+    background_cpu_pct: Optional[float]  # None or absent: no value
     background_cpu_s: float
-    cpu_pct: Optional[float]
+    cpu_pct: Optional[float]  # None or absent: no value
     cpu_s: float
     fallback_reason: str
-    foreground_cpu_pct: Optional[float]
-    procs: float
+    foreground_cpu_pct: Optional[float]  # None or absent: no value
+    procs: int
     ui_error: str
     ui_ready: bool
     ui_s: float
@@ -7526,14 +7755,14 @@ class ShakeResult(_ShakeResult, total=False):
 
 
 class _Shape(TypedDict):
-    down_kbps: float
-    latency_ms: float
+    down_kbps: int
+    latency_ms: int
     loss_pct: float
     offline: bool
-    port_base: float
-    port_count: float
+    port_base: int
+    port_count: int
     rules: List[ShapeRulesItem]
-    up_kbps: float
+    up_kbps: int
 
 
 class Shape(_Shape, total=False):
@@ -7541,12 +7770,12 @@ class Shape(_Shape, total=False):
 
 
 class ShapeRulesItem(TypedDict):
-    down_kbps: Optional[float]
-    latency_ms: Optional[float]
+    down_kbps: Optional[int]
+    latency_ms: Optional[int]
     loss_pct: Optional[float]
     offline: Optional[bool]
     pattern: str
-    up_kbps: Optional[float]
+    up_kbps: Optional[int]
 
 
 class ShareSheetResult(TypedDict, total=False):
@@ -7561,7 +7790,7 @@ class ShareSheetResult(TypedDict, total=False):
 
 
 class _ShareSheetResultTargetsItem(TypedDict):
-    bounds: Dict[str, Any]
+    bounds: Bounds
     kind: Literal["app", "direct", "action"]
     label: str
     title: str
@@ -7575,12 +7804,12 @@ class ShareSheetResultTargetsItem(_ShareSheetResultTargetsItem, total=False):
 
 class ShutdownAllResult(TypedDict):
     devices: List[ShutdownAllResultDevicesItem]
-    failed: float
-    left: float
+    failed: int
+    left: int
     ok: bool
-    stopped: float
-    stopping: float
-    within_s: float
+    stopped: int
+    stopping: int
+    within_s: int
 
 
 class _ShutdownAllResultDevicesItem(TypedDict):
@@ -7592,7 +7821,7 @@ class _ShutdownAllResultDevicesItem(TypedDict):
 
 class ShutdownAllResultDevicesItem(_ShutdownAllResultDevicesItem, total=False):
     error: str
-    ms: float
+    ms: int
     reason: str
     sync_error: str
     synced: bool
@@ -7603,8 +7832,8 @@ class ShutdownResult(TypedDict, total=False):
     already: bool
     backend_used: str
     fallback_reason: str
-    killed: float
-    swept: float
+    killed: int
+    swept: int
     sync_error: str
     synced: bool
 
@@ -7618,32 +7847,32 @@ class _SignpostsResult(TypedDict):
 class SignpostsResult(_SignpostsResult, total=False):
     backend_used: str
     dropped: Dict[str, Any]
-    duration_ms: float
-    events: float
+    duration_ms: int
+    events: int
     fallback_reason: str
     filters: Dict[str, Any]
-    intervals: float
+    intervals: int
     kinds: List[Dict[str, Any]]
     limits: List[str]
-    lines: float
+    lines: int
     listed: List[Dict[str, Any]]
-    long_lines: float
-    open: Union[float, List[Dict[str, Any]]]
+    long_lines: int
+    open: Union[int, List[Dict[str, Any]]]
     predicate: str
-    record: Optional[str]
+    record: Optional[str]  # None or absent: no value
     series: SignpostsResultSeries
-    signposts: float
-    started_ms: float
+    signposts: int
+    started_ms: int
     stream_ended: bool
-    trace_file: Optional[str]
-    unpaired_ends: float
+    trace_file: Optional[str]  # None or absent: no value
+    unpaired_ends: int
     via: str
 
 
 class SignpostsResultSeries(TypedDict):
     error: Optional[str]
-    refused: float
-    written: float
+    refused: int
+    written: int
 
 
 class SiriResult(TypedDict):
@@ -7683,7 +7912,7 @@ class _StartupTimeResult(TypedDict):
     method: str
     min_ms: float
     p90_ms: float
-    runs: float
+    runs: int
     samples_ms: List[float]
 
 
@@ -7697,9 +7926,9 @@ class StartupTimeResult(_StartupTimeResult, total=False):
 
 class StartupTimeResultFullyDrawn(TypedDict):
     median_ms: Optional[float]
-    missing: float
+    missing: int
     p90_ms: Optional[float]
-    samples_ms: List[Optional[float]]
+    samples_ms: List[Optional[int]]
 
 
 class _StatusBarResult(TypedDict):
@@ -7724,26 +7953,26 @@ class _StorageItem(TypedDict):
     id: str
     in_use: Optional[bool]
     kept: bool
-    kind: Optional[Union[Literal["device"], Literal["image"], Literal["runtime"], Literal["snapshot"], Literal["recording"], Literal["cache"]]]
+    kind: Optional[Literal["device", "image", "runtime", "snapshot", "recording", "cache"]]
     name: str
-    platform: Optional[Union[Literal["android"], Literal["ios"]]]
+    platform: Optional[Literal["android", "ios"]]
     source: str
 
 
 class StorageItem(_StorageItem, total=False):
     action: Literal["delete", "remove_stub", "recording_delete", "tooling_cleanup"]
     broken: str
-    bytes: float
+    bytes: int
     created_by: str
     depends_on: str
     depends_on_installed: bool
     home: str
     in_use_by: List[str]
-    last_used_from: Literal["inventory", "mtime"]
-    last_used_unix: float
+    last_used_from: Literal["inventory", "mtime", "simee"]
+    last_used_unix: int
     linked: List[str]
     path: str
-    private_bytes: float
+    private_bytes: int
     protected: str
     reclaimable: bool
     used_by: List[str]
@@ -7761,19 +7990,20 @@ class StorageMarkResultMarksValue(TypedDict, total=False):
 
 
 class _StorageResult(TypedDict):
-    bytes: float
     items: List[StorageItem]
     note: str
     notes: List[str]
-    now_unix: float
-    private_bytes: float
-    reclaimable_bytes: float
+    now_unix: int
+    private_bytes: int
     suggestions: List[StorageResultSuggestionsItem]
     totals: Dict[str, StorageResultTotalsValue]
 
 
 class StorageResult(_StorageResult, total=False):
+    bytes: int
+    reclaimable_bytes: int
     runtime_advice: List[StorageResultRuntimeAdviceItem]
+    sizes: bool
 
 
 class _StorageResultRuntimeAdviceItem(TypedDict):
@@ -7785,23 +8015,26 @@ class _StorageResultRuntimeAdviceItem(TypedDict):
 
 
 class StorageResultRuntimeAdviceItem(_StorageResultRuntimeAdviceItem, total=False):
-    bytes: float
-    mounted_bytes: float
+    bytes: int
+    mounted_bytes: int
     overlaps: str
 
 
 class StorageResultSuggestionsItem(TypedDict):
-    bytes: float
-    count: float
+    bytes: int
+    count: int
     rule: Dict[str, Any]
     title: str
 
 
-class StorageResultTotalsValue(TypedDict):
-    bytes: float
-    count: float
-    private_bytes: float
-    reclaimable_bytes: float
+class _StorageResultTotalsValue(TypedDict):
+    count: int
+    private_bytes: int
+
+
+class StorageResultTotalsValue(_StorageResultTotalsValue, total=False):
+    bytes: int
+    reclaimable_bytes: int
 
 
 class Store(TypedDict):
@@ -7813,10 +8046,10 @@ class Store(TypedDict):
 
 
 class _StreamStartResult(TypedDict):
-    bitrate: float
+    bitrate: int
     device: str
     fps: float
-    lease_ttl_s: float
+    lease_ttl_s: int
     max_size: Optional[float]
     shared: bool
     stream_id: str
@@ -7836,7 +8069,7 @@ class _StreamStatusResult(TypedDict):
     device: str
     input: bool
     lease_expires_in_s: float
-    lease_ttl_s: float
+    lease_ttl_s: int
     name: str
     platform: str
     stages: List[StreamStatusResultStagesItem]
@@ -7859,17 +8092,17 @@ class StreamStatusResultStagesItem(TypedDict):
 
 class _StreamStatusResultStats(TypedDict):
     bitrate_bps: Optional[float]
-    bitrate_estimate_bps: Optional[float]
-    bytes: float
-    encoded: float
-    fir: float
+    bitrate_estimate_bps: Optional[int]
+    bytes: int
+    encoded: int
+    fir: int
     fps: Optional[float]
-    heartbeats: float
-    input_errors: float
-    input_events: float
-    keyframes: float
-    pli: float
-    sent: float
+    heartbeats: int
+    input_errors: int
+    input_events: int
+    keyframes: int
+    pli: int
+    sent: int
 
 
 class StreamStatusResultStats(_StreamStatusResultStats, total=False):
@@ -7881,7 +8114,7 @@ class _StreamStopResult(TypedDict):
     device: str
     input: bool
     lease_expires_in_s: float
-    lease_ttl_s: float
+    lease_ttl_s: int
     name: str
     platform: str
     stages: List[StreamStopResultStagesItem]
@@ -7905,17 +8138,17 @@ class StreamStopResultStagesItem(TypedDict):
 
 class _StreamStopResultStats(TypedDict):
     bitrate_bps: Optional[float]
-    bitrate_estimate_bps: Optional[float]
-    bytes: float
-    encoded: float
-    fir: float
+    bitrate_estimate_bps: Optional[int]
+    bytes: int
+    encoded: int
+    fir: int
     fps: Optional[float]
-    heartbeats: float
-    input_errors: float
-    input_events: float
-    keyframes: float
-    pli: float
-    sent: float
+    heartbeats: int
+    input_errors: int
+    input_events: int
+    keyframes: int
+    pli: int
+    sent: int
 
 
 class StreamStopResultStats(_StreamStopResultStats, total=False):
@@ -7926,7 +8159,7 @@ class _StreamsResultItem(TypedDict):
     device: str
     input: bool
     lease_expires_in_s: float
-    lease_ttl_s: float
+    lease_ttl_s: int
     name: str
     platform: str
     stages: List[StreamsResultItemStagesItem]
@@ -7949,17 +8182,17 @@ class StreamsResultItemStagesItem(TypedDict):
 
 class _StreamsResultItemStats(TypedDict):
     bitrate_bps: Optional[float]
-    bitrate_estimate_bps: Optional[float]
-    bytes: float
-    encoded: float
-    fir: float
+    bitrate_estimate_bps: Optional[int]
+    bytes: int
+    encoded: int
+    fir: int
     fps: Optional[float]
-    heartbeats: float
-    input_errors: float
-    input_events: float
-    keyframes: float
-    pli: float
-    sent: float
+    heartbeats: int
+    input_errors: int
+    input_events: int
+    keyframes: int
+    pli: int
+    sent: int
 
 
 class StreamsResultItemStats(_StreamsResultItemStats, total=False):
@@ -7968,13 +8201,13 @@ class StreamsResultItemStats(_StreamsResultItemStats, total=False):
 
 class SwipeResult(TypedDict, total=False):
     backend_used: str
-    elapsed_ms: float
+    elapsed_ms: int
     element: Dict[str, Any]
     fallback_reason: str
     found: bool
-    moved_swipes: float
+    moved_swipes: int
     reached_end: bool
-    swipes: float
+    swipes: int
     target: Dict[str, Any]
 
 
@@ -8006,7 +8239,7 @@ class _SystemAlertResultAlert(TypedDict):
     message: Optional[str]
     system_process: bool
     title: Optional[str]
-    window: Optional[float]
+    window: Optional[int]
 
 
 class SystemAlertResultAlert(_SystemAlertResultAlert, total=False):
@@ -8014,11 +8247,11 @@ class SystemAlertResultAlert(_SystemAlertResultAlert, total=False):
 
 
 class _SystemAlertResultAlertButtonsItem(TypedDict):
-    bounds: Optional[Dict[str, Any]]
+    bounds: Optional[Bounds]
     key: str
     kind: Literal["allow", "allow_once", "deny", "other"]
     label: Optional[str]
-    window: float
+    window: int
 
 
 class SystemAlertResultAlertButtonsItem(_SystemAlertResultAlertButtonsItem, total=False):
@@ -8026,11 +8259,11 @@ class SystemAlertResultAlertButtonsItem(_SystemAlertResultAlertButtonsItem, tota
 
 
 class _SystemAlertResultPressed(TypedDict):
-    bounds: Optional[Dict[str, Any]]
+    bounds: Optional[Bounds]
     key: str
     kind: str
     label: Optional[str]
-    window: float
+    window: int
 
 
 class SystemAlertResultPressed(_SystemAlertResultPressed, total=False):
@@ -8043,8 +8276,8 @@ class SystemResult(TypedDict):
     brightness: Optional[float]
     brightness_auto: Optional[bool]
     commands: List[str]
-    dnd: Optional[Union[Literal["off"], Literal["priority"], Literal["alarms"], Literal["none"]]]
-    screen_timeout_ms: Optional[float]
+    dnd: Optional[Literal["off", "priority", "alarms", "none"]]
+    screen_timeout_ms: Optional[int]
 
 
 class SystemResultAnimationScales(TypedDict):
@@ -8064,8 +8297,8 @@ class TapResult(TypedDict, total=False):
 
 class _TasksResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    count: float
-    resumed_task: Optional[float]
+    count: int
+    resumed_task: Optional[int]
     tasks: List[TasksResultTasksItem]
 
 
@@ -8077,18 +8310,18 @@ class TasksResultTasksItem(TypedDict):
     activities: List[TasksResultTasksItemActivitiesItem]
     affinity: Optional[str]
     bounds: Optional[TasksResultTasksItemBounds]
-    id: float
+    id: int
     mode: Optional[str]
     package: Optional[str]
     resumed: bool
     root_activity: Optional[str]
     top_activity: Optional[str]
-    user: Optional[float]
+    user: Optional[int]
 
 
 class TasksResultTasksItemActivitiesItem(TypedDict):
     component: str
-    index: float
+    index: int
 
 
 class TasksResultTasksItemBounds(TypedDict):
@@ -8107,7 +8340,7 @@ class TerminateResult(TypedDict, total=False):
 
 
 class _ThumbnailResult(TypedDict):
-    captured_ms: Optional[float]
+    captured_ms: Optional[int]
     device: str
     label: str
     platform: str
@@ -8116,7 +8349,7 @@ class _ThumbnailResult(TypedDict):
 
 
 class ThumbnailResult(_ThumbnailResult, total=False):
-    age_ms: float
+    age_ms: int
     height: float
     path: str
     png: str
@@ -8125,7 +8358,7 @@ class ThumbnailResult(_ThumbnailResult, total=False):
 
 
 class _ToolingApplyResult(TypedDict):
-    done: float
+    done: int
     method: str
     needs_confirmation: bool
     platform: Literal["android"]
@@ -8139,11 +8372,11 @@ class ToolingApplyResult(_ToolingApplyResult, total=False):
 
 
 class _ToolingCheckResult(TypedDict):
-    checked_at: float
+    checked_at: int
     items: List[ToolingCheckResultItemsItem]
     platform: Literal["android"]
     stale: bool
-    updates: float
+    updates: int
 
 
 class ToolingCheckResult(_ToolingCheckResult, total=False):
@@ -8176,13 +8409,13 @@ class ToolingCheckResultItemsItem(_ToolingCheckResultItemsItem, total=False):
 
 
 class ToolingCheckResultItemsItemNewest(TypedDict):
-    archive_bytes: float
+    archive_bytes: int
     channel: str
     revision: str
 
 
 class ToolingCheckResultManifestsItem(TypedDict):
-    age_secs: Optional[float]
+    age_secs: Optional[int]
     url: str
 
 
@@ -8190,21 +8423,21 @@ class _ToolingCleanupResult(TypedDict):
     avd_home_warnings: List[str]
     avd_homes: List[Dict[str, Any]]
     candidates: List[ToolingCleanupResultCandidatesItem]
-    compactable_bytes: float
-    device_bytes: float
+    compactable_bytes: int
+    device_bytes: int
     dry_run: bool
     kept: List[ToolingCleanupResultKeptItem]
     method: str
     plan_token: str
     platform: Literal["android"]
-    reclaimable_bytes: float
+    reclaimable_bytes: int
 
 
 class ToolingCleanupResult(_ToolingCleanupResult, total=False):
-    already_done: float
-    done: float
+    already_done: int
+    done: int
     executed: bool
-    freed_bytes: float
+    freed_bytes: int
     needs_confirmation: bool
     new_since_plan: List[str]
     next: str
@@ -8225,9 +8458,9 @@ class _ToolingCleanupResultCandidatesItem(TypedDict):
 
 
 class ToolingCleanupResultCandidatesItem(_ToolingCleanupResultCandidatesItem, total=False):
-    bytes: float
+    bytes: int
     home: str
-    last_used_unix: float
+    last_used_unix: int
 
 
 class ToolingCleanupResultKeptItem(TypedDict):
@@ -8246,7 +8479,7 @@ class _ToolingCleanupResultResultsItem(TypedDict):
 
 
 class ToolingCleanupResultResultsItem(_ToolingCleanupResultResultsItem, total=False):
-    freed_bytes: float
+    freed_bytes: int
     reason: str
 
 
@@ -8258,10 +8491,10 @@ class _ToolingImagesResult(TypedDict):
 
 class ToolingImagesResult(_ToolingImagesResult, total=False):
     abi: str
-    done: float
+    done: int
     dry_run: bool
     executed: bool
-    freed_bytes: float
+    freed_bytes: int
     from_project: bool
     images: List[ToolingImagesResultImagesItem]
     license_note: str
@@ -8288,9 +8521,9 @@ class _ToolingImagesResultImagesItem(TypedDict):
 
 
 class ToolingImagesResultImagesItem(_ToolingImagesResultImagesItem, total=False):
-    bytes: float
+    bytes: int
     path: str
-    revision: str
+    revision: Optional[str]  # None or absent: no value
 
 
 class ToolingImagesResultProject(TypedDict):
@@ -8315,14 +8548,14 @@ class _ToolingImagesResultResultsItem(TypedDict):
 
 
 class ToolingImagesResultResultsItem(_ToolingImagesResultResultsItem, total=False):
-    bytes: float
-    freed_bytes: float
+    bytes: int
+    freed_bytes: int
     path: str
     reason: str
 
 
 class _ToolingInstallResult(TypedDict):
-    done: float
+    done: int
     method: str
     needs_confirmation: bool
     platform: Literal["android"]
@@ -8349,7 +8582,7 @@ class _ToolingInventoryResult(TypedDict):
 
 class ToolingInventoryResult(_ToolingInventoryResult, total=False):
     apple: Dict[str, Any]
-    bytes: float
+    bytes: int
     note: str
 
 
@@ -8370,16 +8603,16 @@ class _ToolingInventoryResultItemsItem(TypedDict):
 
 
 class ToolingInventoryResultItemsItem(_ToolingInventoryResultItemsItem, total=False):
-    bytes: float
+    bytes: int
     empty: bool
     encoders: ToolingInventoryResultItemsItemEncoders
-    entries: float
+    entries: int
     found: bool
     home: str
-    image: Optional[str]
-    image_installed: Optional[bool]
+    image: Optional[str]  # None or absent: no value
+    image_installed: Optional[bool]  # None or absent: no value
     installed_by: Literal["simee", "sdkmanager"]
-    last_used_unix: float
+    last_used_unix: int
     loaded: bool
     note: str
     origin: Literal["env", "path"]
@@ -8400,7 +8633,7 @@ class ToolingInventoryResultRendererSource(TypedDict):
     installed: ToolingInventoryResultRendererSourceInstalled
     preference: Literal["prebuilt", "fork"]
     reason: Optional[str]
-    selected: Optional[Union[Literal["prebuilt"], Literal["fork"], Literal["override"]]]
+    selected: Optional[Literal["prebuilt", "fork", "override"]]
     skipped: List[str]
 
 
@@ -8412,16 +8645,16 @@ class ToolingInventoryResultRendererSourceInstalled(TypedDict):
 class ToolingInventoryResultRunningItem(TypedDict):
     avd: str
     emulator: Literal["simee", "stock"]
-    pid: float
+    pid: int
     serial: str
 
 
 class _ToolingInventoryResultTotalsValue(TypedDict):
-    count: float
+    count: int
 
 
 class ToolingInventoryResultTotalsValue(_ToolingInventoryResultTotalsValue, total=False):
-    bytes: float
+    bytes: int
 
 
 class _ToolingPinResult(TypedDict):
@@ -8457,7 +8690,7 @@ class ToolingPolicyResultEffective(TypedDict):
 
 class _ToolingPolicyResultLock(TypedDict):
     exists: bool
-    packages: Optional[float]
+    packages: Optional[int]
     path: str
 
 
@@ -8481,7 +8714,7 @@ class ToolingPolicyResultPolicy(TypedDict):
 
 
 class _ToolingRollbackResult(TypedDict):
-    done: float
+    done: int
     method: str
     needs_confirmation: bool
     platform: Literal["android"]
@@ -8528,9 +8761,9 @@ class ToolingSetupPlanResult(_ToolingSetupPlanResult, total=False):
     licenses: List[ToolingSetupPlanResultLicensesItem]
     next: str
     note: str
-    prompts: float
-    target: Optional[ToolingSetupPlanResultTarget]
-    whpx: Optional[ToolingSetupPlanResultWhpx]
+    prompts: int
+    target: Optional[ToolingSetupPlanResultTarget]  # None or absent: no value
+    whpx: Optional[ToolingSetupPlanResultWhpx]  # None or absent: no value
 
 
 class ToolingSetupPlanResultDetected(TypedDict):
@@ -8569,7 +8802,7 @@ class _ToolingSetupPlanResultStepsItem(TypedDict):
 
 
 class ToolingSetupPlanResultStepsItem(_ToolingSetupPlanResultStepsItem, total=False):
-    accepts: Optional[str]
+    accepts: Optional[str]  # None or absent: no value
     action: Dict[str, Any]
     elevated: bool
     installs: List[str]
@@ -8597,7 +8830,7 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     blocked: str
     complete: bool
     detected: Dict[str, Any]
-    done: float
+    done: int
     licenses: List[Dict[str, Any]]
     licenses_accepted: List[ToolingSetupResultLicensesAcceptedItem]
     log: str
@@ -8608,11 +8841,11 @@ class ToolingSetupResult(_ToolingSetupResult, total=False):
     status: Literal["replanned", "complete", "needs_restart", "needs_license", "declined", "failed", "cancelled"]
     steps: List[Dict[str, Any]]
     stopped: str
-    target: Optional[Dict[str, Any]]
+    target: Optional[Dict[str, Any]]  # None or absent: no value
 
 
 class ToolingSetupResultLicensesAcceptedItem(TypedDict):
-    accepted_at: float
+    accepted_at: int
     build: Optional[str]
     license_id: Optional[str]
     name: str
@@ -8633,7 +8866,7 @@ class ToolingSetupResultResultsItem(_ToolingSetupResultResultsItem, total=False)
 
 
 class _ToolingStageResult(TypedDict):
-    done: float
+    done: int
     method: str
     needs_confirmation: bool
     platform: Literal["android"]
@@ -8660,7 +8893,7 @@ class ToolingXcodeResult(_ToolingXcodeResult, total=False):
 
 class _ToolingXcodeResult2(TypedDict):
     installed: List[ToolingXcodeResult2InstalledItem]
-    limit: float
+    limit: int
     source: str
 
 
@@ -8734,8 +8967,8 @@ class TouchLatencyResult(TypedDict):
     gesture: Literal["tap", "swipe"]
     max_ms: Optional[float]
     median_ms: Optional[float]
-    missed: float
-    n: float
+    missed: int
+    n: int
     p90_ms: Optional[float]
     p99_ms: Optional[float]
     x: float
@@ -8743,7 +8976,7 @@ class TouchLatencyResult(TypedDict):
 
 
 class TraceNode(TypedDict):
-    calls: float
+    calls: int
     cpu_ms: float
     file: Optional[str]
     name: str
@@ -8754,27 +8987,27 @@ class TraceNode(TypedDict):
 
 
 class _TraceResult(TypedDict):
-    bytes: float
+    bytes: int
     device: str
     format: str
     id: str
     kind: str
     path: str
     platform: Literal["ios", "android"]
-    t0: float
-    t1: float
+    t0: int
+    t1: int
     tool: str
 
 
 class TraceResult(_TraceResult, total=False):
-    app: Optional[str]
+    app: Optional[str]  # None or absent: no value
     artifact: str
     backend_used: str
     dir: str
     fallback_reason: str
-    open_with: Optional[str]
+    open_with: Optional[str]  # None or absent: no value
     summary: Any
-    tool_version: Optional[str]
+    tool_version: Optional[str]  # None or absent: no value
 
 
 class _TraceStartResult(TypedDict):
@@ -8783,13 +9016,13 @@ class _TraceStartResult(TypedDict):
     device: str
     max_s: float
     platform: Literal["ios", "android"]
-    started_ms: Optional[float]
+    started_ms: Optional[int]
     state: str
     trace_id: str
 
 
 class TraceStartResult(_TraceStartResult, total=False):
-    buffer_mb: float
+    buffer_mb: int
     categories: List[str]
     fallback_reason: str
     template: str
@@ -8805,26 +9038,26 @@ class _TracesResultTracesItem(TypedDict):
     device: str
     max_s: float
     platform: Literal["ios", "android"]
-    started_ms: Optional[float]
+    started_ms: Optional[int]
     state: str
     trace_id: str
 
 
 class TracesResultTracesItem(_TracesResultTracesItem, total=False):
-    buffer_mb: float
+    buffer_mb: int
     categories: List[str]
     template: str
 
 
 class _TrafficResultItem(TypedDict):
-    bytes_in: float
-    bytes_out: float
-    pid: Optional[float]
+    bytes_in: int
+    bytes_out: int
+    pid: Optional[int]
     process: str
 
 
 class TrafficResultItem(_TrafficResultItem, total=False):
-    uid: float
+    uid: int
 
 
 class TypeResult(TypedDict, total=False):
@@ -8838,47 +9071,47 @@ class TypeResult(TypedDict, total=False):
     not_restored: List[str]
     note: str
     reason: str
-    settle_ms: float
+    settle_ms: int
     warning: str
 
 
 class UiUpdatesResult(TypedDict):
     app: str
-    duration_ms: float
+    duration_ms: int
     exact: bool
-    frames: Optional[float]
+    frames: Optional[int]
     framework: str
     limits: List[str]
     nodes: List[UiUpdatesResultNodesItem]
-    passes: Optional[float]
+    passes: Optional[int]
     per_frame: Optional[List[UiUpdatesResultPerFrameItem]]
     platform: str
     record: Optional[str]
-    skips: Optional[float]
+    skips: Optional[int]
     source: str
-    truncated: float
+    truncated: int
     update_ms: Optional[float]
-    updates: float
+    updates: int
 
 
 class _UiUpdatesResultNodesItem(TypedDict):
     causes: List[str]
     file: Optional[str]
-    line: Optional[float]
+    line: Optional[int]
     name: str
-    skips: Optional[float]
+    skips: Optional[int]
     total_ms: Optional[float]
-    updates: float
+    updates: int
 
 
 class UiUpdatesResultNodesItem(_UiUpdatesResultNodesItem, total=False):
-    cause: Optional[Dict[str, float]]
+    cause: Optional[Dict[str, int]]  # None or absent: no value
 
 
 class UiUpdatesResultPerFrameItem(TypedDict):
     t_ms: float
     update_ms: float
-    updates: float
+    updates: int
 
 
 class UninstallResult(TypedDict, total=False):
@@ -8916,15 +9149,15 @@ class _UnparkResult(TypedDict):
 class UnparkResult(_UnparkResult, total=False):
     answer_ms: float
     clock_error: str
-    clock_stepped_ms: float
-    continued: float
+    clock_stepped_ms: int
+    continued: int
     errors: List[str]
-    frozen_ms: Optional[float]
-    gone: float
+    frozen_ms: Optional[int]  # None or absent: no value
+    gone: int
     ready: bool
     ready_error: str
-    recovered: float
-    skipped: float
+    recovered: int
+    skipped: int
     stale_record: bool
 
 
@@ -8933,27 +9166,27 @@ class _Usage(TypedDict):
     disk_read_bytes_per_s: Rate
     disk_write_bytes_per_s: Rate
     energy_w: Optional[Rate]
-    footprint_bytes: Optional[float]
+    footprint_bytes: Optional[int]
     id: str
-    pids: float
-    resident_bytes: Optional[float]
+    pids: int
+    resident_bytes: Optional[int]
 
 
 class Usage(_Usage, total=False):
-    form_factor: Optional[str]
-    guest_ram_resident_bytes: Optional[float]
+    form_factor: Optional[str]  # None or absent: no value
+    guest_ram_resident_bytes: Optional[int]  # None or absent: no value
     kind: Literal["simulator", "emu", "emulator"]
     links: List[str]
     name: str
-    pid: float
+    pid: int
     platform: str
-    sub_platform: Optional[str]
+    sub_platform: Optional[str]  # None or absent: no value
 
 
 class _UsersResult(TypedDict):
     backend_used: Literal["native", "stock"]
-    count: float
-    current: Optional[float]
+    count: int
+    current: Optional[int]
     users: List[UsersResultUsersItem]
 
 
@@ -8964,11 +9197,28 @@ class UsersResult(_UsersResult, total=False):
 class UsersResultUsersItem(TypedDict):
     current: bool
     flag_names: List[str]
-    flags: float
-    id: float
+    flags: int
+    id: int
     kind: Literal["full", "guest", "profile", "restricted", "demo", "system"]
     name: str
     running: bool
+
+
+class Video(TypedDict, total=False):
+    bytes: Optional[int]  # None or absent: no value
+    codec: Optional[str]  # None or absent: no value
+    dropped: int
+    fps_max: Optional[int]  # None or absent: no value
+    heartbeats: int
+    height: Optional[int]  # None or absent: no value
+    keyframes: int
+    max_size: Optional[int]  # None or absent: no value
+    progress: float
+    segments: int
+    shared_encoder: bool
+    state: str
+    units: int
+    width: Optional[int]  # None or absent: no value
 
 
 class VisionResult(TypedDict):
@@ -8991,11 +9241,11 @@ class _WaitForAppStateResult(TypedDict):
     backend_used: Literal["native", "stock"]
     bundle_id: str
     matched: bool
-    pid: Optional[float]
+    pid: Optional[int]
     running: bool
     state: Literal["foreground", "background", "suspended", "terminated"]
     suspended: Optional[bool]
-    waited_ms: float
+    waited_ms: int
 
 
 class WaitForAppStateResult(_WaitForAppStateResult, total=False):
@@ -9005,14 +9255,14 @@ class WaitForAppStateResult(_WaitForAppStateResult, total=False):
 _WaitForResult = TypedDict("_WaitForResult", {
     "for": "Literal[\"appear\", \"disappear\", \"clickable\", \"focused\", \"text_equals\", \"count_stable\", \"stable\"]",
     "matched": "bool",
-    "polls": "float",
-    "waited_ms": "float",
+    "polls": "int",
+    "waited_ms": "int",
 })
 
 
 class WaitForResult(_WaitForResult, total=False):
     backend_used: Literal["native", "stock"]
-    count: float
+    count: int
     fallback_reason: str
     on_screen: List[str]
     reason: str
@@ -9020,7 +9270,7 @@ class WaitForResult(_WaitForResult, total=False):
 
 
 class _WaitIdleResult(TypedDict):
-    waited_ms: float
+    waited_ms: int
 
 
 class WaitIdleResult(_WaitIdleResult, total=False):
@@ -9028,13 +9278,13 @@ class WaitIdleResult(_WaitIdleResult, total=False):
     bundle_id: str
     criterion: str
     fallback_reason: str
-    first_frame_ms: Optional[float]
-    frames: float
+    first_frame_ms: Optional[int]  # None or absent: no value
+    frames: int
     height: float
     ignored: List[str]
     path: str
     png: str
-    polls: float
+    polls: int
     width: float
 
 
@@ -9064,10 +9314,10 @@ class WatchResult(_WatchResult, total=False):
 
 
 class _WatchResultScreenshot(TypedDict):
-    captured_ns: float
+    captured_ns: int
     height: float
-    seq: float
-    skew_ms: Optional[float]
+    seq: int
+    skew_ms: Optional[int]
     width: float
 
 
@@ -9089,36 +9339,36 @@ class WearResult(_WearResult, total=False):
 
 class WearResultAmbient(TypedDict):
     reached: Optional[bool]
-    requested: Optional[Union[Literal["on"], Literal["off"]]]
+    requested: Optional[Literal["on", "off"]]
     wakefulness: Optional[str]
 
 
 class WearResultSurface(TypedDict, total=False):
     active: WearResultSurfaceActive
-    applied: Optional[bool]
+    applied: Optional[bool]  # None or absent: no value
     command: str
     favorites: List[WearResultSurfaceFavoritesItem]
-    index: float
+    index: int
     providers: List[str]
-    result: float
+    result: int
     shown: bool
 
 
 class WearResultSurfaceActive(TypedDict):
     fallback: bool
-    favorite_id: Optional[float]
+    favorite_id: Optional[int]
     package: str
 
 
 class WearResultSurfaceFavoritesItem(TypedDict):
-    favorite_id: float
+    favorite_id: int
     package: str
     slots: List[WearResultSurfaceFavoritesItemSlotsItem]
 
 
 class WearResultSurfaceFavoritesItemSlotsItem(TypedDict):
     provider: Optional[str]
-    slot: float
+    slot: int
     type: float
 
 
@@ -9127,20 +9377,20 @@ class _WidgetsResult(TypedDict):
 
 
 class WidgetsResult(_WidgetsResult, total=False):
-    count: float
+    count: int
     fallback_reason: str
     host: WidgetsResultHost
-    id: float
+    id: int
     on_home_screen: bool
     provider: str
     providers: List[WidgetsResultProvidersItem]
     removed: bool
-    skipped: float
+    skipped: int
     widgets: List[WidgetsResultWidgetsItem]
 
 
 class WidgetsResultHost(TypedDict):
-    id: float
+    id: int
     package: str
 
 
@@ -9151,8 +9401,8 @@ class WidgetsResultProvidersItem(TypedDict):
     package: str
     provider: str
     resize_mode: float
-    update_period_ms: float
-    user: float
+    update_period_ms: int
+    user: int
     zombie: bool
 
 
@@ -9176,16 +9426,16 @@ _WidgetsResultWidgetsItemOptional = TypedDict("_WidgetsResultWidgetsItemOptional
 class WidgetsResultWidgetsItem(_WidgetsResultWidgetsItemOptional, total=False):
     bounds: Dict[str, Any]
     host: WidgetsResultWidgetsItemHost
-    id: float
-    name: Optional[str]
-    provider: Optional[str]
+    id: int
+    name: Optional[str]  # None or absent: no value
+    provider: Optional[str]  # None or absent: no value
     simee_bound: bool
     texts: List[str]
-    user: float
+    user: int
 
 
 class WidgetsResultWidgetsItemHost(TypedDict):
-    id: float
+    id: int
     package: str
 
 
@@ -9197,7 +9447,7 @@ class _WindowModeResult(TypedDict):
     mode: Literal["fullscreen", "freeform", "pip", "split"]
     package: Optional[str]
     previous_mode: Optional[str]
-    task: float
+    task: int
     windowing_mode: Optional[str]
 
 
@@ -9235,16 +9485,16 @@ class WindowModeResultRestoreItem(_WindowModeResultRestoreItem, total=False):
 
 
 class _WsFrame(TypedDict):
-    at_ms: float
+    at_ms: int
     dir: Literal["up", "down"]
-    fragments: float
+    fragments: int
     opcode: Literal["text", "binary", "ping", "pong", "close", "invalid"]
-    size: float
+    size: int
 
 
 class WsFrame(_WsFrame, total=False):
     body: Body
-    close_code: float
+    close_code: int
     compressed: bool
     error: str
     payload_dropped: bool

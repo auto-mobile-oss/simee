@@ -476,7 +476,7 @@ pub fn body(s: &State, t: Theme) -> El {
     if !s.showing_screen() {
         c = c.child(text(PICK_NEEDS_SCREEN).key("a11y-pick-note").font(type_::LABEL).color(t.text_secondary).wrap());
     }
-    c = c.child(search_box(i, t));
+    c = c.child(crate::reader_controls::section(s, t)).child(search_box(i, t));
     let error = i.error_on(s.selected.as_deref());
     if let Some(e) = error {
         c = c.child(text(format!("Couldn't read the tree: {e}")).key("a11y-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
@@ -590,7 +590,11 @@ pub fn pick_scene(s: &mut State) {
 }
 
 /// The Accessibility pane's headless scenes beside the sidebar's `pane-accessibility` (#671).
-pub static SCENES: &[crate::Scene] = &[("pane-accessibility-pick", pick_scene), ("pane-accessibility-search", search_scene)];
+pub static SCENES: &[crate::Scene] = &[
+    ("pane-accessibility-pick", pick_scene),
+    ("pane-accessibility-reader", crate::reader_controls::scene),
+    ("pane-accessibility-search", search_scene),
+];
 
 #[cfg(test)]
 mod tests;

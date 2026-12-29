@@ -37,6 +37,7 @@ pub mod keyboard;
 pub mod observe_view;
 pub mod scope;
 pub mod screen;
+pub mod screen_reader;
 pub mod uiautomator;
 pub mod uiautomator_wire;
 pub mod watch;

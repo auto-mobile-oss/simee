@@ -34,4 +34,12 @@ simee_library(
         "//crates/sim-hostclock:simee-hostclock",
         "//crates/sim-trace:simee-trace",
     ],
+    integration = {
+        "camera_e2e": "tests/camera_e2e.rs",
+        "frame_trace": "tests/frame_trace.rs",
+    },
+    integration_data = [
+        "//apps/emu:testdata",
+        "//crates/sim-camera:testdata",
+    ],
 )

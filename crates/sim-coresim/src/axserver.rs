@@ -42,6 +42,7 @@ use sim_core::a11y::ios_act;
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
 use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
+use sim_core::a11y::screen_reader;
 use sim_core::a11y::watch::{self, IosWatchMessage, Settled, pokes::Event};
 
 use crate::{Device, Error, Result};
@@ -56,6 +57,9 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 /// How long an `act` waits for the app's answer (plus [`ANSWER_SLACK`]).
 const ACT_WITHIN: Duration = Duration::from_secs(5);
+/// How long the helper asks the elements of a read which one has the screen reader's focus. It stops
+/// asking then; the answer gets [`ANSWER_SLACK`] more, for a call it was in.
+const FOCUS_WITHIN: Duration = Duration::from_secs(5);
 /// How long an answer may take beyond the helper's own retry wait: a first read after an app
 /// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
 const ANSWER_SLACK: Duration = Duration::from_secs(30);
@@ -434,6 +438,13 @@ impl AxServer {
     pub fn activation_point(&mut self, ax_id: &str) -> Option<(f64, f64)> {
         let answer = self.request_raw(ios_act::point_request(ax_id).to_string().as_bytes(), ACT_WITHIN).ok()?;
         ios_act::parse_point(&answer)
+    }
+
+    /// The element of the last read that has the screen reader's focus
+    /// ([`screen_reader::parse_focus`]), and how each process answered.
+    pub fn reader_focus(&mut self) -> Result<screen_reader::IosFocus> {
+        let answer = self.request_raw(&screen_reader::focus_request(FOCUS_WITHIN), FOCUS_WITHIN)?;
+        screen_reader::parse_focus(&answer).map_err(|message| Error::Service { op: "reader_focus", message })
     }
 
     /// Breaks the connection to the helper, as a request that timed out does: the drop then sends

@@ -41,8 +41,14 @@ for answer, err := range session.FollowLogsWatch(ctx, simee.LogsWatchParams{}) {
 - Every API method is a method of `Client` that takes a params struct. Required parameters are plain fields,
   optional ones pointers (`simee.Ptr(600.0)`), slices or maps that are not sent when nil, and `Extra` carries any other
   by its wire name. `client.Call(ctx, name, params, &result)` calls any method by name.
-- A field a result may lack, or that may be null, is a pointer. Numbers are `float64`, as JSON has one number
-  type. A result that is one of several types is a `json.RawMessage` to decode into the one that fits.
+- A field a result may lack, or that may be null, is a pointer. Counts, bytes, ports, pids and whole milliseconds are
+  `int64`; a number that may have a fraction is a `float64`. A string from a closed set has a type with constants
+  (`simee.VerdictAdmit`); one from a newer server decodes too, and its `IsKnown()` is false. A result that is one of several
+  types is a `json.RawMessage` to decode into the one that fits.
+- When it first connects, a client compares the server's method table with its own (`simee.TableHash()`) and says once on stderr, or
+  to `Options.Warn`, that they differ. `Options.SkipTableCheck` turns that off.
+- The package `simee.dev/go/schema` has an example reply of every method, and `Check`, which checks a reply against its
+  schema: for your own tests ([docs/clients.md](../../docs/clients.md#results)).
 - `client.OpenSession` opens a broker session (`session_open`). Its calls are the client's, with the session's
   device and owner filled in; `session.Close` releases it. The client heartbeats an open session every 2 s from a
   goroutine and connection of its own.
@@ -103,7 +109,7 @@ A simee older than v0.6.0 has none of the directory options, so naming one with 
 
 ## Generated code
 
-`methods.go` and `results.go` are generated from the API's method table. Never edit them: run `cargo xtask docs`
+`methods.go`, `results.go`, `enums.go`, `table.go` and `schema/schemas.json` are generated from the API's method table. Never edit them: run `cargo xtask docs`
 after changing an API method and commit the result. A test (`generated_clients_are_current` in `crates/sim-mcp`)
 fails when they are stale.
 

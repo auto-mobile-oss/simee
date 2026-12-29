@@ -45,6 +45,7 @@ use sim_a11y::A11yNode;
 use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_a11y::ios_ax::{AppOrder, Observation, Panel, Screen, Turn};
 use sim_a11y::ios_wire::{self, Read};
+use sim_a11y::screen_reader;
 use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
 use sim_a11y::wire::Frame;
@@ -674,6 +675,24 @@ impl Reader for IosReader {
                 o = server.observe().map_err(ios_error)?;
             }
             Ok(Ok(h.frame(server, &o)))
+        })
+    }
+
+    fn observe_reader(&mut self, device: &str) -> Result<(Value, Option<String>), String> {
+        self.with(device, Automation::Default, |h, server| {
+            if let Err(e) = assert_on(h, server, Automation::Default, "observe")? {
+                return Ok(Err(e));
+            }
+            let mut o = server.observe().map_err(ios_error)?;
+            // Asked of the elements that read held: the next read lets go of them.
+            let unread = match server.reader_focus() {
+                Ok(focus) if focus.ax_id.is_some() && !screen_reader::mark_focus(&mut o, &focus) => {
+                    Some("VoiceOver's focus is on an element the read left out".to_owned())
+                }
+                Ok(focus) => focus.unread(&o),
+                Err(e) => Some(ios_error(e)),
+            };
+            Ok(Ok((h.frame(server, &o), unread)))
         })
     }
 
