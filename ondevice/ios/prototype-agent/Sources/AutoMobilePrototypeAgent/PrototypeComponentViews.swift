@@ -539,10 +539,15 @@
         }
 
         private func row(isOn: Bool) -> some View {
-            HStack(spacing: 16) {
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
+            // A cell of the system's list is 52 points high since iOS 26, 44 before.
+            let cell: CGFloat = if #available(iOS 26, *) { 52 } else { 44 }
+            return HStack(spacing: 16) {
                 if let symbol = prototypeSymbol(node.leadingIcon) {
                     PrototypeGlyph(symbol: symbol)
-                        .foregroundColor(colors.authored(style?.color) ?? colors.contentVariant)
+                        .foregroundColor(
+                            colors.authored(style?.color) ?? (platform ? colors.primary : colors.contentVariant)
+                        )
                 }
                 // Drawn as written, so an inserted value loses its shield here (#18628).
                 VStack(alignment: .leading, spacing: 2) {
@@ -558,7 +563,11 @@
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: node.supporting == nil ? 56 : 72, alignment: .leading)
+            .frame(
+                maxWidth: .infinity,
+                minHeight: platform ? cell + (node.supporting == nil ? 0 : 12) : node.supporting == nil ? 56 : 72,
+                alignment: .leading
+            )
             .contentShape(Rectangle())
         }
 
@@ -576,7 +585,13 @@
                 PrototypeGlyph(symbol: isOn ? "checkmark.square.fill" : "square")
             case let .icon(name):
                 if let symbol = prototypeSymbol(name) {
-                    PrototypeGlyph(symbol: symbol).foregroundColor(colors.contentVariant)
+                    if platform {
+                        // As the system draws a cell's chevron.
+                        PrototypeGlyph(symbol: symbol).font(.footnote.weight(.semibold))
+                            .foregroundColor(Color(UIColor.tertiaryLabel))
+                    } else {
+                        PrototypeGlyph(symbol: symbol).foregroundColor(colors.contentVariant)
+                    }
                 }
             default:
                 EmptyView()

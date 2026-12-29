@@ -85,14 +85,35 @@ run
 with_macs "a release"
 run EVENT=push REF_TYPE=tag REF_NAME=v1.2.3
 with_macs "a pushed tag"
-(
-  cd "$work/repo" || exit 1
-  git init -q . && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one
-  mkdir -p scripts/release && echo x >scripts/release/x.sh && git add -A
-  git -c user.name=t -c user.email=t@example.com commit -qm two
-)
-run EVENT=pull_request HEAD_REF=work/x
-check "another PR that changes the release files is a dry run" "$(is grep -qx 'mode=dry-run' <<<"$out")"
+
+# Any other pull request: by the files it changes.
+commit() { git -C "$work/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m "$1"; }
+git -C "$work/repo" init -q
+commit base
+changes() { # <mode> <name> <path>...
+  local want=$1 name=$2 f
+  shift 2
+  git -C "$work/repo" rm -rqf --cached . 2>/dev/null
+  commit empty
+  for f in "$@"; do
+    mkdir -p "$work/repo/$(dirname "$f")"
+    echo x >"$work/repo/$f"
+    git -C "$work/repo" add "$f"
+  done
+  commit change
+  run EVENT=pull_request HEAD_REF=work/x FAKE_GH_FAIL=1
+  check "$name" "$(is test "$(sed -n 's/^mode=//p' <<<"$out")" = "$want")"
+}
+changes skip "a pull request that changes no release file runs nothing" Cargo.lock crates/a/src/lib.rs
+changes dry-run "one that changes the workflow is a dry run" .github/workflows/release.yml
+changes dry-run "one that changes a release script is a dry run" scripts/release/install.sh
+changes profile "one that changes the profile's script runs its job alone" crates/a/Cargo.toml scripts/release/pgo.sh
+changes profile "…with its test and its reader too" scripts/release/pgo.sh scripts/release/test-pgo.sh scripts/release/profile-dropped.py
+changes dry-run "…and with another release script it is a dry run" scripts/release/pgo.sh scripts/release/make-dmg.sh
+changes skip "one that changes only a test of these scripts runs nothing" scripts/release/test-pgo.sh
+changes profile "the profile's script with nothing else" scripts/release/pgo.sh
+check "…has no Mac" "$(is grep -qx 'mac=false' <<<"$out")"
+changes dry-run "another pull request that changes the release files is a dry run" scripts/release/x.sh
 check "…without the Macs" "$(is grep -qx 'mac=false' <<<"$out")"
 check "…that builds the other targets" "$(is test "$(targets build)" = "$linux_windows")"
 check "…and installs them" "$(is test "$(targets install)" = "$linux_windows")"

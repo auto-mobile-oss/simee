@@ -1186,8 +1186,9 @@ says what an agent needs to choose and call it. The rest is here.
   `details: true` (#5588) lists `failures_watch`'s entries without the report's text instead, so a caller can tell which process
   each is for: `{at, kind, tag, process, pid, package, summary, path}`, `package` being the bundle id and `tag` the report's
   `bug_type`. What a report doesn't say is null. A report that names no app stays in the whole list and is never `bundle_id`'s.
-  With `wait_ms`, `reports` stays the paths and the entries are under `details`. Android refuses `details: true`; each
-  report's first line says as much there.
+  On Android (#5874) an entry is `failures_watch`'s with its text, as `report`, and no `path`; a cut tag's note is an entry of
+  kind `incomplete` with the note as its `summary`. With `wait_ms`, `reports` stays the list as it is without `details`, and
+  the entries are under `details`.
 - `crash_reports {wait_ms}` (#4283) waits, at most 60 s, for reports that are still to come, and answers `{reports, pending, unreported}`
   instead of the list. Call it after an app crashed and before `session_close`, which waits for a report only in a session that
   captures crashes. The call reads the device's log once, for the processes that crashed in the 2 minutes before it, then reads the

@@ -1709,6 +1709,7 @@ mod tests {
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
             (Platform::Ios, "crash_reports") => text(crate::ios_failures::reports_request(p)),
+            (Platform::Android, "crash_reports") => text(crate::android_crash::request(p)),
             (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();

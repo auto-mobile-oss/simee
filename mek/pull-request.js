@@ -9,6 +9,8 @@
 //
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules need no
 // machine: they read the files from mek's git mirror of simee.
+// `test({ on: "mac" })` runs the tests that can differ on macOS on the owner's Mac through mek's runner (tinkworks/mek#231,
+// docs/runners.md there), beside ci.yml's `lint-test`; nothing waits for it.
 
 // Files outside the crates that no rule below would cover, and an uncovered path runs everything. The Rust and desktop
 // jobs keep running for them (tests read docs/api.md and clients/methods.json); `ondevice-android` reads none.
@@ -136,6 +138,58 @@ const jobs = [
   lint({ report: "windows-cross-lint", when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
 ];
 
+// .config/macos-tests.txt's crates but simee-whep-tests, whose browser tests are a step of their own in
+// lint-test. Of them, the ones this change reaches (one-unit, through plan's `reach`).
+const MAC_CRATES = [
+  "simee",
+  "simee-android",
+  "simee-api",
+  "simee-api-camera",
+  "simee-api-core",
+  "simee-api-record",
+  "simee-api-stream",
+  "simee-api-tooling",
+  "simee-apple-tooling",
+  "simee-audio",
+  "simee-body",
+  "simee-bundle",
+  "simee-camera",
+  "simee-core",
+  "simee-coresim",
+  "simee-emu",
+  "simee-emu-avd",
+  "simee-emu-container",
+  "simee-emu-elfload",
+  "simee-emu-hostart",
+  "simee-emu-gfxstream",
+  "simee-emu-hvf",
+  "simee-emu-kvm",
+  "simee-emu-sdk",
+  "simee-emu-sparse",
+  "simee-emu-vmm",
+  "simee-emu-x86cache",
+  "simee-emu-x86diff",
+  "simee-emu-x86run",
+  "simee-emu-x86soft",
+  "simee-encode",
+  "simee-host",
+  "simee-hostclock",
+  "simee-mcp",
+  "simee-netshape",
+  "simee-plan",
+  "simee-prefs-links",
+  "simee-recording",
+  "simee-rtc",
+];
+const onMac = MAC_CRATES.filter(has);
+// Of those, only the tests that can behave differently on macOS than on Linux, where linux already runs every
+// test (plan's reach.platforms.macos, one-unit's platforms scan): the tests under the modules and targets with
+// a macOS cfg, or a whole crate whose manifest, build script or C differs. Every test of onMac when the plan
+// can't tell.
+const macos = reach.platforms?.macos;
+const macCrates = !macos || macos.everything ? onMac : onMac.filter((c) => macos.crates.includes(c));
+const macTerms = macCrates.map((c) => (macos && !macos.everything && macos.tests?.[c]) || `package(=${c})`);
+
 await Promise.all([
   // Needs no machine, so its check comes first: `mek-route` reads any check as the sign that mek is at work.
   repoRules({ report: "repo-rules" }),
@@ -174,5 +228,16 @@ await Promise.all([
       "//ondevice/android/auto-mobile-sdk:tests",
       "//ondevice/android/control-proxy:tests",
     ],
+  }),
+  // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network, on the `ci`
+  // profile: of the crates of .config/macos-tests.txt (MAC_CRATES) that the change reaches, the tests
+  // that can differ on macOS (macTerms). Not here yet: lint-test's MediaMTX binary
+  // (scripts/mediamtx-fetch.sh, SIMEE_REQUIRE_MEDIAMTX), so simee-rtc's MediaMTX tests skip on the Mac's job.
+  test({
+    when: rust && macTerms.length > 0,
+    on: "mac",
+    profile: "ci",
+    packages: macCrates,
+    filter: macTerms.join(" | "),
   }),
 ]);

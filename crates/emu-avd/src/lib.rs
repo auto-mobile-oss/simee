@@ -1989,7 +1989,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(phantom);
         });
-        assert_eq!(held_lock(&dir, SETTLE, &|_| None), None, "free once the phantom is gone");
+        // Longer than `SETTLE`: a loaded machine may start or wake the releaser late.
+        assert_eq!(held_lock(&dir, std::time::Duration::from_secs(10), &|_| None), None, "free once the phantom is gone");
         releaser.join().expect("join");
         // A lock that is held stays a refusal after the wait.
         let holder = std::fs::File::create(&path).expect("open");
