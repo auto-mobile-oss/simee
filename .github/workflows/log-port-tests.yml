@@ -1,0 +1,27 @@
+name: log port tests
+
+# One-off, not for merging (#2720): the tests and clippy of what the remote builder leaves out.
+on:
+  push:
+    branches: ["bench/log-port-tests"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo test --locked --no-fail-fast -p simee-emu -p simee-emu-vmm -p simee-emu-avd
+      - if: always()
+        run: cargo clippy --locked --all-targets -p simee-emu -p simee-emu-vmm -p simee-emu-avd -- -D warnings
