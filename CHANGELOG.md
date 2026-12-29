@@ -33,6 +33,7 @@ moves the fragments, and any entries already under `## [Unreleased]`, under the 
 - `host_app` is experimental, and on a Mac it has only been run with System Integrity Protection off (#4487).
 - Android XR on x86_64 Linux: the system interface can still crash and start again on a warm start on hosts before Linux 6.11, and where `/sys/module/kvm_intel/parameters/eptad` says `N`: Intel CPUs before 2013 and some cloud VMs (#5900).
 - iOS 26.5: `act` can refuse parts of an open Notification Center while an app is in front; `notification` works (#5850).
+- x86_64 Linux with KVM: adb can lose its connection for about a second while a command copies or prints a lot, mostly in the first minute after a boot. `adb exec-out` then ends early **with exit code 0**, so its output can be cut short without an error. `adb pull`, `adb shell` and `adb logcat` report one. Seen with the API 35 and 36 Play Store images; other hosts and images weren't tested (#5894).
 - Android disks: power cuts were tested on Linux, not on a Mac (#3273).
 - x86_64 Linux without KVM: a few interrupts in millions still wait 1 to 3 ms (#4837).
 
