@@ -19,14 +19,14 @@
 //!   `force` is let through: it only shuts the device down as well.
 //!
 //! An undo that hangs (a simulator service that never answers) doesn't keep the device for good: after
-//! [`hold_limit`] the lease table lets others have it, and nothing more of that undo touches it.
+//! [`hold_limit`] the lease table lets others have it, and no later step of that undo touches it. Two limits
+//! of that are accepted: a shutdown already hung in the simulator service can still land after it, and a
+//! shutdown that fails and is tried again can pass it, which leaves the device behind.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -181,8 +181,8 @@ pub(crate) fn until() -> Instant {
     CALL.with(|c| c.borrow_mut().as_mut().map_or(new, |call| *call.until.get_or_insert(new)))
 }
 
-/// When the call on this thread stops waiting for a step on a device of `platform`: at [`until`] once it is
-/// canceled, else when the step is given up.
+/// When the call on this thread stops waiting for a step on a device of `platform`: at [`until`] if it is
+/// canceled, else when the step is given up, unless a cancel comes first ([`Step::wait`]).
 pub(crate) fn answer_by(platform: Platform) -> Instant {
     if crate::progress::call_canceled() { until() } else { Instant::now() + hold_limit(platform) }
 }
@@ -224,16 +224,30 @@ pub(crate) fn hold(platform: Platform, id: &str) -> Result<Held, String> {
 /// A step of an undo, on its own thread.
 pub(crate) struct Step<T>(Receiver<T>);
 
+/// How often a wait for a step looks whether the call was canceled.
+const LOOK: Duration = Duration::from_millis(50);
+
 impl<T> Step<T> {
-    /// What it answered; `None` when it isn't done at `until`, and then it goes on without the caller.
-    pub(crate) fn wait(self, until: Instant) -> Option<T> {
-        self.0.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+    /// What it answered; `None` when it isn't done at `by`, and then it goes on without the caller. A cancel
+    /// of the call, before the wait or during it, brings that forward to [`until`].
+    pub(crate) fn wait(self, mut by: Instant) -> Option<T> {
+        let mut canceled = false;
+        loop {
+            if !canceled && crate::progress::call_canceled() {
+                canceled = true;
+                by = by.min(until());
+            }
+            match self.0.recv_timeout(by.saturating_duration_since(Instant::now()).min(LOOK)) {
+                Ok(done) => return Some(done),
+                Err(RecvTimeoutError::Timeout) if Instant::now() < by => {}
+                Err(_) => return None,
+            }
+        }
     }
 
-    /// [`Step::wait`], also ended by a cancel of the call.
+    /// [`Step::wait`], but a cancel of the call ends it at once.
     #[cfg(target_os = "macos")]
     pub(crate) fn wait_unless_canceled(self, until: Instant) -> Option<T> {
-        const LOOK: Duration = Duration::from_millis(50);
         loop {
             match self.0.recv_timeout(until.saturating_duration_since(Instant::now()).min(LOOK)) {
                 Ok(done) => return Some(done),
@@ -336,6 +350,29 @@ mod tests {
         assert!(refuse(Android, "undo-hung").is_err());
         drop(again);
         assert_eq!(refuse(Android, "undo-hung"), Ok(()));
+    }
+
+    #[test]
+    fn a_cancel_during_the_wait_for_a_step_shortens_it() {
+        TEST_LIMIT.set(Some(Duration::from_millis(200)));
+        let (go_on, held) = channel::<()>();
+        let _call = in_call();
+        let step = start(Ios, "undo-shortened", move || held.recv().is_ok()).map_err(drop).expect("free");
+        // Asked first as the wait begins, when the call isn't canceled yet.
+        let asked = Cell::new(0);
+        let canceled = move || {
+            asked.set(asked.get() + 1);
+            asked.get() > 4
+        };
+        let since = Instant::now();
+        crate::with_call_hooks(crate::CallHooks { canceled: Box::new(canceled), progress: Box::new(|_| {}) }, || {
+            let by = answer_by(Ios);
+            assert!(by > since + Duration::from_secs(60), "not canceled yet");
+            assert_eq!(step.wait(by), None);
+        });
+        assert!(since.elapsed() < Duration::from_secs(30), "{:?}", since.elapsed());
+        assert!(refuse(Ios, "undo-shortened").is_err(), "it goes on");
+        go_on.send(()).expect("it waits");
     }
 
     #[test]

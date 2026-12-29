@@ -6713,6 +6713,9 @@ fn undo_boot(fleet: &impl Booter, platform: Platform, id: &str, boots: &impl Boo
     while !boots.ready() {
         std::thread::sleep(UNDO_LOOK);
     }
+    if let Err(given_up) = crate::undo::still_ours() {
+        return Undone::Failed(given_up);
+    }
     let mut stopped = stop();
     if stopped != Ok(true) {
         // Not up far enough to be shut down: its backend stops what it launched.
