@@ -99,6 +99,11 @@ impl Entry {
         self.0
     }
 
+    /// The entry at an address that `Image::function` answered with one: what `Exports::runs` kept of a resolver.
+    pub fn kept(address: usize) -> Entry {
+        Entry(address)
+    }
+
     /// Calls it as the resolver of a function chosen at load time, which takes nothing (x86-64's: bionic's
     /// `__bionic_call_ifunc_resolver`), and answers what it answers.
     #[cfg(target_arch = "x86_64")]

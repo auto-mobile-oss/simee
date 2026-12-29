@@ -127,7 +127,8 @@ pub fn address(scope: &[Source], name: &CStr) -> Option<u64> {
         Found::Shared(_, s) if s.kind == 6 || (s.kind == 10 && !cfg!(target_arch = "x86_64")) => {
             bionic::unsupported("dlsym", "a symbol of kind", s.kind.into())
         }
-        Found::Shared(e, s) => e.address(s).ok(),
+        Found::Shared(e, s) if s.kind == 10 => e.resolver(s).ok().map(|r| Entry::kept(r).choose()),
+        Found::Shared(e, s) => Some(e.base + s.value),
     }
 }
 
@@ -199,7 +200,7 @@ impl Part<'_> {
         // functions that resolvers choose are called and written now, as the last of the relocations.
         image.execute()?;
         let stubs = stubs.map(Thunks::finish).transpose()?;
-        exports.runs(|at| image.function(at));
+        exports.runs(|at| image.function(at).map(Entry::address));
         done.choose(&mut image)?;
         let (missing, places, bound, relocations) = (done.missing, done.places, done.bound, done.relocations);
         let (at, size) = tables.init;
@@ -413,7 +414,7 @@ impl<'a> Relocating<'a> {
                     let entry = match c {
                         // Not exported, so not in its list: found by its place, as an IRELATIVE's.
                         Chosen::Own(_) if !s.shared => image.function(s.value).ok_or("it is not in the library's code"),
-                        _ => e.resolver(s),
+                        _ => e.resolver(s).map(Entry::kept),
                     };
                     let entry = entry
                         .map_err(|why| format!("relocation at {at:#x}, symbol {}: its resolver at {:#x}: {why}", self.text(s), s.value))?;

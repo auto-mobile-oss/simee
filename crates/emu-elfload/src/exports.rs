@@ -3,7 +3,6 @@
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
-use crate::memory::Entry;
 use crate::plan::{Symbol, Tables};
 
 /// The block each thread has of a library's thread-local variables.
@@ -27,7 +26,7 @@ pub struct Exports {
     before: Box<[u32]>,
     /// The resolver of each exported STT_GNU_IFUNC symbol, by the symbol's value, once the library's code can run. Until
     /// then nothing of it may be called.
-    resolvers: OnceLock<Box<[(u64, Entry)]>>,
+    resolvers: OnceLock<Box<[(u64, usize)]>>,
 }
 
 fn hash(name: &[u8]) -> usize {
@@ -51,23 +50,17 @@ impl Exports {
         Exports { base, block, strings: tables.strings.into(), symbols, last: last.into(), before, resolvers: OnceLock::new() }
     }
 
-    /// Says the library's code can run: `place` gives the entry at a place of its image, if that is in its code. A symbol
-    /// whose resolver is not there has none.
-    pub fn runs(&self, place: impl Fn(u64) -> Option<Entry>) {
+    /// Says the library's code can run: `place` gives the address of the entry at a place of its image, if that is in its
+    /// code. A symbol whose resolver is not there has none.
+    pub fn runs(&self, place: impl Fn(u64) -> Option<usize>) {
         let found = self.symbols.iter().filter(|s| s.kind == 10).filter_map(|s| Some((s.value, place(s.value)?)));
         let _ = self.resolvers.set(found.collect());
     }
 
-    /// The resolver of an exported STT_GNU_IFUNC symbol, or why there is none.
-    pub fn resolver(&self, s: Symbol) -> Result<Entry, &'static str> {
+    /// The address of the resolver of an exported STT_GNU_IFUNC symbol, or why there is none.
+    pub fn resolver(&self, s: Symbol) -> Result<usize, &'static str> {
         let all = self.resolvers.get().ok_or("its library is not linked yet")?;
         all.iter().find(|r| r.0 == s.value).map(|r| r.1).ok_or("it is not in the library's code")
-    }
-
-    /// The address that a symbol stands for: the function that a resolver chooses, called now, for STT_GNU_IFUNC, as
-    /// bionic's `resolve_symbol_address` does.
-    pub fn address(&self, s: Symbol) -> Result<u64, &'static str> {
-        if s.kind == 10 { self.resolver(s).map(Entry::choose) } else { Ok(self.base + s.value) }
     }
 
     /// The string at `n`.
