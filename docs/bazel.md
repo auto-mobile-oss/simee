@@ -1,8 +1,8 @@
 # Bazel pilot
 
 A pilot of a second build next to Cargo. It covers `simee`, `simee-api`, `simee-whep-tests` and
-the workspace crates they build on for x86_64 Linux, and the emulator's crates that need nothing but Rust (`ROOTS` in
-`scripts/bazel-gen.py`): each library's unit tests and `simee`'s binary tests. The question is whether Bazel and
+the workspace crates they build on for x86_64 Linux, and the emulator (`ROOTS` in `scripts/bazel-gen.py`): each
+library's unit tests, and the binary tests of `simee` and `emu`. The question is whether Bazel and
 [grotz](https://github.com/tinkworks/grotz) make simee's CI faster. grotz is a remote cache and
 x86_64 Linux build machine on Fly.io. Cargo stays the build every check and release uses.
 
@@ -102,11 +102,12 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   name by path. CI checks they are current (`--check`). Each crate goes through `simee_library`
   or `simee_binary` (`bazel/crate.bzl`). Third-party crates come from `Cargo.toml` and
   `Cargo.lock` through crate_universe, and `MODULE.bazel` names the toolchain that
-  `rust-toolchain.toml` pins. The two workspace build scripts (`simee-encode`, `simee`) do nothing
-  on Linux, so Bazel doesn't run them.
+  `rust-toolchain.toml` pins. Bazel runs no build script of the workspace's: on Linux `simee-emu`'s and
+  `simee-emu-vmm`'s only set cfgs, which `CFGS` in the generator repeats.
+  Without `simee-emu-elfload`'s, Bazel's `simee` lacks the library that script puts in it for ART's process.
 - **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates on main
   and on a manual run (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
-  `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
+  `scripts/bazel-gen.py`: two read the whole source tree, three read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
   port stays closed (another test thread can take it), and the tests that run
@@ -145,7 +146,7 @@ RUST_BACKTRACE=1 cargo test -p <crate> <test name>
   `scripts/bazel-gen.py` (the x86 decoder and code generator: unoptimized, the generator's sweeps ran past Bazel's
   300 s on grotz); they keep debug assertions and overflow checks.
 
-Not covered: the other crates (`simee-emu`, `simee-emu-vmm` and what runs a guest or a GPU, `xtask`, desktop, website), macOS-only code, integration
+Not covered: the other crates (`xtask`, the two that only build for Windows, desktop, website), tests that need KVM or a GPU, macOS-only code, integration
 tests, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
 
 ## On-device iOS
