@@ -1,6 +1,6 @@
 name: x86 images
 
-# Google's x86_64 images, API 30 to 37.2 and every form factor, booted on simee's own x86 board on KVM
+# Google's x86_64 images, API 29 to 37.2 and every form factor, booted on simee's own x86 board on KVM
 # (scripts/ci/x86-image-boots.sh), and that board for a long time: 200 warm boots, and one device in
 # use for five hours (scripts/ci/x86-native-soak.sh, #4823).
 #
@@ -95,7 +95,9 @@ jobs:
             {"n": 5, "images": "33:google_apis_playstore 35:google_apis_playstore 36:google_apis_playstore 37.2:google_apis_playstore"},
             {"n": 6, "images": "36:google_apis_ps16k 37.2:google_apis_ps16k 36:android-tv 36:google-tv"},
             {"n": 7, "images": "34:android-wear 36:android-wear-signed 37.2:android-wear-signed 33:android-automotive 34-ext9:android-automotive"},
-            {"n": 8, "images": "35-ext15:android-automotive 36.1:android-automotive 34:google-xr 37.0:android-desktop"}
+            {"n": 8, "images": "35-ext15:android-automotive 36.1:android-automotive 34:google-xr 37.0:android-desktop"},
+            {"n": 9, "images": "29:default 29:google_apis 30:google_apis_playstore 31:google_apis 32:google_apis"},
+            {"n": 10, "images": "34-ext9:android-automotive-playstore 34:android-desktop 36:ai-glasses"}
           ]') }}
     env:
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"

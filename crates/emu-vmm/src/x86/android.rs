@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use emu_hvf::GuestRam;
 
 use super::layout::{
     AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_BATTERY_BASE, GOLDFISH_BATTERY_GSI, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN,
-    HighWindow, PAGE,
+    HDA_SLOT, HighWindow, PAGE,
 };
 use super::machine::{Board, Host, X86Config, start_on};
 use crate::acpi::{fixed_goldfish_battery_ssdt, fixed_goldfish_pipe_ssdt};
@@ -22,6 +22,7 @@ use crate::config::MachineConfig;
 use crate::devices::goldfish_as::GoldfishAddressSpace;
 use crate::devices::goldfish_battery::GoldfishBattery;
 use crate::devices::goldfish_pipe::GoldfishPipe;
+use crate::devices::intel_hda::IntelHda;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
 use crate::guest_kernel::Release;
@@ -48,12 +49,6 @@ pub fn run_on(cpu: Cpu, cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Out
 
 fn boot_and_run(cpu: Cpu, mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
-    if cfg.hda.is_some() {
-        bail!("the x86 board has no Intel HDA card yet");
-    }
-    if cfg.gpu.as_ref().is_some_and(|g| g.pipe_gles) {
-        bail!("the x86 board draws through virtio-gpu alone, and this image's GLES needs the goldfish pipe (API 33 and newer don't)");
-    }
     crate::launch::mark("machine setup started");
     let kernel = std::fs::read(&cfg.kernel).with_context(|| format!("reading {}", cfg.kernel.display()))?;
     let release = super::boot::release(&kernel);
@@ -170,10 +165,15 @@ fn attach(cfg: &MachineConfig, release: Option<Release>, board: &mut Board, host
     }
     let battery = GoldfishBattery::new(cfg.battery.clone(), board.ioapic.gsi(GOLDFISH_BATTERY_GSI));
     board.mmio.insert(GOLDFISH_BATTERY_BASE, PERIPH_SIZE, Arc::new(battery));
+    if let Some(opts) = cfg.hda {
+        let card = |irq| IntelHda::new(host.ram.clone(), irq, opts, cfg.sound_tap.clone(), cfg.sound_inject.clone());
+        board.add_hda(HDA_SLOT, card).context("starting the Intel HDA worker")?;
+    }
     guest_devices::input(cfg, &mut slots);
     let on_last_ref = cfg.gpu.is_some().then(graphics::release_on_last_ref);
+    let gl_backend = graphics::gl_pipes(cfg.gpu.as_ref(), renderers.gpu.as_ref());
     // Without graphics nothing opens the goldfish pipe: the services, adb among them, are on vsock.
-    if let Some(registry) = guest_devices::pipes(cfg, release, &mut slots, area.as_ref(), on_last_ref, None)
+    if let Some(registry) = guest_devices::pipes(cfg, release, &mut slots, area.as_ref(), on_last_ref, gl_backend)
         && cfg.gpu.is_some()
     {
         let pipe = GoldfishPipe::new(host.ram.clone(), registry, board.ioapic.gsi(GOLDFISH_PIPE_GSI));
