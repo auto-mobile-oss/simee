@@ -33,7 +33,7 @@ impl Patch {
     }
 
     /// Adds the writes that put `edits` (byte, bytes) into the file at `path` of `fs`, which starts at `base`.
-    fn add(&mut self, base: u64, fs: &Reader<'_>, path: &str, edits: &[(u64, &[u8])]) -> Result<(), String> {
+    fn add(&mut self, base: u64, fs: &Reader<'_>, path: &str, edits: &[(u64, Vec<u8>)]) -> Result<(), String> {
         // All at once: each call looks at every file of the partition.
         let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
         let places = fs.byte_runs_of(path, &ranges).map_err(|e| format!("{path}: {e}"))?;
@@ -119,7 +119,7 @@ pub(crate) fn rewrite(
         let mut out = Patch::default();
         let Some(contents) = read(fs, path)? else { return Ok(out) };
         let Some(new) = change(&contents).filter(|n| n.len() == contents.len()) else { return Ok(out) };
-        out.add(base, fs, path, &[(0, new.as_slice())])?;
+        out.add(base, fs, path, &[(0, new)])?;
         out.fixed.push(what);
         Ok(out)
     })
