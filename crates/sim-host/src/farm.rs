@@ -449,7 +449,7 @@ impl Ticket {
     }
 
     /// Holds `a`, this ticket's boot judged by the host, while one `ahead` that would take the room too
-    /// hasn't looked since this one first saw it: for one look of theirs, [`LOOK_FIRST_MS`] at most. One
+    /// hasn't looked since this one first saw it: for one look of theirs, `LOOK_FIRST_MS` at most. One
     /// that can't use the room so holds back no boot for longer.
     pub fn let_look(&self, a: &mut Admission, ahead: &[Queued], now_ms: u64) {
         if a.predicted.devices == 0 {
