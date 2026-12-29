@@ -91,6 +91,7 @@ because they make a boot faster or keep known faults away.
 | The GPU driver in the first stage | x86_64, API 33 and later: on a busy host the graphics allocator can crash and the boot never ends (#5423); with kernel 6.12 and later (API 37) a boot takes about 5 s longer, and surfaceflinger restarts once |
 | The fixes to vendor files | API 35, and API 34 on XR and Automotive: playing a video can crash its decoder or restart the display; on API 35's x86_64 `default` image a wait for the GPU can hang; on Wear OS 34, 35 and 36 the sensor service restarts as the screen goes off or on |
 | Sleeping while it waits for the renderer | API 36 on x86_64 Linux with KVM: Android takes more CPU while it draws |
+| The log's own port | API 31 and later: `logcat`'s stream to the host takes more CPU, most of all while Android starts its apps |
 | Longer timeouts on an emulated CPU | without KVM, Android can stop apps, or its own services, for being slow; API 37.2 keeps its own 3 times |
 | The USB properties of API 36 watches | Wear OS 36 and 36.1: in some boots adb goes `offline` as Android finishes booting and stays so until the next boot |
 | The debug boot that brings in adb's key | API 29 and 30 Play Store images on arm64: a new AVD's adb says `unauthorized` |
@@ -168,6 +169,14 @@ On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll 
 With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same builds of the driver) they take 8 to 16% off a Settings scroll, and 9 to 21% off launcher swipes on all but API 36.1, which shows no clear change there
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). On the watch images of API 37.2, 36 and 34 they take 7 to 15% off a Settings scroll, and on the API 36 TV 22%
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured.
+
+**The log's own port, for less CPU (#2720).** simee keeps every device's log in `<avd>/simee/logcat.txt`. Android's `goldfish-logcat` service writes it to
+`/dev/hvc1`, which is a terminal: the guest's kernel sends the text before each tab, each tab and each line end by itself, and spins until the host has taken it.
+A line of a stack trace is four such stops. On API 31 and later, when there is a log stream, emu gives the guest a plain virtio port, number 11, and changes the service's line in
+`/vendor/etc/init/hw/init.ranchu.rc` to write there. The port takes an entry of any number of lines whole, and nothing waits for it. The new line has the path of the modem's port, which the guest
+publishes, with a `1` after it; where that isn't published it is `/dev/hvc1` again. It takes its room from the file's comments, and an image whose file can't be read or has another line keeps it (`emu_avd::log_port`). `EMU_GUEST_LOG=stock` turns it off.
+On x86_64 Linux without a GPU, a new API 36 `google_apis` device is quiet 1.2 s sooner after its boot (14.3 s instead of 15.5) and costs emu 4.5 CPU-seconds less in its first 40 s (59.0 instead of 63.5), on average,
+close to what it saves to keep no log at all ([benchmarks.md](benchmarks.md#linux-with-kvm-the-guests-log-through-a-port-2720)). A Mac isn't measured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
@@ -3091,7 +3100,8 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   `offline` until `adb reconnect offline`. So a request that isn't answered within 250 ms is made again (then after 500 ms,
   and so on up to 8 s). A guest reboot that resets the vsock device while emu goes on drops any request
   the old guest hadn't answered: that is made again too (#5275).
-- **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time. hvc1 had no
+- **goldfish-logcat.** `init.ranchu.rc` runs `logcat -f /dev/hvc1` all the time (since #2720 emu has it write to a port of its own instead,
+  [what emu changes](#what-emu-changes-in-the-android-image); this is the way it falls back to). hvc1 had no
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
@@ -3620,6 +3630,19 @@ SurfaceFlinger (0.13). None of the work the issue suspected shows up: no `dex2oa
 dexopt doesn't run in the tail), the media provider under 0.35 CPU-s, no package scan. The older
 "20-90 s at 100-200%" in [farm-android.md](farm-android.md#settled-and-the-benchmark) is from a
 loaded Linux host and an older build.
+
+**On x86_64 Linux without a GPU** (2026-12-28, GitHub's `ubuntu-24.04` runners with KVM, API 36 `google_apis`, 4 vCPUs, 720x1280, each arm a new clone of a golden in every
+round; quiet: emu under half a core over the next 4 s). With 2 GB and the log as it was, emu is quiet 13.1 s after `boot_completed` on average. Means of the changes paired by round, with twice
+their standard error, 63 rounds on 6 runners ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52404475773)):
+
+| Change | Quiet, s | emu's CPU in the first 40 s, CPU-s |
+|---|---|---|
+| 2.5 GB of memory | -0.71 ± 0.23 | -2.41 ± 0.49 |
+| 3 GB of memory | -1.26 ± 0.25 | -4.45 ± 0.55 |
+| no log | -0.87 ± 0.23 | -3.22 ± 0.53 |
+
+The log was the part that could go without giving something up: it now leaves through a port instead of a terminal
+([the log's own port](#what-emu-changes-in-the-android-image)). The default stays at 2 GB, as more memory is a cost for every device on the host; `-memory 3072` buys the time back.
 
 Each top job, and what was done:
 
