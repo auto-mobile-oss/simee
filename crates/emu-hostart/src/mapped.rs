@@ -4,6 +4,7 @@
 
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -52,16 +53,142 @@ fn dexes<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> std::io::Result<Option
 /// Writes the vdex of `jar`, a jar of dex this host just made, where ART looks for it: in `<name>.dm` beside
 /// the jar. False, and no file, for a jar with no dex or with one this doesn't know, which ART then checks itself.
 pub fn trust(jar: &Path) -> Result<bool> {
-    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", jar.display()));
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(jar).map_err(Error::io(jar))?).map_err(bad)?;
-    let Some(dexes) = dexes(&mut zip).map_err(Error::io(jar))?.filter(|d| !d.is_empty()) else { return Ok(false) };
-    let mut dm = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    dm.start_file(vdex::IN_DM, stored()).map_err(bad)?;
-    dm.write_all(&vdex::unverified(&dexes)).map_err(Error::io(jar))?;
-    let out = jar.with_extension("dm");
-    // One cut short has no zip directory, so ART ignores it.
-    std::fs::write(&out, dm.finish().map_err(bad)?.get_ref()).map_err(Error::io(&out))?;
+    let Some(vdex) = vdex_of(jar)? else { return Ok(false) };
+    write_note(jar, &dm(&[(vdex::IN_DM, &vdex)]).map_err(Error::io(jar))?)?;
     Ok(true)
+}
+
+fn vdex_of(jar: &Path) -> Result<Option<Vec<u8>>> {
+    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", jar.display()));
+    let file = std::fs::File::open(jar).map_err(Error::io(jar))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(bad)?;
+    Ok(dexes(&mut zip).map_err(Error::io(jar))?.filter(|d| !d.is_empty()).map(|d| vdex::unverified(&d)))
+}
+
+/// The extension of what [`trust`] writes.
+pub(crate) const NOTE: &str = "dm";
+
+/// The bytes of a `.dm`: the same for the same entries.
+fn dm(entries: &[(&str, &[u8])]) -> std::io::Result<Vec<u8>> {
+    let mut dm = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        dm.start_file(*name, stored()).map_err(std::io::Error::other)?;
+        dm.write_all(bytes)?;
+    }
+    Ok(dm.finish().map_err(std::io::Error::other)?.into_inner())
+}
+
+/// Under another name first: a run may be about to read the one that is there.
+fn write_note(jar: &Path, bytes: &[u8]) -> Result<()> {
+    static WRITTEN: AtomicU32 = AtomicU32::new(0);
+    let n = WRITTEN.fetch_add(1, Ordering::Relaxed);
+    let (part, out) = (jar.with_extension(format!("dm-{}-{n}", std::process::id())), jar.with_extension(NOTE));
+    let written = std::fs::write(&part, bytes).map_err(Error::io(&part));
+    let done = written.and_then(|()| std::fs::rename(&part, &out).map_err(Error::io(&out)));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// What a note beside a copy holds besides the vdex, which ART doesn't read: what the note is of.
+#[cfg(unix)]
+const CHECKED: &str = "simee.checked";
+
+/// Whether [`app`] made this file.
+fn is_copy(apk: &Path) -> bool {
+    let name = apk.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let of_one = name.strip_suffix("-2.apk").is_some_and(|sha| sha.len() == 32 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    of_one || apk.parent().and_then(Path::extension).is_some_and(|e| e == SET)
+}
+
+/// The note that says `runtime` has checked the dex files of a copy, byte for byte: the vdex, which holds their checksums,
+/// and the copy's size, inode and times. None for a file that someone else could change, or that is no copy of ours.
+#[cfg(unix)]
+fn note(apk: &Path, runtime: &str) -> Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::MetadataExt;
+    let of = std::fs::symlink_metadata(apk).map_err(Error::io(apk))?;
+    let folder = apk.parent().unwrap_or(Path::new("/"));
+    let around = std::fs::symlink_metadata(folder).map_err(Error::io(folder))?;
+    let kept = of.is_file() && of.mode() & 0o7377 == 0 && around.is_dir() && around.mode() & 0o77 == 0 && of.uid() == around.uid();
+    if !is_copy(apk) || !kept {
+        return Ok(None);
+    }
+    let Some(vdex) = vdex_of(apk)? else { return Ok(None) };
+    let what = format!(
+        "runtime {runtime}\nsize {}\ninode {} {}\nmodified {}.{}\nchanged {}.{}\n",
+        of.size(),
+        of.dev(),
+        of.ino(),
+        of.mtime(),
+        of.mtime_nsec(),
+        of.ctime(),
+        of.ctime_nsec()
+    );
+    dm(&[(vdex::IN_DM, &vdex), (CHECKED, what.as_bytes())]).map(Some).map_err(Error::io(apk))
+}
+
+/// No system without those runs host ART.
+#[cfg(not(unix))]
+fn note(_apk: &Path, _runtime: &str) -> Result<Option<Vec<u8>>> {
+    Ok(None)
+}
+
+/// Before `runtime` opens `app` ([`app`]'s): removes each note that isn't exactly the one it would get now, so that everything
+/// it is about is checked. Of an app that isn't a copy of ours nothing is touched. The answer has the copies without a note
+/// and the one each would get, for [`checked`].
+pub fn only_true_notes(app: &Path, runtime: &str) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut without = Vec::new();
+    for apk in apks(app)?.into_iter().filter(|a| is_copy(a)) {
+        let there = apk.with_extension(NOTE);
+        let want = note(&apk, runtime).unwrap_or_default();
+        let found = match std::fs::symlink_metadata(&there) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                without.extend(want.map(|w| (apk, w)));
+                continue;
+            }
+            found => found.map_err(Error::io(&there))?,
+        };
+        let same =
+            |want: &Vec<u8>| found.is_file() && found.len() == want.len() as u64 && std::fs::read(&there).is_ok_and(|is| is == *want);
+        if !want.as_ref().is_some_and(same) {
+            let gone = if found.is_dir() { std::fs::remove_dir_all(&there) } else { std::fs::remove_file(&there) };
+            gone.map_err(Error::io(&there))?;
+            without.extend(want.map(|w| (apk, w)));
+        }
+    }
+    Ok(without)
+}
+
+/// Has `runtime` not check the dex files of an app again, which takes 0.14 s for 100 MB at each start: `opened` are the APKs whose
+/// dex it has opened in a run of this app, and so checked, as a phone does once when it installs one. Each class is still
+/// verified when it is first used. `copies` are what [`only_true_notes`] gave before that run: one that changed since gets no note.
+pub fn checked(copies: &[(PathBuf, Vec<u8>)], opened: &str, runtime: &str) -> Result<()> {
+    for (apk, before) in copies {
+        if opened.lines().any(|o| Path::new(o) == apk) && note(apk, runtime)?.is_some_and(|now| now == *before) {
+            write_note(apk, before)?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes a copy read-only, in a folder only this user can open: what a note needs ([`note`]). It counts as a change of the copy,
+/// so it is done before the runtime opens it.
+#[cfg(unix)]
+fn close(apk: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = apk.parent().unwrap_or(Path::new("/"));
+    for (path, mode) in [(folder, 0o700), (apk, 0o400)] {
+        if std::fs::metadata(path).map_err(Error::io(path))?.permissions().mode() & 0o7777 != mode {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(Error::io(path))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn close(_apk: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// How long a call waits for another to finish a copy, which takes well under a second.
@@ -111,10 +238,14 @@ const SET: &str = "set";
 /// An app as the runtime reads it: `apk` itself when that is one APK, or the APKs of a bundle (a directory of them, or a
 /// ZIP file such as an `.apkm`, `.xapk` or `.apks`) that fit this host's screen, in a directory of their own.
 pub fn app(from: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    match parts(from)? {
+    let app = match parts(from)? {
         None => one(from, dir, canceled),
         Some(parts) => bundle(from, &parts, dir, canceled),
+    }?;
+    for apk in apks(&app)?.iter().filter(|a| is_copy(a)) {
+        close(apk)?;
     }
+    Ok(app)
 }
 
 /// The APKs in a bundle; none of one APK.
@@ -256,6 +387,7 @@ pub fn apks(app: &Path) -> Result<Vec<PathBuf>> {
         return Ok(vec![app.to_owned()]);
     }
     let mut all: Vec<PathBuf> = std::fs::read_dir(app).map_err(Error::io(app))?.flatten().map(|f| f.path()).collect();
+    all.retain(|p| p.extension().is_some_and(|e| e == "apk"));
     all.sort();
     Ok(all)
 }
@@ -375,6 +507,7 @@ fn forget(dir: &Path) {
     copies.sort();
     for (_, path) in copies.iter().skip(APPS).filter(|(age, _)| *age > APP_KEPT) {
         let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        let _ = std::fs::remove_file(path.with_extension(NOTE));
     }
 }
 
@@ -428,6 +561,98 @@ mod tests {
             assert!(!trust(&odd).expect("read"), "left for ART to refuse");
         }
         assert!(!dir.join("resources.dm").exists() && !dir.join("odd.dm").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn code_that_was_opened_is_checked_once_until_anything_about_it_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-checked");
+        let kept = dir.join("apks");
+        std::fs::create_dir(&kept).expect("dir");
+        let copy_of = |name: &str, classes: u32| {
+            let packed = dir.join(name);
+            jar(&packed, &[("classes.dex", &dex(classes, 301))], zip::write::SimpleFileOptions::default());
+            app(&packed, &kept, &|| false).expect("read")
+        };
+        let (copy, other) = (copy_of("one.apk", 2), copy_of("two.apk", 3));
+        let there = copy.with_extension("dm");
+        // Another file was opened, or none: ART gave up on this one.
+        for opened in ["", "/elsewhere/classes.apk"] {
+            checked(&only_true_notes(&copy, "r1").expect("ok"), opened, "r1").expect("ok");
+            assert!(!there.exists(), "{opened}");
+        }
+        let opened = format!("/a/b.apk\n{}\n{}", copy.display(), other.display());
+        let stays = |runtime: &str| {
+            only_true_notes(&copy, runtime).expect("ok");
+            there.exists()
+        };
+        let run = |app: &Path| checked(&only_true_notes(app, "r1").expect("ok"), &opened, "r1").expect("ok");
+        let again = || {
+            run(&copy);
+            assert!(stays("r1"), "it stays for the next start");
+        };
+        again();
+        assert_eq!(apks(&copy).expect("ok"), [copy.as_path()]);
+        assert_eq!(copy_of("one.apk", 2), copy);
+        assert!(stays("r1"), "getting the copy again changes nothing");
+        assert!(!stays("r2"), "another runtime");
+        again();
+
+        // Changed with its old time given back.
+        let writable = |to: u32| std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(to)).expect("mode");
+        let was = std::fs::metadata(&copy).expect("file").modified().expect("time");
+        let bytes = std::fs::read(&copy).expect("file");
+        std::fs::remove_file(&there).expect("note");
+        let before = only_true_notes(&copy, "r1").expect("ok");
+        assert_eq!(before.len(), 1);
+        again();
+        // The kernel's clock for files moves in steps.
+        std::thread::sleep(Duration::from_millis(20));
+        writable(0o600);
+        std::fs::write(&copy, bytes).expect("write");
+        std::fs::File::options().write(true).open(&copy).expect("file").set_modified(was).expect("time");
+        writable(0o400);
+        assert!(!stays("r1"), "a changed copy");
+        checked(&before, &opened, "r1").expect("ok");
+        assert!(!there.exists(), "it changed during the run");
+        again();
+
+        // A changed note, a cut one, another app's, and what is no file.
+        let good = std::fs::read(&there).expect("note");
+        let mut odd = good.clone();
+        odd[60] ^= 1;
+        run(&other);
+        for bytes in [odd, good[..good.len() - 1].to_vec(), Vec::new(), std::fs::read(other.with_extension("dm")).expect("note")] {
+            std::fs::write(&there, bytes).expect("write");
+            assert!(!stays("r1"));
+        }
+        std::os::unix::fs::symlink(other.with_extension("dm"), &there).expect("link");
+        assert!(!stays("r1"));
+        std::fs::create_dir(&there).expect("dir");
+        assert!(!stays("r1"));
+        again();
+
+        // Anyone else could change it, or put another in its place.
+        writable(0o600);
+        assert!(!stays("r1"));
+        run(&copy);
+        assert!(!there.exists(), "and it gets none");
+        assert_eq!(copy_of("one.apk", 2), copy);
+        again();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert!(!stays("r1"));
+
+        // A user's own APK, wherever it is, gets no file beside it and loses none.
+        let own = dir.join("own.apk");
+        jar(&own, &[("classes.dex", &dex(1, 113))], stored());
+        let mode = std::fs::metadata(&own).expect("file").permissions();
+        assert_eq!(app(&own, &kept, &|| false).expect("read"), own);
+        assert!(only_true_notes(&own, "r1").expect("ok").is_empty());
+        assert!(!own.with_extension("dm").exists());
+        std::fs::write(own.with_extension("dm"), "theirs").expect("write");
+        only_true_notes(&own, "r1").expect("ok");
+        assert!(own.with_extension("dm").exists() && std::fs::metadata(&own).expect("file").permissions() == mode);
     }
 
     #[test]
