@@ -865,6 +865,49 @@ fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
     }
 }
 
+/// Two apps crash on one simulator (#5588): `crash_reports` keeps each one's report apart by
+/// `bundle_id`, as paths and with `details`, and without it lists both.
+#[test]
+fn crash_reports_tells_two_crashed_apps_apart() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: serde_json::Value| {
+        p["device"] = serde_json::json!(udid);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let apps = ["com.apple.Preferences", "com.apple.mobilesafari"];
+    let crashed = apps.map(|app| {
+        call("launch", serde_json::json!({"bundle_id": app}));
+        let c = call("crash_app", serde_json::json!({"bundle_id": app, "timeout_ms": 60_000}));
+        (app, c["pid"].as_u64().expect("pid"))
+    });
+    let mut paths = Vec::new();
+    for (app, pid) in crashed {
+        // macOS files a report seconds after the crash, more on a loaded Mac.
+        let waited = call("crash_reports", serde_json::json!({"bundle_id": app, "details": true, "wait_ms": 60_000}));
+        assert_eq!(waited["pending"], false, "{app} {pid}: {waited}");
+        assert!(waited["details"].as_array().is_some_and(|d| d.iter().any(|e| e["pid"] == pid)), "{app} {pid}: {waited}");
+        let entries = call("crash_reports", serde_json::json!({"bundle_id": app, "details": true}));
+        let entries = entries.as_array().expect("entries");
+        assert!(entries.iter().all(|e| e["package"] == app), "{app}: {entries:?}");
+        let ours = entries.iter().find(|e| e["pid"] == pid).unwrap_or_else(|| panic!("no report of {app} {pid}: {entries:?}"));
+        for key in ["at", "tag", "process", "path"] {
+            assert!(ours[key].is_string(), "{key}: {ours}");
+        }
+        let plain = call("crash_reports", serde_json::json!({"bundle_id": app}));
+        let listed: Vec<_> = entries.iter().map(|e| e["path"].clone()).collect();
+        assert_eq!(plain, serde_json::json!(listed), "both forms list the same reports");
+        paths.push(ours["path"].clone());
+    }
+    let whole = call("crash_reports", serde_json::json!({}));
+    let details = call("crash_reports", serde_json::json!({"details": true}));
+    for path in &paths {
+        assert!(whole.as_array().is_some_and(|w| w.contains(path)), "{path} in {whole}");
+        assert!(details.as_array().is_some_and(|d| d.iter().any(|e| &e["path"] == path)), "{path} in {details}");
+    }
+}
+
 /// Every network, Wi-Fi, cellular and battery name `status_bar` takes puts the override in place that
 /// `simctl status_bar override` puts there for the same name (#4850), as `simctl` lists them.
 #[test]

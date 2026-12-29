@@ -128,10 +128,12 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:016x}", sim_core::pipe::fnv1a(bytes))
 }
 
-/// Each report, named by what it says: iOS names host files, which keep their names, and Android has text.
+/// Each report, named by what it says: iOS names host files (with `details` as an entry's `path`), which
+/// keep their names, and Android has text.
 fn reports(dir: &Path, result: &Value) -> Result<(), String> {
     // With `wait_ms` the list is under `reports`.
-    for report in result.as_array().or_else(|| result["reports"].as_array()).into_iter().flatten().filter_map(Value::as_str) {
+    for report in result.as_array().or_else(|| result["reports"].as_array()).into_iter().flatten() {
+        let Some(report) = report.as_str().or_else(|| report["path"].as_str()) else { continue };
         let file = Path::new(report);
         match file.file_name().filter(|_| file.is_absolute() && !report.contains('\n')) {
             Some(name) => {
@@ -196,15 +198,18 @@ mod tests {
         let art = d.join("art");
         let out = json!(["12-26 data_app_crash com.a pid 3: boom\nat a.b", ips]);
         let drained = json!({"reports": out, "pending": false, "unreported": []});
-        for out in [&out, &drained] {
+        let other = d.join("Other-2026.ips");
+        std::fs::write(&other, b"{}").expect("report");
+        let details = json!([{"process": "Other", "path": other}]);
+        for out in [&out, &drained, &details] {
             assert_eq!(&keep(&art, "crash_reports", out.clone(), 7, &mut no_export), out);
         }
         assert_eq!(keep(&art, "logs", json!(["a", "b"]), 7, &mut no_export), json!(["a", "b"]));
         keep(&art, "logs", json!({"lines": ["c"], "backend_used": "stock"}), 7, &mut no_export);
         keep(&art, "logs", json!([]), 7, &mut no_export);
         let files = files(&art);
-        assert_eq!(files.iter().filter(|f| f.starts_with("crashes/")).count(), 2, "each once: {files:?}");
-        assert!(files.contains(&"crashes/App-2026.ips".to_owned()));
+        assert_eq!(files.iter().filter(|f| f.starts_with("crashes/")).count(), 3, "each once: {files:?}");
+        assert!(files.contains(&"crashes/App-2026.ips".to_owned()) && files.contains(&"crashes/Other-2026.ips".to_owned()));
         assert_eq!(files.iter().filter(|f| f.starts_with("logs/")).count(), 2, "{files:?}");
     }
 
