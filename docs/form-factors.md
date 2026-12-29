@@ -264,7 +264,7 @@ environment of the process that sends the input uses SimulatorKit's builders whe
   which the tvOS simulator maps to the remote's D-pad. `remote_swipe` sends a began → moved… →
   ended contact on the touch surface (the focus engine moves only for the whole sequence).
 - **Apple Watch**: `rotary` turns the Digital Crown (`IndigoHIDMessageForDigitalCrownEvent`, split
-  into steps of at most 200 units; one tick is 10 units, a calibration, or pass `delta`). Home is
+  into steps of at most 200 units; one tick is 10 units, a calibration, or pass `delta`; positive goes down a list). Home is
   the crown's press; the side and Action (Ultra) buttons are hardware buttons. `watch_gesture`
   sends Double Tap or Wrist Flick (watchOS 11+, Wrist Flick 12+).
 - **iPhone and iPad**: `rotate` sends the GSEvent orientation message Simulator.app's Rotate
