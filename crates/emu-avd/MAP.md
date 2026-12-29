@@ -20,6 +20,7 @@
 - `gpu.rs` (`-gpu` modes and the AVD's `hw.gpu.mode`: which Vulkan ICD gfxstream runs on, with stock's fallbacks and their notices)
 - `ini.rs` (`parse_ini`, the SDK's `key=value` files with comments skipped and later keys winning)
 - `init_wait.rs` (the x86_64 images' first-stage `/init` without its 2 s wait for a `/dev/block/by-name/system` that never comes (#4826): the ramdisk archive with their own `/init`, two bytes changed; `EMU_INIT_WAIT=stock` or `simee.init.wait=stock` in `config.ini` boots it as shipped)
+- `log_port.rs` (Android's log on a virtio port of its own instead of the `hvc1` terminal, which stops for the host at every tab and line end (#2720): the log service's line in vendor's `init.ranchu.rc`, rewritten in place and in memory)
 - `private.rs` (the modes of simee's own state beside an AVD (#1553): `<avd>/simee/` at 0700 and its screen-bearing files at 0600, an access list on Windows)
 - `ramdisk_props.rs` (the archive with the ramdisk's `build.prop`, from which init takes the properties a boot sets: `slow_guest.rs`'s and `watch_adb.rs`'s in one)
 - `relocate.rs` (moving an AVD to another AVD home, another volume included (#5613): copy, compare, rename into place, then remove the original; a kill at any step is finished by the next call)

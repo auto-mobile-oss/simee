@@ -19,7 +19,8 @@
 //!
 //! A worker thread serves the ports, but output that only goes to a log ([`PortBackend::output_only`]:
 //! the kernel's console, `logcat`) is taken on the vCPU that wrote it: Linux's `hvc` driver holds the
-//! port's lock and spins until each write is used, and a boot writes tens of thousands of them.
+//! port's lock and spins until each write is used, and a boot writes tens of thousands of them. A log on a named
+//! port ([`LogPort`]) is the worker's: nothing waits for it.
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -87,6 +88,17 @@ impl PortBackend for Writer {
     }
     fn output_only(&self) -> bool {
         true
+    }
+}
+
+/// [`Writer`] for a named port. The driver of those doesn't wait for its writes to be used, so the worker takes them: the
+/// writing vCPU has only to tell it, and not even that while it is busy with the ones before.
+pub struct LogPort(pub Spool);
+
+impl PortBackend for LogPort {
+    fn guest_data(&mut self, data: &[u8]) -> Vec<u8> {
+        self.0.send(data);
+        Vec::new()
     }
 }
 
@@ -1006,6 +1018,40 @@ mod tests {
             assert!(Instant::now() < deadline, "the worker never took the output");
             std::thread::yield_now();
         }
+    }
+
+    /// A log on a named port doesn't hold the vCPU that wrote it: the worker takes it, in order.
+    #[test]
+    fn a_log_on_a_named_port_is_the_workers() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
+        let log = Shared::default();
+        let mut tapped = log.clone();
+        let spool = Spool::tap_only(Box::new(move |b| tapped.write_all(b).expect("tap")));
+        let (mut dev, _host) = Console::new(vec![
+            PortSpec { name: String::new(), backend: Box::new(Sink) },
+            PortSpec { name: "logcat".into(), backend: Box::new(LogPort(spool)) },
+        ]);
+        let mut q: Vec<Driver> = (0..6).map(|i| Driver::at(RAM_BASE + 0x1000 + i * 0x2000, 16)).collect();
+        let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
+        let features = dev.features();
+        dev.activate(Activation { mem: mem.clone(), irq, queues: q.iter().map(|d| Some(d.cfg)).collect(), features }).expect("activate");
+        assert!(!dev.serves_inline(tx_queue(1) as u16), "the kernel may complete its stores");
+        let mut want = Vec::new();
+        for i in 0..12u64 {
+            let at = RAM_BASE + 0x20_0000 + i * 0x100;
+            let line = format!("line {i:02}\n");
+            mem.write(at, line.as_bytes()).expect("tx");
+            q[tx_queue(1)].push(&mem, &[(at, line.len() as u32, false)]);
+            dev.notify(tx_queue(1) as u16);
+            want.extend_from_slice(line.as_bytes());
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while q[tx_queue(1)].used_idx(&mem) != 12 {
+            assert!(Instant::now() < deadline, "the worker never took the log");
+            std::thread::yield_now();
+        }
+        dev.reset();
+        assert_eq!(*log.0.lock().expect("log"), want);
     }
 
     /// A guest that sleeps until its output is used gets its interrupt, a moment late.

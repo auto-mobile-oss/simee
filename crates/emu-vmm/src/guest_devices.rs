@@ -47,12 +47,12 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
         // Port 0 is the console port (hvc0); named ports follow (qemu-props publishes them as
         // vendor.qemu.vport.<name>); the unnamed port 2 becomes hvc1, logcat's (init.ranchu.rc's
         // goldfish-logcat runs `logcat -f /dev/hvc1` and restarted every ~5 s without it).
-        use virtio::console::{Console, PortBackend, PortSpec, Sink, Writer};
+        use virtio::console::{Console, LogPort, PortBackend, PortSpec, Sink, Writer};
         let logcat: Box<dyn PortBackend> = match cfg.logcat.clone() {
             Some(w) => Box::new(Writer(w)),
             None => Box::new(Sink),
         };
-        let (vcon, handles) = Console::new(vec![
+        let mut ports = vec![
             PortSpec { name: String::new(), backend: Box::new(Sink) },
             PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
             PortSpec { name: String::new(), backend: logcat },
@@ -67,7 +67,12 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
                     crate::bt::address_for_disks(cfg.disks.iter().map(|d| d.path.as_path())),
                 ),
             },
-        ]);
+        ];
+        // Last, so the others keep their numbers.
+        if let Some(out) = cfg.logcat.clone().filter(|_| cfg.log_port) {
+            ports.push(PortSpec { name: "logcat".into(), backend: Box::new(LogPort(out)) });
+        }
+        let (vcon, handles) = Console::new(ports);
         if let Some(h) = handles.get(1) {
             cfg.telephony.attach(h.clone());
         }
@@ -306,6 +311,7 @@ mod tests {
             console: Box::new(std::io::sink()),
             console_in: None,
             logcat: None,
+            log_port: false,
             launched: None,
         }
     }

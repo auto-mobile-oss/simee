@@ -21,6 +21,7 @@ pub mod golden_clone;
 pub mod gpu;
 mod ini;
 pub mod init_wait;
+pub mod log_port;
 pub mod private;
 pub mod ramdisk_props;
 pub mod relocate;

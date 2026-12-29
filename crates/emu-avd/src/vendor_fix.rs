@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use emu_ext4::read::Reader;
 use sim_core::vendor_fix::{self, VendorFix};
 
 use crate::debug_boot::{NOT_GPT, PIECES, partition};
@@ -29,6 +30,22 @@ pub struct Patch {
 impl Patch {
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty()
+    }
+
+    /// Adds the writes that put `edits` (byte, bytes) into the file at `path` of `fs`, which starts at `base`.
+    fn add(&mut self, base: u64, fs: &Reader<'_>, path: &str, edits: &[(u64, &[u8])]) -> Result<(), String> {
+        // All at once: each call looks at every file of the partition.
+        let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
+        let places = fs.byte_runs_of(path, &ranges).map_err(|e| format!("{path}: {e}"))?;
+        for ((_, bytes), runs) in edits.iter().zip(places) {
+            let mut from = 0usize;
+            for (off, n) in runs {
+                let n = n as usize;
+                self.writes.push((base + off, bytes[from..from + n].to_vec()));
+                from += n;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -78,6 +95,48 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, Stri
 /// when the vendor isn't an ext4 filesystem or the disk's layout isn't one this reads (no GPT, a
 /// vendor in pieces): nothing is written, and no error is reported.
 pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFix>) -> Result<Patch, String> {
+    in_vendor(system_img, |base, fs| {
+        let mut out = Patch::default();
+        for fix in fixes {
+            let Some(contents) = read(fs, fix.path)? else { continue };
+            let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
+            out.add(base, fs, fix.path, &edits)?;
+            out.fixed.push(fix.what);
+        }
+        Ok(out)
+    })
+}
+
+/// The writes that make the vendor file at `path` what `change` answers for its contents, which has to be as long as they
+/// are. Empty when the file isn't there, or `change` has none. `what` says what it is for.
+pub(crate) fn rewrite(
+    system_img: &Path,
+    path: &str,
+    what: &'static str,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Result<Patch, String> {
+    in_vendor(system_img, |base, fs| {
+        let mut out = Patch::default();
+        let Some(contents) = read(fs, path)? else { return Ok(out) };
+        let Some(new) = change(&contents).filter(|n| n.len() == contents.len()) else { return Ok(out) };
+        out.add(base, fs, path, &[(0, new.as_slice())])?;
+        out.fixed.push(what);
+        Ok(out)
+    })
+}
+
+/// The file at `path`, None when it isn't there.
+fn read(fs: &Reader<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
+    match fs.read(path) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// `make`'s patch for the vendor partition of `system_img`, given where it starts and its filesystem. Empty when the disk or
+/// the partition isn't one this reads.
+fn in_vendor(system_img: &Path, make: impl FnOnce(u64, &Reader<'_>) -> Result<Patch, String>) -> Result<Patch, String> {
     let file = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
     let (base, len) = match partition(&file, "vendor", false) {
         Ok(found) => found,
@@ -85,34 +144,12 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
         Err(e) if e.contains(NOT_GPT) || e.contains(PIECES) => return Ok(Patch::default()),
         Err(e) => return Err(e),
     };
-    let fs = match emu_ext4::read::Reader::open(&file, base, len) {
-        Ok(fs) => fs,
+    match Reader::open(&file, base, len) {
+        Ok(fs) => make(base, &fs),
         // Not an ext4 filesystem (EROFS, say): no fix is written for it.
-        Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(Patch::default()),
-        Err(e) => return Err(format!("the vendor partition: {e}")),
-    };
-    let mut out = Patch::default();
-    for fix in fixes {
-        let contents = match fs.read(fix.path) {
-            Ok(c) => c,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("{}: {e}", fix.path)),
-        };
-        let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
-        // All at once: each call looks at every file of the partition.
-        let ranges: Vec<(u64, u64)> = edits.iter().map(|(at, bytes)| (*at, bytes.len() as u64)).collect();
-        let places = fs.byte_runs_of(fix.path, &ranges).map_err(|e| format!("{}: {e}", fix.path))?;
-        for ((_, bytes), runs) in edits.iter().zip(places) {
-            let mut from = 0usize;
-            for (off, n) in runs {
-                let n = n as usize;
-                out.writes.push((base + off, bytes[from..from + n].to_vec()));
-                from += n;
-            }
-        }
-        out.fixed.push(fix.what);
+        Err(e) if e.kind() == ErrorKind::InvalidData => Ok(Patch::default()),
+        Err(e) => Err(format!("the vendor partition: {e}")),
     }
-    Ok(out)
 }
 
 /// The text of the file at `path` in the vendor partition of `system_img`. None when it isn't there, or when the disk or the
@@ -120,14 +157,14 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
 pub fn vendor_text(system_img: &Path, path: &str) -> Option<String> {
     let file = File::open(system_img).ok()?;
     let (base, len) = partition(&file, "vendor", false).ok()?;
-    let bytes = emu_ext4::read::Reader::open(&file, base, len).ok()?.read(path).ok()?;
+    let bytes = Reader::open(&file, base, len).ok()?.read(path).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{gpt, lp};
+    use crate::testing::{gpt, lp, vendor_image};
     use sim_core::hostfs::FileExt as _;
     use sim_core::vendor_fix::Edit;
 
@@ -140,31 +177,9 @@ mod tests {
         d
     }
 
-    /// A GPT disk whose super holds `system` (empty) and an ext4 `vendor` with `/bin/hw/allocator`
-    /// holding `data`. Returns the image's path.
+    /// [`vendor_image`] with `/bin/hw/allocator` holding `data`.
     fn image(dir: &Path, data: &[u8]) -> std::path::PathBuf {
-        let fs_path = dir.join("vendor.fs");
-        let fs = File::options().read(true).write(true).create(true).truncate(true).open(&fs_path).expect("fs");
-        emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "vendor", [2; 16]).expect("format");
-        let mut ed = emu_ext4::edit::Editor::open(&fs, 0, emu_ext4::MIN_SIZE).expect("editor");
-        ed.add_dir("/", "bin").expect("bin");
-        ed.add_dir("/bin", "hw").expect("hw");
-        ed.add_file("/bin/hw", "allocator", data).expect("file");
-        for (off, b) in ed.writes() {
-            fs.write_all_at(&b, off).expect("apply");
-        }
-        let fs_bytes = std::fs::read(&fs_path).expect("fs bytes");
-        let (super_lba, vendor_sector) = (2048u64, 4096u64);
-        let sectors = super_lba + vendor_sector + fs_bytes.len() as u64 / 512;
-        let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
-        let meta = lp(&[("system", &[(2048, 8)]), ("vendor", &[(vendor_sector, fs_bytes.len() as u64 / 512)])]);
-        let s = (super_lba * 512) as usize;
-        disk[s..s + meta.len()].copy_from_slice(&meta);
-        let at = s + (vendor_sector * 512) as usize;
-        disk[at..at + fs_bytes.len()].copy_from_slice(&fs_bytes);
-        let img = dir.join("system.img");
-        std::fs::write(&img, &disk).expect("disk");
-        img
+        vendor_image(dir, PATH, data)
     }
 
     fn sha(b: &[u8]) -> &'static str {
