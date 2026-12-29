@@ -1,0 +1,76 @@
+{
+  "id": "media-video-player-fullscreen",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "requires": {
+    "platform": ["media"]
+  },
+  "platform": {
+    "on": {
+      "media.fullscreenChanged": [
+        {
+          "type": "emit",
+          "name": "mode"
+        }
+      ]
+    }
+  },
+  "media": {
+    "players": {
+      "main": {
+        "kind": "video",
+        "source": {
+          "asset": "trailer"
+        }
+      }
+    }
+  },
+  "root": {
+    "type": "column",
+    "children": [
+      {
+        "type": "videoPlayer",
+        "id": "hero",
+        "player": "main",
+        "fullscreen": true
+      },
+      {
+        "type": "text",
+        "text": "{platform:/media/players/main/fullscreen}"
+      },
+      {
+        "type": "button",
+        "label": "Full screen",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "media.enterFullscreen",
+            "args": {
+              "player": {
+                "value": "main"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "button",
+        "label": "Back",
+        "onTap": [
+          {
+            "type": "platform",
+            "call": "media.exitFullscreen",
+            "args": {
+              "player": {
+                "value": "main"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

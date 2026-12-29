@@ -109,6 +109,42 @@ class AutoMobilePrototypeVideoTest {
   }
 
   @Test
+  fun `the full-screen button moves the picture to a layer over the page and back`() {
+    show(
+      spec(
+        """{"type":"column","children":[${video(""","fullscreen":true""")},
+          {"type":"button","testTag":"under","label":"Under"}]}""",
+      ),
+    )
+    val player = engine.live.single()
+    compose.runOnIdle { player.ready() }
+    val inline = player.view
+    compose.onNodeWithTag("clip/fullscreenVideo").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Full screen").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertIsDisplayed()
+    compose.onNodeWithTag("under").assertDoesNotExist()
+    assertTrue(player.view != null && player.view !== inline)
+    // One set of controls is there: the layer's.
+    compose.onNodeWithTag("clip/play").performClick()
+    compose.waitForIdle()
+    assertTrue(player.playing)
+    compose.onNodeWithContentDescription("Exit full screen").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/fullscreenVideo").assertDoesNotExist()
+    compose.onNodeWithTag("under").assertIsDisplayed()
+    assertTrue("the same player goes on in the node's view", player.view === inline)
+    assertTrue(player.playing)
+    assertEquals(listOf(player), engine.players)
+  }
+
+  @Test
+  fun `a node without the field has no full-screen button`() {
+    show(spec())
+    compose.onNodeWithTag("clip/fullscreen").assertDoesNotExist()
+  }
+
+  @Test
   fun `no controls are drawn when the spec draws its own`() {
     show(spec(video(""","controls":"none","autoplay":true""")))
     compose.onNodeWithTag("clip/play").assertDoesNotExist()
