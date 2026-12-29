@@ -1,0 +1,832 @@
+{
+ "runtimes": [
+  {
+   "buildversion": "23F77",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE--2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-A16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-10th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-6th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-9th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air--4th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad--8th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air--3rd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini--5th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--11-inch---2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--12-9-inch---4th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--11-inch-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--12-9-inch---3rd-generation-"
+    }
+   ],
+   "version": "26.5"
+  },
+  {
+   "buildversion": "24A434",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE--2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A20-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-A16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-10th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-6th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-9th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air--4th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--11-inch---2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--12-9-inch---4th-generation-"
+    }
+   ],
+   "version": "27.0"
+  },
+  {
+   "buildversion": "24A94401",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+    }
+   ],
+   "version": "27.1"
+  },
+  {
+   "buildversion": "24B8117",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Air"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Plus"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-12-mini"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE--2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro-Max"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-11"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A20-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-A16"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M3"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M2"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-4th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-16GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-6th-generation-8GB"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-10th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-mini-6th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-3rd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-12-9-inch-5th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-9th-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Air--4th-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--11-inch---2nd-generation-"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro--12-9-inch---4th-generation-"
+    }
+   ],
+   "version": "27.2"
+  },
+  {
+   "buildversion": "24B91016s",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+    }
+   ],
+   "version": "27.2"
+  },
+  {
+   "buildversion": "23L470",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-26-5",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-1080p"
+    }
+   ],
+   "version": "26.5"
+  },
+  {
+   "buildversion": "24J360",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-27-0",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-1080p"
+    }
+   ],
+   "version": "27.0"
+  },
+  {
+   "buildversion": "24K150",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-3rd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-2nd-generation-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-4K"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K-1080p"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-TV-1080p"
+    }
+   ],
+   "version": "27.2"
+  },
+  {
+   "buildversion": "23T570",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.watchOS-26-5",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-42mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-42mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-41mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-2-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-44mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-40mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-8-45mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-8-41mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-44mm-2nd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-40mm-2nd-generation"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-7-45mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-7-41mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-6-44mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-6-40mm"
+    }
+   ],
+   "version": "26.5"
+  },
+  {
+   "buildversion": "24S118",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.watchOS-27-2",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-12-46mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-12-42mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-4-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-42mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-46mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-10-42mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-41mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-2-49mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-44mm"
+    },
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-SE-3-40mm"
+    }
+   ],
+   "version": "27.2"
+  },
+  {
+   "buildversion": "23O470",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.xrOS-26-5",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro-4K"
+    }
+   ],
+   "version": "26.5"
+  },
+  {
+   "buildversion": "24N120",
+   "identifier": "com.apple.CoreSimulator.SimRuntime.xrOS-27-2",
+   "supportedDeviceTypes": [
+    {
+     "identifier": "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro-4K"
+    }
+   ],
+   "version": "27.2"
+  }
+ ]
+}

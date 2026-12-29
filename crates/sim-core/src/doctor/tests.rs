@@ -102,10 +102,10 @@ fn every_warning_and_failure_has_a_fix() {
 fn a_healthy_mac_has_nothing_to_fix() {
     let all = findings(&mac());
     assert!(all.iter().all(|f| matches!(f.status, Level::Ok | Level::Info)), "{all:#?}");
-    assert_eq!((&summary(&all)["fail"], &summary(&all)["ready"]), (&json!(0), &json!(true)));
+    assert_eq!((&summary(&all, None)["fail"], &summary(&all, None)["ready"]), (&json!(0), &json!(true)));
     let mut warned = mac();
     warned.disk[0].free_bytes = Some(5 * GIB);
-    let warned = summary(&findings(&warned));
+    let warned = summary(&findings(&warned), None);
     assert_eq!((&warned["warn"], &warned["ready"]), (&json!(1), &json!(true)), "a warning isn't a failure");
     assert_eq!(find(&all, "sdk").finding, "Android SDK at /sdk (chosen by ANDROID_HOME)");
 }
@@ -177,7 +177,7 @@ fn images_are_judged_against_the_hosts_abi() {
     let mut none = linux(kvm(true, true), "x86_64", "x86_64");
     none.android.images.clear();
     assert_eq!(find(&findings(&none), "images").status, Level::Fail);
-    assert_eq!(summary(&findings(&none))["ready"], false);
+    assert_eq!(summary(&findings(&none), None)["ready"], false);
 }
 
 #[test]
@@ -420,4 +420,76 @@ fn the_jdk_row_says_which_is_used_and_what_was_skipped() {
     assert_eq!(find(&all, "jdk").status, Level::Warn);
     assert!(find(&all, "jdk").finding.contains("/gone/bin/java"));
     assert!(findings(&mac()).iter().all(|f| f.id != "jdk"), "not asked without an SDK, or when no program is built here");
+}
+
+/// A Mac that only runs simulators: Xcode is ready, and nothing of Android's is there (#6024).
+fn ios_only_mac() -> Facts {
+    Facts { host: Host { emu_entitled: None, ..mac().host }, android: Android::default(), ..mac() }
+}
+
+#[test]
+fn an_ios_only_mac_is_ready_for_ios_and_not_for_android() {
+    let all = findings(&ios_only_mac());
+    let failed: Vec<&str> = all.iter().filter(|f| f.status == Level::Fail).map(|f| f.id).collect();
+    assert_eq!(failed, ["android", "granule_4k", "sdk", "adb", "images", "emu"]);
+    let ios = scoped(all.clone(), Platform::Ios);
+    let sum = summary(&ios, Some(Platform::Ios));
+    assert_eq!((&sum["platform"], &sum["ready"], &sum["fail"]), (&json!("ios"), &json!(true), &json!(0)), "{ios:#?}");
+    let ids: Vec<&str> = ios.iter().map(|f| f.id).collect();
+    assert_eq!(ids, ["ios", "audio_capture", "license", "first_launch", "core_simulator", "ios_helpers", "audio_permission", "free_space"]);
+    assert_eq!(unattended_fixes(&json!({"findings": ios})), Vec::<Value>::new(), "no Android install");
+    assert!(!unattended_fixes(&json!({"findings": all})).is_empty());
+
+    let android = scoped(all.clone(), Platform::Android);
+    let sum = summary(&android, Some(Platform::Android));
+    assert_eq!((&sum["platform"], &sum["ready"], &sum["fail"]), (&json!("android"), &json!(false), &json!(6)));
+    assert!(android.iter().all(|f| f.area != "xcode"), "{android:#?}");
+    assert_eq!(summary(&all, None)["platform"], "all");
+}
+
+#[test]
+fn a_scope_keeps_its_own_failures_and_the_hosts() {
+    let mut facts = ios_only_mac();
+    facts.apple = Some(Apple { license_accepted: Some(false), first_launch_done: Some(true), ..Apple::default() });
+    let failed =
+        |facts: &Facts, scope| scoped(findings(facts), scope).iter().filter(|f| f.status == Level::Fail).map(|f| f.id).collect::<Vec<_>>();
+    assert_eq!(failed(&facts, Platform::Ios), ["license"]);
+    // A full disk stops either platform.
+    let mut full = mac();
+    full.disk[0].free_bytes = Some(GIB);
+    for scope in [Platform::Ios, Platform::Android] {
+        assert_eq!(failed(&full, scope), ["free_space"]);
+    }
+    for (area, of) in [("volume", None), ("drives", None), ("ports", Some(Platform::Android))] {
+        assert_eq!(platform(&row(area, "x", Level::Fail, "", None)), of, "{area}");
+    }
+}
+
+#[test]
+fn a_host_that_cannot_run_ios_is_not_ready_for_it() {
+    let facts = linux(kvm(true, true), "x86_64", "x86_64");
+    assert_eq!(summary(&findings(&facts), None)["ready"], true, "with no platform, Linux isn't failed for being no Mac");
+    let ios = scoped(findings(&facts), Platform::Ios);
+    assert_eq!(summary(&ios, Some(Platform::Ios))["ready"], false);
+    let row = find(&ios, "ios");
+    assert!(row.status == Level::Fail && row.fix.is_some() && row.finding.contains("needs a Mac"), "{row:?}");
+    assert_eq!(summary(&scoped(findings(&facts), Platform::Android), Some(Platform::Android))["ready"], true);
+}
+
+/// An iOS-only host whose Android drive is away, or mounted `noexec`, is still ready.
+#[test]
+fn a_drive_counts_for_the_platform_that_uses_it() {
+    use crate::volume::Use;
+    let (ios, android) = (Some(Platform::Ios), Some(Platform::Android));
+    for name in ["avd", "android_sdk"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, false, true], "{name}");
+    }
+    for name in ["ios_device_set", "xcode"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, true, false], "{name}");
+    }
+    for name in ["state", "cache", "run"] {
+        assert_eq!([None, ios, android].map(|s| directory_counts(name, s)), [true, true, true], "{name}");
+    }
+    assert_eq!([None, ios, android].map(|s| use_counts(Use::Sdk, s)), [true, false, true]);
+    assert_eq!([None, ios, android].map(|s| use_counts(Use::State, s)), [true, true, true]);
 }

@@ -14,7 +14,8 @@
 //!   [`MAX_IMAGE_BYTES`](sim_apple_tooling::runtime_fetch::MAX_IMAGE_BYTES).
 
 use std::cell::OnceCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item};
@@ -88,19 +89,71 @@ fn load(v: &AppleChangeView, id: &str) -> Result<Catalog, Miss> {
         Exec::Cancelled => return Err(Miss::Canceled),
         Exec::Failed { .. } => {
             return Err(Miss::Absent(
-                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`)"
+                "the Xcode license isn't accepted on this host, and the catalog is only read after it is (`sudo xcodebuild -license accept`; \
+                 without sudo, `simee tooling xcode prepare --print` prints the script an administrator runs)"
                     .into(),
             ));
         }
     }
-    let scratch = rf::unique_sibling(&v.state.join(rt::DIR).join(".catalog"), "part");
+    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
+    read_catalog(v.native.fetch, &v.native.catalog_url, v.state)
+}
+
+/// The catalog's URL: `SIMEE_RUNTIME_CATALOG_URL` (a mirror, for a farm that reaches Apple's through
+/// one), else Apple's.
+pub fn catalog_url() -> String {
+    std::env::var("SIMEE_RUNTIME_CATALOG_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| rf::CATALOG_URL.to_owned())
+}
+
+/// The longest the catalog may take, retries included: it is a small file.
+const CATALOG_LIMIT: Duration = Duration::from_secs(60);
+
+/// Where a fetched catalog is kept: one file, whose first line is the URL it came from.
+fn saved_path(state: &Path) -> PathBuf {
+    state.join(super::registry::DIR).join("runtime-catalog")
+}
+
+/// The catalog of `url` fetched not longer than `age` ago, by any call.
+pub fn saved_catalog(url: &str, state: &Path, age: Duration) -> Option<Catalog> {
+    let path = saved_path(state);
+    let fresh = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().is_ok_and(|a| a <= age);
+    let text = fresh.then(|| std::fs::read_to_string(&path).ok()).flatten()?;
+    let (from, catalog) = text.split_once('\n')?;
+    if from != url {
+        return None;
+    }
+    rc::parse(catalog).ok()
+}
+
+/// Fetches and parses the catalog at `url`, and keeps a copy. The caller has checked the Xcode license.
+pub fn read_catalog(fetch: &dyn Fetch, url: &str, state: &Path) -> Result<Catalog, Miss> {
+    read_catalog_within(fetch, url, state, CATALOG_LIMIT)
+}
+
+pub(super) fn read_catalog_within(fetch: &dyn Fetch, url: &str, state: &Path, limit: Duration) -> Result<Catalog, Miss> {
+    let scratch = rf::unique_sibling(&state.join(rt::DIR).join(".catalog"), "part");
     if let Some(dir) = scratch.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    call_step("catalog", 0, 1, "reading Apple's runtime catalog");
-    let text = rf::fetch_text(v.native.fetch, &v.native.catalog_url, &scratch, rf::MAX_CATALOG_BYTES, &call_canceled)
-        .map_err(|e| if call_canceled() { Miss::Canceled } else { Miss::Failed(format!("Apple's runtime catalog: {e}")) })?;
-    rc::parse(&text).map_err(|e| Miss::Failed(format!("Apple's runtime catalog: {}", e.0)))
+    let began = Instant::now();
+    let late = || began.elapsed() >= limit;
+    let text = rf::fetch_text(fetch, url, &scratch, rf::MAX_CATALOG_BYTES, &|| call_canceled() || late()).map_err(|e| {
+        if call_canceled() {
+            Miss::Canceled
+        } else if late() {
+            Miss::Failed(format!("Apple's runtime catalog: it didn't arrive within {} s", limit.as_secs()))
+        } else {
+            Miss::Failed(format!("Apple's runtime catalog: {e}"))
+        }
+    })?;
+    let catalog = rc::parse(&text).map_err(|e| Miss::Failed(format!("Apple's runtime catalog: {}", e.0)))?;
+    // Only a copy: without it the next call fetches again.
+    let saved = saved_path(state);
+    let _ = saved
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| sim_core::perf::replace_file(&saved, format!("{url}\n{text}").as_bytes()));
+    Ok(catalog)
 }
 
 /// The build a release resolves to: `ios:18.6` becomes `ios:22G86`.
