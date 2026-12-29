@@ -193,6 +193,52 @@ fn speed_of_calls_into_one_line() {
     }
 }
 
+/// Calls of two or three functions in turns, each in a page of its own: pages whose numbers have places of their own, and ones that share a
+/// place, as busy pages of a program and a library do in about one of 20 processes of Android's shell (#4840).
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_calls_between_pages_that_share_a_place() {
+    const ORDER: u64 = 0x20_0000;
+    const FUNCTIONS: u64 = 0x21_0000;
+    // The tables for the 2 MiB from `ALSO` + 2 MiB on.
+    const TABLES: u64 = 0x22_0000;
+    // 4,096 pages are 16 MiB, so an address and the same one behind these have the same place.
+    const ALSO: u64 = 0x4000_0000;
+    const THIRD: u64 = ALSO + (16 << 20);
+    for (what, starts) in [
+        ("2 places", vec![FUNCTIONS, ALSO + FUNCTIONS + 0x1000]),
+        ("1 place, 2 pages", vec![FUNCTIONS, ALSO + FUNCTIONS]),
+        ("3 places", vec![FUNCTIONS, ALSO + FUNCTIONS + 0x1000, THIRD + FUNCTIONS + 0x2000]),
+        ("1 place, 3 pages", vec![FUNCTIONS, ALSO + FUNCTIONS, THIRD + FUNCTIONS]),
+    ] {
+        let prepare = |g: &Guest| {
+            g.ram.write(FUNCTIONS, &[0xc3; 3 * 4096]).expect("in RAM");
+            g.word(LARGE - 0x1000 + 8, TABLES | 3);
+            for from in [ALSO, THIRD] {
+                g.word(TABLES + 8 * ((from + FUNCTIONS) >> 21 & 511), (TABLES + 0x1000) | 3);
+            }
+            for i in 0..3 {
+                g.word(TABLES + 0x1000 + 8 * ((FUNCTIONS >> 12 & 511) + i), (FUNCTIONS + 0x1000 * i) | 0x63);
+            }
+            for i in 0..4095 {
+                g.word(ORDER + 8 * i, starts[i as usize % starts.len()]);
+            }
+        };
+        let before = |a: &mut CodeAssembler| {
+            a.mov(r12, ORDER)?;
+            a.xor(ebx, ebx)
+        };
+        let body = |a: &mut CodeAssembler| {
+            a.mov(rax, qword_ptr(r12 + rbx))?;
+            a.add(ebx, 8)?;
+            a.and(ebx, 0x3ff8)?;
+            a.call(rax)
+        };
+        let (ns, counters) = time(Engine::Translate, 4_000_000, prepare, before, body);
+        println!("{what}: {ns:.1} ns a call, {} lookups", counters.lookups);
+    }
+}
+
 /// One access to each of more pages than either TLB holds, less the same loop over few of them.
 #[test]
 #[ignore = "a measurement: run it in release"]

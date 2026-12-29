@@ -5,6 +5,7 @@
 # track no identity behave as before.
 #
 #   scripts/bench/test-lib.sh
+# needs: timeout
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-lib.XXXXXX")
@@ -275,6 +276,40 @@ check "guest_cpu: a Mac's log says none" "$(cpu_said "emu: hello" "")"
 echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
 boot_once
 check "android_boot: one on Google's in its place ends the run" "$([ $? = 2 ] && grep -q "didn't run simee's renderer" "$work/boot.err" && echo ok)"
+
+# A device that adb lists and that never answers a call: each call is ended, so the boot's own limit still counts.
+echo "emu: hello from a device that hangs" >"$work/says"
+# shellcheck disable=SC2016 # the fake's variables expand when it runs
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo $$ >>"%s"; exec sleep 60 ;; *) echo "asked: $*, server $ANDROID_ADB_SERVER_PORT" ;; esac\n' "$work/hung" >"$BENCH_ADB"
+hung_boot() (
+  bench_log() { echo "$*" >&2; }
+  BENCH_PIDS=()
+  trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
+  BENCH_NAME=t BENCH_OUT="$work/out" BOOT_CALL_TIMEOUT=1 BOOT_TIMEOUT=3 android_boot emu avd 5700 "$work/boot.log" 2>"$work/boot.err"
+)
+t0=$SECONDS
+hung_boot
+status=$?
+took=$((SECONDS - t0))
+check "android_boot: a device that never answers adb is a failed boot" "$([ "$status" = 1 ] && grep -q 'no sys.boot_completed in 3 s' "$work/boot.err" && echo ok)"
+check "and it ends at the boot's limit, not at the call's ($took s)" "$([ "$took" -lt 20 ] && echo ok)"
+check "and it asked again after a call that got no answer" "$([ "$(wc -l <"$work/hung")" -ge 2 ] && echo ok)"
+left=0
+while read -r pid; do if alive "$pid"; then left=$((left + 1)); fi; done <"$work/hung"
+check "and leaves none of its calls running" "$([ "$left" = 0 ] && echo ok)"
+check "and shows the end of the emulator's log" "$(grep -q 'hello from a device that hangs' "$work/boot.err" && echo ok)"
+kept=$(echo "$work"/out/failed-boots/t-*-emu)
+check "and keeps its log" "$(grep -q 'hello from a device that hangs' "$kept/emulator.log" && echo ok)"
+check "and what adb and its console still answer" "$(grep -q 'asked: devices -l, server $' "$kept/adb.txt" && grep -q 'asked: -s emulator-5700 emu avd status, server $' "$kept/adb.txt" && echo ok)"
+check "and ends only an adb server of its own" "$(grep -q 'asked: kill-server, server 25700$' "$kept/new-connection.txt" && ! grep -q kill-server "$kept/adb.txt" && echo ok)"
+t0=$SECONDS
+printf '#!/bin/sh\nexec sleep 60\n' >"$BENCH_ADB"
+"$sleep_bin" 3 &
+ending=$!
+BENCH_PIDS=()
+bench_track "$ending" "$sleep_bin"
+BOOT_CALL_TIMEOUT=1 android_stop "$ending" 5700
+check "android_stop: a console kill that never answers is ended too" "$([ $((SECONDS - t0)) -lt 20 ] && no_if alive "$ending")"
 
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 exit "$([ "$fails" = 0 ] && echo 0 || echo 1)"

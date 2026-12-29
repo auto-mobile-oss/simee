@@ -207,8 +207,9 @@ python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> -
 
 It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
 simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. With `--patch` it also
-times a patch to each app [while it runs](#with-no-device-host-art): the whole call, and from the request's arrival in the app to
-the first and last frame with the change.
+times a patch to each app [while it runs](#with-no-device-host-art), the third one after the app starts: the whole call, and from the
+request's arrival to the first and last frame with the change. The numbers are in
+[benchmarks.md](benchmarks.md#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729).
 
 ## Showing one on a device
 
