@@ -176,7 +176,7 @@ std::arch::global_asm!(
     "or rax, gs:[{SPACE}]",
     "mov ecx, r10d",
     "shr ecx, 5",
-    "and ecx, 0x1ff80",
+    "and ecx, gs:[{SETS}]",
     "test r10, r10",
     "js 21f",
     "xor rcx, gs:[{TURN}]",
@@ -448,11 +448,30 @@ std::arch::global_asm!(
     "je 66f",
     "xor rax, 16",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
-    "jne 70f",
+    "jne 67f",
     "66:",
     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
     "cmp ecx, r10d",
     "je 64b",
+    "jmp 70f",
+    // Nor there. area::jump_other leads to the other line it may be in.
+    "67:",
+    "mov ecx, r11d",
+    "and ecx, 63",
+    "or ecx, 1",
+    "shl ecx, 6",
+    "xor rax, rcx",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 16",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 48",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 16",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
     "70:",
     "mov rcx, gs:[{SAVE} + 8]",
     "mov dword ptr gs:[{REASON}], {INDIRECT}",
@@ -789,6 +808,7 @@ std::arch::global_asm!(
     SECOND = const own::SECOND,
     SPACE = const own::SPACE,
     TURN = const own::TURN,
+    SETS = const own::SETS,
     SAVE = const own::SAVE,
     ENTER_AT = const own::ENTER_AT,
     X87 = const own::X87,
@@ -847,7 +867,7 @@ std::arch::global_asm!(
 
 const _: () = {
     assert!(second::flag::KERNEL == (area::ACCESS_KERNEL >> 16) as u64 && second::flag::USER == (area::ACCESS_USER >> 16) as u64);
-    assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
+    assert!(second::WAYS == 4, "the miss stub has this built in");
 };
 
 /// arch_prctl(2)'s operation, which the libc crate doesn't have.

@@ -60,14 +60,13 @@ internal object PrototypeObjectRules {
     context: Context,
     depth: Int,
   ): PrototypeSpecError? {
-    for (key in (data.keys + fields.keys).sorted()) {
+    // Sorted, as the first error counts. An optional field that isn't there has nothing to check,
+    // and
+    // most aren't: a node may have some 30 fields and a spec sets a few.
+    for (key in (data.keys + context.requiredFields(fields)).sorted()) {
       val childPath = keyPath(path, key)
       val field = fields[key] as? JsonObject ?: return fail(childPath, "Unknown property")
-      val child = data[key]
-      if (child == null) {
-        if (!field.flag("optional")) return fail(childPath, "Required property")
-        continue
-      }
+      val child = data[key] ?: return fail(childPath, "Required property")
       val error = walk(child, field.getValue("rule").jsonObject, childPath, context, depth)
       if (error != null) return error
     }

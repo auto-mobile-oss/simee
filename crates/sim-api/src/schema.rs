@@ -349,7 +349,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
         "apk" | "activity" | "system_image" if method == "host_app" => Str,
         "steps" | "grant" if method == "host_app" => Strings,
-        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
+        "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
         "runtime" if method == "host_app" => Str,
         "network" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
