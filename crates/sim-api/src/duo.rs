@@ -126,6 +126,7 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     // The hinge is about to move: forget where it rested, so a fold that fails partway leaves no
     // stale angle for the next turn.
     let springboard = springboard(device);
+    let kept_at = springboard.as_ref().and_then(kept_pose).map(|(_, at)| at);
     if let Some(sb) = &springboard {
         remember_pose(sb, None);
     }
@@ -162,8 +163,14 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         None => {
             let resting = springboard.as_ref().and_then(|sb| {
                 let up_s = unix_now().saturating_sub(sb.started_s).min(duo::REST_READ_MAX_S);
-                let log = springboard_log(device, &duo::log_window(up_s)).ok()?;
-                duo::resting_angle(log.lines(), sb.pid)
+                // The kept pose's own line is in the time since it was kept (the window has a minute
+                // to spare), which reads faster than an hour with many folds in it. The kept angle
+                // itself confirms nothing: it may be one that was only requested.
+                let since = kept_at.map(|at| unix_now().saturating_sub(at)).filter(|&s| s < up_s);
+                since.into_iter().chain([up_s]).find_map(|secs| {
+                    let log = springboard_log(device, &duo::log_window(secs)).ok()?;
+                    duo::resting_angle(log.lines(), sb.pid)
+                })
             });
             let swept = duo::swept(lines.iter().map(String::as_str));
             duo::unmoved(fold.target.angle, swept, resting, duo::lit_rest(outer.lit(), inner.lit()))

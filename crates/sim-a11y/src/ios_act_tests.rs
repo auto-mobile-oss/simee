@@ -554,6 +554,38 @@ fn the_place_a_keyboard_had_covers_nothing() {
     assert_eq!(at(&o), Ok((603, 2400)));
 }
 
+/// An unfolded iPhone Duo's SpringBoard still lists the outer screen's home screen window, icons
+/// and all, and that screen is dark (iOS 27.2: 1398 by 2034 pixels beside the inner 2007 by 2853).
+#[test]
+fn a_duos_dark_home_screen_covers_nothing() {
+    let inner = Screen { scale: 3.0, width_px: 2007, height_px: 2853 };
+    let mut o = app(vec![row(0, 1151, 156)], false);
+    let full = Some(Bounds { x: 0, y: 0, width: 2007, height: 2853 });
+    (o.windows[0].bounds, o.windows[0].root.bounds) = (full, full);
+    let home = |n: usize, (w, h): (i32, i32), icons: Vec<A11yNode>| Window {
+        pid: 1,
+        bundle_id: Some("com.apple.springboard".into()),
+        kind: WindowKind::System,
+        class: Some("SBHomeScreenWindow".into()),
+        bounds: Some(Bounds { x: 0, y: 0, width: w, height: h }),
+        focused: false,
+        root: boxed(Role::Group, "", &format!("com.apple.springboard/SBHomeScreenWindow[{n}]"), (0, 0, w, h), icons),
+    };
+    let icon = || boxed(Role::Button, "Health", "sb/home/health", (0, 1000, 1206, 400), vec![]);
+    o.windows.push(home(0, (1398, 2034), vec![icon()]));
+    o.windows.push(home(1, (2007, 2853), vec![]));
+    let press = |o: &Observation, screen: Screen, rotation: u8| {
+        let id = crate::ios_wire::window_ids(o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+        press_point(o, id, &o.windows[0].root.children[0].children[0], screen, rotation)
+    };
+    assert_eq!(press(&o, inner, 0), Ok((603, 1229)));
+    // The lit screen's own icons still cover, whichever way up its window is given.
+    o.windows[2].root.children.push(icon());
+    assert_eq!(covered_by(press(&o, inner, 0)).label, "Health");
+    o.windows[2].bounds = Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 });
+    assert_eq!(covered_by(press(&o, inner, 0)).label, "Health");
+}
+
 #[test]
 fn springboards_own_nodes_are_not_covered_by_springboard() {
     // A SpringBoard node (the status bar's clock) counts only the windows above its own: the

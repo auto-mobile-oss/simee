@@ -549,6 +549,7 @@ impl Blocked {
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
 /// the content), and a view that passes touches on, draw nothing of their own and cover nothing.
+/// Neither does a window of an iPhone Duo's dark screen ([`dark`]).
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     press_point_at(o, window, target, None, screen, rotation)
 }
@@ -606,6 +607,8 @@ pub(super) fn press_point_in(
     // SpringBoard's windows are stacked under apps' in a frame, but some draw over an app: the
     // status bar, the Dynamic Island, banners. Over an app's node they count as
     // above it wherever they draw (an element smaller than the window).
+    let dark = dark(o, screen_box);
+    let lit = |i: usize| !o.windows[i].bounds.is_some_and(|b| dark.contains(&sides(b)));
     let springboard: Vec<(usize, i64)> = if own.kind == WindowKind::Application {
         order[place + 1..].iter().copied().filter(|&(i, _)| o.windows[i].kind == WindowKind::System).collect()
     } else {
@@ -615,6 +618,7 @@ pub(super) fn press_point_in(
         order[..place]
             .iter()
             .chain(&springboard)
+            .filter(|&&(i, _)| lit(i))
             .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), edge, (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
@@ -891,6 +895,22 @@ fn above(
     }
     None
 }
+
+/// A box's sides, the shorter first: the same for a window laid out upright and one turned.
+fn sides(b: Bounds) -> (i32, i32) {
+    (b.width.min(b.height), b.width.max(b.height))
+}
+
+/// The sizes ([`sides`]) of the screens of the device that are dark: an iPhone Duo's SpringBoard
+/// keeps a home screen window, icons and all, for the screen not in use, and lists it with those of
+/// the screen in use (#5917). A home screen window as large as `screen` either way up is the lit one's.
+fn dark(o: &Observation, screen: Bounds) -> Vec<(i32, i32)> {
+    let homes = o.windows.iter().filter(|w| w.class.as_deref() == Some(HOME_CLASS));
+    homes.filter_map(|w| w.bounds).map(sides).filter(|&s| s != sides(screen)).collect()
+}
+
+/// SpringBoard's home screen window, one for each of the device's own screens.
+const HOME_CLASS: &str = "SBHomeScreenWindow";
 
 /// Whether anything in `n`'s subtree draws (has a box smaller than `whole`).
 fn draws(n: &A11yNode, whole: Bounds) -> bool {
