@@ -60,9 +60,9 @@ run that isn't skipped, dry runs included, boots an API 36 device in it on the r
 as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). The release waits for it.
 
 `image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>` while the repository variable
-`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. The first release after that pushes the first image.
-GitHub makes it private: the owner then makes the package public, and
-[install.md](install.md#linux-a-container-image), which says there is none, changes. The image has no Google
+`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. v0.7.0's was the first. The package is public since
+2026-12-29, so a new version's image is too. To test a published image as a user gets it, pulled with no sign-in:
+`gh workflow run oci-image.yml -f published=0.7.0`. The image has no Google
 package in it; [install.md](install.md#linux-a-container-image) says why.
 
 The base image is pinned by digest in the Dockerfile. To move it to today's `ubuntu:24.04`, take the digest that

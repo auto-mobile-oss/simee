@@ -264,3 +264,27 @@ jobs:
             done
           } | column -t -s "$(printf '\t')" | tee table.txt
           { echo '```'; cat table.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  # A red weekly run would go unnoticed: it opens an issue, or comments on the open one (#4108).
+  weekly-red:
+    needs: [build, images, soak, harness, harness-summary]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/nightly-red-issue.sh
+            scripts/ci/first-failing-step.sh
+          sparse-checkout-cone-mode: false
+      - run: bash scripts/ci/nightly-red-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_WORKFLOW: x86-images.yml
+          NIGHTLY_WHAT: Weekly x86 images run
+          NIGHTLY_LABEL: x86-images-red
