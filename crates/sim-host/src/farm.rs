@@ -401,6 +401,16 @@ impl Ticket {
         self.wait_for(devices, false)
     }
 
+    /// Changes what the ticket says it is for.
+    pub fn is_for(&mut self, subject: &str) -> io::Result<()> {
+        if self.entry.subject == subject {
+            return Ok(());
+        }
+        let _held = self.farm.lock()?;
+        self.entry.subject = subject.to_owned();
+        self.write()
+    }
+
     fn wait_for(&mut self, devices: Vec<String>, for_devices: bool) -> io::Result<()> {
         if self.entry.devices == devices && self.for_devices == for_devices && self.booting_ms.is_none() {
             return Ok(());
