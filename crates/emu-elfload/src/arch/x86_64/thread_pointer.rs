@@ -128,4 +128,21 @@ mod tests {
         assert_eq!(scan(&[&[0x06, 0x06, 0x06][..], &mov_fs(0x28)].concat(), 0), Ok(()));
         assert!(scan(&[&[0x06, 0x06, 0x06][..], &mov_fs(0x18)].concat(), 0).is_err(), "and one that is not allowed is seen after it");
     }
+
+    /// A rough measure, for the note in docs/research/elfload-x86-64.md: the code of a library with the C++ runtime inside it,
+    /// repeated to 32 MB, which is as much as a large app's libraries have. `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore = "measures"]
+    fn how_long_the_scan_of_32_mb_of_code_takes() {
+        use emu_elfmath::{Layout, Machine};
+        let file: &[u8] = include_bytes!("../../tests/x86_64/libcpp.so");
+        let headers = Headers::read(file, Machine::X86_64).unwrap();
+        let layout = Layout::new(&headers.segments, file.len() as u64).unwrap();
+        let (at, size) = headers.code().next().unwrap();
+        let code = bytes(file, layout.part(at, size, 1).unwrap());
+        let big: Vec<u8> = code.iter().copied().cycle().take(32 << 20).collect();
+        let start = std::time::Instant::now();
+        let _ = scan(&big, 0);
+        eprintln!("scan of {} MB of code: {:?} ({} bytes of it a real library's)", big.len() >> 20, start.elapsed(), code.len());
+    }
 }

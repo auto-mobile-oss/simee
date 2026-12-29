@@ -16,6 +16,10 @@ assets, the looper and bitmaps (the ART side) are not built on Linux yet.
   slots are glibc's thread descriptor, its dynamic vectors and its pointer guard here, so `arch/x86_64/thread_pointer.rs`
   decodes each section of code (`emu-x86dec`) and refuses a library with any other `%fs` operand, naming the instruction.
   It is not a guard against hostile code (an instruction that starts inside another is not seen); the sandbox confines that.
+  **Cost, rough, from the x86-64 VM this was written on:** 32 MB of code (a library with the C++ runtime inside it, its code
+  repeated; a large app's libraries have about that much) takes 0.58 s in a release build and 1.0 s in a debug one
+  (`cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`). That is over 100 ms for the largest apps, once
+  per library at load: #5888 has it. Not optimized here.
   Bionic's slot numbers (`SELF` 0, `THREAD_ID` 8, `APP` 0x10, `OPENGL`, `OPENGL_API`, `STACK_GUARD` 0x28, `SANITIZER`,
   `ART_THREAD_SELF`, `DTV`, `BIONIC_TLS`, `NATIVE_BRIDGE_GUEST_STATE`) are from `bionic/tls.h` as read earlier, not
   re-checked against a source here; the refusal is by offset, the name only helps whoever reads it.
@@ -37,8 +41,18 @@ assets, the looper and bitmaps (the ART side) are not built on Linux yet.
   mapped from a file at run time.
 - **`__sF`.** The NDK's static C++ runtime is built for API 21 and asks for it. Three places stand for standard input,
   output and error and every stream function turns them into glibc's.
-- **Mutexes.** Bionic's static recursive and error-checking initializers put the type in the object's first word, where
-  glibc keeps its lock; the first use converts the object. Semaphores (16 against 32 bytes) are not written.
+- **Mutexes, condition variables, read-write locks.** Objects have the sizes of glibc's and 4-byte alignment where glibc's
+  is 8. A mutex and a read-write lock hold `int`s that glibc operates on with 32-bit instructions, which are fine on a
+  4-aligned address. A condition variable has two 64-bit words with locked operations (offsets 0 and 8): on a cache line
+  boundary that is a split lock, slow, and a bus error where `split_lock_detect=fatal`. So its glibc object is kept apart
+  (8-aligned, from a table by the number in the library's first word, made on first use because bionic's static
+  initializer is all zero, given back by `pthread_cond_destroy`). Bionic's static recursive and error-checking mutex
+  initializers put the type in the object's first word, where glibc keeps its lock; the first use converts the object, but
+  only while every other word is zero and the kind is 0, 1 or 2: a priority-inheriting glibc mutex held by a thread whose
+  number is 16384, 32768 or 49152 has the same first word and a kind of 32 and up. Semaphores (16 against 32 bytes) are not
+  written.
+- **Format with numbered arguments and `long double`.** `%1$d` and the rest of a format go to glibc; with a `%Lf` in the same
+  format the run ends naming it, as glibc would read an 80-bit value where the 128-bit one is.
 
 ## What the sandbox (#5825) must allow
 

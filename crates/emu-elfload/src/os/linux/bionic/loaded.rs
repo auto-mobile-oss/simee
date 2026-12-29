@@ -12,11 +12,16 @@ struct Loaded {
     headers: Box<[[u64; 7]]>,
 }
 
-static LOADED: Mutex<Vec<Loaded>> = Mutex::new(Vec::new());
+/// Never freed: nothing is unloaded, so what a callback is given stays valid and a call copies pointers alone.
+static LOADED: Mutex<Vec<&'static Loaded>> = Mutex::new(Vec::new());
 
 /// Adds a library that is mapped and relocated.
 pub fn register(base: u64, name: &CString, headers: &[[u64; 7]]) {
-    LOADED.lock().unwrap_or_else(PoisonError::into_inner).push(Loaded { base, name: name.clone(), headers: headers.into() });
+    LOADED.lock().unwrap_or_else(PoisonError::into_inner).push(Box::leak(Box::new(Loaded {
+        base,
+        name: name.clone(),
+        headers: headers.into(),
+    })));
 }
 
 /// `struct dl_phdr_info` of Android's x86-64 C library.
@@ -34,13 +39,11 @@ pub struct Info {
 
 /// `dl_iterate_phdr(callback, data)`: calls `callback(info, size, data)` for each library until one answers non-zero.
 pub unsafe extern "C" fn iterate(callback: unsafe extern "C" fn(*const Info, usize, *mut c_void) -> c_int, data: *mut c_void) -> c_int {
-    // The list is copied, so that a callback that loads another library doesn't wait for itself.
-    let all: Vec<Loaded> = {
-        let l = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-        l.iter().map(|l| Loaded { base: l.base, name: l.name.clone(), headers: l.headers.clone() }).collect()
-    };
+    // The list of pointers is copied, so that a callback that loads another library doesn't wait for itself. The unwinder
+    // calls this for each frame: the names and headers are not copied.
+    let all: Vec<&'static Loaded> = LOADED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let mut answer = 0;
-    for Loaded { base, name, headers } in &all {
+    for Loaded { base, name, headers } in all.iter().copied() {
         let info = Info {
             addr: *base,
             name: name.as_ptr(),

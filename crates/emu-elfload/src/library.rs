@@ -109,7 +109,7 @@ impl File {
     }
 
     fn layout(&self) -> Load<Layout<'_>> {
-        let refused = "its segments can't be mapped: one is out of bounds or out of order, or two share one of this Mac's pages, or it is larger than 1 GB";
+        let refused = "its segments can't be mapped: one is out of bounds or out of order, or two share one of this host's pages, or it is larger than 1 GB";
         Ok(Layout::new(&self.headers.segments, self.bytes.len() as u64).ok_or(refused)?)
     }
 

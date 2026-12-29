@@ -470,3 +470,77 @@ fn print_what_is_missing() {
         eprintln!("{path:?}: {:?}", l.missing().collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_percent_m_shows_the_errno_the_library_had() {
+    // SAFETY: this thread's errno, and `snprintf` with a format of one `%m`.
+    unsafe {
+        let snprintf: Snprintf = std::mem::transmute(address(c"snprintf"));
+        let mut out = [0u8; 64];
+        *libc_errno() = 9;
+        snprintf(out.as_mut_ptr().cast(), 64, c"%m|%d".as_ptr(), 4 as c_int);
+        assert_eq!(text(&out), "Bad file descriptor|4");
+        assert_eq!(*libc_errno(), 9);
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "__errno_location"]
+    fn libc_errno() -> *mut c_int;
+}
+
+#[test]
+fn numbered_arguments_go_to_glibc_when_no_conversion_is_a_long_double() {
+    // SAFETY: `snprintf` with the arguments its format numbers.
+    unsafe {
+        let snprintf: Snprintf = std::mem::transmute(address(c"snprintf"));
+        let mut out = [0u8; 64];
+        snprintf(out.as_mut_ptr().cast(), 64, c"%2$s %1$d %2$s".as_ptr(), 7 as c_int, c"x".as_ptr());
+        assert_eq!(text(&out), "x 7 x");
+    }
+}
+
+#[test]
+fn a_numbered_argument_beside_a_long_double_ends_the_run_and_does_not_print_a_wrong_number() {
+    if !ends(
+        "a_numbered_argument_beside_a_long_double_ends_the_run_and_does_not_print_a_wrong_number",
+        "numbered argument in a format with a long double",
+    ) {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe {
+        let snprintf: Snprintf = std::mem::transmute(address(c"snprintf"));
+        let mut out = [0u8; 64];
+        snprintf(out.as_mut_ptr().cast(), 64, c"%1$Lf".as_ptr(), one_and_a_half());
+    }
+    unreachable!("the run ends");
+}
+
+unsafe extern "C" fn remember(info: *const c_void, _size: usize, data: *mut c_void) -> c_int {
+    // SAFETY: `dl_phdr_info`'s first words are the base and the name's address, then the headers'.
+    unsafe {
+        let words = info as *const u64;
+        (*(data as *mut Vec<[u64; 3]>)).push([*words, *words.add(1), *words.add(2)]);
+    }
+    0
+}
+
+#[test]
+fn dl_iterate_phdr_gives_the_same_names_and_headers_each_time() {
+    let name = CString::new("/same.so").unwrap();
+    loaded::register(0x7000, &name, &[[1, 0, 0, 0, 0x10, 0x10, 0x1000]]);
+    let all = |v: &mut Vec<[u64; 3]>| {
+        // SAFETY: the callback takes what the function passes.
+        unsafe {
+            let iterate: unsafe extern "C" fn(unsafe extern "C" fn(*const c_void, usize, *mut c_void) -> c_int, *mut c_void) -> c_int =
+                std::mem::transmute(address(c"dl_iterate_phdr"));
+            iterate(remember, std::ptr::from_mut(v).cast());
+        }
+    };
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    all(&mut first);
+    all(&mut second);
+    let mine = |v: &Vec<[u64; 3]>| *v.iter().find(|e| e[0] == 0x7000).unwrap();
+    assert_eq!(mine(&first), mine(&second), "the unwinder asks for each frame: nothing is copied");
+}

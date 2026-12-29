@@ -22,12 +22,14 @@ unsafe extern "C" {
 }
 
 /// Android's C locale is UTF-8 and glibc's is ASCII, which a `%ls` or a `%lc` would notice: a UTF-8 locale for the
-/// thread while glibc writes, if the host has one.
-fn with_utf8<T>(f: impl FnOnce() -> T) -> T {
-    static UTF8: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+/// thread while glibc writes, if the host has one. Making it may set `errno`, which a `%m` would then show: `saved` is what
+/// the library had, put back before `f` runs.
+fn with_utf8_in<T>(made: &std::sync::OnceLock<usize>, name: &CStr, saved: c_int, f: impl FnOnce() -> T) -> T {
     // LC_ALL_MASK is 0x1fbf.
     // SAFETY: a mask, a name of a locale, and none to start from.
-    let utf8 = *UTF8.get_or_init(|| unsafe { newlocale(0x1fbf, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) } as usize);
+    let utf8 = *made.get_or_init(|| unsafe { newlocale(0x1fbf, name.as_ptr(), std::ptr::null_mut()) } as usize);
+    // SAFETY: this thread's errno.
+    unsafe { *errno() = saved };
     if utf8 == 0 {
         return f();
     }
@@ -39,20 +41,45 @@ fn with_utf8<T>(f: impl FnOnce() -> T) -> T {
     done
 }
 
-/// What glibc makes of `format` with the next arguments of `list`, which it takes: `None` when it fails.
-unsafe fn by_glibc(format: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
+fn with_utf8<T>(saved: c_int, f: impl FnOnce() -> T) -> T {
+    static UTF8: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    with_utf8_in(&UTF8, c"C.UTF-8", saved, f)
+}
+
+/// What glibc makes of `format` with the next arguments of `list`, which it takes: `None` when it fails. `saved` is the
+/// `errno` the library had.
+unsafe fn by_glibc(format: &[u8], list: &mut Arguments, saved: c_int) -> Option<Vec<u8>> {
     let format = CString::new(format).ok()?;
     let mut probe = *list;
-    with_utf8(|| {
+    with_utf8(saved, || {
         // SAFETY: a format that ends and the arguments it asks for, which the caller's word is there.
         let n = unsafe { glibc_vsnprintf(std::ptr::null_mut(), 0, format.as_ptr(), &mut probe) };
         let n = usize::try_from(n).ok()?;
         let mut made = vec![0u8; n + 1];
-        // SAFETY: as above, with room for what the first call counted.
-        unsafe { glibc_vsnprintf(made.as_mut_ptr().cast(), n + 1, format.as_ptr(), list) };
+        // The first call may have changed it, and a `%m` is what it was.
+        // SAFETY: this thread's errno, and as above with room for what the first call counted.
+        unsafe {
+            *errno() = saved;
+            glibc_vsnprintf(made.as_mut_ptr().cast(), n + 1, format.as_ptr(), list);
+        }
         made.truncate(n);
         Some(made)
     })
+}
+
+/// The flags of a conversion.
+fn flags(f: &[u8], i: &mut usize, s: &mut Spec) {
+    while let Some(&c) = f.get(*i) {
+        match c {
+            b'-' => s.left = true,
+            b'+' => s.plus = true,
+            b' ' => s.space = true,
+            b'#' => s.alternate = true,
+            b'0' => s.zero = true,
+            _ => break,
+        }
+        *i += 1;
+    }
 }
 
 /// A conversion's width or precision: a number, or `*`.
@@ -75,7 +102,12 @@ fn number(f: &[u8], i: &mut usize, star: &mut bool) -> usize {
 /// # Safety
 /// The arguments are those the format asks for.
 pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
+    // SAFETY: this thread's errno, which is what a `%m` shows.
+    let saved = unsafe { *errno() };
     let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+    // A numbered argument (`%1$d`) and a `long double` of this loader's can't be in one format: glibc would read the
+    // 80-bit value from where the 128-bit one is.
+    let (mut numbered, mut quads) = (false, false);
     while i < f.len() {
         if f[i] != b'%' {
             i += 1;
@@ -88,22 +120,19 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
             continue;
         }
         let mut s = Spec::default();
-        while let Some(&c) = f.get(i) {
-            match c {
-                b'-' => s.left = true,
-                b'+' => s.plus = true,
-                b' ' => s.space = true,
-                b'#' => s.alternate = true,
-                b'0' => s.zero = true,
-                _ => break,
-            }
-            i += 1;
-        }
+        flags(f, &mut i, &mut s);
         let (mut width_star, mut precision_star) = (false, false);
         s.width = number(f, &mut i, &mut width_star);
-        // A numbered argument isn't looked through: glibc has the rest.
+        // `%n$`: the number is the argument's, and what follows is the conversion.
         if f.get(i) == Some(&b'$') {
-            break;
+            numbered = true;
+            i += 1;
+            s = Spec::default();
+            flags(f, &mut i, &mut s);
+            s.width = number(f, &mut i, &mut width_star);
+        }
+        if numbered && quads {
+            super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
         }
         if f.get(i) == Some(&b'.') {
             i += 1;
@@ -123,8 +152,12 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
         if !(long_double && b"aAeEfFgG".contains(&letter)) {
             continue;
         }
+        quads = true;
+        if numbered {
+            super::unsupported("printf", "a numbered argument in a format with a long double, at offset", begin as i64);
+        }
         // What came before goes to glibc, with the arguments it uses; the arguments of this one are read here.
-        out.extend(unsafe { by_glibc(&f[start..begin], list) }?);
+        out.extend(unsafe { by_glibc(&f[start..begin], list, saved) }?);
         if width_star {
             // SAFETY: the format says there is a number.
             let n = unsafe { list.whole() } as i32;
@@ -140,7 +173,7 @@ pub unsafe fn render(f: &[u8], list: &mut Arguments) -> Option<Vec<u8>> {
         out.extend(quad::text(unsafe { list.quad() }, letter, s).bytes());
         start = i;
     }
-    out.extend(unsafe { by_glibc(&f[start.min(f.len())..], list) }?);
+    out.extend(unsafe { by_glibc(&f[start.min(f.len())..], list, saved) }?);
     Some(out)
 }
 
@@ -293,4 +326,21 @@ pub unsafe extern "C" fn strtold(s: *const c_char, end: *mut *const c_char) -> _
 unsafe extern "C" {
     #[link_name = "__errno_location"]
     fn errno() -> *mut c_int;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn making_the_locale_does_not_change_the_errno_a_percent_m_shows() {
+        // A locale that no host has: `newlocale` fails and sets ENOENT (2), where the library had EBADF (9).
+        // SAFETY: this thread's errno.
+        unsafe { *errno() = 9 };
+        let cell = std::sync::OnceLock::new();
+        let seen = with_utf8_in(&cell, c"No.Such.Locale", 9, || unsafe { *errno() });
+        assert_eq!(seen, 9);
+        assert_eq!(cell.get(), Some(&0), "the failure was seen");
+    }
 }

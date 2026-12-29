@@ -165,7 +165,7 @@ impl Headers {
                 1 => {
                     small |= align % PAGE != 0;
                     if align % SMALL != 0 {
-                        return no(format!("its segments are aligned to {align} bytes, and this Mac's pages are {PAGE}"));
+                        return no(format!("its segments are aligned to {align} bytes, and this host's pages are {PAGE}"));
                     }
                     let Some(kind) = segment_kind(flags) else { return no("a segment can be both written and run") };
                     if (filesz, memsz) != (0, 0) {
