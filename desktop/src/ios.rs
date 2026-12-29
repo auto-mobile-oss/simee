@@ -723,9 +723,14 @@ fn open() -> sim_coresim::Result<Context> {
     Context::open(scope.ios_set.as_deref())
 }
 
-/// [`open`] with its error as the window's status text.
+/// [`open`] with its error as the window's status text; for a set nothing has made yet it is
+/// [`ScanCause::NoSet`].
 pub fn open_context() -> Result<Context, ScanError> {
-    open().map_err(scan_error)
+    let set = crate::scope::Scope::from_env().map_err(ScanError::other)?.ios_set;
+    match ScanError::unmade_set(set.as_deref()) {
+        Some(e) => Err(e),
+        None => open().map_err(scan_error),
+    }
 }
 
 /// Whether the service answers and lists its devices, for [`crate::service_link::Link`]: the calls that

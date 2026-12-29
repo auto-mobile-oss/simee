@@ -72,6 +72,8 @@ pub enum ScanCause {
     Waiting,
     /// This host has no iOS simulators at all (not a Mac): a platform it lacks, not a failure.
     NoIos,
+    /// Nothing has made the device set the window is scoped to yet: no simulators, not a failure (#6071).
+    NoSet,
     /// Anything else.
     Other,
 }
@@ -91,6 +93,14 @@ impl ScanError {
     /// An error with no known cause.
     pub fn other(message: impl Into<String>) -> Self {
         ScanError::new(ScanCause::Other, message)
+    }
+
+    /// That nothing has made the device set `set` yet, `None` when something is there. Looking makes
+    /// nothing; creating a simulator in it does.
+    pub fn unmade_set(set: Option<&str>) -> Option<Self> {
+        let set = set.filter(|set| !std::path::Path::new(set).exists())?;
+        let message = format!("Nothing has made the device set {set} yet. Creating a simulator makes it.");
+        Some(ScanError::new(ScanCause::NoSet, message))
     }
 }
 
@@ -121,7 +131,7 @@ fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope
         },
         Err(e) => out.error = Some(e.clone()),
     }
-    out.ios_unknown = out.error.as_ref().is_some_and(|e| e.cause != ScanCause::NoIos);
+    out.ios_unknown = out.error.as_ref().is_some_and(|e| !matches!(e.cause, ScanCause::NoIos | ScanCause::NoSet));
     out.sdk_missing = android.env.sdk_root.is_none();
     out.sdk_root = android.env.sdk_root.clone();
     let listed = android.listed_devices();
