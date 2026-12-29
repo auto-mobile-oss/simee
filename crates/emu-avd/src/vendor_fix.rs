@@ -122,14 +122,19 @@ pub fn waits_wanted(var: Option<&str>) -> Result<bool, String> {
 }
 
 /// The writes that make the guest's graphics driver sleep while it waits for the host (`vendor_fix::SLEEPING_WAITS`), over
-/// `system_img` and what is `laid` over it. Empty when the image has no build they are for, and the image isn't read when none is
-/// for its API level.
-pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path, laid: &[Write]) -> Result<Patch, String> {
+/// `system_img`. Empty when the image has no build they are for, and the image isn't read when none is for its API level. Empty
+/// too on an EROFS vendor (Play Store images), whose unused blocks don't hold the driver uncompressed (#5968).
+pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, String> {
     let mut fixes = vendor_fix::SLEEPING_WAITS.iter().filter(|f| avd.is_x86_64() && Some(f.api) == avd.api_level()).peekable();
     if fixes.peek().is_none() {
         return Ok(Patch::default());
     }
-    patch(system_img, laid, fixes)
+    let mut erofs = false;
+    in_vendor(system_img, &[], |_, fs| {
+        erofs = matches!(fs, Vendor::Erofs { .. });
+        Ok(Patch::default())
+    })?;
+    if erofs { Ok(Patch::default()) } else { patch(system_img, &[], fixes) }
 }
 
 /// The writes that apply `fixes` to the vendor partition of `system_img` (a GPT disk whose `super`

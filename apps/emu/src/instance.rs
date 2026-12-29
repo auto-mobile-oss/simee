@@ -1793,7 +1793,7 @@ impl BootPlan {
         if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
             return Ok(false);
         }
-        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source, &self.over_system()).unwrap_or_else(|why| {
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
             eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
             Default::default()
         });
