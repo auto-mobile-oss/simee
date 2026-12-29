@@ -3425,6 +3425,7 @@ dependencies = [
  "simee-coresim",
  "simee-emu-avd",
  "simee-encode",
+ "simee-recording",
  "simee-rtc",
 ]
 
