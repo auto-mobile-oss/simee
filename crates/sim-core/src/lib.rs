@@ -299,6 +299,8 @@ pub mod port_probe;
 pub use sim_trace::profile;
 pub mod prototype_agent;
 pub mod prototype_template;
+// Not on wasm: it reads `app_info`, which is not there.
+#[cfg(not(target_family = "wasm"))]
 pub mod push_readiness;
 pub mod r8;
 pub mod redact;
