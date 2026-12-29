@@ -2069,8 +2069,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fcm_registration (how many FCM tokens the Firebase SDK stored in the app, counted on the device and never read out; a debuggable app only, unknown for a release build), notification_permission (POST_NOTIFICATIONS, API 33+), notifications_enabled, and \
          notification_channels (each with its importance, and the blocked ones). backend: stock is `adb shell dumpsys` and `appops`; native (API 30+) is simee's guest agent running the same through the services' binders, with the token count over simee's own adb client. \
          iOS simulators: host (Apple silicon, macOS 13+, Xcode 14+), runtime (iOS 16+), app_installed, aps_environment (the executable's entitlement: a simulator build's `__entitlements` section, else its signature), \
-         apns_registration (a device token handed to the app in the last hour of the device's log; none found is unknown, not failing), notification_authorization and notification_settings (both \
-         unknown: simee doesn't read them yet, #2470). backend: native finds the bundle on the host and runs `log` through CoreSimulator, stock uses `simctl get_app_container` and `simctl spawn log`",
+         apns_registration (a device token handed to the app in the last hour of the device's log; none found is unknown, not failing, so launch the app just before asking), notification_authorization (granted, provisional, which is delivered quietly, or ephemeral pass; \
+         denied and not_determined fail; what `privacy` reads) and notification_settings (alerts on, and shown somewhere). backend: native finds the bundle on the host and runs `log` through CoreSimulator, stock uses `simctl get_app_container` and `simctl spawn log`",
     ),
     (
         "status_bar",

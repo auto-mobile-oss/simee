@@ -204,6 +204,18 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
+    /// API 36 and 37.0 keep a channel the app deleted, blocked as it was (2026-12-29; the line cut to what is read).
+    #[test]
+    fn a_deleted_channel_is_not_one_of_the_apps() {
+        let dump = |deleted: bool| {
+            format!(
+                "    AppSettings: com.android.shell (2000) importance=DEFAULT userSet=false\n        NotificationChannel{{mId='simee_gone', mName=sim..., mDescription=, mImportance=0, mShowBadge=true, mDeleted={deleted}, mGroup='null'}}\n"
+            )
+        };
+        assert_eq!(parse_channels(&dump(false), "com.android.shell").len(), 1);
+        assert!(parse_channels(&dump(true), "com.android.shell").is_empty());
+    }
+
     #[test]
     fn an_empty_or_cut_dump_is_not_whole() {
         let dump = "Current Notification Manager state:\n  Notification List:\n  Ranking Config:\n    AppSettings: a.b (10001)\n  Notification listeners:\n    x\n";

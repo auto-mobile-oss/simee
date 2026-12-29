@@ -187,6 +187,15 @@ fn v(major: u32, minor: u32) -> Option<Version> {
     Some(Version { major, minor, patch: 0 })
 }
 
+const BANNERS: Settings = Settings {
+    alert: Some(true),
+    badge: Some(true),
+    sound: Some(false),
+    lock_screen: Some(true),
+    notification_center: Some(true),
+    style: AlertStyle::Banner,
+};
+
 fn simulator<'a>() -> Ios<'a> {
     Ios {
         bundle_id: APP,
@@ -195,7 +204,7 @@ fn simulator<'a>() -> Ios<'a> {
         installed: Ok(true),
         entitlements: Ok(json!({"aps-environment": "development"})),
         token_lines: Ok(vec!["a line".into()]),
-        settings: Ok(NotificationSettings { authorization: "authorized".into(), alert: Some(true), badge: Some(true), sound: Some(false) }),
+        settings: Ok(Authorization { state: PrivacyState::Granted, settings: Some(BANNERS) }),
     }
 }
 
@@ -213,16 +222,6 @@ fn a_simulators_checks_fail_or_are_unknown_one_by_one() {
     }
     let none_yet = one(Ios { token_lines: Ok(Vec::new()), ..simulator() }, "apns_registration");
     assert!(none_yet.ok.is_none() && none_yet.hint.is_some(), "a log without it proves nothing: {none_yet:?}");
-    let settings = |authorization: &str, alert| {
-        ios(&Ios {
-            settings: Ok(NotificationSettings { authorization: authorization.into(), alert, badge: None, sound: None }),
-            ..simulator()
-        })
-    };
-    assert_eq!(check(&settings("provisional", Some(true)), "notification_authorization").ok, Some(true));
-    assert_eq!(check(&settings("denied", Some(false)), "notification_authorization").ok, Some(false));
-    assert_eq!(check(&settings("authorized", Some(false)), "notification_settings").ok, Some(false));
-    assert_eq!(check(&settings("authorized", None), "notification_settings").ok, None);
     let host = |apple_silicon, macos, xcode| one(Ios { host: Host { apple_silicon, macos, xcode }, ..simulator() }, "host").ok;
     assert_eq!(host(true, v(12, 6), v(14, 0)), Some(false));
     assert_eq!(host(true, v(13, 0), v(13, 4)), Some(false));
@@ -236,6 +235,44 @@ fn a_simulators_checks_fail_or_are_unknown_one_by_one() {
         (check(&gone, "app_installed").ok, check(&gone, "aps_environment").ok, gone.len()),
         (Some(false), None, ios(&simulator()).len())
     );
+}
+
+#[test]
+fn each_notification_authorization_says_whether_a_push_shows() {
+    let of = |state, settings| ios(&Ios { settings: Ok(Authorization { state, settings }), ..simulator() });
+    for (state, value) in
+        [(PrivacyState::Granted, "granted"), (PrivacyState::Provisional, "provisional"), (PrivacyState::Ephemeral, "ephemeral")]
+    {
+        let checks = of(state, Some(BANNERS));
+        let c = check(&checks, "notification_authorization");
+        assert_eq!((c.ok, &c.value), (Some(true), &json!(value)));
+        assert_eq!(answer("ios", APP, &checks)["ready"], true, "{value}");
+    }
+    let denied = of(PrivacyState::Denied, Some(BANNERS));
+    let never = ios(&Ios { settings: Ok(Authorization::NEVER_ASKED), ..simulator() });
+    for (checks, value) in [(&denied, "denied"), (&never, "not_determined")] {
+        let c = check(checks, "notification_authorization");
+        assert_eq!((c.ok, &c.value), (Some(false), &json!(value)));
+        assert!(c.hint.as_deref().is_some_and(|h| h.contains("`privacy grant notifications`")), "{c:?}");
+    }
+    assert_eq!(check(&never, "notification_settings").ok, Some(false));
+    let unread = ios(&Ios { settings: Err("the store: not a property list".into()), ..simulator() });
+    for name in ["notification_authorization", "notification_settings"] {
+        let c = check(&unread, name);
+        assert!(c.ok.is_none() && c.hint.as_deref().is_some_and(|h| h.contains("not a property list")), "{c:?}");
+    }
+}
+
+#[test]
+fn a_push_shows_only_with_alerts_on_somewhere() {
+    let ok = |settings: Settings| {
+        let checks = ios(&Ios { settings: Ok(Authorization { state: PrivacyState::Granted, settings: Some(settings) }), ..simulator() });
+        check(&checks, "notification_settings").ok
+    };
+    assert_eq!(ok(Settings { badge: None, sound: None, ..BANNERS }), Some(true));
+    assert_eq!((ok(Settings { alert: Some(false), ..BANNERS }), ok(Settings { alert: None, ..BANNERS })), (Some(false), Some(false)));
+    let list_only = Settings { style: AlertStyle::None, lock_screen: Some(false), ..BANNERS };
+    assert_eq!((ok(list_only), ok(Settings { notification_center: Some(false), ..list_only })), (Some(true), Some(false)));
 }
 
 #[test]

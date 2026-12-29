@@ -1,12 +1,13 @@
 //! `push_readiness` on a simulator (#5631): what `sim_core::push_readiness` judges, read from the
-//! host (its chip, macOS and Xcode, the installed bundle's entitlements) and from the device's log.
+//! host (its chip, macOS and Xcode, the installed bundle's entitlements, the app's notification settings) and from the device's log.
 //! Nothing is changed and nothing is sent.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
-use sim_core::push_readiness::{self as push, Host, NotificationSettings};
+use sim_core::ios_notification_settings::Authorization;
+use sim_core::push_readiness::{self as push, Host};
 use sim_coresim::Device;
 
 use super::{LOG_SHOW_STOCK_LIMIT, Session, app_container_stock, booted_with_simctl, log_lines, simctl_for};
@@ -15,11 +16,13 @@ use crate::params::{err, need_str};
 /// How far back the device's log is read for the app's device token.
 const LOG_WINDOW: &str = "1h";
 
-/// An app's notification authorization and its alert, badge and sound settings. simee doesn't read
-/// them yet: #2470 (`privacy`'s `notifications`) finds where the simulator keeps them, and this is
-/// the one place to call it from.
-fn notification_settings(_d: &Device, _bundle_id: &str) -> Result<NotificationSettings, String> {
-    Err("simee doesn't read an app's notification settings on iOS yet (#2470): see Settings > Notifications on the device".to_owned())
+/// An app's notification authorization and settings, as `privacy`'s `notifications` reads them from
+/// the device's store (#2470), which iPhones and iPads alone are known to keep.
+fn notification_settings(d: &Device, bundle_id: &str) -> Result<Authorization, String> {
+    if !d.info().runtime_id.contains(".SimRuntime.iOS-") {
+        return Err("simee reads notification settings on iPhone and iPad simulators only".to_owned());
+    }
+    super::privacy::notification_authorization(Path::new(&d.data_path()), bundle_id)
 }
 
 pub(super) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {

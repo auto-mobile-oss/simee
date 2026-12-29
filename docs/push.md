@@ -88,7 +88,12 @@ Xcode 14 added remote notifications to the simulator
 | `app_installed` | The app is installed | Install it |
 | `aps_environment` | The installed executable's entitlement is `development` (read from a simulator build's `__entitlements` section, else its signature) | Add the Push Notifications capability and rebuild |
 | `apns_registration` | The last hour of the device's log shows a device token handed to the app. Finding none is unknown, not failing: the log doesn't go back forever. A line from before a reinstall within that hour passes too, so after one launch the app and check that your backend got a new token | Launch the app so that it registers, then ask again |
-| `notification_authorization`, `notification_settings` | Not read yet, so always unknown (#2470): `ready` is therefore never true on iOS today | Look in Settings > Notifications on the device |
+| `notification_authorization` | The app may show notifications: `granted`, `ephemeral` (an App Clip's) or `provisional`, which iOS delivers quietly, to Notification Center alone. It fails for `denied` and `not_determined` (the app never asked) | `simee privacy <device> grant notifications <app>`, or accept the app's request |
+| `notification_settings` | Alerts are on, and shown in at least one place: as a banner, on the lock screen or in Notification Center. The value has these, the badge and the sound | Turn them on in Settings > Notifications on the device; an app that never asked for alerts has to ask |
+
+`apns_registration` is the check that can stay unknown on a simulator where everything works, and `ready` is then false: it goes by the log of the
+last hour. Launch the app just before you ask, so that it registers again. Any other check is unknown only where its read fails, and `host` on an Intel Mac.
+simee reads notification settings on iPhone and iPad simulators only (`privacy` with `read` shows the same ones).
 
 `push_readiness` refuses a physical iPhone: the entitlements, the log and the settings it reads are files of the simulator on the host.
 

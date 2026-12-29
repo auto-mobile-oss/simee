@@ -6,6 +6,8 @@
 use serde_json::{Value, json};
 
 pub use crate::broker::requirement::Host;
+use crate::device::PrivacyState;
+use crate::ios_notification_settings::{AlertStyle, Authorization, Settings};
 use crate::notification_policy::{Channel, POST_PERMISSION};
 use crate::support::Version;
 
@@ -288,16 +290,6 @@ fn channels(read: &Result<Vec<Channel>, String>) -> Check {
     Check::pass(NAME, value)
 }
 
-/// An app's notification settings on iOS (#2470).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NotificationSettings {
-    /// `not_determined`, `denied`, `authorized`, `provisional` or `ephemeral`.
-    pub authorization: String,
-    pub alert: Option<bool>,
-    pub badge: Option<bool>,
-    pub sound: Option<bool>,
-}
-
 /// What was read for an iOS simulator; an `Err` says why that read failed.
 pub struct Ios<'a> {
     pub bundle_id: &'a str,
@@ -310,7 +302,8 @@ pub struct Ios<'a> {
     pub entitlements: Result<Value, String>,
     /// The lines of the device's log that say the system handed the app a device token.
     pub token_lines: Result<Vec<String>, String>,
-    pub settings: Result<NotificationSettings, String>,
+    /// `Err` where they couldn't be read; an app that never asked reads as such.
+    pub settings: Result<Authorization, String>,
 }
 
 /// The unified log's filter for [`Ios::token_lines`]: what usernotificationsd logs as it passes a
@@ -419,28 +412,44 @@ pub fn ios(r: &Ios) -> Vec<Check> {
             checks.push(Check::unknown("notification_authorization", e));
             checks.push(Check::unknown("notification_settings", e));
         }
-        Ok(s) => {
-            checks.push(Check::of(
-                "notification_authorization",
-                matches!(s.authorization.as_str(), "authorized" | "provisional" | "ephemeral"),
-                json!(s.authorization),
-                "the app may not show notifications: accept its request, or allow them in Settings",
-            ));
-            checks.push(settings(s));
+        Ok(a) => {
+            checks.push(authorization(a.state));
+            checks.push(settings(a.settings.as_ref()));
         }
     }
     checks
 }
 
-fn settings(s: &NotificationSettings) -> Check {
+fn authorization(state: PrivacyState) -> Check {
+    const NAME: &str = "notification_authorization";
+    let grant = "`privacy grant notifications` on this app allows it, as accepting its request does";
+    let value = json!(state.as_str());
+    match state {
+        // Provisional: delivered quietly, to Notification Center alone, which the value says.
+        PrivacyState::Granted | PrivacyState::Provisional | PrivacyState::Ephemeral => Check::pass(NAME, value),
+        PrivacyState::Denied => Check::fail(NAME, value, format!("the app may not show notifications: {grant}")),
+        PrivacyState::NotDetermined => Check::fail(NAME, value, format!("the app was never allowed to show notifications: {grant}")),
+        other => Check { value, ..Check::unknown(NAME, format!("`{}` isn't a state of notifications", other.as_str())) },
+    }
+}
+
+fn settings(read: Option<&Settings>) -> Check {
     const NAME: &str = "notification_settings";
-    let all = [("alert", s.alert), ("badge", s.badge), ("sound", s.sound)];
-    let value = json!({"alert": s.alert, "badge": s.badge, "sound": s.sound});
-    let with = |ok| all.iter().filter(|(_, on)| *on == ok).map(|(k, _)| *k).collect::<Vec<_>>().join(", ");
-    // The app chooses which of the three it asks for: only an alert that is off hides a push.
+    let Some(s) = read else {
+        return Check::fail(NAME, Value::Null, "the device keeps none for the app, which never asked (notification_authorization)");
+    };
+    let value = json!({"alert": s.alert, "badge": s.badge, "sound": s.sound, "lock_screen": s.lock_screen,
+        "notification_center": s.notification_center, "style": s.style.as_str()});
+    let nowhere = s.style == AlertStyle::None && s.lock_screen != Some(true) && s.notification_center != Some(true);
+    // Only an alert shows a push: a badge or a sound that is off, or never asked for, hides none.
     match s.alert {
-        Some(false) => Check::fail(NAME, value, format!("off for this app: {}. A push shows nothing without alerts", with(Some(false)))),
-        None => Check { value, ..Check::unknown(NAME, format!("couldn't be read: {}", with(None))) },
+        None => Check::fail(NAME, value, "the app never asked for alerts, so a push shows no text: ask for `.alert`"),
+        Some(false) => Check::fail(NAME, value, "alerts are off for this app: turn them on in Settings > Notifications on the device"),
+        Some(true) if nowhere => Check::fail(
+            NAME,
+            value,
+            "banners, the lock screen and Notification Center are all off for this app: turn one on in Settings > Notifications",
+        ),
         Some(true) => Check::pass(NAME, value),
     }
 }
