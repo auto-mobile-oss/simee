@@ -324,3 +324,9 @@ fn an_error_about_a_secret_url_loses_the_url_and_its_parts() {
     assert_eq!(mask_secret_url("tap", &args, text), text, "no URL parameter");
     assert_eq!(mask_secret_url("open_url", &json!({"url": "tel:5551234", "secret": true}), "no app for 5551234"), "no app for [redacted]");
 }
+
+#[test]
+fn text_a_prototype_run_types_is_masked_and_its_other_steps_stay() {
+    let args = json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": "Jo"}}]});
+    assert_eq!(redact("prototype_run", &args), json!({"steps": [{"tap": "add"}, {"type": {"node": "name", "text": REDACTED}}]}));
+}

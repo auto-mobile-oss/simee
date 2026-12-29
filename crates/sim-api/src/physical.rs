@@ -232,6 +232,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
     "prototype_stamp",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
@@ -651,6 +652,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "host_app",

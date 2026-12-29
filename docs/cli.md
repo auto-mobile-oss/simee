@@ -172,6 +172,13 @@ what only got a default answer in place of a system, and exits non-zero unless e
 simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.png' --step back
 ```
 
+A prototype spec run on this computer with no device ([prototype.md](prototype.md#with-no-device-in-the-host)). It prints each
+step's result and the last screen as JSON, and exits non-zero when a step fails:
+
+```bash
+simee prototype-run spec.json --step '{"tap": "add"}' --step '{"await_event": {"name": "added"}}'
+```
+
 A prototype spec as an installable app of its own, made with no Android SDK or JDK
 ([prototype.md](prototype.md#as-an-android-app-of-its-own)). It prints the package, permissions and link scheme:
 

@@ -165,6 +165,7 @@ mod pool_runner;
 mod pool_timer;
 mod prototype;
 mod prototype_export;
+mod prototype_run;
 mod prototype_stamp;
 mod ready;
 mod record_calls;
