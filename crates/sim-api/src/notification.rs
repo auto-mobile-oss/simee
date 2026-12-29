@@ -1138,7 +1138,7 @@ impl<'a> Tray<'a> {
     fn button_ios(&mut self, row: &TrayRow, label: &str, replying: bool) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if self.act(row.window, &row.key, "long_click", json!({})).is_err() {
-            // iOS 26.5: a frame puts the app in front above Notification Center (#5850), and the row counts as
+            // iOS 26.5: a frame puts the app in front above Notification Center, and the row counts as
             // covered. It was just seen to stand still in the open list, so it is held where it is.
             let (x, y) = (row.bounds.x + row.bounds.width / 2, row.bounds.y + row.bounds.height / 2);
             self.by_backend("swipe", json!({"x1": x, "y1": y, "x2": x, "y2": y, "duration_ms": HOLD_MS}))?;

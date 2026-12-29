@@ -348,10 +348,13 @@ pub fn drawn_out<'a>(frame: &'a ObserveFrame, row: &TrayRow) -> Vec<(i64, &'a No
     out
 }
 
+/// Draws the notifications: what another process shows, as the app under Notification Center, isn't theirs.
+const SPRINGBOARD: &str = "com.apple.springboard";
+
 /// An opened notification's reply field and the Send button beside it. The message above them reads
 /// as a text field too, in another window.
 pub fn reply_field(frame: &ObserveFrame) -> Option<(i64, &Node, &Node)> {
-    frame.windows.iter().filter(|w| w.kind != "app").find_map(|w| {
+    frame.windows.iter().filter(|w| w.app.as_deref() == Some(SPRINGBOARD)).find_map(|w| {
         let nodes = || w.root.iter().flat_map(Node::walk);
         let send = nodes().find(|n| n.role == Role::Button && offers(n, "click") && reads(n, "Send"))?;
         Some((w.id, nodes().find(|n| n.role == Role::TextField)?, send))
@@ -362,8 +365,7 @@ pub fn reply_field(frame: &ObserveFrame) -> Option<(i64, &Node, &Node)> {
 /// there (`Clear`, and `Show less` beside it).
 pub fn own_buttons(frame: &ObserveFrame) -> Vec<(i64, &Node)> {
     const ROWS: [&str; 3] = ["ListCell", "ShortLook.Platter.Content.Seamless", "swipe-action-button-identifier"];
-    // SpringBoard draws them; the app under Notification Center has buttons too.
-    let windows = frame.windows.iter().filter(|w| w.kind != "keyboard" && w.kind != "app");
+    let windows = frame.windows.iter().filter(|w| w.kind != "keyboard" && w.app.as_deref() == Some(SPRINGBOARD));
     let nodes = windows.flat_map(|w| w.root.iter().flat_map(Node::walk).map(move |n| (w.id, n)));
     let buttons: Vec<_> = nodes.filter(|(_, n)| n.role == Role::Button && !ROWS.iter().any(|id| has_id(n, id))).collect();
     let within = |n: &Node| n.key.rsplit_once('/').map(|(container, _)| container.to_owned());
