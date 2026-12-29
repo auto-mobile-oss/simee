@@ -56,6 +56,15 @@ pub fn map(size: usize, protection: c_int) -> Option<*mut u8> {
     (at as isize != -1).then_some(at.cast())
 }
 
+/// The path an open file has (`F_GETPATH`), or `None` when `file` is none.
+pub fn path_of(file: c_int) -> Option<std::ffi::CString> {
+    let mut path = [0 as c_char; 1024];
+    // SAFETY: F_GETPATH writes at most that many bytes, with their end.
+    let done = unsafe { fcntl(file, 50, path.as_mut_ptr()) };
+    // SAFETY: the path just written.
+    (done == 0).then(|| unsafe { CStr::from_ptr(path.as_ptr()) }.to_owned())
+}
+
 /// Ends the process, and says why first.
 pub fn end() -> ! {
     // SAFETY: takes no pointer and doesn't return.

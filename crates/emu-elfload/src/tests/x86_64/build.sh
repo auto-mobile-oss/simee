@@ -6,6 +6,7 @@
 #   libfixture.so  API level 21 (thread-local variables are emulated below 29)
 #   libtls.so      API level 29 (thread-local variables are the ELF's own)
 #   libcpp.so      API level 29, with the C++ runtime inside it
+#   libjnidemo.so  API level 29, with the C++ runtime inside it: the library of host_app's fixture app (jnidemo.cpp)
 # Run it again after a change of a source and commit both. `the_fixtures_are_what_build_sh_makes` says when they differ,
 # if NDK is set.
 set -euo pipefail
@@ -21,3 +22,5 @@ build fixture.c libfixture.so 21
 build tls.c libtls.so 29
 "$bin/x86_64-linux-android29-clang++" -shared -fPIC -Oz -fstack-protector-strong -fvisibility=hidden -fvisibility-inlines-hidden -static-libstdc++ \
   -Wl,--gc-sections -Wl,--strip-all -Wl,--exclude-libs=ALL -Wl,--build-id=none -Wl,-soname,libcpp.so -o "$out/libcpp.so" "$here/cpp.cpp"
+"$bin/x86_64-linux-android29-clang++" -shared -fPIC -Os -fvisibility=hidden -static-libstdc++ -fstack-protector-strong \
+  -Wl,--gc-sections -Wl,--strip-all -Wl,--exclude-libs=ALL -Wl,--build-id=none -Wl,-soname,libjnidemo.so -o "$out/libjnidemo.so" "$here/jnidemo.cpp" -llog
