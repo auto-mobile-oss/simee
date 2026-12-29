@@ -202,8 +202,62 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertFalse(module.tick())
         await call(module, "stop")
         XCTAssertEqual(player(module)?["positionMs"], .number(0))
-        let captions = await call(module, "setCaptions")
-        XCTAssertEqual(captions, .failure(.unsupported, "media.setCaptions isn't supported here yet"))
+    }
+
+    private static let tracks = #"""
+    ,"captions":[
+      {"id":"en","language":"en","label":"English","source":{"data":"/data/cues"}},
+      {"id":"es","language":"es","label":"Español","source":{"asset":"words"}},
+      {"id":"bad","language":"fr","label":"Français","source":{"asset":"gone"}}]
+    """#
+
+    func testCaptionsComeFromDataOrAFileAndFollowThePosition() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).vtt")
+        try Data("WEBVTT\n\n00:01.000 --> 00:02.000\n<i>Hola</i>\n".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        library.put("words", PrototypeMediaFile(url: file, mimeType: "text/vtt"))
+        let module = try module("", data: #"{"cues":[{"startMs":0,"endMs":1500,"text":"Hello"}]}"#)
+        let slot = try slot("a", Self.tracks)
+        module.enter(slot)
+        let clip = try XCTUnwrap(engine.players.first)
+        clip.ready()
+        XCTAssertNil(slot.picture.caption, "captions start off")
+
+        let on = await call(module, "setCaptions", ["track": .string("en")], player: "a")
+        XCTAssertEqual(on, .success(.object([:])))
+        XCTAssertEqual(slot.picture.caption, "Hello")
+        XCTAssertEqual(player(module, "a")?["captionTrack"], .string("en"))
+        try module.configure(
+            spec("", data: #"{"cues":[{"startMs":0,"endMs":1500,"text":"Hi"}]}"#), fresh: false
+        )
+        XCTAssertEqual(slot.picture.caption, "Hi", "a write to /data shows")
+
+        module.nextCaptions(slot)
+        XCTAssertNil(slot.picture.caption)
+        module.seek(slot, to: 1000)
+        XCTAssertEqual(slot.picture.caption, "Hola")
+        module.seek(slot, to: 2000)
+        XCTAssertNil(slot.picture.caption)
+
+        let unknown = await call(module, "setCaptions", ["track": .string("de")], player: "a")
+        XCTAssertEqual(unknown, .failure(.invalidArgs, "unknown_track: de"))
+        let unreadable = await call(module, "setCaptions", ["track": .string("bad")], player: "a")
+        guard case .failure(.unavailable, _) = unreadable else { return XCTFail("\(unreadable)") }
+        XCTAssertEqual(player(module, "a")?["captionTrack"], .string("es"), "a refusal changes nothing")
+        module.nextCaptions(slot)
+        XCTAssertEqual(player(module, "a")?["captionTrack"], .string(""), "one that can't be read is passed over")
+    }
+
+    func testTrackIdsAreToldApartByTheirCodeUnits() async throws {
+        let module = try module("", data: #"{"one":[{"startMs":0,"endMs":9,"text":"1"}],"#
+            + #""two":[{"startMs":0,"endMs":9,"text":"2"}]}"#)
+        let slot = try slot("a", #","captions":[{"id":"\u00e9","source":{"data":"/data/one"}},"#
+            + #"{"id":"e\u0301","source":{"data":"/data/two"}}]"#)
+        module.enter(slot)
+        await call(module, "setCaptions", ["track": .string("e\u{301}")], player: "a")
+        XCTAssertEqual(slot.picture.caption, "2")
+        await call(module, "setCaptions", ["track": .string("\u{e9}")], player: "a")
+        XCTAssertEqual(slot.picture.caption, "1")
     }
 
     func testRateVolumeMuteAndLoopReachThePlayerAndALoopNeverEnds() async throws {

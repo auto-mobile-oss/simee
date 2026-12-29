@@ -254,6 +254,7 @@ fn app(rows: Vec<A11yNode>, tabs: bool) -> Observation {
         helper_ms: 1.0,
         turn: None,
         card_hits: vec![],
+        scale: None,
     }
 }
 
@@ -538,6 +539,21 @@ fn springboards_status_bar_and_island_cover_an_apps_node() {
     let (_, y) = press_point(&o, id, &rows[1], IPHONE_17, 0).expect("below the bar");
     assert!(y >= 162 + 48, "y {y} is a margin below the status bar");
     assert_eq!(press_point(&o, id, &rows[2], IPHONE_17, 0), Ok((603, 900)));
+}
+
+/// Under Display Zoom the screen recording indicator's full-screen view reads a pixel short (iOS
+/// 27.2: 2621 of 2622). It covers nothing; a view that is really smaller still does.
+#[test]
+fn a_full_screen_view_rounded_a_pixel_short_covers_nothing() {
+    for (height, covers) in [(2621, false), (2620, false), (2600, true)] {
+        let mut o = with_springboard(app(vec![row(0, 800, 200)], false));
+        let view = &mut o.windows.last_mut().expect("the aperture window").root.children[0];
+        view.children.clear();
+        view.bounds = Some(Bounds { x: 0, y: 0, width: 1206, height });
+        let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+        let pressed = press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0);
+        assert_eq!(matches!(pressed, Err(Blocked::Covered(_))), covers, "{height}: {pressed:?}");
+    }
 }
 
 /// Once a keyboard has been up, SpringBoard keeps the view it stood in at the bottom of the screen

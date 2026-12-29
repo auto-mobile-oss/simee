@@ -712,6 +712,7 @@ mod tests {
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
+            scale: None,
         }
     }
 
