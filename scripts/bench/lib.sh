@@ -37,6 +37,11 @@ BENCH_ROUNDS=3
 BENCH_QUICK=0
 BENCH_OUT=${BENCH_OUT:-$BENCH_REPO/bench/results}
 BENCH_ROUND=0
+# 1: the rounds' medians must also lie within the noise budget of each other (summarize.py's
+# --round-range). For a benchmark that times one command many times in each round.
+BENCH_ROUND_RANGE=0
+# A glob over metrics given as a range, for every arm, when one arm's is noisy (--or-range).
+BENCH_OR_RANGE=""
 # The result file once bench_checkpoint has named it; bench_finish writes there.
 BENCH_RESULT=""
 BENCH_ARGS="$*"
@@ -282,7 +287,8 @@ bench_finish() {
   [ -s "$BENCH_WORK/renderers.tsv" ] && gfx_args=(--renderers "$BENCH_WORK/renderers.tsv")
   python3 -I "$BENCH_DIR/summarize.py" finish --name "$BENCH_NAME" --samples "$BENCH_SAMPLES" \
     ${gfx_args[@]+"${gfx_args[@]}"} --host-start "$BENCH_WORK/host-start.json" --host-end "$BENCH_WORK/host-end.json" --out "$out" \
-    --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}"
+    --args "$BENCH_ARGS" --arms "${1:-}" --note "${2:-}" --round-range "$BENCH_ROUND_RANGE" \
+    --or-range "$BENCH_OR_RANGE"
 }
 
 # bench_checkpoint [ARMS [NOTE]]: writes the result of the rounds finished so far, to the file
@@ -329,6 +335,9 @@ bench_round_end() {
 # with_timeout CMD...: CMD, killed after BENCH_CALL_TIMEOUT s (60). A hung call otherwise holds a
 # run until the job's own timeout (a matrix cell lost 3.5 hours to one simee screenshot, 2026-12-06).
 with_timeout() { timeout -k 5 "${BENCH_CALL_TIMEOUT:-60}" "$@"; }
+# boot_adb ARGS: adb while a device starts or stops, killed after BOOT_CALL_TIMEOUT s (30). A device can stop answering
+# with adb still listing it: one such getprop never returned, and BOOT_TIMEOUT was never looked at (2026-12-29).
+boot_adb() { BENCH_CALL_TIMEOUT=${BOOT_CALL_TIMEOUT:-30} with_timeout "$BENCH_ADB" "$@"; }
 
 # bench_jank LOG SERIAL [PID]: scripts/android-jank.sh's key=value line on stdout. Its stderr goes to
 # LOG, and a run that failed or timed out (BENCH_CALL_TIMEOUT) prints nothing and returns its
@@ -487,6 +496,7 @@ android_env() {
   BENCH_STOCK="$BENCH_SDK/emulator/emulator"
   BENCH_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
   [ -x "$BENCH_ADB" ] || bench_skip "no adb at $BENCH_ADB (emu -provision 36 installs platform-tools)"
+  command -v timeout >/dev/null 2>&1 || bench_skip "no timeout, which ends an adb call that never answers (on a Mac: brew install coreutils)"
 }
 
 # emu: $BENCH_EMU when given (--emu), else this checkout's release build, built and signed here.
@@ -660,6 +670,32 @@ android_launch() {
   bench_track "$BOOT_PID" "$track_cmd"
   BOOT_IDENT=$(bench_identity "$BOOT_PID")
 }
+# boot_evidence ARM PORT LOG PID: what a device that didn't finish its boot still says, kept before anything stops it, in
+# BENCH_OUT/failed-boots/. Every question has a time limit, and nothing here resets the adb server other runs share: a
+# server of its own, which looks for no other emulator and is ended here, asks Android for its log over a new connection.
+boot_evidence() {
+  local dir q server=$(($2 + 20000)) BOOT_CALL_TIMEOUT=${BOOT_CALL_TIMEOUT:-10}
+  dir="$BENCH_OUT/failed-boots/$BENCH_NAME-$(date +%Y%m%d-%H%M%S)-${1//[^A-Za-z0-9._-]/_}"
+  mkdir -p "$dir" || return 0
+  cp "$3" "$dir/emulator.log"
+  {
+    echo "== adb devices -l" && boot_adb devices -l
+    for q in get-state "shell echo answers" "shell getprop sys.boot_completed" "emu avd status" "emu avd name" "emu network status" "emu power display"; do
+      echo "== $q"
+      # shellcheck disable=SC2086 # the question's words
+      boot_adb -s "emulator-$2" $q
+      echo "exit $?"
+    done
+  } >"$dir/adb.txt" 2>&1
+  [ "$(uname -s)" != Darwin ] || BENCH_CALL_TIMEOUT=20 with_timeout sample "$4" 2 -file "$dir/sample.txt" >/dev/null 2>&1
+  (
+    export ANDROID_ADB_SERVER_PORT=$server ADB_LOCAL_TRANSPORT_MAX_PORT=5553
+    boot_adb connect "127.0.0.1:$(($2 + 1))"
+    boot_adb -s "127.0.0.1:$(($2 + 1))" shell 'getprop; ps -A; logcat -d -b all'
+    boot_adb kill-server
+  ) >"$dir/new-connection.txt" 2>&1
+  bench_log "kept what the failed boot still said in $dir"
+}
 # android_boot ARM AVD PORT LOG [emulator args]: android_launch, then waits for sys.boot_completed
 # (BOOT_TIMEOUT s, default 600). Also sets BOOT_S (launch to sys.boot_completed), ADB_S (launch to
 # adb listing the device), PEAK_RSS_MB; returns 1 when it didn't boot. Ends the run when emu used
@@ -682,8 +718,8 @@ android_boot() {
       r=$(rss_mb "$BOOT_PID")
       [ "${r:-0}" -gt "$PEAK_RSS_MB" ] && PEAK_RSS_MB=$r
     fi
-    [ -z "$ADB_S" ] && grep -q device < <("$BENCH_ADB" -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$BOOT_T0")
-    if [ -n "$ADB_S" ] && [ "$("$BENCH_ADB" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+    [ -z "$ADB_S" ] && grep -q device < <(boot_adb -s "$serial" get-state 2>/dev/null) && ADB_S=$(since "$BOOT_T0")
+    if [ -n "$ADB_S" ] && [ "$(boot_adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       BOOT_S=$(since "$BOOT_T0")
       r=$(emu_not_simees_renderer "$log") && bench_die "$arm didn't run simee's renderer: $r"
       [ "${arm%%:*}" != emu ] || [ -z "${BENCH_RENDERER:-}" ] || ! r=$(emu_not_renderer "$log" "$BENCH_RENDERER") || bench_die "$arm didn't load $BENCH_RENDERER: $r"
@@ -692,7 +728,9 @@ android_boot() {
     fi
     sleep 0.25
   done
-  bench_log "$arm: no sys.boot_completed in ${BOOT_TIMEOUT:-600} s"
+  bench_log "$arm: no sys.boot_completed in ${BOOT_TIMEOUT:-600} s; the end of its log:"
+  tail -5 "$log" >&2
+  boot_evidence "$arm" "$port" "$log" "$BOOT_PID"
   return 1
 }
 # Stops the device android_boot started: the console's kill, then SIGINT/SIGTERM by PID. The
@@ -704,7 +742,7 @@ android_stop() {
     bench_untrack "$pid"
     return 0
   fi
-  "$BENCH_ADB" -s "emulator-$port" emu kill >/dev/null 2>&1
+  boot_adb -s "emulator-$port" emu kill >/dev/null 2>&1
   for i in $(seq 1 150); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
@@ -715,7 +753,7 @@ android_stop() {
 launcher_s() {
   local serial=$1 t0=$2 deadline=$((SECONDS + ${3:-120}))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    grep -qi launcher < <("$BENCH_ADB" -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
+    grep -qi launcher < <(boot_adb -s "$serial" shell dumpsys window 2>/dev/null | grep mCurrentFocus) && {
       since "$t0" 1
       return
     }
