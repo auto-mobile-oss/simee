@@ -33,3 +33,12 @@ mac_swift_test(
     data = ["//:ondevice_test_data"],
     deps = [":AutoMobilePrototypeAgentCore"],
 )
+
+# crates/sim-api's tests stamp an app from these (#4052).
+exports_files(
+    [
+        "Viewer/Info.plist",
+        "Viewer/Viewer.entitlements",
+    ],
+    visibility = ["//:__pkg__"],
+)
