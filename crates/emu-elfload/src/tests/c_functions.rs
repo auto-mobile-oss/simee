@@ -282,8 +282,35 @@ fn handler() -> usize {
 /// Handlers and `CALLS` are the process's: one test of signals at a time.
 static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn one() -> std::sync::MutexGuard<'static, ()> {
-    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+fn one() -> Quiet {
+    let held = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Quiet::reset();
+    Quiet { _held: held }
+}
+
+/// What a test leaves behind is put back, for the tests that run in this process after it: the default action of the two
+/// signals, and the count.
+struct Quiet {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Quiet {
+    fn reset() {
+        let none = Action { flags: 0, handler: 0, mask: 0, restorer: 0 };
+        // SAFETY: the library's function, on an action of its layout.
+        unsafe {
+            for n in [SIGUSR1, SIGUSR2] {
+                f!(c"sigaction", Sigaction)(n, &none, std::ptr::null_mut());
+            }
+        }
+        CALLS.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        Quiet::reset();
+    }
 }
 
 type Sigaction = unsafe extern "C" fn(c_int, *const Action, *mut Action) -> c_int;
