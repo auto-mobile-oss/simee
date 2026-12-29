@@ -1555,14 +1555,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "host_app",
-        "apk, activity?, steps?, grant?, strict?, sandbox?(true), timeout_s?(120), install?, system_image?, backend?(auto|native|stock)",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
         "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
          `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
          and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
          steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, error?}. \
          No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
          `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
-         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins) and, the first time, a C compiler. \
+         iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
+         The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
+         Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
          Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
     ),
     (
@@ -4137,8 +4140,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: \
          landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape \
          makes either the book). Returns angle (where SpringBoard left the hinge \
-         when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
-         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
+         when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
+         the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
          Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
          continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
@@ -4399,6 +4402,8 @@ impl sim_api_core::Methods for Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
+    "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
@@ -4764,8 +4769,6 @@ const ANDROID_ONLY: &[&str] = &[
     "prototype_stamp",
     // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
     "apk_check",
-    // An APK's activity and steps on host ART, no device (`host_app.rs`, #4487).
-    "host_app",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -11801,7 +11804,10 @@ pub(crate) mod tests {
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
         ),
-        ("host_app", "names no device and runs the APK it is given; host_app_tests.rs drives its parameters on a fake runtime"),
+        (
+            "host_app",
+            "names no device and runs the app it is given; host_app_tests.rs and host_app_ios_tests.rs drive its parameters on fakes",
+        ),
         (
             "host_test",
             "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",

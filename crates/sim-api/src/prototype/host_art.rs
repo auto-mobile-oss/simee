@@ -24,8 +24,7 @@ use sim_core::host_app::{self, StoodIn};
 use super::*;
 use crate::host_app::Staying;
 use crate::host_test::WorkDir;
-
-mod left;
+use crate::left;
 
 /// What `device` names it by.
 pub(crate) const DEVICE: &str = "host-art";
@@ -204,7 +203,7 @@ struct Stamped {
 }
 
 fn start(app: Stamped, used: Arc<Use>) -> Result<(JoinHandle<Option<String>>, Vec<StoodIn>), String> {
-    if let Some(records) = left::records() {
+    if let Some(records) = left::records("prototype-apps") {
         left::end(&records, &Native, &left::kill_group);
     }
     let with = Staying::prepare(&app.apk)?;
@@ -219,7 +218,8 @@ fn run(with: Staying, app: Stamped, used: Arc<Use>) -> Result<JoinHandle<Option<
             let over = || used.stop.load(Ordering::SeqCst) || used.idle() > IDLE;
             let record = Mutex::new(None);
             let started = |pid| {
-                *lock(&record) = left::records().and_then(|to| left::record(&to, &Native, pid, &[with.folder(), &app.folder.0]));
+                *lock(&record) =
+                    left::records("prototype-apps").and_then(|to| left::record(&to, &Native, pid, &[with.folder(), &app.folder.0]));
             };
             let ended = with.run(app::Live { socket: &app.socket, token: &app.token }, LONGEST, &started, &over);
             drop(record);
