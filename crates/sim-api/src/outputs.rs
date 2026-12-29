@@ -1588,6 +1588,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             bytes: number, sha256: string, source?: string, path?: string}"#,
     ),
     (
+        "prototype_run",
+        r#"{id: string, status: "done"|"step_failed", ok: boolean, steps: [{step: string, ok: boolean, clock_ms: number, event?: object, screen?: object, error?: string}],
+            screen: {shown: boolean, clock_ms: number, state: object, data: any, stacks: object, pages: object,
+            nodes: [{type: string, id?: string, testTag?: string, text?: string, conditional?: boolean}]}, error?: string}"#,
+    ),
+    (
         "prototype_stamp",
         r#"{id: string, platform: "android"|"ios", package?: string, bundle_id?: string, label: string, link_scheme: string, permissions: [string], icon: "asset"|"monogram"|"template",
             icon_background: string, splash_background?: string, assets: [string], assets_missing: [string], signer?: string,
