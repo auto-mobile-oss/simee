@@ -47,8 +47,8 @@ pub enum Error {
     Insecure(String),
     /// TLS with an `https://` endpoint failed: its certificate isn't trusted or names another host.
     Tls(String),
-    /// Something this build can't do: `https://` without the `tls` feature, or no DTLS backend on this
-    /// target (Linux without the `rust-crypto` feature).
+    /// Something this build can't do: `https://` without the `tls` feature, or no DTLS backend (the
+    /// cross-lints with no C compiler or Apple SDK for the target leave it out).
     Unsupported(String),
     /// The WHIP server answered with an unexpected status.
     Status {

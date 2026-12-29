@@ -362,10 +362,21 @@ struct MadeDex {
 pub(crate) struct WorkDir(pub(crate) PathBuf);
 
 impl WorkDir {
+    /// A new one under `root`, for this user alone, with a name nobody can know before.
     pub(crate) fn new(root: &Path) -> Result<WorkDir, String> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = root.join(format!("simee-host-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let part = sim_core::entropy::hex(8).map_err(|e| e.to_string())?;
+        WorkDir::at(root.join(format!("simee-host-test-{}-{part}", std::process::id())))
+    }
+
+    /// The directory `dir`, made here: one that is there already is somebody else's, and an error.
+    fn at(dir: PathBuf) -> Result<WorkDir, String> {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+        // Windows gives a new folder its parent's access list, and the user's own temporary folder is closed to others.
+        #[cfg(not(unix))]
+        let made = std::fs::create_dir(&dir);
+        made.map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(WorkDir(dir))
     }
 
