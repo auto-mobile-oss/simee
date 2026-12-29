@@ -81,6 +81,11 @@ pub(crate) fn host(t: &mut dyn Methods, platform: Platform) -> Host {
         Ok(v) => v,
         Err(e) => return Host { verdict: Verdict::Hold, held_by: Some(format!("farm_status: {e}")), room: None },
     };
+    host_of(&status, platform)
+}
+
+/// [`host`] of a `farm_status` answer.
+pub(crate) fn host_of(status: &Value, platform: Platform) -> Host {
     let room = status["ceiling"].as_u64().map(|c| (c as usize).saturating_sub(status["running"].as_u64().unwrap_or(0) as usize));
     if room == Some(0) {
         let c = status["ceiling"].as_u64().unwrap_or(0);
