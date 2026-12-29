@@ -6,6 +6,12 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-encode",
     crate_name = "sim_encode",
+    crate_features = ["openh264"],
+    codecs = [
+        "@codecs//:openh264",
+        "@codecs//:openh264-sys2",
+    ],
+    ffmpeg = True,
     deps = [
         "//crates/sim-android:simee-android",
         "//crates/sim-core:simee-core",
