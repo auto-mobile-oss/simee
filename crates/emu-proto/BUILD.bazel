@@ -11,4 +11,8 @@ simee_library(
         "//crates/emu-adbframe:simee-emu-adbframe",
         "//crates/emu-guestclock:simee-emu-guestclock",
     ],
+    integration = {
+        "frame_trace_off": "tests/frame_trace_off.rs",
+        "frame_trace_on": "tests/frame_trace_on.rs",
+    },
 )

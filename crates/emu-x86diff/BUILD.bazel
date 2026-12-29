@@ -19,4 +19,10 @@ simee_library(
         "//crates/emu-x86cache:simee-emu-x86cache",
         "//crates/emu-x86gen:simee-emu-x86gen",
     ],
+    integration = {
+        "calls": "tests/calls.rs",
+        "generated": "tests/generated/main.rs",
+        "kvm": "tests/kvm.rs",
+        "vector": "tests/vector.rs",
+    },
 )
