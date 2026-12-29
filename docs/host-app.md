@@ -1,5 +1,7 @@
 # host_app: an app's screen with no emulator (experimental)
 
+This page is about Android up to [iOS apps](#ios-apps), which are at the end.
+
 `host_app` (#4487) starts an APK's activity on **host ART**, Android's runtime as a process on this host, does a
 list of steps in it, says what each showed, and ends. No device, no emulator, no KVM, and nothing left running.
 [`prototype` with `device: host-art`](prototype.md#with-no-device-host-art) is the one caller that keeps its app running. A patch to
@@ -14,7 +16,7 @@ simee host-app app-debug.apk --step 'tap Settings' --step 'screenshot settings.p
 simee host-app app-debug.apk --steps-file login.steps --strict
 ```
 
-The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It is Android only and
+The method is `host_app` (`simee call host_app '{...}'`, and an MCP tool, a task there). It takes an APK or [an iOS app](#ios-apps) and
 names no device. It has a native path only: the stock path, the same steps on a booted device, doesn't exist yet (#5583).
 
 ## What it needs
@@ -156,3 +158,50 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |
 | Bundles (`.apkm`), media session, broadcasts (`e2e_host_app`) | pass | pass | |
+
+## iOS apps
+
+On an Apple silicon Mac, `host_app` also starts an iOS app **built for the simulator**, as one process on the installed iOS
+runtime's own libraries, with no simulator booted. It is for many small UI and screenshot tests of your own apps beside the simulator, not
+instead of it. [How it works](design/host-app-ios.md), and [what was measured](research/ios-host-app.md).
+
+```bash
+simee host-app Build/Products/Debug-iphonesimulator/MyApp.app
+simee host-app MyApp.app --step 'tap Settings' --step 'screenshot settings.png' --runtime 26.5
+```
+
+**Run only apps you built yourself.** The sandbox holds back a mistake, not an attacker: the app reaches the GPU driver and the service that
+hands it the GPU.
+
+### What it needs on iOS
+
+Xcode with an iOS simulator runtime that it was walked on: **27.2 (24B8117) or 26.5 (23F77)**. Another version is refused, because a private
+name it uses may be gone or mean something else; `--force` tries it all the same, and lifts nothing else. The first run
+builds a small library with your Xcode, and so does the first after Xcode, the runtime or simee changes. simee ships no Apple file.
+
+It is **untested with System Integrity Protection on**, which is how macOS ships. The runs so far were on macOS 27.3.1 with it off.
+
+### Steps and the answer on iOS
+
+The steps are the ones above but for `back`, which iOS hasn't got. X,Y are the picture's pixels: the screen is an iPhone 17 Pro's, 1206 x 2622.
+`tap TEXT` takes an element's whole label, value or placeholder, or the first line of a row's label.
+
+The answer has `bundle_id` in place of `package` and `activity`, and each step has `settled`: false when the screen was still changing after
+3 seconds. `exact` is always false, since nobody has reviewed what the stand-ins change. `pid` is the app's process. Calls side by side are separate
+processes, and the app ends with its call (#5838 is about one that stays).
+
+### The sandbox on iOS
+
+The app, the runtime's shader compiler and the process that serves the GPU are each confined, and there is no switch for it: `--no-sandbox` is
+refused. The app reads and writes only its run's folder, which is its home and is gone afterwards. It has no network unless you give
+`--network`, and it can't start or signal another program.
+
+### What doesn't work on iOS
+
+- Web views, the on-screen keyboard, share sheets, document and photo pickers, notifications, Face ID and StoreKit need processes that
+  aren't there. They answer "not available here" and are listed in `stood_in` as `outside`. `text` types straight into the field.
+- HTTPS fails even with `--network` (`NSURLErrorDomain` -1202), since the process that checks certificates isn't there. Plain HTTP
+  works, tried with a server on 127.0.0.1. An app that keeps `App Transport Security` on refuses plain HTTP itself.
+- One screen: light theme, portrait, one window.
+- No stock path yet (#5583): do the same steps on a booted simulator with `launch`, `tap` and `observe`.
+- An `.ipa`, an App Store app or a build for a device is refused.

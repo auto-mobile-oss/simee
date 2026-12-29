@@ -2743,21 +2743,25 @@ type HitTestResult struct {
 type HostAppResult struct {
 	Activity *string `json:"activity,omitzero"`
 	// One of "native".
-	BackendUsed     string                `json:"backend_used"`
-	DurationMs      float64               `json:"duration_ms"`
-	Error           *string               `json:"error,omitzero"`
-	Exact           bool                  `json:"exact"`
-	Ok              bool                  `json:"ok"`
-	Output          string                `json:"output"`
-	OutputTruncated bool                  `json:"output_truncated"`
-	Package         *string               `json:"package,omitzero"`
-	PID             float64               `json:"pid"`
-	Refused         *HostAppResultRefused `json:"refused,omitzero"`
-	Runtime         HostAppResultRuntime  `json:"runtime"`
-	Sandboxed       bool                  `json:"sandboxed"`
-	Screen          HostAppResultScreen   `json:"screen"`
-	Stack           *string               `json:"stack,omitzero"`
-	StartMs         *float64              `json:"start_ms,omitzero"`
+	BackendUsed     string  `json:"backend_used"`
+	BundleID        *string `json:"bundle_id,omitzero"`
+	DurationMs      float64 `json:"duration_ms"`
+	Error           *string `json:"error,omitzero"`
+	Exact           bool    `json:"exact"`
+	Network         *bool   `json:"network,omitzero"`
+	Ok              bool    `json:"ok"`
+	Output          string  `json:"output"`
+	OutputTruncated bool    `json:"output_truncated"`
+	Package         *string `json:"package,omitzero"`
+	PID             float64 `json:"pid"`
+	// One of "android", "ios".
+	Platform  string                `json:"platform"`
+	Refused   *HostAppResultRefused `json:"refused,omitzero"`
+	Runtime   HostAppResultRuntime  `json:"runtime"`
+	Sandboxed bool                  `json:"sandboxed"`
+	Screen    HostAppResultScreen   `json:"screen"`
+	Stack     *string               `json:"stack,omitzero"`
+	StartMs   *float64              `json:"start_ms,omitzero"`
 	// One of "done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash".
 	Status   string                     `json:"status"`
 	Steps    []HostAppResultStepsItem   `json:"steps"`
@@ -2774,15 +2778,17 @@ type HostAppResultRefused struct {
 
 // HostAppResultRuntime is part of a result.
 type HostAppResultRuntime struct {
-	API     float64 `json:"api"`
-	Release string  `json:"release"`
+	API     *float64 `json:"api,omitzero"`
+	Build   *string  `json:"build,omitzero"`
+	Release string   `json:"release"`
 }
 
 // HostAppResultScreen is part of a result.
 type HostAppResultScreen struct {
-	DPI    float64 `json:"dpi"`
-	Height float64 `json:"height"`
-	Width  float64 `json:"width"`
+	DPI    *float64 `json:"dpi,omitzero"`
+	Height float64  `json:"height"`
+	Scale  *float64 `json:"scale,omitzero"`
+	Width  float64  `json:"width"`
 }
 
 // HostAppResultStepsItem is part of a result.
@@ -2794,6 +2800,7 @@ type HostAppResultStepsItem struct {
 	Ms         float64                             `json:"ms"`
 	Ok         bool                                `json:"ok"`
 	Screenshot map[string]any                      `json:"screenshot,omitzero"`
+	Settled    *bool                               `json:"settled,omitzero"`
 	Step       string                              `json:"step"`
 	StoodIn    []HostAppResultStepsItemStoodInItem `json:"stood_in,omitzero"`
 	Texts      []string                            `json:"texts"`

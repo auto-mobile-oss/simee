@@ -122,6 +122,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("install", Platform::Android, Support::All, Support::All),
     // `host_app` (#4487), no device. Native: an APK's activity on host ART. Stock, the same steps on a booted device, is to come.
     ("host_app", Platform::Android, Support::All, Support::Missing),
+    // iOS: the .app as one process on the iOS runtime's own libraries (experimental). Stock, the same steps on a booted simulator, is to come (#5583).
+    ("host_app", Platform::Ios, Support::All, Support::Missing),
     // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host or an Apple silicon Mac, the pinned prebuilt
     // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
     // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
@@ -634,6 +636,7 @@ mod tests {
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
                         include_str!("ios/resources.rs"),
+                        include_str!("host_app_ios.rs"),
                         include_str!("prototype.rs")
                     )
                 }

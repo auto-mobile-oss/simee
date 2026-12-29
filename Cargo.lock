@@ -3340,6 +3340,7 @@ dependencies = [
  "simee-emu-sparse",
  "simee-encode",
  "simee-host",
+ "simee-hostapp",
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",

@@ -6,7 +6,7 @@
 //! says where that answer was only a default (`stood_in`, `exact`: `sim_core::host_app`), so a caller can tell what a
 //! run proves. The runtime, layoutlib and the framework are the ones `host_test` installs and keeps.
 //!
-//! One backend so far. The stock path, the same steps on a booted device, is #5583.
+//! One backend so far. The stock path, the same steps on a booted device, is #5583. An iOS app (`app`) goes to `host_app_ios.rs`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,30 +51,15 @@ struct Request {
 impl Request {
     fn parse(p: &Value) -> Result<Request, String> {
         let apk = optional_path(p, "apk")?
-            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host")?;
+            .ok_or("`host_app` needs `apk`, the app's APK or bundle (.apkm, .xapk, .apks, or a directory of splits) on this host, or `app`, an iOS app's .app built for the simulator")?;
         let activity = str_param(p, "activity").map(str::to_owned);
         if activity.as_deref().is_some_and(|a| !a.contains('.') || a.contains(['/', ' '])) {
             return Err("`activity` is a class name with its package, such as com.example.MainActivity".into());
         }
-        let lines: Vec<String> = match p.get("steps") {
-            None | Some(Value::Null) => vec!["observe".into()],
-            Some(Value::Array(a)) => a
-                .iter()
-                .map(|s| s.as_str().map(str::to_owned).ok_or_else(|| format!("`steps` holds strings such as `tap Settings`, not {s}")))
-                .collect::<Result<_, _>>()?,
-            Some(v) => return Err(format!("`steps` is a list of strings such as `tap Settings`, not {v}")),
-        };
-        let timeout_s = match p.get("timeout_s").filter(|v| !v.is_null()) {
-            None => DEFAULT_TIMEOUT_S,
-            Some(v) => v
-                .as_u64()
-                .filter(|n| (1..=MAX_TIMEOUT_S).contains(n))
-                .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
-        };
-        let steps = host_app::parse_steps(&lines)?;
-        for path in steps.iter().filter_map(|s| if let Step::Screenshot(Some(path)) = s { Some(path) } else { None }) {
-            crate::params::shot_path_ready(path)?;
+        if let Some(name) = ["runtime", "force", "network"].into_iter().find(|n| !p[*n].is_null()) {
+            return Err(format!("`{name}` is for an iOS app (`app`), not for an APK"));
         }
+        let (lines, steps) = steps_of(p)?;
         Ok(Request {
             apk,
             activity,
@@ -82,11 +67,40 @@ impl Request {
             lines,
             strict: opt_bool(p, "strict")?.unwrap_or(false),
             sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
-            timeout: Duration::from_secs(timeout_s),
+            timeout: timeout_of(p)?,
             install: opt_bool(p, "install")?.unwrap_or(false),
             system_image: optional_path(p, "system_image")?,
         })
     }
+}
+
+/// The call's steps, as given and read; a path a picture goes to is checked now, not when it is taken.
+pub(crate) fn steps_of(p: &Value) -> Result<(Vec<String>, Vec<Step>), String> {
+    let lines: Vec<String> = match p.get("steps") {
+        None | Some(Value::Null) => vec!["observe".into()],
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|s| s.as_str().map(str::to_owned).ok_or_else(|| format!("`steps` holds strings such as `tap Settings`, not {s}")))
+            .collect::<Result<_, _>>()?,
+        Some(v) => return Err(format!("`steps` is a list of strings such as `tap Settings`, not {v}")),
+    };
+    let steps = host_app::parse_steps(&lines)?;
+    for path in steps.iter().filter_map(|s| if let Step::Screenshot(Some(path)) = s { Some(path) } else { None }) {
+        crate::params::shot_path_ready(path)?;
+    }
+    Ok((lines, steps))
+}
+
+/// How long the run may take.
+pub(crate) fn timeout_of(p: &Value) -> Result<Duration, String> {
+    let secs = match p.get("timeout_s").filter(|v| !v.is_null()) {
+        None => DEFAULT_TIMEOUT_S,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=MAX_TIMEOUT_S).contains(n))
+            .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
+    };
+    Ok(Duration::from_secs(secs))
 }
 
 /// The deadline a call's defaults decide, in seconds: what `schema.rs` checks the advertised default against.
@@ -96,6 +110,9 @@ pub(crate) fn options(p: &Value) -> Result<u64, String> {
 }
 
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
+    if !p["app"].is_null() {
+        return crate::host_app_ios::call(p);
+    }
     run_with(&Host::real(), &app::find_compiler, &Sandbox::of_host, p)
 }
 
@@ -300,6 +317,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
     let mut v = json!({
         "status": status,
         "ok": status == "done",
+        "platform": "android",
         "steps": steps,
         "exact": report.exact() && libraries.iter().all(|l| l.harmless().is_some()),
         "sandboxed": with.sandbox.is_some(),

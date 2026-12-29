@@ -1,0 +1,404 @@
+//! `simee host-app` for iOS end to end: simee's own Playground, built for the simulator, walked through its 26 screens on each iOS version
+//! that `host_app` takes, with no simulator booted. Skipped unless `SIMEE_E2E_HOST_APP_IOS` names the `.app`.
+//!
+//! With `SIMEE_E2E_HOST_APP_IOS_SIMS` it also compares each screen's elements and picture with a booted simulator that has the Playground
+//! installed: `VERSION=UDID`, several with commas, an iPhone 17 Pro each. Make one for the test: it is left on the last screen.
+//!
+//! ```text
+//! SIMEE_E2E_HOST_APP_IOS=/path/to/Playground.app SIMEE_E2E_HOST_APP_IOS_SIMS=27.2=UDID,26.5=UDID \
+//!   cargo nextest run -p simee --test e2e_host_app_ios --run-ignored all --no-capture
+//! ```
+#![cfg(target_os = "macos")]
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::{Value, json};
+use sim_core::frame::decode_png;
+use sim_core::host_app_ios::WALKED;
+
+/// The app's tabs, which are screens of their own.
+const TABS: [&str; 3] = ["Demos", "Files", "Settings"];
+/// A tab or a row of the Demos tab, and what its screen can't have in common with a simulator's (empty: nothing).
+const ROWS: [(&str, &str); 26] = [
+    ("SDK Status", ""),
+    ("Error Tracking", ""),
+    ("Biometrics", ""),
+    ("Network Tracking", ""),
+    ("StoreKit", "the store's error"),
+    ("Scroll Performance", ""),
+    ("Animations", "an icon that never stops turning"),
+    ("Heavy Computation", ""),
+    ("Forms & Input", ""),
+    ("Alerts & Sheets", ""),
+    ("Tap At Targets", ""),
+    ("Accessibility", ""),
+    ("Custom Rotors", ""),
+    ("Semantic Links (SwiftUI)", ""),
+    ("Semantic Links (Cross-Owner)", ""),
+    ("Paste Targets", ""),
+    ("Status Sheet", ""),
+    ("Share Text", "the share sheet, which isn't available"),
+    ("Semantic Links (UIKit)", ""),
+    ("Device Events", ""),
+    ("State Restoration", ""),
+    ("Nested Selection", ""),
+    ("Hierarchy Debug", ""),
+    ("Demos", ""),
+    ("Files", ""),
+    ("Settings", ""),
+];
+const SWIPE: &str = "swipe 600,1900 600,1100 800";
+
+fn app() -> Option<String> {
+    let app = std::env::var("SIMEE_E2E_HOST_APP_IOS").ok();
+    if app.is_none() {
+        eprintln!("skipped: SIMEE_E2E_HOST_APP_IOS isn't set");
+    }
+    app
+}
+
+fn simee(args: &[&str]) -> (bool, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_simee")).args(args).output().expect("simee runs");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.success(), v)
+}
+
+/// The answer of a run on iOS `version`, with whether it exited 0.
+fn host_app(app: &str, version: &str, steps: &[String], more: &[&str]) -> (bool, Value) {
+    let mut args = vec!["host-app", app, "--runtime", version, "--json"];
+    args.extend(more);
+    for s in steps {
+        args.extend(["--step", s]);
+    }
+    simee(&args)
+}
+
+fn call(method: &str, p: &Value) -> Value {
+    let (ok, v) = simee(&["call", method, &p.to_string()]);
+    assert!(ok, "{method} {p}: {v:#}");
+    v
+}
+
+/// Whether the text a row's element says is `row`'s, alone or as its first line.
+fn is_row(e: &Value, row: &str) -> bool {
+    let label = e["label"].as_str().unwrap_or_default();
+    label == row || label.strip_prefix(row).is_some_and(|rest| rest.starts_with(", "))
+}
+
+/// Whether the middle of `e` is clear of the navigation and tab bars.
+fn in_reach(e: &Value) -> bool {
+    let of = |k: &str| e["bounds"][k].as_i64().unwrap_or(0);
+    (450..2200).contains(&(of("y") + of("height") / 2))
+}
+
+/// The steps that open each row: the Demos tab, as many swipes as bring it into reach, a tap.
+fn ways(app: &str, version: &str) -> Vec<Vec<String>> {
+    let mut steps = vec!["tap Demos".to_owned(), "observe".to_owned()];
+    for _ in 0..5 {
+        steps.extend([SWIPE.to_owned(), "observe".to_owned()]);
+    }
+    let (ok, v) = host_app(app, version, &steps, &[]);
+    assert!(ok, "{v:#}");
+    let seen: Vec<&Vec<Value>> = v["steps"].as_array().expect("steps").iter().filter_map(|s| s["elements"].as_array()).collect();
+    ROWS.iter()
+        .map(|(row, _)| {
+            if TABS.contains(row) {
+                return vec![format!("tap {row}")];
+            }
+            let swipes = seen.iter().position(|e| e.iter().any(|e| is_row(e, row) && in_reach(e)));
+            let swipes = swipes.unwrap_or_else(|| panic!("no row says {row:?} on iOS {version}"));
+            let mut way = vec!["tap Demos".to_owned()];
+            way.extend(std::iter::repeat_n(SWIPE.to_owned(), swipes));
+            way.push(format!("tap {row}"));
+            way
+        })
+        .collect()
+}
+
+/// What a person would notice of each element: what it says and where it is, leaving out the bars that the system draws.
+fn elements(all: &[Value]) -> Vec<(String, [i64; 4])> {
+    all.iter()
+        .filter_map(|e| {
+            let said = ["label", "value", "identifier"].map(|k| e[k].as_str().unwrap_or_default());
+            let b = ["x", "y", "width", "height"].map(|k| e["bounds"][k].as_i64().unwrap_or(0));
+            (said.iter().any(|s| !s.is_empty()) && b[1] >= 150).then(|| (said.join("|"), b))
+        })
+        .collect()
+}
+
+fn flat(node: &Value, out: &mut Vec<Value>) {
+    out.push(node.clone());
+    node["children"].as_array().into_iter().flatten().for_each(|c| flat(c, out));
+}
+
+/// The elements of `a` that `b` hasn't got within 2 points.
+fn missing<'a>(a: &'a [(String, [i64; 4])], b: &[(String, [i64; 4])]) -> Vec<&'a (String, [i64; 4])> {
+    a.iter().filter(|(said, at)| !b.iter().any(|(s, to)| s == said && at.iter().zip(to).all(|(x, y)| (x - y).abs() <= 6))).collect()
+}
+
+/// The mean difference per pixel of two pictures, 0 to 255, without the status and home bars, and the share of pixels over 32.
+fn difference(a: &Path, b: &Path) -> (f64, f64) {
+    let read = |p: &Path| {
+        // A simulator's screenshot is tagged with the display's color space.
+        let to = p.with_extension("srgb.png");
+        let profile = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
+        let said = Command::new("/usr/bin/sips").args(["--matchTo", profile]).arg(p).arg("--out").arg(&to).output().expect("sips");
+        assert!(said.status.success(), "{said:?}");
+        decode_png(&std::fs::read(to).expect("a picture")).expect("a PNG")
+    };
+    let (a, b) = (read(a), read(b));
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let row = a.width as usize * 4;
+    let body = 190 * row..(a.height as usize - 120) * row;
+    let (mut sum, mut far, mut n) = (0u64, 0u64, 0u64);
+    for (x, y) in a.rgba[body.clone()].as_chunks::<4>().0.iter().zip(b.rgba[body].as_chunks::<4>().0) {
+        let d = (0..3).map(|i| x[i].abs_diff(y[i])).max().unwrap_or(0);
+        sum += u64::from(d);
+        far += u64::from(d > 32);
+        n += 1;
+    }
+    (sum as f64 / n as f64, far as f64 / n as f64)
+}
+
+/// The same screen in the simulator: its elements, and its picture in `png`.
+fn simulated(udid: &str, row: &str, png: &Path) -> Vec<Value> {
+    let bundle = "dev.jasonpearson.automobile.Playground";
+    call("launch", &json!({"device": udid, "bundle_id": bundle, "restart": true}));
+    let tap = |text: &str| call("tap", &json!({"device": udid, "selector": {"text": text}, "search_ms": 10000}));
+    tap(if TABS.contains(&row) { row } else { "Demos" });
+    if !TABS.contains(&row) {
+        call("swipe", &json!({"device": udid, "direction": "up", "look_for": {"text": row, "match": "contains"}}));
+        call("tap", &json!({"device": udid, "selector": {"text": row, "match": "contains"}}));
+    }
+    let look = || {
+        let v = call("observe", &json!({"device": udid}));
+        let mut all = Vec::new();
+        v["windows"].as_array().into_iter().flatten().for_each(|w| flat(&w["root"], &mut all));
+        all
+    };
+    // Still once two looks half a second apart say the same.
+    let mut out = look();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let again = look();
+        let still = elements(&again) == elements(&out);
+        out = again;
+        if still {
+            break;
+        }
+    }
+    let shot = Command::new("xcrun").args(["simctl", "io", udid, "screenshot"]).arg(png).output().expect("simctl");
+    assert!(shot.status.success(), "{shot:?}");
+    out
+}
+
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode, an iOS runtime that host_app takes and the Playground in SIMEE_E2E_HOST_APP_IOS"]
+fn the_playgrounds_screens_are_walked_and_match_a_simulator() {
+    let Some(app) = app() else { return };
+    let sims = std::env::var("SIMEE_E2E_HOST_APP_IOS_SIMS").unwrap_or_default();
+    let sim = |version: &str| sims.split(',').find_map(|s| s.split_once('=').filter(|(v, _)| *v == version).map(|(_, udid)| udid));
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios");
+    let mut wrong = Vec::new();
+    for (version, _) in WALKED {
+        for ((row, unlike), mut steps) in ROWS.iter().zip(ways(&app, version)) {
+            let png = dir.join("host.png");
+            steps.extend(["observe".to_owned(), format!("screenshot {}", png.display())]);
+            let (ok, v) = host_app(&app, version, &steps, &[]);
+            let at = format!("iOS {version}, {row}");
+            if !ok || v["status"] != "done" || v["sandboxed"] != true {
+                wrong.push(format!("{at}: {} {}", v["status"], v["error"]));
+                continue;
+            }
+            let host = elements(v["steps"][steps.len() - 2]["elements"].as_array().expect("elements"));
+            println!("{at}: {} elements, started in {} ms, {} ms in all", host.len(), v["start_ms"], v["duration_ms"]);
+            if host.is_empty() {
+                wrong.push(format!("{at}: no elements"));
+            }
+            let Some(udid) = sim(version) else { continue };
+            let theirs = dir.join("sim.png");
+            let there = elements(&simulated(udid, row, &theirs));
+            let (more, less) = (missing(&host, &there), missing(&there, &host));
+            let (mean, far) = difference(&png, &theirs);
+            println!("    {} more, {} less, pictures differ by {mean:.3}, {:.3}% far", more.len(), less.len(), far * 100.0);
+            for e in more.iter().take(6) {
+                println!("    + {e:?}");
+            }
+            for e in less.iter().take(6) {
+                println!("    - {e:?}");
+            }
+            // 26.5's light glass buttons are a shade off (docs/research/ios-host-app.md).
+            if unlike.is_empty() && (!more.is_empty() || !less.is_empty() || mean > 2.0 || far > 0.01) {
+                wrong.push(format!("{at}: isn't the simulator's screen"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+#[ignore = "needs what the walk needs"]
+fn text_is_typed_and_several_run_at_once() {
+    let Some(app) = app() else { return };
+    let (version, _) = WALKED[0];
+    let way = ways(&app, version).swap_remove(ROWS.iter().position(|(r, _)| *r == "Forms & Input").expect("a row"));
+    let pids: Vec<u64> = std::thread::scope(|s| {
+        let runs: Vec<_> = ["Ada", "Grace", "Edsger"]
+            .map(|name| {
+                let (app, mut steps) = (&app, way.clone());
+                s.spawn(move || {
+                    steps.extend(["tap Name".to_owned(), format!("text {name}")]);
+                    let (ok, v) = host_app(app, version, &steps, &[]);
+                    assert!(ok, "{v:#}");
+                    let texts = v["steps"][steps.len() - 1]["texts"].as_array().expect("texts").clone();
+                    assert!(texts.iter().any(|t| t.as_str() == Some(name)), "{name:?} isn't in {texts:?}");
+                    v["pid"].as_u64().expect("a pid")
+                })
+            })
+            .into_iter()
+            .collect();
+        runs.into_iter().map(|r| r.join().expect("a run")).collect()
+    });
+    assert!(pids[0] != pids[1] && pids[1] != pids[2] && pids[0] != pids[2], "{pids:?}");
+    for pid in pids {
+        let left = Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "command="]).output().expect("ps");
+        assert!(!String::from_utf8_lossy(&left.stdout).contains("Playground"), "{pid} is still there");
+    }
+}
+
+/// An app that says of each thing outside its folder whether it could do it, and what each address in its Info.plist answered.
+const TRIES: &str = r#"
+#import <UIKit/UIKit.h>
+#import <dlfcn.h>
+#import <fcntl.h>
+#import <signal.h>
+#import <spawn.h>
+#import <unistd.h>
+static UILabel *label;
+static void say(NSString *line) {
+  dispatch_async(dispatch_get_main_queue(), ^{ label.text = [label.text stringByAppendingFormat:@"%@\n", line]; });
+}
+static void could(NSString *what, BOOL yes) { say([NSString stringWithFormat:@"%@: %s", what, yes ? "yes" : strerror(errno)]); }
+@interface Scene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic) UIWindow *window;
+@end
+@implementation Scene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+  UIViewController *c = [UIViewController new];
+  c.view.backgroundColor = UIColor.whiteColor;
+  label = [[UILabel alloc] initWithFrame:CGRectMake(20, 100, 360, 600)];
+  label.numberOfLines = 0;
+  label.text = @"";
+  [c.view addSubview:label];
+  self.window.rootViewController = c;
+  [self.window makeKeyAndVisible];
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  could(@"read", open([info[@"Secret"] fileSystemRepresentation], O_RDONLY) >= 0);
+  could(@"write", open([info[@"Outside"] fileSystemRepresentation], O_WRONLY | O_CREAT, 0600) >= 0);
+  could(@"home", [@"x" writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/x"] atomically:YES encoding:4 error:nil]);
+  pid_t p;
+  char *args[] = {"/usr/bin/true", 0}, *none[] = {0};
+  errno = posix_spawn(&p, args[0], 0, 0, args, none);
+  could(@"start", !errno);
+  could(@"signal", !kill(getppid(), 0));
+  for (NSString *url in info[@"Urls"])
+    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url]
+                               completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+                                 say([NSString stringWithFormat:@"%@ %@", [NSURL URLWithString:url].scheme,
+                                                                e ? [NSString stringWithFormat:@"failed %ld", (long)e.code]
+                                                                  : [NSString stringWithFormat:@"answered %ld", (long)[(id)r statusCode]]]);
+                               }] resume];
+}
+@end
+@interface App : UIResponder <UIApplicationDelegate>
+@end
+@implementation App
+- (UISceneConfiguration *)application:(UIApplication *)a configurationForConnectingSceneSession:(UISceneSession *)s options:(UISceneConnectionOptions *)o {
+  UISceneConfiguration *c = [[UISceneConfiguration alloc] initWithName:nil sessionRole:s.role];
+  c.delegateClass = Scene.class;
+  return c;
+}
+@end
+int main(int argc, char **argv) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"App"); } }
+"#;
+
+/// [`TRIES`] as an app in `dir`.
+fn tries(dir: &Path, urls: &[String]) -> String {
+    let app = dir.join("Tries.app");
+    std::fs::create_dir_all(&app).expect("a bundle");
+    std::fs::write(dir.join("tries.m"), TRIES).expect("source");
+    std::fs::write(dir.join("secret"), "x").expect("a file outside");
+    let urls: String = urls.iter().map(|u| format!("<string>{u}</string>")).collect();
+    let info = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.simee.tries</string>
+<key>CFBundleExecutable</key><string>Tries</string><key>CFBundlePackageType</key><string>APPL</string><key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+<key>Secret</key><string>{0}/secret</string><key>Outside</key><string>{0}/outside</string><key>Urls</key><array>{urls}</array></dict></plist>"#,
+        dir.display()
+    );
+    std::fs::write(app.join("Info.plist"), info).expect("its plist");
+    let out = sim_apple_tooling::xcode_host::xcrun()
+        .args([
+            "--sdk",
+            "iphonesimulator",
+            "clang",
+            "-target",
+            "arm64-apple-ios18.0-simulator",
+            "-fobjc-arc",
+            "-framework",
+            "UIKit",
+            "-framework",
+        ])
+        .args(["Foundation", "-o"])
+        .arg(app.join("Tries"))
+        .arg(dir.join("tries.m"))
+        .output()
+        .expect("clang");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    app.to_string_lossy().into_owned()
+}
+
+/// A server on 127.0.0.1 that answers every request with 204.
+fn server() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}/", listener.local_addr().expect("its address"));
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+    });
+    url
+}
+
+/// The sandbox around an app on the real runtime: what `crates/sim-hostapp`'s tests see of the launcher, from UIKit.
+#[test]
+#[ignore = "needs an Apple silicon Mac with Xcode and an iOS runtime that host_app takes"]
+fn an_app_reaches_nothing_outside_its_folder() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-ios-tries");
+    let root = std::fs::canonicalize(&dir).expect("a real path");
+    let mut urls = vec![server()];
+    // Another address to try with the network on, such as an https one: not asked for unless named.
+    urls.extend(std::env::var("SIMEE_E2E_HOST_APP_IOS_URL"));
+    let app = tries(&root, &urls);
+    for (version, _) in WALKED {
+        for network in [false, true] {
+            let steps = ["observe", "swipe 600,2000 600,1900 1500", "observe"].map(str::to_owned);
+            let (ok, v) = host_app(&app, version, &steps, if network { &["--network"] } else { &[] });
+            assert!(ok, "{v:#}");
+            let said = v["steps"][2]["texts"][0].as_str().unwrap_or_default().to_owned();
+            println!("iOS {version}, network {network}:\n{said}");
+            for what in ["read", "write", "start", "signal"] {
+                assert!(said.contains(&format!("{what}: Operation not permitted")), "iOS {version}: {said}");
+            }
+            assert!(said.contains("home: yes"), "{said}");
+            assert_eq!(said.contains("http answered 204"), network, "iOS {version}: {said}");
+        }
+    }
+    assert!(!root.join("outside").exists());
+}

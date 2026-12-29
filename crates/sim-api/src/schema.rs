@@ -347,9 +347,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         }
         "timeout_s" if method == "build_app" => Int,
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
-        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "apk" | "runtime" | "activity" | "system_image" if method == "host_app" => Str,
         "steps" if method == "host_app" => Strings,
-        "strict" | "install" | "sandbox" if method == "host_app" => Bool,
+        "strict" | "install" | "sandbox" | "network" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
@@ -1580,6 +1580,11 @@ mod tests {
             (Platform::Android, "host_app") => text(crate::host_app::options(&{
                 let mut p = p.clone();
                 p["apk"] = json!("/app.apk");
+                p
+            })),
+            (Platform::Ios, "host_app") => text(crate::host_app_ios::options(&{
+                let mut p = p.clone();
+                p["app"] = json!("/x.app");
                 p
             })),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
