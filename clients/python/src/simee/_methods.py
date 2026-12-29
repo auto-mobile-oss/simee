@@ -2940,7 +2940,7 @@ METHOD_HASHES: Dict[str, int] = {
     "observe": 0xbdb17f38efcd8f7a,
     "watch": 0x0745b555c5d403f0,
     "observe_stop": 0x072741d45f9d83d0,
-    "act": 0x3abe08b5eedae11e,
+    "act": 0x435a10f27cfe8319,
     "global_action": 0xbd2b27ba615eb732,
     "hit_test": 0xe46215eba4f1a7e3,
     "wait_for": 0xdd06f478b2e9edd0,
