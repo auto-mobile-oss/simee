@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use crate::calls::{ask, vm};
 use crate::input::{self, Queue};
 use crate::jni::{self, Env, Guest, Method, Object, Vm};
-use crate::window::{self, Rect, Window};
 use crate::loads;
+use crate::window::{self, Rect, Window};
 
 type Told = Option<extern "C" fn(*mut Activity)>;
 type ToldOf<T> = Option<extern "C" fn(*mut Activity, T)>;

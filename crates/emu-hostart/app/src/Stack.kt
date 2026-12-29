@@ -112,7 +112,8 @@ class Stack(private val app: App, private val config: Configuration, private val
     val info = app.resolve(intent, type).firstOrNull()
     val phones = if (info == null) phones(asked) else null
     if (phones != null) {
-      StoodIn.add(StoodIn.OUTSIDE, "$phones: opened, and closed at once")
+      val given = permissions.askSettings(asked.action)
+      StoodIn.add(StoodIn.OUTSIDE, if (given != null) "$phones: $given granted" else "$phones: opened, and closed at once")
       if (request >= 0) main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_CANCELED, null) } }
       return ActivityManager.START_SUCCESS
     }

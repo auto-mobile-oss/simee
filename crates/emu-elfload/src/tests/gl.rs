@@ -1,6 +1,9 @@
 //! What gl.rs works out by itself; `apps/simee/tests/e2e_host_app.rs` draws with it.
 
-use super::super::bionic::{sockets::old_address, text::{ilogb, ilogbf}};
+use super::super::bionic::{
+    sockets::old_address,
+    text::{ilogb, ilogbf},
+};
 use super::super::gl::{bytes, configuration, find, turned, visual};
 
 #[test]

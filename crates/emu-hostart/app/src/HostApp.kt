@@ -127,6 +127,7 @@ object HostApp {
     val platform = Platform(File(resources), signers("platform-signers"), permissions)
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
+    permissions.give(File(work, "grants.txt").takeIf { it.isFile }?.readLines().orEmpty())
     Fonts.dir = File(File(work, "fonts.txt").readText())
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")

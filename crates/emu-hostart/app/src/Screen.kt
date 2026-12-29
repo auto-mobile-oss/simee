@@ -89,7 +89,13 @@ class Screen {
     val roots = g.get("mRoots") as List<*>
     val views = g.get("mViews") as List<*>
     val attrs = g.get("mParams") as List<*>
-    return roots.indices.map { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
+    val all = roots.indices.mapTo(ArrayList()) { Window(roots[it]!!, views[it] as View, attrs[it] as WindowManager.LayoutParams) }
+    // An activity's own window is under its others, also under a dialog it showed in onCreate, before there was one.
+    for (own in all.filter { it.attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION }) {
+      val lowest = all.indexOfFirst { it.attrs.token === own.attrs.token }
+      if (lowest < all.indexOf(own)) all.remove(own).also { all.add(lowest, own) }
+    }
+    return all.filter { it.view.visibility == View.VISIBLE && it.view.width > 0 }
   }
 
   /** Why there is nothing to look at: no window, or what is wrong with each. */

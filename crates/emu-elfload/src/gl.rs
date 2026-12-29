@@ -120,7 +120,9 @@ pub fn bytes(name: &[u8]) -> &'static [u32] {
 /// What a library that asks for this name of EGL or OpenGL ES gets.
 pub fn find(name: &CStr) -> Option<u64> {
     let bytes_of = name.to_bytes();
-    if !(bytes_of.starts_with(b"egl") || bytes_of.starts_with(b"gl")) || !bytes_of.get(if bytes_of[0] == b'e' { 3 } else { 2 }).is_some_and(u8::is_ascii_uppercase) {
+    if !(bytes_of.starts_with(b"egl") || bytes_of.starts_with(b"gl"))
+        || !bytes_of.get(if bytes_of[0] == b'e' { 3 } else { 2 }).is_some_and(u8::is_ascii_uppercase)
+    {
         return None;
     }
     // ANGLE's own, which no phone's driver has.
@@ -220,7 +222,13 @@ const WINDOW: c_int = 4;
 /// What to ask ANGLE for: a surface off screen where a window is wanted, and nothing that only Android's own has names for.
 pub fn configuration(asked: &[(c_int, c_int)]) -> Vec<(c_int, c_int)> {
     let types = asked.iter().find(|p| p.0 == SURFACE_TYPE).map_or(WINDOW, |p| p.1);
-    let types = if types == -1 { -1 } else if types & WINDOW != 0 { types & !WINDOW | PBUFFER } else { types };
+    let types = if types == -1 {
+        -1
+    } else if types & WINDOW != 0 {
+        types & !WINDOW | PBUFFER
+    } else {
+        types
+    };
     // EGL_RECORDABLE_ANDROID and EGL_FRAMEBUFFER_TARGET_ANDROID: any may be.
     let kept = asked.iter().filter(|p| ![SURFACE_TYPE, 0x3142, 0x3147].contains(&p.0)).copied();
     kept.chain([(SURFACE_TYPE, types)]).collect()
@@ -516,7 +524,9 @@ fn picture(size: (c_int, c_int), to: P) {
     };
     let mut version = 2;
     // SAFETY: a place for one. EGL_CONTEXT_CLIENT_VERSION
-    unsafe { host!(c"eglQueryContext": fn(P, P, c_int, *mut c_int) -> u32)(get_display(std::ptr::null_mut()), context(), 0x3098, &mut version) };
+    unsafe {
+        host!(c"eglQueryContext": fn(P, P, c_int, *mut c_int) -> u32)(get_display(std::ptr::null_mut()), context(), 0x3098, &mut version)
+    };
     // GL_FRAMEBUFFER and what is bound to it, or since version 3 GL_READ_FRAMEBUFFER.
     let (target, binding) = if version >= 3 { (0x8ca8, 0x8caa) } else { (0x8d40, 0x8ca6) };
     let framebuffer = get(binding);
