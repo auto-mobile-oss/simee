@@ -19,7 +19,9 @@ struct Form {
     unread: Option<&'static str>,
     /// Reads that work before one fails.
     reads: Option<u32>,
-    refuses: bool,
+    refuses: Option<Acted>,
+    /// A row put in above the form after each gesture, which moves every key: how many.
+    above: Option<usize>,
     clock: Duration,
 }
 
@@ -35,7 +37,8 @@ fn form(reader: sr::Reader, at: Option<usize>) -> Form {
         log: Vec::new(),
         unread: None,
         reads: None,
-        refuses: false,
+        refuses: None,
+        above: None,
         clock: Duration::ZERO,
     }
 }
@@ -64,7 +67,7 @@ impl Remote for Form {
             }
         }
         let node = |i: usize, role: &str, label: &str, more: Value| {
-            let mut n = json!({"key": format!("k{i}"), "role": role, "label": label, "enabled": true, "actions": ["click", "accessibility_focus"],
+            let mut n = json!({"key": format!("k{}", i + self.above.unwrap_or(0)), "role": role, "label": label, "enabled": true, "actions": ["click", "accessibility_focus"],
                 "bounds": {"x": 0, "y": 100 * i as i64 - 50 * self.page as i64, "width": 400, "height": 80},
                 "native": {"flags": ["focusable"]}, "children": []});
             for (k, v) in more.as_object().unwrap() {
@@ -72,6 +75,11 @@ impl Remote for Form {
             }
             if self.at == Some(i) && self.unread.is_none() {
                 n["native"]["flags"] = json!(["focusable", sr::FOCUS_FLAG]);
+                match self.reader {
+                    // As Android lists them: the node that has the focus can only clear it.
+                    sr::Reader::TalkBack => n["actions"] = json!(["click", "clear_accessibility_focus"]),
+                    sr::Reader::VoiceOver => n["native"][sr::ELEMENT] = json!(format!("e{i}")),
+                }
             }
             n
         };
@@ -92,6 +100,7 @@ impl Remote for Form {
     fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
         assert_eq!(size, (1000.0, 2000.0));
         self.log.push(gesture.name());
+        self.above = self.above.map(|n| n + 1);
         match gesture {
             Gesture::Swipe { fingers: 1, toward: Toward::Right } => self.go(self.at.map_or(0, |i| (i + 1).min(2))),
             Gesture::Swipe { fingers: 1, toward: Toward::Left } => self.go(self.at.map_or(0, |i| i.saturating_sub(1))),
@@ -103,18 +112,18 @@ impl Remote for Form {
         Ok(None)
     }
 
-    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<bool, String> {
+    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String> {
         assert_eq!(window, 1);
         self.log.push(format!("{action} {key}"));
-        if self.refuses {
-            return Ok(false);
+        if let Some(refusal) = &self.refuses {
+            return Ok(refusal.clone());
         }
         match action {
             "accessibility_focus" => self.go(key[1..].parse().unwrap()),
             "click" => self.press(),
             other => panic!("unexpected {other}"),
         }
-        Ok(true)
+        Ok(Acted::Accepted)
     }
 
     fn now(&mut self) -> Duration {
@@ -191,8 +200,34 @@ fn an_activate_that_shows_nothing_is_sent_once_and_says_so() {
     let mut f = form(sr::Reader::VoiceOver, None);
     let e = go(&mut f, json!({"action": "activate"})).unwrap_err();
     assert!(e.contains("no element has VoiceOver's focus") && f.log.is_empty(), "{e}");
-    let mut f = Form { refuses: true, ..form(sr::Reader::VoiceOver, Some(2)) };
-    assert!(go(&mut f, json!({"action": "activate"})).unwrap_err().contains("refused"));
+}
+
+#[test]
+fn a_refused_ios_activate_falls_back_to_the_double_tap_and_names_it() {
+    let refusing = |a: Acted| Form { refuses: Some(a), ..form(sr::Reader::VoiceOver, Some(2)) };
+    let mut f = refusing(Acted::Refused);
+    let v = go(&mut f, json!({"action": "activate"})).unwrap();
+    assert_eq!(f.log, ["click k2", "double_tap"]);
+    assert_eq!((&v["via"], &v["gesture"], &v["changed"]), (&json!("gesture"), &json!("double_tap"), &json!(true)));
+    assert!(v["note"].as_str().unwrap().contains("refused the click action"), "{v}");
+    // It may have run despite the refusal, or the caller asked for the action alone: one try.
+    let mut f = refusing(Acted::Unsure("its state changed".into()));
+    let e = go(&mut f, json!({"action": "activate"})).unwrap_err();
+    assert!(e.contains("no double tap was sent: its state changed") && f.log.len() == 1, "{e}");
+    let mut f = refusing(Acted::Refused);
+    let e = go(&mut f, json!({"action": "activate", "via": "action"})).unwrap_err();
+    assert!(e.contains("nothing was done") && e.contains("via: gesture") && f.log.len() == 1, "{e}");
+    let mut f = Form { refuses: Some(Acted::Refused), ..form(sr::Reader::TalkBack, Some(2)) };
+    assert!(go(&mut f, json!({"action": "activate", "via": "action"})).is_err() && f.log.len() == 1);
+}
+
+#[test]
+fn a_screen_that_changed_under_a_still_focus_is_neither_a_move_nor_the_end() {
+    let mut f = Form { above: Some(0), ..form(sr::Reader::VoiceOver, Some(2)) };
+    let v = go(&mut f, json!({"action": "next"})).unwrap();
+    assert_eq!((&v["moved"], &v["moves"], &v["focused"]["key"]), (&json!(false), &json!(0), &json!("k3")));
+    let note = v["note"].as_str().unwrap();
+    assert!(note.contains("may not be the end") && !note.contains("likely the end"), "{note}");
 }
 
 #[test]
@@ -215,6 +250,9 @@ fn first_is_an_action_for_talkback_and_a_gesture_for_voiceover() {
     f.log.clear();
     let v = go(&mut f, json!({"action": "first"})).unwrap();
     assert!(f.log.is_empty() && v["note"].as_str().unwrap().contains("already"), "{v}");
+    let mut f = form(sr::Reader::TalkBack, Some(0));
+    let v = go(&mut f, json!({"action": "first"})).unwrap();
+    assert!(f.log.is_empty() && v["moved"] == false && v["focused"]["label"] == "Name", "on the first already: {v}");
     let mut f = form(sr::Reader::VoiceOver, Some(2));
     let v = go(&mut f, json!({"action": "first"})).unwrap();
     assert_eq!((f.log.as_slice(), &v["focused"]["label"]), (["4_finger_tap_top".to_owned()].as_slice(), &json!("Name")));
@@ -236,7 +274,7 @@ fn a_focus_that_cant_be_read_is_never_guessed() {
         fn gesture(&mut self, g: Gesture, size: (f64, f64)) -> Result<Option<String>, String> {
             self.0.gesture(g, size)
         }
-        fn act(&mut self, _: i64, _: &str, _: &str) -> Result<bool, String> {
+        fn act(&mut self, _: i64, _: &str, _: &str) -> Result<Acted, String> {
             unreachable!()
         }
         fn now(&mut self) -> Duration {

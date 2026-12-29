@@ -13,13 +13,14 @@
 //!   and hint, in the reader's default order and in English. It is composed, not heard: the usage
 //!   hint a reader adds on its own ("double tap to activate"), a position in a list and the user's
 //!   verbosity settings aren't in it.
-//! - [`Stop`] tells one focus from the next, and [`signature`] one screen's content from the next.
+//! - [`Stop`] tells one focus from the next ([`went`]), and [`signature`] one screen's content from the next.
 
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::ios_ax::{Observation, trait_bit};
+use super::ios_ax::{Observation, WindowKind, trait_bit};
 use super::wire::{Node, ObserveFrame, Window};
 use super::{A11yNode, Role};
 
@@ -27,6 +28,9 @@ use super::{A11yNode, Role};
 pub const FOCUS_FLAG: &str = "accessibility_focused";
 /// iOS: the element's own accessibility hint, as `native` holds it ([`mark_focus`]).
 pub const HINT: &str = "accessibility_hint";
+/// iOS: the focused element's AX identity, as `native` holds it ([`mark_focus`]). A frame leaves
+/// `native.ax_id` out, and a key there is a place among siblings, not the element.
+pub const ELEMENT: &str = "reader_element";
 
 /// A screen reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,18 +168,33 @@ pub fn focused(frame: &ObserveFrame) -> Option<(&Window, &Node)> {
     })
 }
 
-/// What tells one focus from the next: the element's window, key and label. A list that recycles its
-/// rows keeps a key on another row, so the label counts too; a value doesn't, or a slider's or a
-/// clock's would read as a move.
+/// What tells one focus from the next: the element's window, key and label, and on iOS its identity.
+/// A list that recycles its rows keeps a key on another row, so the label counts too; a value
+/// doesn't, or a slider's or a clock's would read as a move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stop {
     pub window: i64,
     pub key: String,
     label: Option<String>,
+    element: Option<String>,
 }
 
 pub fn stop(frame: &ObserveFrame) -> Option<Stop> {
-    focused(frame).map(|(w, n)| Stop { window: w.id, key: n.key.clone(), label: n.label.clone() })
+    let element = |n: &Node| n.native.get(ELEMENT).and_then(Value::as_str).map(str::to_owned);
+    focused(frame).map(|(w, n)| Stop { window: w.id, key: n.key.clone(), label: n.label.clone(), element: element(n) })
+}
+
+/// Whether the focus went from `from` to another element, `to`; `changed` is whether the screen's
+/// [`signature`] did. The same identity is the same element, wherever a row put in above it moved its
+/// key. Another identity at the same key with the same label is another row of a list that scrolled,
+/// or the same element rebuilt: it counts as a move only on a screen that changed.
+pub fn went(from: Option<&Stop>, to: Option<&Stop>, changed: bool) -> bool {
+    let (Some(from), Some(to)) = (from, to) else { return to.is_some() };
+    if from.element.is_some() && from.element == to.element {
+        return false;
+    }
+    let same_place = (from.window, &from.key, &from.label) == (to.window, &to.key, &to.label);
+    !same_place || (changed && from.element != to.element)
 }
 
 /// A hash of what the screen shows (every window but the status bar): each element's key, label,
@@ -218,7 +237,7 @@ fn spoken(n: &Node) -> Option<String> {
 
 /// The first element of the active window TalkBack would stop on: the first, in reading order, that
 /// is operated or speaks for itself, has a box and takes accessibility focus. A list or scroller
-/// that only holds others isn't one.
+/// that only holds others isn't one. The element that has the focus offers to clear it instead.
 pub fn first_stop(frame: &ObserveFrame) -> Option<(&Window, &Node)> {
     let app = |w: &&Window| w.root.is_some() && matches!(w.kind.as_str(), "app" | "alert");
     let w = frame.windows.iter().filter(app).find(|w| w.active).or_else(|| frame.windows.iter().find(app))?;
@@ -232,7 +251,7 @@ pub fn first_stop(frame: &ObserveFrame) -> Option<(&Window, &Node)> {
             && !holds
             && n.visible
             && n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
-            && n.actions.iter().any(|a| a == "accessibility_focus")
+            && n.actions.iter().any(|a| matches!(a.as_str(), "accessibility_focus" | "clear_accessibility_focus"))
     };
     let n = w.root.as_ref()?.walk().into_iter().find(stops)?;
     Some((w, n))
@@ -399,9 +418,22 @@ pub fn describe(reader: Reader, w: &Window, n: &Node) -> Value {
 
 // ----- iOS: the helper's `reader_focus` -----------------------------------------------------------
 
-/// The helper's request for the element of its last read that has the screen reader's focus.
-pub fn focus_request() -> Vec<u8> {
-    json!({"op": "reader_focus"}).to_string().into_bytes()
+/// The helper's request for the element of its last read that has the screen reader's focus, which it
+/// looks for no longer than `within`.
+pub fn focus_request(within: Duration) -> Vec<u8> {
+    json!({"op": "reader_focus", "timeout_ms": within.as_millis() as u64}).to_string().into_bytes()
+}
+
+/// How the elements of one process answered the helper's question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub pid: i32,
+    /// The elements the read has of it.
+    pub elements: u64,
+    /// Those that said whether the focus is on them.
+    pub answered: u64,
+    /// The last AX error of one that didn't; 0 when there was none.
+    pub ax_error: i64,
 }
 
 /// The helper's answer: which element of its last read has the reader's focus.
@@ -411,10 +443,38 @@ pub struct IosFocus {
     pub ax_id: Option<String>,
     /// The element's own accessibility hint.
     pub hint: Option<String>,
+    pub processes: Vec<Asked>,
+    /// Whether the time ran out before every element was asked.
+    pub late: bool,
 }
 
-/// Reads the helper's `reader_focus` answer. Elements that were asked and gave no answer at all mean
-/// the runtime can't say where the focus is, which is an error and never "nothing has it".
+impl IosFocus {
+    /// Why "no element of the read `o` has the focus" can't be said, when an element that may have it
+    /// didn't answer. SpringBoard's elements behind an app don't count: the app is in front of them.
+    pub fn unread(&self, o: &Observation) -> Option<String> {
+        if self.ax_id.is_some() {
+            return None;
+        }
+        let app = o.windows.iter().any(|w| w.kind == WindowKind::Application);
+        let behind = |pid: i32| {
+            let mut own = o.windows.iter().filter(|w| w.pid == pid).peekable();
+            app && own.peek().is_some() && own.all(|w| w.kind == WindowKind::System)
+        };
+        let p = self.processes.iter().find(|p| p.answered < p.elements && !behind(p.pid))?;
+        let name = o.windows.iter().find(|w| w.pid == p.pid).and_then(|w| w.bundle_id.clone());
+        Some(format!(
+            "{} of the {} elements of {} didn't answer whether VoiceOver's focus is on them ({}AX error {})",
+            p.elements - p.answered,
+            p.elements,
+            name.unwrap_or_else(|| format!("process {}", p.pid)),
+            if self.late { "the time ran out; " } else { "" },
+            p.ax_error
+        ))
+    }
+}
+
+/// Reads the helper's `reader_focus` answer. Whether no `ax_id` means that nothing has the focus is
+/// [`IosFocus::unread`]'s to say.
 pub fn parse_focus(body: &[u8]) -> Result<IosFocus, String> {
     let v: Value = serde_json::from_slice(body).map_err(|e| format!("the helper's reader_focus answer isn't JSON: {e}"))?;
     match v.get("t").and_then(Value::as_str) {
@@ -422,23 +482,26 @@ pub fn parse_focus(body: &[u8]) -> Result<IosFocus, String> {
         Some("error") => return Err(format!("the accessibility helper: {}", v["message"].as_str().unwrap_or("no message"))),
         _ => return Err("the helper answered reader_focus with something else".into()),
     }
-    let number = |name: &str| v.get(name).and_then(Value::as_u64).unwrap_or(0);
     let text = |name: &str| some(v.get(name).and_then(Value::as_str));
+    let process = |p: &Value| {
+        Some(Asked {
+            pid: i32::try_from(p["pid"].as_i64()?).ok()?,
+            elements: p["elements"].as_u64()?,
+            answered: p["answered"].as_u64()?,
+            ax_error: p["ax_error"].as_i64()?,
+        })
+    };
+    let processes: Option<Vec<Asked>> = v["processes"].as_array().and_then(|l| l.iter().map(process).collect());
+    let processes = processes.ok_or("the helper's reader_focus answer doesn't say how each process answered")?;
     let ax_id = text("ax");
-    if ax_id.is_none() && number("answered") == 0 {
-        return Err(match number("asked") {
-            0 => "the read before it held no element to ask".into(),
-            n => format!(
-                "none of the {n} elements on screen answers whether VoiceOver's focus is on it (AX error {})",
-                v.get("ax_error").and_then(Value::as_i64).unwrap_or(0)
-            ),
-        });
+    if ax_id.is_none() && processes.is_empty() {
+        return Err("the read before it held no element to ask".into());
     }
-    Ok(IosFocus { ax_id, hint: text("hint") })
+    Ok(IosFocus { ax_id, hint: text("hint"), processes, late: v["late"] == true })
 }
 
 /// Marks the element `focus` names in the read `o` as Android's reader marks TalkBack's
-/// ([`FOCUS_FLAG`]), with its hint; whether the read holds it.
+/// ([`FOCUS_FLAG`]), with its identity ([`ELEMENT`]) and hint; whether the read holds it.
 pub fn mark_focus(o: &mut Observation, focus: &IosFocus) -> bool {
     fn mark(n: &mut A11yNode, ax_id: &str, hint: Option<&str>) -> bool {
         if n.native.get("ax_id").and_then(Value::as_str) == Some(ax_id) {
@@ -446,6 +509,7 @@ pub fn mark_focus(o: &mut Observation, focus: &IosFocus) -> bool {
             if let Some(flags) = flags.as_array_mut() {
                 flags.push(json!(FOCUS_FLAG));
             }
+            n.native.insert(ELEMENT.into(), json!(ax_id));
             if let Some(hint) = hint {
                 n.native.insert(HINT.into(), json!(hint));
             }

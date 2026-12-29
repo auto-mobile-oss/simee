@@ -666,7 +666,7 @@ impl Reader for IosReader {
                 Ok(focus) if focus.ax_id.is_some() && !screen_reader::mark_focus(&mut o, &focus) => {
                     Some("VoiceOver's focus is on an element the read left out".to_owned())
                 }
-                Ok(_) => None,
+                Ok(focus) => focus.unread(&o),
                 Err(e) => Some(ios_error(e)),
             };
             Ok(Ok((h.frame(server, &o), unread)))

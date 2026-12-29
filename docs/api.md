@@ -1129,20 +1129,22 @@ notifications.
 ### Moving the screen reader (`screen_reader_nav`)
 
 `screen_reader_nav {device, action}` (#673; `simee screen-reader next|prev|activate <device>`, which also takes `on` and `off`)
-sends the reader's own gesture as touches and answers the element its focus is on afterwards.
+sends the reader's own gesture as touches (`activate` on iOS is an accessibility action) and answers the element its focus is on
+afterwards.
 
 | `action` | TalkBack | VoiceOver |
 | --- | --- | --- |
 | `next`, `previous` | one finger swiped right, left | the same |
-| `activate` | a double tap | the accessibility activate action on the focused element; `via: gesture` sends a double tap |
+| `activate` | a double tap | the accessibility activate action on the focused element, then a double tap if the app refuses it; `via: gesture` sends only the double tap |
 | `scroll_forward`, `scroll_backward` | two fingers swiped up, down | three fingers swiped up, down |
 | `first` | an accessibility focus on the first element of the active window (`via: action`) | four fingers tapped in the upper half |
 
 - `via` in the answer is the route that ran, `gesture` its name (`swipe_right`; null for an action). One call activates once: an
-  activate that shows nothing is never repeated the other way. The iOS double tap hasn't been checked on a device yet, which is why it isn't
-  the default there.
+  activate that shows nothing is never repeated the other way. On iOS an app may refuse the action (some table rows do); when a read
+  after the refusal shows the element as it was, the double tap is sent, and `via`, `gesture` and `note` say so. `via: action` stops
+  at the refusal. The iOS double tap hasn't been checked on a device yet, which is why it isn't the default there.
 - It waits for the focus to move, up to 2 s, not for a fixed time. When it stays, `moved` is `false`, `note` says so (the end of
-  the screen, likely) and the rest of `count` isn't sent. `activate` and the scrolls answer `changed`, whether anything on
+  the screen, likely, unless the screen changed meanwhile, which `note` says instead) and the rest of `count` isn't sent. `activate` and the scrolls answer `changed`, whether anything on
   the screen but the status bar did.
 - `focused` is `{window, key, role, label, value, state, spoken_role, disabled, hint, identifier, bounds, announcement}`; `act`
   takes its `window` and `key`. `visited` lists every stop of a `count` above 1.
@@ -1151,7 +1153,10 @@ sends the reader's own gesture as touches and answers the element its focus is o
   list and the user's verbosity settings aren't in it.
 - Refused, with nothing sent, when the reader is off (its gestures would be plain touches) and when its focus can't be read. A
   focus that can't be read after a move is `focus_error` with `focused` and `moved` null, never a guess. On iOS the focus is asked of
-  each element on screen ([how](research/a11y-tree.md#voiceovers-focus-673)).
+  each element on screen ([how](research/a11y-tree.md#voiceovers-focus-673)), and an element of the app in front that doesn't answer,
+  with no other saying it has the focus, makes it one that can't be read.
+- The focused element isn't outlined on the device. `highlight` draws boxes, not elements: give it `focused.bounds` to outline
+  one in screenshots and streams.
 - Native only: on Android simee's emulator, on iOS a simulator with a touch screen. `simctl` sends no input, and nothing shows that
   events adb's `input` injects reach TalkBack.
 

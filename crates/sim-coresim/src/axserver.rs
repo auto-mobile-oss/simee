@@ -57,8 +57,9 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 /// How long an `act` waits for the app's answer (plus [`ANSWER_SLACK`]).
 const ACT_WITHIN: Duration = Duration::from_secs(5);
-/// How long the elements of a read get to say which one has the screen reader's focus.
-const FOCUS_WITHIN: Duration = Duration::from_secs(10);
+/// How long the helper asks the elements of a read which one has the screen reader's focus. It stops
+/// asking then; the answer gets [`ANSWER_SLACK`] more, for a call it was in.
+const FOCUS_WITHIN: Duration = Duration::from_secs(5);
 /// How long an answer may take beyond the helper's own retry wait: a first read after an app
 /// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
 const ANSWER_SLACK: Duration = Duration::from_secs(30);
@@ -438,9 +439,9 @@ impl AxServer {
     }
 
     /// The element of the last read that has the screen reader's focus
-    /// ([`screen_reader::parse_focus`]); an error when the runtime can't say.
+    /// ([`screen_reader::parse_focus`]), and how each process answered.
     pub fn reader_focus(&mut self) -> Result<screen_reader::IosFocus> {
-        let answer = self.request_raw(&screen_reader::focus_request(), FOCUS_WITHIN)?;
+        let answer = self.request_raw(&screen_reader::focus_request(FOCUS_WITHIN), FOCUS_WITHIN)?;
         screen_reader::parse_focus(&answer).map_err(|message| Error::Service { op: "reader_focus", message })
     }
 

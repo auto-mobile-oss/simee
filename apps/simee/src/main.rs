@@ -2761,9 +2761,10 @@ enum Cmd {
     /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
     /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
     FocusNavigate(observe_cli::FocusNavigateArgs),
-    /// Turn TalkBack or VoiceOver on or off, and move it with its own gestures: `next`, `prev`,
-    /// `activate`. Prints the element that has its focus and what it says as one JSON line, and exits 1
-    /// when `next` or `prev` found nothing further
+    /// Turn TalkBack or VoiceOver on or off, move it with its own gestures (`next`, `prev`) and
+    /// `activate` the element it is on (iOS: an accessibility action). Prints the element that has
+    /// its focus and what it says as one JSON line, and exits 1 when `next` or `prev` found nothing
+    /// further
     ScreenReader(observe_cli::ScreenReaderArgs),
     /// The system alert on top of the screen (a permission prompt; Android's ANR and crash dialogs;
     /// iOS's paste prompt and an app's own alert) as one JSON line, or `null`; `--press

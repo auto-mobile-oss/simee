@@ -942,9 +942,11 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 A device the stock emulator runs has no screen here, but its Logs, Processes, Network, Accessibility and other adb-backed panes load as for any running device. Camera, Performance and Storyboard need simee's own emulator: they say so and offer Restart with simee, as the stage does.
 
 The Accessibility pane has the device's screen reader over its tree (#673), on both platforms: a switch for TalkBack or
-VoiceOver, **Previous**, **Next** and **Activate**, which are the reader's own gestures (`screen_reader_nav`), and what the
+VoiceOver, **Previous** and **Next**, which are the reader's own gestures (`screen_reader_nav`), **Activate**, which is TalkBack's double
+tap on Android and the accessibility activate action on iOS (the double tap there only when the app refuses it), and what the
 reader says of the element it is on, composed from the element's label, value, state and role. The buttons are dimmed while the
-reader is off. A move that finds the end of the screen, and a focus that can't be read, say so there.
+reader is off. A move that finds the end of the screen, and a focus that can't be read, say so there. The element isn't outlined on the
+stage.
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what

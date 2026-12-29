@@ -28,8 +28,10 @@ matters for screen-reader navigation (#673).
 Found in the iOS 26.5 simulator's frameworks by disassembly, not yet seen on a device: `-[AXElement assistiveTechFocused]` reads
 accessibility attribute **2018** of an element, which UIKit answers from `accessibilityElementIsFocused`, and VoiceOver sets the
 same attribute when it moves. So the in-device helper asks each element of its last read for 2018 until one says yes
-(`{"op":"reader_focus"}`), then that one for its hint (attribute **2002**, `accessibilityHint`). An element that answers with an AX
-error counts as not answered; when none answers, `screen_reader_nav` says the focus can't be read. iOS 27.2's frameworks weren't
+(`{"op":"reader_focus"}`), then that one for its hint (attribute **2002**, `accessibilityHint`). It asks
+for at most 5 s, and a process that answers `kAXErrorCannotComplete` is asked nothing more. An element that answers with an AX
+error, or wasn't asked, counts as not answered; when no element says yes and one of the app in front didn't answer,
+`screen_reader_nav` says the focus can't be read. iOS 27.2's frameworks weren't
 looked at. To check it on a device: with VoiceOver on, `simee screen-reader next <udid>` names the element VoiceOver's box
 is on.
 

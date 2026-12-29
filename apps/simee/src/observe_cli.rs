@@ -256,9 +256,9 @@ pub struct FocusNavigateArgs {
 /// `simee screen-reader`'s arguments.
 #[derive(clap::Args)]
 pub struct ScreenReaderArgs {
-    /// `on` and `off` turn the platform's reader (TalkBack, VoiceOver) on or off; `next`, `prev` and
-    /// `activate` drive it with its own gestures, as do `first`, `scroll-forward` and
-    /// `scroll-backward`.
+    /// `on` and `off` turn the platform's reader (TalkBack, VoiceOver) on or off; `next`, `prev`,
+    /// `scroll-forward` and `scroll-backward` are its own gestures; `activate` and `first` are too on one
+    /// platform each, and an accessibility action on the other (`activate` on iOS, `first` on Android).
     #[arg(value_parser = ["on", "off", "next", "prev", "activate", "first", "scroll-forward", "scroll-backward"])]
     pub action: String,
     /// A UDID, AVD name, adb serial or `booted`.
@@ -267,7 +267,8 @@ pub struct ScreenReaderArgs {
     #[arg(long)]
     pub count: Option<u64>,
     /// `activate`: `gesture` (a double tap, Android's default) or `action` (the accessibility
-    /// activate action on the focused element, iOS's default).
+    /// activate action on the focused element). By default iOS takes the action, then the double tap
+    /// if the app refuses it.
     #[arg(long, value_parser = ["gesture", "action"])]
     pub via: Option<String>,
 }

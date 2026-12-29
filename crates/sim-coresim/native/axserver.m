@@ -19,8 +19,9 @@
 //                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
 //                     (Acting, below)
 //   {"op":"point","ax":<identity>} -> {"t":"point","at":[x,y]|null} (Acting, below)
-//   {"op":"reader_focus"} -> {"t":"reader_focus","ax":<identity>|null,"hint":string|null,
-//                      "asked":<n>,"answered":<n>,"ax_error":<n>} (The screen reader's focus, below)
+//   {"op":"reader_focus","timeout_ms":<n>} -> {"t":"reader_focus","ax":<identity>|null,"hint":string|null,
+//                      "processes":[{"pid":<pid>,"elements":<n>,"answered":<n>,"ax_error":<n>}],"late":bool}
+//                     (The screen reader's focus, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     and {"t":"event","type":"announcement","text":..,"pid":..,"bundle":..,"ms":<n>}
@@ -129,9 +130,10 @@
 // The screen reader's focus (#673; sim_a11y::screen_reader). `reader_focus` asks each element of
 // the last read whether VoiceOver's focus is on it (attribute 2018, UIKit's
 // accessibilityElementIsFocused, which AXElement's assistiveTechFocused reads) until one says yes,
-// and that one for its accessibility hint (2002). "answered" counts the elements that gave a value
-// and "ax_error" is the last error of one that didn't: with none answered the runtime can't say
-// where the focus is, which isn't the same as no element having it ("ax" null).
+// and that one for its accessibility hint (2002). It stops asking after "timeout_ms" ("late"), and
+// asks a process nothing more after its first kAXErrorCannotComplete. Per process, "elements" counts
+// what the read has of it, "answered" those that gave a value, and "ax_error" is the last error of one
+// that didn't. "ax" null is no element having the focus only where every element answered.
 //
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
@@ -812,29 +814,45 @@ static NSDictionary *point(NSDictionary *req) {
     return @{@"t": @"point", @"at": at};
 }
 
-static const int ATTRIBUTE_HINT = 2002, ATTRIBUTE_READER_FOCUSED = 2018;
+static const int ATTRIBUTE_HINT = 2002, ATTRIBUTE_READER_FOCUSED = 2018, AX_CANNOT_COMPLETE = -25204;
 
-// Which element of the last read has VoiceOver's focus.
-static NSDictionary *readerFocus(void) {
+// Which element of the last read has VoiceOver's focus, within `timeout_ms`. A process that is busy
+// (kAXErrorCannotComplete) is asked once: each further element of it would wait as long again.
+static NSDictionary *readerFocus(NSDictionary *req) {
     if (!CopyAttributeValue)
         return @{@"t": @"error", @"code": @"unavailable", @"message": @"AXUIElementCopyAttributeValue is missing"};
-    __block NSString *found = nil;
-    __block NSUInteger asked = 0, answered = 0;
-    __block int error = 0;
-    [gElements enumerateKeysAndObjectsUsingBlock:^(NSString *ax, id el, BOOL *stop) {
+    id timeout = req[@"timeout_ms"];
+    if (![timeout isKindOfClass:NSNumber.class])
+        return @{@"t": @"error", @"code": @"bad_request", @"message": @"reader_focus takes timeout_ms, a number"};
+    double end = now_ms() + [timeout doubleValue];
+    NSString *found = nil;
+    BOOL late = NO;
+    NSMutableDictionary<NSNumber *, NSMutableDictionary *> *processes = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *busy = [NSMutableSet set];
+    for (NSString *ax in gElements) {
+        AXUIElementRef el = (__bridge AXUIElementRef)gElements[ax];
+        pid_t pid = 0;
+        PidOf(el, &pid);
+        NSMutableDictionary *p = processes[@(pid)];
+        if (!p) {
+            p = [@{@"pid": @(pid), @"elements": @0, @"answered": @0, @"ax_error": @0} mutableCopy];
+            processes[@(pid)] = p;
+        }
+        p[@"elements"] = @([p[@"elements"] integerValue] + 1);
+        late = late || now_ms() >= end;
+        // Still counted, so the answer says how many weren't asked.
+        if (late || [busy containsObject:@(pid)]) continue;
         CFTypeRef v = NULL;
-        asked++;
-        int rc = CopyAttributeValue((__bridge AXUIElementRef)el, ATTRIBUTE_READER_FOCUSED, &v);
-        if (rc != 0) error = rc;
+        int rc = CopyAttributeValue(el, ATTRIBUTE_READER_FOCUSED, &v);
+        if (rc != 0) p[@"ax_error"] = @(rc);
+        if (rc == AX_CANNOT_COMPLETE) [busy addObject:@(pid)];
         if (rc == 0 && v && [(__bridge id)v isKindOfClass:NSNumber.class]) {
-            answered++;
-            if ([(__bridge NSNumber *)v boolValue]) {
-                found = ax;
-                *stop = YES;
-            }
+            p[@"answered"] = @([p[@"answered"] integerValue] + 1);
+            if ([(__bridge NSNumber *)v boolValue]) found = ax;
         }
         if (v) CFRelease(v);
-    }];
+        if (found) break;
+    }
     id hint = NSNull.null;
     CFTypeRef h = NULL;
     if (found && CopyAttributeValue((__bridge AXUIElementRef)gElements[found], ATTRIBUTE_HINT, &h) == 0 && h) {
@@ -844,8 +862,7 @@ static NSDictionary *readerFocus(void) {
         if ([value isKindOfClass:NSString.class]) hint = [value copy];
     }
     if (h) CFRelease(h);
-    return @{@"t": @"reader_focus", @"ax": found ?: (id)NSNull.null, @"hint": hint, @"asked": @(asked), @"answered": @(answered),
-             @"ax_error": @(error)};
+    return @{@"t": @"reader_focus", @"ax": found ?: (id)NSNull.null, @"hint": hint, @"processes": processes.allValues, @"late": @(late)};
 }
 
 // ---- Watching ------------------------------------------------------------------------------
@@ -1397,7 +1414,7 @@ static void serve(int fd) {
             else if ([op isEqual:@"automation"]) msg = automation(req);
             else if ([op isEqual:@"act"]) msg = act(req);
             else if ([op isEqual:@"point"]) msg = point(req);
-            else if ([op isEqual:@"reader_focus"]) msg = readerFocus();
+            else if ([op isEqual:@"reader_focus"]) msg = readerFocus(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;

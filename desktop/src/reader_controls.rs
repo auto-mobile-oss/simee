@@ -1,6 +1,6 @@
 //! The Accessibility pane's screen reader controls (#673), on both platforms: a switch for TalkBack
-//! or VoiceOver, Previous, Next and Activate with the reader's own gestures, and what it says of
-//! the element its focus is on.
+//! or VoiceOver, Previous and Next with the reader's own gestures, Activate (its double tap on
+//! Android, the accessibility activate action on iOS), and what it says of the element its focus is on.
 //!
 //! - The switch is `accessibility`'s field for the platform, read when the pane opens and after a
 //!   press; the moves are `screen_reader_nav`, on the panel's tools lane, one at a time.
@@ -76,8 +76,11 @@ impl ReaderControls {
             value["focused"]["announcement"].as_str().map(|a| if a.is_empty() { "(an element with no words)" } else { a }.to_owned());
     }
 
+    /// A refused call: what the last move said isn't known to hold any more.
     pub fn failed(&mut self, error: String) {
         self.out = self.out.saturating_sub(1);
+        self.says = None;
+        self.note = None;
         self.error = Some(error);
     }
 
@@ -243,6 +246,11 @@ mod tests {
             c.read(&json!({"fields": {"voiceover": {"value": false}}}), false);
         });
         assert_eq!(off, Default::default());
+        let failed = show(|c| {
+            c.moved(&json!({"note": "the end of the screen", "focused": {"announcement": "Send, button"}}));
+            c.failed("VoiceOver is off".into());
+        });
+        assert_eq!(failed, (String::new(), String::new(), "VoiceOver is off".into()), "no old words beside a new error");
     }
 
     #[test]

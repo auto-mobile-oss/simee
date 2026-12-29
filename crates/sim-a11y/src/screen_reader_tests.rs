@@ -142,34 +142,92 @@ fn the_first_stop_is_the_active_windows_first_element_that_speaks() {
             stop("row", Some("A row"), json!({}))]});
     let f = frame(&[("app", false, stop("behind", Some("Behind"), json!({}))), ("app", true, list)]);
     assert_eq!(first_stop(&f).map(|(w, n)| (w.id, n.key.as_str())), Some((1, "title")));
+    // The one that has the focus offers to clear it: it is still the first.
+    let on = stop("title", Some("Inbox"), json!({"actions": ["clear_accessibility_focus"]}));
+    let f = frame(&[("app", true, json!({"key": "g", "role": "group", "children": [on, stop("row", Some("A row"), json!({}))]}))]);
+    assert_eq!(first_stop(&f).map(|(_, n)| n.key.as_str()), Some("title"));
     assert!(first_stop(&frame(&[("keyboard", true, stop("q", Some("q"), json!({})))])).is_none());
+}
+
+#[test]
+fn an_identity_tells_a_moved_row_from_a_moved_focus() {
+    let at = |key: &str, label: &str, element: Option<&str>| {
+        let mut n = json!({"key": key, "role": "button", "label": label, "native": {"flags": [FOCUS_FLAG]}, "children": []});
+        if let Some(e) = element {
+            n["native"][ELEMENT] = json!(e);
+        }
+        stop(&frame(&[("app", true, n)]))
+    };
+    let moved = |a: &Option<Stop>, b: &Option<Stop>, changed| went(a.as_ref(), b.as_ref(), changed);
+    let row = at("row[1]", "Row", Some("e1"));
+    assert!(!moved(&row, &at("row[2]", "Row", Some("e1")), true), "a row put in above it moved its key, not the focus");
+    assert!(moved(&row, &at("row[1]", "Row", Some("e2")), true), "a list of rows with one label scrolled under it");
+    assert!(!moved(&row, &at("row[1]", "Row", Some("e2")), false), "rebuilt on a screen that didn't change");
+    assert!(moved(&row, &at("row[2]", "Row", Some("e2")), false));
+    // Android names no identity: the key and the label tell.
+    let row = at("row[1]", "Row", None);
+    assert!(!moved(&row, &at("row[1]", "Row", None), true));
+    assert!(moved(&row, &at("row[1]", "Other", None), false) && moved(&None, &row, false) && !moved(&row, &None, true));
+}
+
+fn capture() -> (Observation, crate::ios_ax::Screen) {
+    use crate::ios_ax::{Reply, Screen, parse};
+    let capture = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
+    let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+    let Ok(Reply::Observation(o)) = parse(capture.as_bytes(), screen) else { panic!("an observation") };
+    (o, screen)
 }
 
 #[test]
 fn the_ios_helpers_answer_names_the_element_or_why_it_cant() {
     let parse = |v: Value| parse_focus(v.to_string().as_bytes());
-    let said = parse(json!({"t": "reader_focus", "ax": "{pid=1} {uid=2}", "hint": "Opens it", "asked": 9, "answered": 4, "ax_error": 0}));
-    assert_eq!(said, Ok(IosFocus { ax_id: Some("{pid=1} {uid=2}".into()), hint: Some("Opens it".into()) }));
-    let none = parse(json!({"t": "reader_focus", "ax": null, "hint": null, "asked": 9, "answered": 9, "ax_error": 0}));
-    assert_eq!(none, Ok(IosFocus::default()), "asked, and none has it");
-    let e = parse(json!({"t": "reader_focus", "ax": null, "hint": null, "asked": 9, "answered": 0, "ax_error": -25205}))
-        .expect_err("can't tell");
-    assert!(e.contains("none of the 9 elements") && e.contains("-25205"), "{e}");
-    assert!(parse(json!({"t": "reader_focus", "ax": null, "asked": 0, "answered": 0})).expect_err("nothing").contains("no element"));
+    let process =
+        |pid: i32, elements: u64, answered: u64, e: i64| json!({"pid": pid, "elements": elements, "answered": answered, "ax_error": e});
+    let answer = |ax: Value, late: bool, processes: &[Value]| {
+        parse(json!({"t": "reader_focus", "ax": ax, "hint": "Opens it", "processes": processes, "late": late})).expect("an answer")
+    };
+    let (mut o, _) = capture();
+    // An app in front of SpringBoard's plain windows.
+    let (app, board) = (11, 22);
+    o.windows.truncate(2);
+    assert_eq!(o.windows.len(), 2);
+    for (w, pid, kind) in [(0, app, WindowKind::Application), (1, board, WindowKind::System)] {
+        o.windows[w].pid = pid;
+        o.windows[w].kind = kind;
+        o.windows[w].bundle_id = Some(format!("com.example.p{pid}"));
+    }
+    let said = answer(json!("{pid=1} {uid=2}"), false, &[process(app, 9, 4, -25205)]);
+    assert_eq!((said.ax_id.as_deref(), said.hint.as_deref()), (Some("{pid=1} {uid=2}"), Some("Opens it")));
+    assert_eq!(said.unread(&o), None, "found, whatever the others said");
+    let none = answer(Value::Null, false, &[process(app, 9, 9, 0), process(board, 5, 5, 0)]);
+    assert_eq!(none.unread(&o), None, "asked, and none has it");
+    // SpringBoard answers no for each of its elements, and the app's all fail.
+    let mixed = answer(Value::Null, false, &[process(board, 5, 5, 0), process(app, 9, 0, -25204)]);
+    let why = mixed.unread(&o).expect("not the end of the screen");
+    assert!(why.contains("9 of the 9 elements of com.example.p11") && why.contains("-25204"), "{why}");
+    let one = answer(Value::Null, true, &[process(app, 9, 8, 0)]);
+    assert!(one.unread(&o).is_some_and(|w| w.contains("1 of the 9") && w.contains("the time ran out")));
+    let behind = answer(Value::Null, false, &[process(board, 5, 0, -25204), process(app, 9, 9, 0)]);
+    assert_eq!(behind.unread(&o), None, "SpringBoard is behind the app");
+    o.windows[1].kind = WindowKind::Alert;
+    assert!(behind.unread(&o).is_some(), "but its alert is in front");
+    o.windows.remove(0);
+    o.windows[0].kind = WindowKind::System;
+    assert!(behind.unread(&o).is_some(), "and so is the home screen");
+    let refused = |v: Value| parse(v).expect_err("refused");
+    assert!(refused(json!({"t": "reader_focus", "ax": null, "processes": []})).contains("no element"));
+    assert!(refused(json!({"t": "reader_focus", "ax": null, "processes": [{"pid": 1}]})).contains("each process"));
     // A helper from before the op.
-    assert!(parse(json!({"t": "error", "code": "bad_request", "message": "unknown op"})).expect_err("old").contains("unknown op"));
+    assert!(refused(json!({"t": "error", "code": "bad_request", "message": "unknown op"})).contains("unknown op"));
     assert!(parse_focus(b"nope").is_err());
-    let request: Value = serde_json::from_slice(&focus_request()).expect("JSON");
-    assert_eq!(request, json!({"op": "reader_focus"}));
+    let request: Value = serde_json::from_slice(&focus_request(Duration::from_secs(5))).expect("JSON");
+    assert_eq!(request, json!({"op": "reader_focus", "timeout_ms": 5000}));
 }
 
 #[test]
 fn an_ios_focus_is_marked_on_the_read_as_androids_is() {
-    use crate::ios_ax::{Reply, Screen, parse};
     use crate::ios_wire::{Read, observe_frame};
-    let capture = include_str!("../testdata/a11y-axserver-alert-ios26.5.json");
-    let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
-    let Ok(Reply::Observation(mut o)) = parse(capture.as_bytes(), screen) else { panic!("an observation") };
+    let (mut o, screen) = capture();
     fn button(n: &crate::A11yNode) -> Option<&crate::A11yNode> {
         if n.role == Role::Button && n.label.is_some() { Some(n) } else { n.children.iter().find_map(button) }
     }
@@ -180,8 +238,8 @@ fn an_ios_focus_is_marked_on_the_read_as_androids_is() {
         .map(|n| (n.label.clone(), n.native["ax_id"].as_str().map(str::to_owned)))
         .expect("a button");
     assert!(!mark_focus(&mut o, &IosFocus::default()), "no element has it");
-    assert!(!mark_focus(&mut o, &IosFocus { ax_id: Some("{pid=0} {uid=0}".into()), hint: None }), "not in the read");
-    assert!(mark_focus(&mut o, &IosFocus { ax_id, hint: Some("Lets it".into()) }));
+    assert!(!mark_focus(&mut o, &IosFocus { ax_id: Some("{pid=0} {uid=0}".into()), ..IosFocus::default() }), "not in the read");
+    assert!(mark_focus(&mut o, &IosFocus { ax_id: ax_id.clone(), hint: Some("Lets it".into()), ..IosFocus::default() }));
     let read = Read {
         device: "UDID-1",
         epoch: "e",
@@ -196,6 +254,7 @@ fn an_ios_focus_is_marked_on_the_read_as_androids_is() {
     let f = ObserveFrame::from_value(&observe_frame(&o, screen, &read)).expect("typed");
     let (_, n) = focused(&f).expect("the marked element in the frame");
     assert_eq!(n.label, label);
+    assert_eq!(stop(&f).expect("a stop").element, ax_id, "the identity crosses into the frame with the mark");
     let a = announcement(Reader::VoiceOver, n);
     assert_eq!((a.role, a.hint.as_deref()), (Some("button"), Some("Lets it")));
 }

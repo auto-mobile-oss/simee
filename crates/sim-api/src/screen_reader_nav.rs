@@ -9,8 +9,9 @@
 //!   [`WITHIN`]. A focus that stays is the end of the screen, and the answer says it didn't move. A
 //!   focus that can't be read is `focus_error`, never a guess.
 //! - Activate is a double tap on Android. On iOS it is the accessibility activate action on the
-//!   focused element, unless `via: gesture` asks for the double tap. One call activates once,
-//!   whichever way.
+//!   focused element, unless `via: gesture` asks for the double tap. An app that refuses the action
+//!   (some table rows do) gets the double tap when the caller named no way and a read after the
+//!   refusal shows the element as it was, so one call activates once; the answer names the way that ran.
 //!
 //! Native only: gestures through emu's display socket or the simulator's HID port, reads through
 //! the observe reader. The stock tools have no path: simctl sends no input, and nothing shows that
@@ -69,6 +70,8 @@ struct Request {
     nav: Nav,
     count: u64,
     via: Via,
+    /// Whether a refused activate action is followed by the reader's gesture: iOS, no `via` given.
+    falls_back: bool,
 }
 
 fn request(platform: Platform, p: &Value) -> Result<Request, String> {
@@ -103,12 +106,23 @@ fn request(platform: Platform, p: &Value) -> Result<Request, String> {
         _ if sr::gesture(reader, nav).is_none() => Via::Action,
         _ => Via::Gesture,
     });
-    Ok(Request { reader, nav, count, via })
+    let falls_back = platform == Platform::Ios && nav == Nav::Activate && given.is_none();
+    Ok(Request { reader, nav, count, via, falls_back })
 }
 
 /// What `screen_reader_nav` refuses for its parameters alone.
 pub(crate) fn early(platform: Platform, p: &Value) -> Result<(), String> {
     request(platform, p).map(drop)
+}
+
+/// What an accessibility action came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Acted {
+    Accepted,
+    /// The app refused it, and a read after that shows the element as it was: nothing was done.
+    Refused,
+    /// The app refused it, and why it can't be said that nothing was done.
+    Unsure(String),
 }
 
 /// A device: its screen, its touch input, its accessibility actions and the time.
@@ -117,8 +131,8 @@ trait Remote {
     fn read(&mut self) -> Result<(ObserveFrame, Option<String>), String>;
     /// Makes `gesture` on a display of `size` pixels; a note when it may not have read as meant.
     fn gesture(&mut self, gesture: Gesture, size: (f64, f64)) -> Result<Option<String>, String>;
-    /// Performs `action` on the node `key` of `window`; whether the app took it.
-    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<bool, String>;
+    /// Performs `action` on the node `key` of `window`.
+    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String>;
     fn now(&mut self) -> Duration;
     fn wait(&mut self, time: Duration);
 }
@@ -156,9 +170,8 @@ fn still(remote: &mut dyn Remote, first: &Seen) -> Result<Seen, String> {
     let mut last = (first.signature, first.stop.clone());
     remote.wait(POLL);
     let (seen, _) = until(remote, |s| {
-        let now = (s.signature, s.stop.clone());
-        let same = now == last;
-        last = now;
+        let same = s.signature == last.0 && !sr::went(last.1.as_ref(), s.stop.as_ref(), false);
+        last = (s.signature, s.stop.clone());
         same
     })?;
     Ok(seen)
@@ -199,6 +212,8 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
     let mut changed = None;
     // Whether the last move put the focus on another element.
     let mut moved = false;
+    // Whether the last move left the screen as it was.
+    let mut same_screen = true;
     while sent < req.count {
         let before = (seen.stop.clone(), seen.signature);
         match gesture {
@@ -218,17 +233,33 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
                     notes.push(format!("{title}'s focus was on the first element already"));
                     break;
                 }
-                if !remote.act(w.id, &n.key, action)? {
-                    return Err(format!("the app refused the {action} action on {title}'s element: nothing was done"));
+                let refused = format!("the app refused the {action} action on {title}'s element");
+                match remote.act(w.id, &n.key, action)? {
+                    Acted::Accepted => {}
+                    Acted::Refused if req.falls_back => {
+                        let g = Gesture::DoubleTap;
+                        notes.push(format!("{refused}, so {title}'s double tap was sent"));
+                        notes.extend(
+                            size(&seen.frame).and_then(|size| remote.gesture(g, size)).map_err(|e| format!("{refused}, then: {e}"))?,
+                        );
+                        out["via"] = json!(Via::Gesture.as_str());
+                        out["gesture"] = json!(g.name());
+                    }
+                    Acted::Refused if req.reader == sr::Reader::VoiceOver && req.nav == Nav::Activate => {
+                        return Err(format!("{refused}: nothing was done (`via: gesture` sends the double tap)"));
+                    }
+                    Acted::Refused => return Err(format!("{refused}: nothing was done")),
+                    Acted::Unsure(why) => return Err(format!("{refused}, and no double tap was sent: {why}")),
                 }
             }
         }
         sent += 1;
-        let elsewhere = |s: &Seen| s.stop.is_some() && s.stop != before.0;
+        let elsewhere = |s: &Seen| sr::went(before.0.as_ref(), s.stop.as_ref(), s.signature != before.1);
         let fails = |e: String| after(sent, &e);
         match req.nav {
             Nav::Next | Nav::Previous | Nav::First => {
                 (seen, moved) = until(remote, elsewhere).map_err(fails)?;
+                same_screen = seen.signature == before.1;
                 if !moved {
                     break;
                 }
@@ -258,6 +289,10 @@ fn run(remote: &mut dyn Remote, req: &Request) -> Result<Value, String> {
     let within = WITHIN.as_secs();
     if seen.unread.is_none() {
         match req.nav {
+            Nav::Next | Nav::Previous if !moved && !same_screen => notes.push(format!(
+                "{title}'s focus is still on the same element, as far as the screen tells, {within} s after move {sent}, but the \
+                 screen changed: this may not be the end of it"
+            )),
             Nav::Next | Nav::Previous if !moved => {
                 let end = if req.nav == Nav::Next { "end" } else { "start" };
                 notes.push(format!("{title}'s focus didn't move within {within} s of move {sent}: this is likely the {end} of the screen"));
@@ -384,13 +419,23 @@ impl Remote for Device<'_> {
         Ok(note)
     }
 
-    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<bool, String> {
+    fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String> {
         match self.platform {
-            Platform::Android => self.reader.act(self.udid, &Act::new(window, key, action, &Value::Null)?).map(|a| a.accepted),
+            Platform::Android => {
+                let acted = self.reader.act(self.udid, &Act::new(window, key, action, &Value::Null)?)?;
+                Ok(if acted.accepted { Acted::Accepted } else { Acted::Refused })
+            }
             // `exact`: the element with the focus, not a control around it.
             Platform::Ios => {
                 let act = IosAct::parse(&json!({"window": window, "key": key, "action": action, "args": {"exact": true}}))?;
-                self.reader.act_ios(self.udid, &act).map(|a| a.accepted)
+                let acted = self.reader.act_ios(self.udid, &act)?;
+                Ok(match acted.press {
+                    _ if acted.accepted => Acted::Accepted,
+                    // The point a tap would land on: there is one only while the element is as it was.
+                    Some(Ok(_)) => Acted::Refused,
+                    Some(Err(why)) => Acted::Unsure(why),
+                    None => Acted::Unsure("the app's answer doesn't say whether it ran".into()),
+                })
             }
         }
     }
