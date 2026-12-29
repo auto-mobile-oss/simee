@@ -183,8 +183,9 @@ fn scan_chunked(code: &[u8], at: u64, threads: usize, chunk: usize) -> Result<()
                 mine.push((k, g));
             }
         };
-        let handles: Vec<_> = (1..threads.min(chunks)).map(|_| scope.spawn(work)).collect();
+        let handles: Vec<_> = (1..threads.min(chunks)).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
         let mut done = work();
+        // A thread that could not be made (a limit on threads, a sandbox) is one fewer: the others and this one do its chunks.
         // A thread that panicked gave nothing: its chunks are walked below as if never guessed.
         done.extend(handles.into_iter().flat_map(|h| h.join().unwrap_or_default()));
         for (k, g) in done {

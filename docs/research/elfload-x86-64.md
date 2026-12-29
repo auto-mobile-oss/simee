@@ -82,7 +82,8 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
 
 The loader itself: `mmap` of anonymous private memory read and write, `mprotect` of it to read, read and write, or read and
 execute (never write and execute together, `emu-elfmath`'s `Layout` proves it), `munmap`; `write` and `fcntl(F_DUPFD_CLOEXEC)`
-for what it says; `_exit`. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
+for what it says; `_exit`. The scan of a library's code (#5888) also starts threads (`clone3` or `clone`, `futex`, `madvise` for their stacks, `sched_getaffinity`
+to count them); where it can't, it runs on the calling thread and says the same. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
 library's own calls are glibc's, so whatever a library calls needs the system calls glibc makes for it. The kernel here has no
 Landlock, so none of this ran inside it.
 
