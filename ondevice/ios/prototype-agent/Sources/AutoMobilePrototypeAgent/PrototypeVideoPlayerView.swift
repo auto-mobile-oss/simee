@@ -83,15 +83,10 @@
                         if let caption = picture.caption { PrototypeVideoCaption(text: caption, tag: tag) }
                         if slot.video.controls != "none" {
                             PrototypeVideoControls(
-                                picture: picture, tag: tag, captions: slot.video.captions,
-                                platform: model.spec?.theme?.drawsPlatformInputs == true
-                            ) {
-                                media.toggle(slot)
-                            } seek: {
-                                media.seek(slot, to: $0)
-                            } nextCaptions: {
-                                media.nextCaptions(slot)
-                            }
+                                slot: slot, media: media, tag: tag,
+                                platform: model.spec?.theme?.drawsPlatformInputs == true,
+                                fullscreen: slot.video.fullscreen ? false : nil
+                            )
                         }
                     }
                 }
@@ -102,7 +97,10 @@
                 let window = CGRect(origin: .zero, size: model.windowSize)
                 media.visible(slot, PrototypeVideoNode.shownFraction(frame, in: window), top: frame.minY)
             }
-            .onAppear { media.enter(slot) }
+            .onAppear {
+                slot.tag = tag
+                media.enter(slot)
+            }
             .onDisappear { media.leave(slot) }
             .modifier(PrototypeVideoPosition(slot: slot, media: media, model: model))
         }
@@ -126,18 +124,64 @@
         }
     }
 
+    /// A player over everything the prototype draws, with the built-in controls whatever the node says of
+    /// its own: the spec's buttons are under it. The last button puts it back in its place.
+    @MainActor
+    struct PrototypeFullscreenVideo: View {
+        let slot: PrototypeVideoSlot
+        let media: PrototypeMediaModule
+        let model: PrototypeModel
+
+        private var tag: String { slot.tag ?? slot.playerId }
+
+        var body: some View {
+            let picture = slot.picture
+            ZStack {
+                // Nothing under the picture hears a touch.
+                Color.black
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.consumeDeadTap() }
+                    .accessibilityHidden(true)
+                PrototypeVideoSurface(slot: slot, media: media, gravity: .resizeAspect, full: true)
+                    .id(ObjectIdentifier(slot))
+                if !picture.started, let id = slot.video.poster, let image = model.assets[id] {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    if let caption = picture.caption { PrototypeVideoCaption(text: caption, tag: tag) }
+                    PrototypeVideoControls(
+                        slot: slot, media: media, tag: tag,
+                        platform: model.spec?.theme?.drawsPlatformInputs == true, fullscreen: true
+                    )
+                }
+                .padding(.bottom, model.safeInsets.bottom)
+                .padding(.leading, model.safeInsets.left)
+                .padding(.trailing, model.safeInsets.right)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("\(tag)/fullscreenVideo")
+            .statusBarHidden()
+            .persistentSystemOverlays(.hidden)
+        }
+    }
+
     @MainActor
     private struct PrototypeVideoSurface: UIViewRepresentable {
         let slot: PrototypeVideoSlot
         let media: PrototypeMediaModule
         let gravity: AVLayerVideoGravity
+        /// The full-screen layer's view rather than the node's own.
+        var full = false
 
-        func makeCoordinator() -> Coordinator { Coordinator(slot: slot, media: media) }
+        func makeCoordinator() -> Coordinator { Coordinator(slot: slot, media: media, full: full) }
 
         func makeUIView(context _: Context) -> PrototypeVideoSurfaceView {
             let view = PrototypeVideoSurfaceView()
             view.isUserInteractionEnabled = false
-            media.draw(slot, view)
+            if full { media.drawFull(slot, view) } else { media.draw(slot, view) }
             return view
         }
 
@@ -147,6 +191,7 @@
 
         /// The view is gone even where `onDisappear` never came, as when the whole window goes.
         static func dismantleUIView(_: PrototypeVideoSurfaceView, coordinator: Coordinator) {
+            guard !coordinator.full else { return coordinator.media.drawFull(coordinator.slot, nil) }
             coordinator.media.leave(coordinator.slot)
             coordinator.media.draw(coordinator.slot, nil)
         }
@@ -155,10 +200,12 @@
         final class Coordinator {
             let slot: PrototypeVideoSlot
             let media: PrototypeMediaModule
+            let full: Bool
 
-            init(slot: PrototypeVideoSlot, media: PrototypeMediaModule) {
+            init(slot: PrototypeVideoSlot, media: PrototypeMediaModule, full: Bool) {
                 self.slot = slot
                 self.media = media
+                self.full = full
             }
         }
     }
@@ -183,21 +230,23 @@
 
     @MainActor
     private struct PrototypeVideoControls: View {
-        let picture: PrototypeVideoPicture
+        let slot: PrototypeVideoSlot
+        let media: PrototypeMediaModule
         let tag: String
-        let captions: [JSONValue]
         let platform: Bool
-        let toggle: () -> Void
-        let seek: (Int) -> Void
-        let nextCaptions: () -> Void
+        /// Whether the picture fills the window; nil leaves the button for it out.
+        let fullscreen: Bool?
         /// Where a finger holds the bar; the player seeks once, when it lets go.
         @State private var dragged: Double?
+
+        private var picture: PrototypeVideoPicture { slot.picture }
+        private var captions: [JSONValue] { slot.video.captions }
 
         var body: some View {
             let end = max(0, picture.durationMs)
             let position = dragged ?? Double(min(max(0, picture.positionMs), end))
             HStack(spacing: 12) {
-                Button(action: toggle) {
+                Button { media.toggle(slot) } label: {
                     Image(systemName: picture.playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(picture.playing ? "Pause" : "Play")
@@ -210,13 +259,14 @@
                     end
                 ))) { editing in
                     guard !editing, let target = dragged else { return }
-                    seek(Int(target))
+                    media.seek(slot, to: Int(target))
                     dragged = nil
                 }
                 .disabled(end == 0)
                 .accessibilityLabel("Position")
                 .accessibilityIdentifier("\(tag)/seek")
                 if !captions.isEmpty { captionsButton }
+                if let fullscreen { fullscreenButton(fullscreen) }
             }
             .padding(.trailing, 12)
             .foregroundColor(.white)
@@ -224,12 +274,22 @@
             .modifier(PrototypeVideoControlsSurface(platform: platform))
         }
 
+        private func fullscreenButton(_ full: Bool) -> some View {
+            Button { media.toggleFullscreen(slot) } label: {
+                Image(systemName: full
+                    ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(full ? "Exit full screen" : "Full screen")
+            .accessibilityIdentifier("\(tag)/fullscreen")
+        }
+
         /// Goes through the caption tracks and off.
         private var captionsButton: some View {
             let on = captions.compactMap(\.objectFields).first {
                 $0["id"]?.stringValue?.utf16.elementsEqual(picture.captionTrack.utf16) == true
             }
-            return Button(action: nextCaptions) {
+            return Button { media.nextCaptions(slot) } label: {
                 Image(systemName: on == nil ? "captions.bubble" : "captions.bubble.fill").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Captions: \(on?["label"]?.stringValue ?? "off")")

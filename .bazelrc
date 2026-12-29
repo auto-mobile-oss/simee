@@ -96,6 +96,8 @@ build:rbe-rust --host_platform=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe-rust --cpu=k8
 build:rbe-rust --host_cpu=k8
 build:rbe-rust --shell_executable=/bin/bash
+# Each test in a process of its own, as in the jobs that run them with `cargo nextest` (docs/bazel.md "Tests share a process").
+test:rbe-rust --run_under=//bazel:one_process
 
 # The on-device Android build with the actions grotz knows, wherever they run: a result in its cache is found only by a
 # client whose actions are the same to the letter. So the same platform, the same name in output paths (it comes from

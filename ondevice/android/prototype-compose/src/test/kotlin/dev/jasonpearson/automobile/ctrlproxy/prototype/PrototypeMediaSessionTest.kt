@@ -85,7 +85,7 @@ class PrototypeMediaSessionTest {
   @Test
   fun `the module advertises players and no queue`() {
     assertEquals(
-      setOf("prototype_platform_media_v1"),
+      setOf("prototype_platform_media_fullscreen_v1", "prototype_platform_media_v1"),
       PrototypePlatform(listOf(PrototypeMediaModule(engine))).registry.capabilities,
     )
   }
@@ -428,5 +428,45 @@ class PrototypeMediaSessionTest {
     assertEquals("one that can't be read is passed over", "", session.text("captionTrack"))
     session.close()
     words.delete()
+  }
+
+  @Test
+  fun `one player fills the window at a time, as long as a node draws it`() = runTest {
+    val session = session()
+    val main = slot("main", source = null)
+    assertEquals(
+      "no videoPlayer on screen shows 'main'",
+      session.does("enterFullscreen").message(),
+    )
+    session.enter(main)
+    session.does("enterFullscreen")
+    assertEquals(main to "true", session.fullscreen.value to session.text("fullscreen"))
+
+    val other = slot("other")
+    session.enter(other)
+    session.toggleFullscreen(other)
+    assertEquals(other to "false", session.fullscreen.value to session.text("fullscreen"))
+    session.does("exitFullscreen")
+    assertEquals("another player's call leaves it", other, session.fullscreen.value)
+    session.leave(other)
+    assertNull(session.fullscreen.value)
+
+    session.toggleFullscreen(main)
+    session.exitFullscreen()
+    session.toggleFullscreen(main)
+    engine.players.first().fail("decode", "broken")
+    assertNull("a player that fails says so in its place", session.fullscreen.value)
+    assertTrue(session.does("enterFullscreen") is PlatformCallResult.Failure)
+    assertEquals(
+      listOf("main true", "main false", "other true", "other false") +
+        List(2) { listOf("main true", "main false") }.flatten(),
+      events
+        .filter { it.name == "media.fullscreenChanged" }
+        .map { event ->
+          listOf("player", "fullscreen").joinToString(" ") {
+            event.data.jsonObject.getValue(it).jsonPrimitive.content
+          }
+        },
+    )
   }
 }

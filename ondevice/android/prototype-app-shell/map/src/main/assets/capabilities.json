@@ -49,6 +49,7 @@
     "prototype_platform_location_v1",
     "prototype_platform_map_maplibre_v1",
     "prototype_platform_map_v1",
+    "prototype_platform_media_fullscreen_v1",
     "prototype_platform_media_v1",
     "prototype_platform_namespace_v1",
     "prototype_platform_notifications_scheduled_v1",

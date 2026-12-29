@@ -1,0 +1,17 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "xtask",
+    crate_name = "xtask",
+    test_data = [
+        "//:xtask_repo_files",
+        "//crates/emu-avd:testdata",
+        "//crates/sim-api:testdata",
+        "//crates/sim-core:testdata",
+        "//crates/sim-prototype:testdata",
+    ],
+    tags = ["no-remote-exec"],
+)

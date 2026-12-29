@@ -300,6 +300,7 @@
             (platformRegistry.modules["commerce"] as? PrototypeCommerceModule)?.onOffer = { [weak self] offer in
                 self?.purchaseOffer = offer
             }
+            media?.onFullscreen = { [weak self] slot in self?.fullscreenVideo = slot }
             driver.onState = { [weak self] snapshot in self?.updatePlatformState(snapshot) }
             driver.onEvent = { [weak self] event in
                 self?.apply(activity: false) { session in
@@ -342,7 +343,15 @@
             }
         }
 
-        var ownSheetOpen: Bool { signInChooser != nil || purchaseOffer != nil }
+        /// The video that fills the window (#4078), drawn over everything but those sheets.
+        private(set) var fullscreenVideo: PrototypeVideoSlot? {
+            didSet {
+                if fullscreenVideo != nil { endEditing() }
+                onOwnSheetChange?()
+            }
+        }
+
+        var ownSheetOpen: Bool { signInChooser != nil || purchaseOffer != nil || fullscreenVideo != nil }
 
         @ObservationIgnored var onOwnSheetChange: (() -> Void)?
 

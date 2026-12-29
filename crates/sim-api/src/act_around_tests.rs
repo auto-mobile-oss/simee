@@ -787,13 +787,15 @@ fn default_wait_cost() {
         assert_eq!(r["settle"]["settled"], true);
         costs.push((plain, waited));
     }
-    costs.sort_by_key(|(plain, waited)| *waited - *plain);
+    // A runner that stalls the plain call makes it the longer one (#6031): that sample counts as no cost.
+    costs.sort_by_key(|(plain, waited)| waited.saturating_sub(*plain));
     let (plain, waited) = costs[costs.len() / 2];
+    let cost = waited.saturating_sub(plain);
     println!("act: {plain:?} without, {waited:?} with wait_settled (median of 5, fake reader)");
     // Lead 200 ms + one 150 ms poll; the fake's reads are instant.
-    assert!(waited - plain >= std::time::Duration::from_millis(340), "{plain:?} {waited:?}");
+    assert!(cost >= std::time::Duration::from_millis(340), "{plain:?} {waited:?}");
     assert!(
-        waited - plain < slept.max(std::time::Duration::from_millis(350)) + std::time::Duration::from_millis(100),
+        cost < slept.max(std::time::Duration::from_millis(350)) + std::time::Duration::from_millis(100),
         "{plain:?} {waited:?} (the sleeps alone took {slept:?})"
     );
 }
