@@ -375,23 +375,30 @@ unsafe extern "C" fn register_natives(g: &Guest, class: Object, methods: *const 
     }
     // SAFETY: JNI asks the caller for that many methods.
     let methods = unsafe { std::slice::from_raw_parts(methods, count as usize) };
+    let named = |m: &Method| {
+        // SAFETY: JNI asks the caller for two strings.
+        let (name, signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
+        // The old way to say @FastNative.
+        let rest = signature.to_bytes_with_nul().strip_prefix(b"!");
+        (name, rest.and_then(|r| CStr::from_bytes_with_nul(r).ok()).unwrap_or(signature))
+    };
+    // Not by GetMethodID, which starts the class: what it does as it starts may call what is registered here.
+    let Some(ids) = calls::declared(e, class, methods.iter().map(named)) else {
+        // ART's own answer for the one that isn't there: an exception.
+        for (name, signature) in methods.iter().map(named) {
+            if e.static_method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                e.clear();
+                if e.method(class, name.as_ptr(), signature.as_ptr()).is_null() {
+                    break;
+                }
+            }
+        }
+        return -1;
+    };
     let mut own = methods.to_vec();
     let mut pieces = Vec::new();
-    for m in &mut own {
-        // SAFETY: JNI asks the caller for two strings.
-        let (name, mut signature) = unsafe { (CStr::from_ptr(m.name), CStr::from_ptr(m.signature)) };
-        // The old way to say @FastNative.
-        if let Some(rest) = signature.to_bytes_with_nul().strip_prefix(b"!") {
-            signature = CStr::from_bytes_with_nul(rest).unwrap_or(signature);
-        }
-        let mut id = e.static_method(class, m.name, signature.as_ptr());
-        if e.thrown() {
-            e.clear();
-            id = e.method(class, m.name, signature.as_ptr());
-        }
-        if id.is_null() {
-            return -1;
-        }
+    for (m, id) in own.iter_mut().zip(ids) {
+        let (name, signature) = named(m);
         pieces.push(entry(library, name, signature, is_critical(id), m.function));
     }
     if place(&pieces, &mut own).is_none() {

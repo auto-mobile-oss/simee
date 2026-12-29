@@ -24,7 +24,16 @@
     <provider android:name=".Shared" android:authorities="simee.fixture.one;simee.fixture.two" android:exported="false">
       <meta-data android:name="paths" android:value="shared" />
     </provider>
-    <service android:name=".Working" android:exported="false" />
+    <service android:name=".Working" android:exported="false">
+      <intent-filter>
+        <action android:name="simee.fixture.WORK" />
+      </intent-filter>
+    </service>
+    <activity-alias android:name=".Off" android:targetActivity=".Answering" android:enabled="false" android:exported="false">
+      <intent-filter>
+        <action android:name="simee.fixture.OFF" />
+      </intent-filter>
+    </activity-alias>
     <receiver android:name=".Named" android:exported="false">
       <intent-filter android:priority="5">
         <action android:name="simee.fixture.ORDERED" />

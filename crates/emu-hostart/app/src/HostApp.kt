@@ -127,11 +127,12 @@ object HostApp {
     val platform = Platform(File(resources), signers("platform-signers"), permissions)
     val app = Spans.of("parse_apk") { App(File(apk), File(work, "app").apply { mkdirs() }, File(resources).parentFile!!, permissions, signers("signers"), platform) }
     permissions.app = app
+    Fonts.dir = File(File(work, "fonts.txt").readText())
     // What /proc says of the process, which some apps read their own name from.
     File(work, "cmdline").writeText("${app.info.processName}\u0000")
     // There only on a host the loader is for.
     val loader = File(lib).resolveSibling("libsimee_loader.dylib")
-    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir)) }
+    if (loader.isFile) Spans.of("native_libraries") { Natives.loadLibraries(loader, app.apks, File(app.info.nativeLibraryDir), Fonts.dir) }
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
@@ -184,6 +185,7 @@ object HostApp {
     Natives.answerMissing(natives, natives.resolveSibling("${natives.nameWithoutExtension}.txt"))
     check(Natives.noHandles(SystemProperties::class.java)) { "SystemProperties.native_find was not replaced" }
     check(Natives.strongRefs(Class.forName("com.android.internal.util.VirtualRefBasePtr"))) { "VirtualRefBasePtr was not replaced" }
+    Natives.pixels()
     // API 36's are other methods, and layoutlib 16 answers them.
     if (android.os.Build.VERSION.SDK_INT < 36) {
       check(Natives.unchangedApks(android.content.res.ApkAssets::class.java)) { "ApkAssets.nativeIsUpToDate was not replaced" }

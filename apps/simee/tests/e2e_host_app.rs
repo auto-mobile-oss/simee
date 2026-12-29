@@ -267,6 +267,18 @@ const PHONE: &[&str] = &[
     "features: [true, true, true, true, true, true]",
     "screen on: true",
     "routes: [true, true]",
+    "installed by: [null, com.android.shell, null]",
+    "its services: [Working]",
+    "touch: 3",
+    "exact alarms: false",
+    "playback session: 16",
+    "switched off: [0, 0, false, 1, 1, false, 0, 0, false]",
+    "all files: [false, false]",
+    "operations: [1, 1, 3, 0, 0]",
+    "fonts: [Roboto-Regular.ttf, true, true, true, false]",
+    "pixels: [[0, -1, 0, 0, -1, true], [0, -1, 0, 0, -1, true]]",
+    "pixels from the middle: [[0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0], 8, [0, 0, 0, 0, -1, 0, 0, -1, 0], [0, -16776961, 0, 0], 2, 0, -16776961, 0, -2048]",
+    "drawn: true 0",
     "services: [true, true, true, true, false, false]",
 ];
 
@@ -297,7 +309,8 @@ fn an_app_asks_for_what_a_phone_has() {
     pack(&dir.join("AndroidManifest.xml"), &[("classes.dex", fixture().join("Broadcasts.dex"))], &old).expect("packed as before");
     let (passed, v) = host_app(&[old.to_str().expect("a path"), "--activity", "simee.fixture.broadcasts.Asking", "--step", "observe"]);
     assert!(passed, "{v:#}");
-    let said = v["steps"][0]["texts"][0].as_str().unwrap_or_default();
+    // Its first text is the title such an app's bar has.
+    let said = v["steps"][0]["texts"].as_array().and_then(|t| t.last()).and_then(|t| t.as_str()).unwrap_or_default();
     for line in ["neither: PendingIntent{", "open to all: PendingIntent{"] {
         assert!(said.lines().any(|l| l.starts_with(line)), "{line}: {said}");
     }

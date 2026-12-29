@@ -40,6 +40,17 @@ class Working : Service() {
   }
 }
 
+/** Counts how often it is drawn, and how often that is with its layout still to come. */
+class Drawn(context: Context) : android.view.View(context) {
+  var times = 0
+  var early = 0
+
+  override fun onDraw(canvas: android.graphics.Canvas) {
+    times++
+    if (isLayoutRequested) early++
+  }
+}
+
 class Asking : Activity() {
   private val said = java.util.TreeMap<Int, String>()
   private var at = 0
@@ -169,14 +180,77 @@ class Asking : Activity() {
     of("screen on") { getSystemService(android.os.PowerManager::class.java).isInteractive }
     of("wifi") { applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).run { listOf(connectionInfo.networkId, scanResults.size) } }
     of("routes") { getSystemService(android.media.MediaRouter::class.java).run { listOf(routeCount > 0, defaultRoute.isEnabled) } }
+    of("installed by") { packageManager.getInstallSourceInfo(packageName).run { listOf(installingPackageName, initiatingPackageName, originatingPackageName) } }
+    of("its services") { packageManager.queryIntentServices(Intent("simee.fixture.WORK").setPackage(packageName), 0).map { it.serviceInfo.name.substringAfterLast('.') } }
+    of("touch") { getSystemService(android.app.ActivityManager::class.java).deviceConfigurationInfo.reqTouchScreen }
+    of("exact alarms") { getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
+    of("playback session") { getSystemService(android.media.metrics.MediaMetricsManager::class.java).createPlaybackSession().sessionId.stringId.length }
+    of("switched off") {
+      val off = ComponentName(this, "$packageName.Off")
+      val asked = Intent("simee.fixture.OFF").setPackage(packageName)
+      fun now() = listOf(packageManager.getComponentEnabledSetting(off), packageManager.queryIntentActivities(asked, 0).size, asked.resolveActivity(packageManager) != null)
+      val before = now()
+      packageManager.setComponentEnabledSetting(off, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+      val on = now()
+      packageManager.setComponentEnabledSetting(off, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
+      before + on + now()
+    }
+    of("all files") { listOf(android.os.Environment.isExternalStorageManager(), android.provider.Settings.canDrawOverlays(this)) }
+    of("operations") {
+      val o = getSystemService(android.app.AppOpsManager::class.java)
+      listOf("camera", "record_audio", "get_usage_stats", "vibrate", "picture_in_picture").map { o.unsafeCheckOpNoThrow("android:$it", applicationInfo.uid, packageName) }
+    }
+    of("fonts") {
+      val list = java.io.File("/system/etc/fonts.xml")
+      val named = Regex("<font [^>]*>\\s*(Roboto[\\w-]*\\.ttf)").find(list.readText())!!.groupValues[1]
+      val font = java.io.File("/system/fonts/$named")
+      listOf(named, font.exists(), font.length() > 100_000, android.graphics.Typeface.createFromFile(font) != null, java.io.File("/system/fonts/none.ttf").exists())
+    }
+    of("pixels") {
+      val red = android.graphics.Bitmap.createBitmap(2, 1, android.graphics.Bitmap.Config.ARGB_8888).apply { setPixel(0, 0, 0xffff0000.toInt()); setPixel(1, 0, 0xff0000ff.toInt()) }
+      val bytes = listOf(java.nio.ByteBuffer.allocateDirect(8), java.nio.ByteBuffer.allocate(8)).map { b ->
+        red.copyPixelsToBuffer(b)
+        val left = b.remaining()
+        b.rewind()
+        val back = android.graphics.Bitmap.createBitmap(2, 1, android.graphics.Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(b) }
+        listOf(left, b.get(0), b.get(2), b.get(4), b.get(6), back.sameAs(red))
+      }
+      bytes
+    }
+    of("pixels from the middle") {
+      val config = android.graphics.Bitmap.Config.ARGB_8888
+      val red = android.graphics.Bitmap.createBitmap(1, 1, config).apply { setPixel(0, 0, 0xffff0000.toInt()) }
+      val bytes = java.nio.ByteBuffer.allocate(16).apply { position(4) }
+      red.copyPixelsToBuffer(bytes)
+      val part = (java.nio.ByteBuffer.allocate(16).position(4) as java.nio.ByteBuffer).slice()
+      red.copyPixelsToBuffer(part)
+      val ints = java.nio.IntBuffer.allocate(4).apply { position(1) }
+      red.copyPixelsToBuffer(ints)
+      val direct = java.nio.ByteBuffer.allocateDirect(16).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer().apply { position(1) }
+      red.copyPixelsToBuffer(direct)
+      val small = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.RGB_565).apply { setPixel(0, 0, 0xffff0000.toInt()) }
+      val shorts = java.nio.ShortBuffer.allocate(2)
+      small.copyPixelsToBuffer(shorts)
+      listOf(bytes.array().toList(), bytes.position(), part.array().toList().subList(0, 9), ints.array().toList(), ints.position(), direct.get(0), direct.get(1), direct.get(2), shorts.get(0))
+    }
     of("services") { listOf("wifi", "wifip2p", "servicediscovery", "media_router", "tv_input", "consumer_ir").map { getSystemService(it) != null } }
   }
 
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     view = TextView(this).apply { textSize = 8f; setPadding(0, 200, 0, 0) }
-    setContentView(view)
+    val drawn = Drawn(this)
+    setContentView(android.widget.FrameLayout(this).apply { addView(view); addView(drawn, 50, 50) })
     for (part in listOf(::kept, ::sends, ::system, ::phone)) try { part() } catch (e: Throwable) { say("STOPPED: ${e.stackTraceToString()}") }
+    later("drawn") { answer ->
+      fun again(n: Int) {
+        if (n == 0) return answer("${drawn.times > 1} ${drawn.early}")
+        drawn.requestLayout()
+        drawn.invalidate()
+        drawn.postDelayed({ again(n - 1) }, 50)
+      }
+      again(10)
+    }
     Handler(Looper.getMainLooper()).postDelayed({ android.util.Log.i("simee.fixture", said.values.joinToString("\n")) }, 1500)
   }
 }

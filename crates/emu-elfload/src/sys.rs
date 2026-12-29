@@ -456,6 +456,12 @@ unsafe extern "C" {
     pub fn twalk(root: *const c_void, each: extern "C" fn(*const c_void, c_int, c_int));
     pub fn strtok(s: *mut c_char, by: S) -> *mut c_char;
     pub fn stpcpy(to: *mut c_char, from: S) -> *mut c_char;
+    pub fn ctime(at: *const i64) -> *mut c_char;
+    pub fn strsep(at: *mut *mut c_char, any: S) -> *mut c_char;
+    pub fn strcasestr(text: S, part: S) -> *mut c_char;
+    pub fn wcscmp(a: *const u32, b: *const u32) -> c_int;
+    pub fn flockfile(f: P);
+    pub fn funlockfile(f: P);
     pub fn wcschr(s: *const u32, c: u32) -> *mut u32;
     pub fn scalbn(x: f64, n: c_int) -> f64;
     pub fn scalbnf(x: f32, n: c_int) -> f32;

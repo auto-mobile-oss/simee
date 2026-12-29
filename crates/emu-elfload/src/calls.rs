@@ -315,6 +315,19 @@ pub struct Named {
     pub method: Id,
 }
 
+/// The ids of a class's native methods with these names and signatures, in their order, or `None` when it lacks one. The class isn't
+/// started.
+pub fn declared<'a>(e: Env, class: Object, wanted: impl Iterator<Item = (&'a CStr, &'a CStr)>) -> Option<Vec<Id>> {
+    let lines: Vec<Vec<u8>> = wanted.map(|(name, signature)| [name.to_bytes(), signature.to_bytes()].concat()).collect();
+    let text = e.string(&CString::new(lines.join(&b'\n')).ok()?);
+    let found = ask(e, c"declared", c"(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/String;", &[class as i64, text as i64]);
+    e.drop_local(text);
+    let ids = e.text(found?);
+    e.drop_local(found?);
+    let ids: Vec<Id> = ids?.to_str().ok()?.split(' ').filter_map(|n| n.parse::<usize>().ok()).map(|n| n as Id).collect();
+    (ids.len() == lines.len()).then_some(ids)
+}
+
 pub fn exported(e: Env, class_loader: Object, symbol: &CStr) -> Option<Named> {
     let text = e.string(symbol);
     let asked = [class_loader as i64, text as i64];

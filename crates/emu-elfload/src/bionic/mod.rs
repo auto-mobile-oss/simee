@@ -20,6 +20,7 @@ mod checked;
 mod data;
 pub(crate) mod events;
 mod files;
+pub(crate) mod fonts;
 pub(crate) mod kernel;
 pub(crate) mod maps;
 mod print;
@@ -130,7 +131,7 @@ pub fn find(name: &CStr) -> Option<u64> {
     use {checked as c, events as v, sockets as k, crate::looper as l, crate::assets as a, data as w, crate::dl as d, files as f, maps as m, process as o, signals as g, streams as s, text as t, threads as p, users as u};
     Some(names! {
         // The same arguments, results, errno values and meaning.
-        b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => sys::getenv,
+        b"atoi" => sys::atoi, b"calloc" => sys::calloc, b"close" => v::close, b"free" => sys::free, b"getenv" => o::getenv,
         b"isatty" => sys::isatty, b"malloc" => sys::malloc, b"memchr" => sys::memchr, b"memcmp" => sys::memcmp,
         b"memcpy" => sys::memcpy, b"memmove" => sys::memmove, b"memset" => sys::memset, b"nanosleep" => sys::nanosleep,
         b"posix_memalign" => sys::posix_memalign, b"pthread_detach" => sys::pthread_detach, b"pthread_self" => sys::pthread_self,
@@ -272,6 +273,9 @@ pub fn find(name: &CStr) -> Option<u64> {
         b"AndroidBitmap_unlockPixels" => crate::bitmap::unlock, b"fgetc" => s::getc, b"rewind" => s::rewind,
         b"clearerr" => s::clearerr, b"getline" => s::getline, b"fopen64" => s::fopen, b"fseeko64" => s::fseeko,
         b"ftello64" => s::ftello, b"putchar" => s::putchar, b"setenv" => o::setenv, b"unsetenv" => o::unsetenv,
+        b"putenv" => o::putenv, b"ctime" => sys::ctime, b"strsep" => sys::strsep, b"strcasestr" => sys::strcasestr,
+        b"wcscmp" => sys::wcscmp, b"flockfile" => s::flockfile, b"funlockfile" => s::funlockfile,
+        b"getc_unlocked" => s::getc, b"putc_unlocked" => s::fputc,
         b"mkdtemp" => o::mkdtemp, b"mlock" => o::mlock, b"munlock" => o::munlock, b"alarm" => o::alarm,
         b"fork" => o::fork, b"vfork" => o::fork, b"ptrace" => o::ptrace, b"waitpid" => o::waitpid, b"wait" => o::wait, b"sched_getaffinity" => o::getaffinity,
         b"__sched_cpucount" => o::cpu_count, b"sched_getparam" => o::getparam, b"sched_setscheduler" => o::setscheduler,
@@ -298,7 +302,7 @@ pub fn find(name: &CStr) -> Option<u64> {
         // Sockets.
         b"__cmsg_nxthdr" => k::next_control, b"accept" => k::accept, b"accept4" => k::accept4, b"bind" => k::bind,
         b"connect" => k::connect, b"freeaddrinfo" => k::freeaddrinfo, b"gai_strerror" => k::gai_strerror,
-        b"getaddrinfo" => k::getaddrinfo, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
+        b"getaddrinfo" => k::getaddrinfo, b"getifaddrs" => k::getifaddrs, b"freeifaddrs" => k::freeifaddrs, b"gethostname" => k::gethostname, b"getpeername" => k::getpeername,
         b"getsockname" => k::getsockname, b"getsockopt" => k::getsockopt, b"if_indextoname" => k::if_indextoname,
         b"if_nametoindex" => k::if_nametoindex, b"inet_addr" => k::inet_addr, b"inet_ntop" => k::inet_ntop,
         b"inet_pton" => k::inet_pton, b"listen" => k::listen, b"recv" => k::recv, b"recvfrom" => k::recvfrom,

@@ -52,6 +52,23 @@ object Natives {
   /** VirtualRefBasePtr's two natives, for real. */
   @JvmStatic external fun strongRefs(pointer: Class<*>): Boolean
 
+  /** Runs [what], which hands layoutlib its first buffer: it then finds the fields it asks for. */
+  @JvmStatic private external fun buffers(what: Runnable)
+
+  /** An app copies a Bitmap's pixels out and in with red first; out and in are what did it, [known] a Bitmap of 3 x 2. */
+  @JvmStatic private external fun redFirst(bitmap: Class<*>, out: Long, into: Long, known: Long): Boolean
+
+  /** Has Bitmap.copyPixelsToBuffer and copyPixelsFromBuffer work, with a phone's order of colors. */
+  fun pixels() {
+    val c = android.graphics.Bitmap::class.java
+    val red = android.graphics.Bitmap.createBitmap(3, 2, android.graphics.Bitmap.Config.ARGB_8888).apply { setPixel(0, 0, 0xffff0000.toInt()) }
+    val to = java.nio.ByteBuffer.allocateDirect(24)
+    buffers { red.copyPixelsToBuffer(to) }
+    if (to.get(0).toInt() != 0) return
+    fun of(name: String) = entryOf(c.declaredMethods.single { it.name == name })
+    check(redFirst(c, of("nativeCopyPixelsToBuffer"), of("nativeCopyPixelsFromBuffer"), field(c, "mNativePtr").getLong(red))) { "Bitmap's copies were not replaced" }
+  }
+
   /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
   @JvmStatic external fun spans(trace: Class<*>): Boolean
 
@@ -88,7 +105,7 @@ object Natives {
   @JvmStatic external fun threadId(): Int
 
   /** Has System.loadLibrary load the app's arm64 libraries, unpacked into dir, with the loader in that file. */
-  fun loadLibraries(file: File, apks: List<File>, dir: File) {
+  fun loadLibraries(file: File, apks: List<File>, dir: File, fonts: File) {
     dir.mkdirs()
     for (apk in apks) ZipFile(apk).use { zip ->
       for (e in zip.entries()) {
@@ -103,6 +120,7 @@ object Natives {
     val m = Runtime::class.java.declaredMethods.single { it.name == "nativeLoad" && it.parameterCount == 3 }
     check(loader(Runtime::class.java, System::class.java, entryOf(m))) { "Runtime.nativeLoad was not replaced" }
     hasLoader = true
+    systemFonts(fonts.path)
   }
 
   /** This thread's Looper, for a library that has it watch files (crates/emu-elfload/src/looper.rs). */
@@ -145,6 +163,27 @@ object Natives {
     }
     return null
   }
+
+  /** The ArtMethods of the native methods of [c], or of what it extends, that a library registers by "name(arguments)answer", a line each; null when it lacks one. */
+  @JvmStatic
+  fun declared(c: Class<*>, wanted: String): String? {
+    val names = wanted.split('\n')
+    val left = names.toHashSet()
+    val found = HashMap<String, Long>()
+    var at: Class<*>? = c
+    while (at != null && left.isNotEmpty()) {
+      for (m in unchecked.invoke(at, false) as Array<*>) {
+        if (m !is Method || !Modifier.isNative(m.modifiers)) continue
+        val name = m.name + try { signature(m) } catch (e: NoClassDefFoundError) { continue }
+        if (left.remove(name)) found[name] = artMethod.getLong(m)
+      }
+      at = at.superclass
+    }
+    return if (left.isEmpty()) names.joinToString(" ") { found[it].toString() } else null
+  }
+
+  /** Where the phone's /system/fonts and /system/etc/fonts.xml are on this host, for a library that reads them itself. */
+  @JvmStatic external fun systemFonts(dir: String)
 
   private val unchecked = Class::class.java.getDeclaredMethod("getDeclaredMethodsUnchecked", java.lang.Boolean.TYPE).apply { isAccessible = true }
 

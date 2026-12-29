@@ -296,6 +296,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
         put(name, lines.join("\n").as_bytes())?;
     }
     let text = |p: &Path| p.display().to_string();
+    put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {

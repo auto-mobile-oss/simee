@@ -1,9 +1,9 @@
 //! Files. Flags, the `*at` directory and structures differ.
 
-use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::mem::MaybeUninit;
 
-use super::{put, same_but_errno, set_errno, unsupported};
+use super::{fonts, put, same_but_errno, set_errno, unsupported};
 use crate::sys::{self, TimeSpec};
 
 type Path = *const c_char;
@@ -19,11 +19,15 @@ same_but_errno! {
     getcwd(to: *mut c_char, size: usize) -> *mut c_char;
     mkstemp(name: *mut c_char) -> c_int;
     readlink(path: Path, to: *mut c_char, size: usize) -> i64;
-    access(path: Path, mode: c_int) -> c_int;
     unlink(path: Path) -> c_int;
     fchown(file: c_int, user: c_uint, group: c_uint) -> c_int;
     chown(path: Path, user: c_uint, group: c_uint) -> c_int;
     lchown(path: Path, user: c_uint, group: c_uint) -> c_int;
+}
+
+pub unsafe extern "C" fn access(path: Path, mode: c_int) -> c_int {
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::access(own.as_deref().map_or(path, CStr::as_ptr), mode) })
 }
 
 fn open_flags(flags: c_int) -> c_int {
@@ -72,14 +76,16 @@ pub unsafe extern "C" fn open(path: Path, flags: c_int, mode: c_uint) -> c_int {
     if let Some(file) = unsafe { super::proc::open(path, flags) } {
         return file;
     }
-    put(unsafe { sys::open(path, open_flags(flags), mode) })
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::open(own.as_deref().map_or(path, CStr::as_ptr), open_flags(flags), mode) })
 }
 
 pub unsafe extern "C" fn openat(directory: c_int, path: Path, flags: c_int, mode: c_uint) -> c_int {
     if let Some(file) = unsafe { super::proc::open(path, flags) } {
         return file;
     }
-    put(unsafe { sys::openat(at(directory), path, open_flags(flags), mode) })
+    let own = unsafe { fonts::file(path) };
+    put(unsafe { sys::openat(at(directory), own.as_deref().map_or(path, CStr::as_ptr), open_flags(flags), mode) })
 }
 
 /// Android's `struct stat`.
@@ -132,11 +138,13 @@ unsafe fn put_stat(to: *mut Stat, ask: impl FnOnce(*mut sys::Stat) -> c_int) -> 
 }
 
 pub unsafe extern "C" fn stat(path: Path, to: *mut Stat) -> c_int {
-    unsafe { put_stat(to, |s| sys::stat(path, s)) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::stat(own.as_deref().map_or(path, CStr::as_ptr), s)) }
 }
 
 pub unsafe extern "C" fn lstat(path: Path, to: *mut Stat) -> c_int {
-    unsafe { put_stat(to, |s| sys::lstat(path, s)) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::lstat(own.as_deref().map_or(path, CStr::as_ptr), s)) }
 }
 
 /// `read` and `write`, where the file may be one of Linux's that a Mac has none of.
@@ -152,7 +160,8 @@ pub unsafe extern "C" fn fstat(file: c_int, to: *mut Stat) -> c_int {
 }
 
 pub unsafe extern "C" fn fstatat(directory: c_int, path: Path, to: *mut Stat, flags: c_int) -> c_int {
-    unsafe { put_stat(to, |s| sys::fstatat(at(directory), path, s, at_flags(flags, false))) }
+    let own = unsafe { fonts::file(path) };
+    unsafe { put_stat(to, |s| sys::fstatat(at(directory), own.as_deref().map_or(path, CStr::as_ptr), s, at_flags(flags, false))) }
 }
 
 pub unsafe extern "C" fn statvfs(path: Path, to: *mut [u64; 14]) -> c_int {

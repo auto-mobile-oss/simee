@@ -43,7 +43,8 @@ pub unsafe extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> *mut
             return if file < 0 { std::ptr::null_mut() } else { unsafe { fdopen(file, c"r".as_ptr()) } };
         }
     }
-    put(unsafe { sys::fopen(path, mode) })
+    let own = unsafe { super::fonts::file(path) };
+    put(unsafe { sys::fopen(own.as_deref().map_or(path, std::ffi::CStr::as_ptr), mode) })
 }
 pub unsafe extern "C" fn fdopen(f: c_int, mode: *const c_char) -> *mut c_void {
     put(unsafe { sys::fdopen(f, mode) })
@@ -80,6 +81,12 @@ pub unsafe extern "C" fn fgets(to: *mut c_char, size: c_int, f: *mut c_void) -> 
 pub unsafe extern "C" fn getc(f: *mut c_void) -> c_int {
     let r = unsafe { sys::getc(file(f)) };
     unsafe { checked(r, r == -1, f) }
+}
+pub unsafe extern "C" fn flockfile(f: *mut c_void) {
+    unsafe { sys::flockfile(file(f)) }
+}
+pub unsafe extern "C" fn funlockfile(f: *mut c_void) {
+    unsafe { sys::funlockfile(file(f)) }
 }
 pub unsafe extern "C" fn fread(to: *mut c_void, size: usize, count: usize, f: *mut c_void) -> usize {
     let r = unsafe { sys::fread(to, size, count, file(f)) };

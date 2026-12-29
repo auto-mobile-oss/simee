@@ -54,6 +54,20 @@ private fun ownStorage(at: File) =
     path = at.canonicalPath
   }
 
+/** The phone's own fonts, which some apps open by their paths. */
+object Fonts {
+  var dir = File("/system/fonts")
+
+  /** Where the file at [path] is here: that of a font, or their list. */
+  fun at(path: String?): String? =
+    when {
+      path == null || !path.startsWith("/system/") -> path
+      path == "/system/etc/fonts.xml" -> "$dir/fonts.xml"
+      path.startsWith("/system/fonts/") -> "$dir/${path.removePrefix("/system/fonts/")}"
+      else -> path
+    }
+}
+
 /**
  * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
  * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
@@ -65,8 +79,12 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
     // A Mac has none of /proc: the loader makes what an app's libraries get of it too.
     val made = if (Natives.hasLoader && path != null && path.startsWith("/proc/") && flags and android.system.OsConstants.O_ACCMODE == 0) Natives.proc(path) else -1
     if (made >= 0) return java.io.FileDescriptor().apply { set("descriptor", made) }
-    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else path, flags, mode)
+    return super.open(if (path == "/proc/self/cmdline" || path == "/proc/${android.os.Process.myPid()}/cmdline") "$data/cmdline" else Fonts.at(path), flags, mode)
   }
+
+  override fun access(path: String?, mode: Int): Boolean = super.access(Fonts.at(path), mode)
+
+  override fun stat(path: String?): android.system.StructStat = super.stat(Fonts.at(path))
 
   /** The kernel, as the loader names it to the app's libraries. */
   override fun uname(): android.system.StructUtsname {
@@ -99,6 +117,10 @@ private fun service() =
   }
 
 /** The app asked for the on-screen keyboard, or focused a field that brings it up: a phone would show one, over the app. */
+/** A name for what an app tells of its media: 12 bytes by chance, as a phone's. */
+private fun sessionId(): String =
+  android.util.Base64.encodeToString(ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+
 private fun keyboard() = StoodIn.add(StoodIn.OUTSIDE, "the on-screen keyboard")
 
 /** A window got the focus, or a view in it: the keyboard's service shows one for a field, unless the window says not to. */
@@ -295,6 +317,10 @@ fun services(app: App, config: Configuration, stack: Stack, permissions: Permiss
     "android.system.keystore2.IKeystoreService/default" to Keys().answers,
     // No screen lock and no finger: a key that asks for its owner can't be made, as on a phone without them.
     "android.service.gatekeeper.IGateKeeperService" to mapOf("getSecureUserId" to { _ -> 0L }),
+    "appops" to listOf("checkOperation", "checkOperationRaw", "checkOperationForDevice", "checkOperationRawForDevice").associateWith { _ -> { a: Array<out Any?> -> permissions.operation(a[0] as Int) } },
+    "alarm" to mapOf("canScheduleExactAlarms" to { _ -> app.exactAlarms() }),
+    "media_metrics" to listOf("getPlaybackSessionId", "getRecordingSessionId", "getTranscodingSessionId", "getEditingSessionId", "getBundleSessionId")
+      .associateWith { _ -> { _: Array<out Any?> -> sessionId() } },
     "auth" to mapOf("getAuthenticatorIds" to { _ -> LongArray(0) }),
     "user" to mapOf("isUserUnlockingOrUnlocked" to { _ -> true }, "isUserUnlocked" to { _ -> true }, "isUserRunning" to { _ -> true }),
     "display" to

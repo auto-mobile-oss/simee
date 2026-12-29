@@ -20,11 +20,15 @@ struct Java {
     /// What ART's own FindClass was asked for.
     arts: Vec<String>,
     thrown: String,
+    /// The methods GetMethodID was asked for, which starts their class.
+    started: Vec<String>,
 }
 
 static JAVA: Mutex<Option<Java>> = Mutex::new(None);
 /// The method every name is found as: an ArtMethod's class and access flags.
 static METHOD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// `Natives.declared`, which is found as itself.
+static DECLARED: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 fn java<T>(f: impl FnOnce(&mut Java) -> T) -> T {
     f(JAVA.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default())
@@ -62,10 +66,21 @@ extern "C" fn drop_object(_: Env, _: Object) {}
 extern "C" fn is_same(_: Env, a: Object, b: Object) -> u8 {
     u8::from(a == b)
 }
-extern "C" fn method(_: Env, _: Object, _: *const c_char, _: *const c_char) -> *const AtomicU32 {
+extern "C" fn method(_: Env, _: Object, name: *const c_char, _: *const c_char) -> *const AtomicU32 {
+    let name = text(name);
+    if name == "declared" {
+        return DECLARED.as_ptr();
+    }
+    java(|j| j.started.push(name));
     METHOD.as_ptr()
 }
-extern "C" fn for_name(_: Env, _: Object, _: *const c_void, arguments: *const i64) -> Object {
+extern "C" fn for_name(_: Env, _: Object, method: *const c_void, arguments: *const i64) -> Object {
+    if method == DECLARED.as_ptr().cast() {
+        // SAFETY: its two arguments, the second a string of `string`.
+        let wanted = unsafe { text(*arguments.add(1) as *const c_char) };
+        let ids: Vec<String> = wanted.lines().map(|_| METHOD.as_ptr().addr().to_string()).collect();
+        return if wanted.contains("nowhere") { at(0) } else { CString::new(ids.join(" ")).unwrap().into_raw().cast() };
+    }
     // SAFETY: Class.forName's three arguments, the first a string of `string`.
     let (name, loader) = unsafe { (text(*arguments as *const c_char), *arguments.add(2) as usize) };
     java(|j| {
@@ -345,6 +360,23 @@ fn a_native_method_finds_classes_as_art_does() {
     // SAFETY: the entry of `native`, which ART would call with its own environment.
     let answer = unsafe { std::mem::transmute::<usize, extern "C" fn(Env, usize) -> i64>(entry)(env(), 7) };
     assert_eq!((answer, java(|j| (j.asked.clone(), j.arts.clone()))), (0x80, (None, vec!["a/B".to_owned()])));
+}
+
+/// A class that calls its own natives as it starts has to have them by then.
+#[test]
+fn natives_are_registered_before_their_class_starts() {
+    extern "C" fn native() {}
+    extern "C" fn registers(vm: &Vm, _: *const c_void) -> i32 {
+        let named = |name: &'static CStr| Method { name: name.as_ptr(), signature: c"()V".as_ptr(), function: native as *const c_void };
+        java(|j| j.started.clear());
+        assert_eq!(register_from(vm, &[named(c"one"), named(c"two")]), 0);
+        assert_eq!(java(|j| (j.started.clone(), j.registered.len())), (vec![], 2));
+        // One that isn't there is asked of ART, whose exception it is, and none is registered.
+        assert_eq!(register_from(vm, &[named(c"nowhere")]), -1);
+        assert_eq!(java(|j| (j.started.clone(), j.registered.len())), (vec!["nowhere".to_owned()], 2));
+        0x1_0006
+    }
+    assert_eq!(Case::new().on_load(registers), None);
 }
 
 /// Nothing may come before a critical native: its first argument is the method's own.
