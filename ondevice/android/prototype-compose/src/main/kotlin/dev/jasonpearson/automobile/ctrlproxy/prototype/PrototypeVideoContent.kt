@@ -4,12 +4,15 @@ import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -40,6 +43,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -49,8 +53,10 @@ import dev.jasonpearson.automobile.protocol.PrototypeScalar
 import dev.jasonpearson.automobile.protocol.PrototypeVideoPlayerNode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 /** What a player without an authored height takes. */
 private const val DEFAULT_ASPECT = 16f / 9f
@@ -81,8 +87,8 @@ internal fun RenderPrototypeVideoPlayer(
     if (session == null || id == null) return@Box
     val options = node.videoOptions()
     // Another source or player is another node: the old one's player is released with it.
-    key(session, rendered.identity, id, node.source, options) {
-      val slot = remember { PrototypeVideoSlot(id, node.source, options) }
+    key(session, rendered.identity, id, node.source, options, node.captions) {
+      val slot = remember { PrototypeVideoSlot(id, node.source, options, node.captions.orEmpty()) }
       DisposableEffect(slot) {
         session.enter(slot)
         onDispose { session.leave(slot) }
@@ -144,14 +150,19 @@ private fun PrototypeVideoSurface(
         style = MaterialTheme.typography.bodySmall,
       )
     }
-    if (node.controls != "none" && picture.note == null)
-      PrototypeVideoControls(
-        picture,
-        tag,
-        Modifier.align(Alignment.BottomCenter),
-        toggle = { session.toggle(slot) },
-        seek = { session.seek(slot, it) },
-      )
+    if (picture.note == null)
+      Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+        picture.caption?.let { PrototypeVideoCaption(it, tag) }
+        if (node.controls != "none")
+          PrototypeVideoControls(
+            picture,
+            tag,
+            slot.captions,
+            toggle = { session.toggle(slot) },
+            seek = { session.seek(slot, it) },
+            nextCaptions = { session.nextCaptions(slot) },
+          )
+      }
   }
 }
 
@@ -204,19 +215,35 @@ private fun PrototypeVideoPoster(asset: String, contentScale: String?) {
 }
 
 @Composable
+private fun PrototypeVideoCaption(text: String, tag: String) {
+  Text(
+    text,
+    modifier =
+      Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        .background(Color.Black.copy(alpha = 0.75f))
+        .padding(horizontal = 8.dp, vertical = 4.dp)
+        .semantics { testTag = "$tag/caption" },
+    color = Color.White,
+    textAlign = TextAlign.Center,
+    style = MaterialTheme.typography.bodyMedium,
+  )
+}
+
+@Composable
 private fun PrototypeVideoControls(
   picture: PrototypeVideoPicture,
   tag: String,
-  modifier: Modifier,
+  captions: List<JsonObject>,
   toggle: () -> Unit,
   seek: (Long) -> Unit,
+  nextCaptions: () -> Unit,
 ) {
   // Where a finger holds the bar; the player seeks once, when it lets go.
   var dragged by remember { mutableStateOf<Float?>(null) }
   val end = picture.durationMs.coerceAtLeast(0L)
   val position = dragged?.toLong() ?: picture.positionMs.coerceIn(0L, end)
   Row(
-    modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).padding(end = 12.dp),
+    Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).padding(end = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     IconButton(onClick = toggle, modifier = Modifier.semantics { testTag = "$tag/play" }) {
@@ -247,6 +274,26 @@ private fun PrototypeVideoControls(
           testTag = "$tag/seek"
           contentDescription = "Position"
         },
+    )
+    if (captions.isNotEmpty()) PrototypeVideoCaptionsButton(picture, tag, captions, nextCaptions)
+  }
+}
+
+/** Goes through the caption tracks and off. */
+@Composable
+private fun PrototypeVideoCaptionsButton(
+  picture: PrototypeVideoPicture,
+  tag: String,
+  captions: List<JsonObject>,
+  next: () -> Unit,
+) {
+  fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
+  val on = captions.firstOrNull { it.text("id") == picture.captionTrack }
+  IconButton(onClick = next, modifier = Modifier.semantics { testTag = "$tag/captions" }) {
+    Icon(
+      if (on == null) Icons.Default.ClosedCaptionDisabled else Icons.Default.ClosedCaption,
+      contentDescription = "Captions: ${on?.text("label") ?: "off"}",
+      tint = Color.White,
     )
   }
 }

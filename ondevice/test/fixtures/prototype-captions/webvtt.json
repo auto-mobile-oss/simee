@@ -1,0 +1,159 @@
+[
+  {
+    "name": "cues with and without an id, hours and settings",
+    "vtt": "WEBVTT\n\nfirst\n00:00.000 --> 00:01.500\nHello\n\n01:00:02.000 --> 01:00:03.000 line:0 align:start\nLater\n",
+    "cues": [
+      {
+        "startMs": 0,
+        "endMs": 1500,
+        "text": "Hello"
+      },
+      {
+        "startMs": 3602000,
+        "endMs": 3603000,
+        "text": "Later"
+      }
+    ],
+    "at": [
+      {
+        "positionMs": 0,
+        "text": "Hello"
+      },
+      {
+        "positionMs": 1499,
+        "text": "Hello"
+      },
+      {
+        "positionMs": 1500,
+        "text": null
+      },
+      {
+        "positionMs": 3602000,
+        "text": "Later"
+      }
+    ]
+  },
+  {
+    "name": "Windows line ends, a byte order mark and a header with text",
+    "vtt": "\ufeffWEBVTT - English\r\nKind: captions\r\n\r\n00:01.000 --> 00:02.000\r\nOne\r\nTwo\r\n",
+    "cues": [
+      {
+        "startMs": 1000,
+        "endMs": 2000,
+        "text": "One\nTwo"
+      }
+    ],
+    "at": []
+  },
+  {
+    "name": "old Mac line ends",
+    "vtt": "WEBVTT\r\r00:01.000 --> 00:02.000\rOne\r",
+    "cues": [
+      {
+        "startMs": 1000,
+        "endMs": 2000,
+        "text": "One"
+      }
+    ],
+    "at": []
+  },
+  {
+    "name": "notes, styles and regions are no cues",
+    "vtt": "WEBVTT\n\nNOTE a comment\nover lines\n\nSTYLE\n::cue { color: red }\n\nREGION\nid:top\n\n00:01.000 --> 00:02.000\nShown\n",
+    "cues": [
+      {
+        "startMs": 1000,
+        "endMs": 2000,
+        "text": "Shown"
+      }
+    ],
+    "at": []
+  },
+  {
+    "name": "tags go and entities are read",
+    "vtt": "WEBVTT\n\n00:01.000 --> 00:02.000\n<v Ann>Tom &amp; <i>Jo</i> &lt;3 &amp;lt;<00:01.500> now&nbsp;then\n",
+    "cues": [
+      {
+        "startMs": 1000,
+        "endMs": 2000,
+        "text": "Tom & Jo <3 &lt; now\u00a0then"
+      }
+    ],
+    "at": []
+  },
+  {
+    "name": "overlapping cues show in the file's order",
+    "vtt": "WEBVTT\n\n00:00.000 --> 00:04.000\nBelow\n\n00:02.000 --> 00:03.000\nAbove\n",
+    "cues": [
+      {
+        "startMs": 0,
+        "endMs": 4000,
+        "text": "Below"
+      },
+      {
+        "startMs": 2000,
+        "endMs": 3000,
+        "text": "Above"
+      }
+    ],
+    "at": [
+      {
+        "positionMs": 1999,
+        "text": "Below"
+      },
+      {
+        "positionMs": 2500,
+        "text": "Below\nAbove"
+      },
+      {
+        "positionMs": 3000,
+        "text": "Below"
+      },
+      {
+        "positionMs": 4000,
+        "text": null
+      }
+    ]
+  },
+  {
+    "name": "a cue that can't be read is left out",
+    "vtt": "WEBVTT\n\n00:03.000 --> 00:02.000\nBackwards\n\n00:61.000 --> 00:62.000\nNo such second\n\n1.000 --> 2.000\nNo minutes\n\n00:01,000 --> 00:02,000\nCommas\n\n00:04.000 --> 00:05.000\n\n00:06.000 --> 00:07.000\n<b></b>\n\n00:08.000 --> 00:09.000\nGood\n",
+    "cues": [
+      {
+        "startMs": 8000,
+        "endMs": 9000,
+        "text": "Good"
+      }
+    ],
+    "at": []
+  },
+  {
+    "name": "only a header",
+    "vtt": "WEBVTT",
+    "cues": [],
+    "at": [
+      {
+        "positionMs": 0,
+        "text": null
+      }
+    ]
+  },
+  {
+    "name": "no header",
+    "vtt": "00:01.000 --> 00:02.000\nOne\n",
+    "cues": null,
+    "at": []
+  },
+  {
+    "name": "a word that only begins like the header",
+    "vtt": "WEBVTTX\n\n00:01.000 --> 00:02.000\nOne\n",
+    "cues": null,
+    "at": []
+  },
+  {
+    "name": "nothing",
+    "vtt": "",
+    "cues": null,
+    "at": []
+  }
+]

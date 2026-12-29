@@ -46,7 +46,8 @@ pub struct HostAppArgs {
     /// How long the run may take (default 120).
     #[arg(long)]
     pub timeout_s: Option<u64>,
-    /// Android: fetch the pinned host ART runtime and layoutlib's natives if they aren't installed.
+    /// Android: fetch the pinned host ART runtime and layoutlib's natives if they aren't installed, and on a Mac make the boot
+    /// image later runs start faster from, once (about 8 s).
     #[arg(long)]
     pub install: bool,
     /// Android: the system image the framework comes from, else the SDK's: API 35 x86_64 on Linux, API 36 arm64-v8a on a Mac.
@@ -152,7 +153,11 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         write_stood_in(s, out)?;
     }
     let exact = if r["exact"] == json!(true) { "exact" } else { "not exact: see what stood in" };
-    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])
+    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])?;
+    match r["no_boot_image"].as_str() {
+        Some(why) => writeln!(out, "no boot image: {why}"),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

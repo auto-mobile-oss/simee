@@ -226,6 +226,21 @@ fn a_start_is_exact() {
     assert!(names.any(|p| p.extension().is_some_and(|e| e == "dm")), "no note in {}", copies.display());
 }
 
+/// A boot image made on this Mac serves each later start. More than one start: what the runtime does once an app's start
+/// is over runs beside the app, and art-16.0.0_r4-3's first build ended some runs there.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs host ART, a system image and simee's Playground APK"]
+fn a_boot_image_serves_every_start() {
+    let Ok(apk) = std::env::var("SIMEE_E2E_HOST_APP") else { return eprintln!("skipped: SIMEE_E2E_HOST_APP isn't set") };
+    let (passed, v) = host_app(&[&apk, "--install"]);
+    assert!(passed && v["boot_image"] == true, "{v:#}");
+    for _ in 0..6 {
+        let (passed, v) = host_app(&[&apk, "--step", "observe"]);
+        assert!(passed && v["boot_image"] == true, "{v:#}");
+    }
+}
+
 /// The SDK the tests' runs use.
 fn sdk() -> Option<PathBuf> {
     ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().find_map(std::env::var_os).map(PathBuf::from)
