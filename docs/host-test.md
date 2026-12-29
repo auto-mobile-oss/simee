@@ -243,7 +243,7 @@ other `api` is refused with why.
 | Host | Runtime | `framework: true` |
 |---|---|---|
 | Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
-| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
+| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 29 MB archive, 68 MB on disk | yes, with an API 36 image |
 
 simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),
 which holds Android's sources and simee's changes to them; a release's tag is its complete source, and

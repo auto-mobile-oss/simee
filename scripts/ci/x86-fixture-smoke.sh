@@ -23,7 +23,7 @@ case $ff in
 esac
 device=smoke-$ff serial='' pid='' bad=0
 mkdir -p "$out"
-export EMU_X86_BOARD=native
+export EMU_X86_BOARD=native RUST_BACKTRACE=0 # a step's note is the last line it printed
 printf 'form factor\tstep\tresult\tseconds\tnote\n' >"$out/steps.tsv"
 trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 
