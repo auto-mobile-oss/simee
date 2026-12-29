@@ -800,7 +800,7 @@ pub fn app_depth(bundle_id: &str) -> u8 {
 }
 
 /// Whether SpringBoard shows `w` over the apps, taking every touch: Control Center, whose window is
-/// there only while it is open (iOS 27.2, #4856), or the cover sheet ([`cover_sheet`]).
+/// there only while it is open (iOS 27.2, #4856), or the cover sheet (`cover_sheet`).
 pub fn covers_apps(w: &Window) -> bool {
     control_center(w) || cover_sheet(w)
 }
