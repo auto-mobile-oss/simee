@@ -40,9 +40,10 @@ enum PrototypeStyleCorners {
         return 12
     }
 
-    /// A card draws its own outline and shadow; clipping its subtree would cut both off.
-    static func clipsContent(nodeType: String) -> Bool {
-        nodeType != "card"
+    /// Whether a node cuts its content to its shape: only when the spec shapes it, as on Android, so a
+    /// child's shadow or glass isn't cut off by the row around it. A card draws its own outline and shadow.
+    static func clipsContent(nodeType: String, authorsShape: Bool) -> Bool {
+        authorsShape && nodeType != "card"
     }
 
     static func sourceBounds(width: Double, height: Double, spread: Double) -> CGRect? {
