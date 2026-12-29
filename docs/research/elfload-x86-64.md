@@ -39,10 +39,11 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   slots are glibc's thread descriptor, its dynamic vectors and its pointer guard here, so `arch/x86_64/thread_pointer.rs`
   decodes each section of code (`emu-x86dec`) and refuses a library with any other `%fs` operand, naming the instruction.
   It is not a guard against hostile code (an instruction that starts inside another is not seen); the sandbox confines that.
-  **Cost, rough, from the x86-64 VM this was written on:** 32 MB of code (a library with the C++ runtime inside it, its code
-  repeated; a large app's libraries have about that much) takes 0.58 s in a release build and 1.0 s in a debug one
-  (`cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`). That is over 100 ms for the largest apps, once
-  per library at load: #5888 has it. Not optimized here.
+  **Cost (#5888):** the scan is a sweep of every section's code with a full decode. It runs on several threads, each over a
+  chunk of 512 KiB from the chunk's first byte (a guess), and the true sweep from the chunk before is joined to that guess at
+  the first position both visit, so the answers are those of one sweep from the start (a test keeps the old scan and compares
+  them on the test libraries, generated code and random bytes). It builds an instruction only when one of its bytes is 0x64.
+  The timing test is `cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`.
   Bionic's slot numbers (`SELF` 0, `THREAD_ID` 8, `APP` 0x10, `OPENGL`, `OPENGL_API`, `STACK_GUARD` 0x28, `SANITIZER`,
   `ART_THREAD_SELF`, `DTV`, `BIONIC_TLS`, `NATIVE_BRIDGE_GUEST_STATE`) are from `bionic/tls.h` as read earlier, not
   re-checked against a source here; the refusal is by offset, the name only helps whoever reads it.
