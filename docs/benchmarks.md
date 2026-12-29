@@ -69,6 +69,7 @@ its software graphics with emu on the host GPU ([which rows, and why](#which-gra
 | [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
+| [Prototype spec to first frame, host ART](#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729) | small app 730 ms, team chat 944 ms; a patch while it runs 13.7 ms, 70.4 ms | no stock tool | M3 Max, 2026-12-28 | `scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch …` |
 | [iOS boot](#ios-simee-against-simctl) | 15.5 s first, 2.3 s later | `simctl` 18.9 s, 2.3 s | M3 Max, 2026-11-24 | `scripts/bench/ios-boot.sh` |
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
@@ -833,6 +834,78 @@ Messages off saves 2.5 CPU-seconds of guest work per boot and about 1.5 s of set
 each arm; the others sit within 1.2 s of the median. The first `sms` to a messages-off clone turned Messages on in
 all 8 rounds; one round took 68 ms and the other seven 575 to 590 ms. Host record:
 `android-messages-20261211-135557.host.json`.
+
+## Prototypes on host ART: from a spec to the first frame (#5729)
+
+The time from a [prototype](prototype.md) spec's arrival at simee to the first frame that shows it, rendered by
+[host ART](host-app.md): Android's runtime on the Mac, no emulator. Three specs of the benchmark's own: a small app (a few buttons, a
+bottom sheet), a team chat and a professional network. Each is stamped into the prototype template with R8 (as shipped) and into the
+same template built without `proguard_specs`. Apple M3 Max (Mac15,9, 16 CPUs, 128 GB), macOS 27.3.1, 2026-12-28, medians with the best
+run in brackets, 9 rounds (5 cold ones), the order turning with the round. Quiet gate passed (1-minute load 2.6 at the start, 1.9 at the
+end), 150 values judged and all within their noise budgets; `summarize.py check` calls the run publishable. simee e44de8a22 (its release binary
+was built at 343508a7c; only the benchmark's scripts and docs differ), both templates at 4df30b787. No stock column: no stock tool
+runs an Android app without a device.
+
+- *Validate*: the JSON, the contract, limits and capability gates.
+- *Send*: the app stamped, signed and copied, the sandbox checked, its process started.
+- *Load*: the runtime, the framework, the APK, the activity, the spec read in the app.
+- *Render*: composition, layout, drawing, pixels.
+- *Settled* is the last frame before the screen is at rest, *answered* the end of the call. A little time between the phases belongs to none.
+
+**A new spec**, as an agent's next one arrives, simee's caches filled:
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Validate | 1.9 (1.6) | 1.8 (1.7) | 20.4 (19.8) | 23.8 (21.6) | 23.2 (22.5) | 24.4 (23.2) |
+| Send | 97.2 (92.5) | 277.2 (273.9) | 92.9 (91.0) | 277.8 (275.7) | 93.8 (92.4) | 275.3 (273.7) |
+| Load | 505.7 (496.2) | 629.6 (622.9) | 594.8 (587.3) | 725.7 (722.5) | 599.3 (594.8) | 740.2 (731.7) |
+| Render | 122.4 (120.2) | 196.0 (188.2) | 228.4 (226.2) | 338.8 (337.7) | 216.5 (215.0) | 323.2 (314.9) |
+| **First frame** | 729.5 (714.8) | 1112.1 (1091.8) | 944.1 (932.6) | 1372.1 (1367.2) | 939.1 (932.7) | 1370.7 (1359.3) |
+| Settled | 779.7 (765.5) | 1163.3 (1141.5) | 1093.6 (1085.6) | 1484.5 (1474.0) | 1096.8 (1084.5) | 1535.8 (1522.2) |
+| Answered | 824.6 (800.8) | 1197.3 (1176.9) | 1129.2 (1114.2) | 1525.9 (1505.8) | 1140.0 (1116.5) | 1579.0 (1556.4) |
+
+**The same app again**, in a new process (nothing is validated or stamped):
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Send | 47.0 (44.1) | 55.9 (55.4) | 52.4 (43.8) | 56.6 (55.1) | 51.8 (44.4) | 56.7 (55.6) |
+| Load | 509.8 (499.0) | 631.5 (622.5) | 592.0 (587.6) | 723.9 (721.5) | 600.3 (596.3) | 739.4 (730.7) |
+| Render | 124.5 (119.2) | 190.5 (188.1) | 227.3 (225.1) | 340.2 (337.1) | 216.4 (215.5) | 321.2 (315.8) |
+| **First frame** | 683.6 (667.9) | 884.9 (873.5) | 875.7 (871.7) | 1130.2 (1122.1) | 874.5 (864.6) | 1123.2 (1113.1) |
+| Settled | 740.7 (718.4) | 934.8 (923.3) | 1025.0 (1021.7) | 1246.3 (1228.1) | 1028.8 (1020.3) | 1289.1 (1278.6) |
+| Answered | 782.8 (742.6) | 973.9 (951.3) | 1058.4 (1048.7) | 1283.0 (1272.8) | 1064.8 (1054.7) | 1329.1 (1311.6) |
+
+**Cold**, with none of simee's caches. The first start with a new Android runtime or a new simee build pays this once:
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Validate | 1.7 (1.6) | 1.7 (1.6) | 19.2 (18.7) | 20.5 (20.3) | 21.9 (21.1) | 22.4 (22.1) |
+| Send | 2313.3 (2302.8) | 2511.6 (2496.7) | 2352.6 (2307.8) | 2514.4 (2484.4) | 2333.5 (2301.1) | 2498.9 (2480.7) |
+| Load | 506.1 (498.6) | 626.4 (623.5) | 592.1 (579.5) | 724.3 (721.8) | 606.7 (595.7) | 735.4 (730.2) |
+| Render | 123.1 (119.1) | 192.5 (188.4) | 228.9 (227.5) | 337.8 (337.2) | 221.0 (214.9) | 316.5 (313.5) |
+| **First frame** | 2955.9 (2933.6) | 3330.6 (3320.0) | 3195.4 (3155.0) | 3601.9 (3572.3) | 3178.2 (3160.5) | 3576.4 (3569.3) |
+| Settled | 3005.1 (2982.6) | 3388.0 (3369.8) | 3341.4 (3306.5) | 3708.9 (3687.4) | 3332.7 (3308.3) | 3742.3 (3738.4) |
+| Answered | 3032.3 (3021.4) | 3430.5 (3399.3) | 3364.9 (3331.4) | 3749.7 (3728.2) | 3378.5 (3343.6) | 3800.8 (3789.4) |
+
+**A patch to the running app**, one text on the first screen: the third patch after the app starts.
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **First frame with the change** | 13.7 (13.3) | 22.4 (18.4) | 70.4 (69.9) | 80.8 (78.7) | 76.5 (75.6) | 87.3 (84.7) |
+| Last frame with the change | 13.7 (13.3) | 22.4 (18.4) | 73.5 (73.1) | 85.3 (83.1) | 81.0 (79.5) | 92.7 (89.0) |
+| Patch checked in simee | 0.7 (0.7) | 0.9 (0.7) | 9.1 (9.0) | 9.1 (9.0) | 10.6 (10.5) | 10.6 (10.5) |
+| The app's answer | 14.8 (14.5) | 23.4 (19.5) | 40.0 (39.3) | 41.2 (40.9) | 45.2 (44.3) | 47.2 (46.5) |
+| Whole call, the screen at rest | 28.3 (27.9) | 36.6 (32.6) | 107.4 (105.5) | 123.1 (118.9) | 112.1 (108.5) | 125.9 (121.2) |
+
+A first run the same evening was rejected and none of its values are here. It sent all nine counted patches to one running app, which got
+faster with each, so 12 of its patch values were over their noise budget. Each round now patches a newly started app.
+
+Reproduce, with an SDK that has host ART's runtime:
+
+```bash
+python3 -I scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch \
+  --template r8=<template.apk> --template unshrunk=<template without proguard_specs.apk>
+```
 
 ## Android: device bundles
 
