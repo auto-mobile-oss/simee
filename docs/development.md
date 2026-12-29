@@ -1779,14 +1779,12 @@ checkout and at the end):
   directory per job, kept between jobs so dependencies stay built. The target's `doc/` is removed
   when a job starts: rustdoc merges each run into cross-crate files there, and a run stopped
   mid-write left one truncated that failed every later `cargo doc` (#1507). They are shared by every job on that runner, which is fine while only the owner's pull
-  requests run there: a job that wrote into them could change what later jobs build. A runner's
-  directory over `SIMEE_CI_TARGET_MAX_GB` (default 60) is cut back when a job starts and again
-  when one ends, so two runners stay near 120 GB between them. It measures after each step and
-  stops once under the cap: first the `target/*/ci/incremental/` entries no job has touched since
-  the last job started (an `incremental-stamp` file in the runner's directory marks that), then all
-  of `incremental/`, and only if the directory is still over, everything. Incremental state is
-  most of the bytes, and without it the next build recompiles only what changed, not a cold
-  build (a full wipe cost about 11 minutes in lint-test). Every `rm -rf` takes its path only
+  requests run there: a job that wrote into them could change what later jobs build. When a job
+  starts and after it, the runner's directory is cut back: `incremental/` goes (jobs build without it) and so do the older copies of each test program
+  (`drop-old-programs.py`), of which every changed build leaves one: on 2026-12-29 they were about 40 GB of a runner's 55, and the newest of
+  each took 3 GB. A runner that still holds more than `SIMEE_CI_TARGET_MAX_GB` (default 20, so 40 GB for two runners between jobs) is emptied, and its
+  next build starts cold. Each runner has its own directory: Cargo locks a target directory while it builds, so two jobs in
+  one would wait for each other, and one's cleanup could delete what the other uses. Every `rm -rf` takes its path only
   from `RUNNER_WORKSPACE`, which Actions won't let a step overwrite, and refuses a directory that
   resolves anywhere else, so no step's `GITHUB_ENV` can point it at other files;
 - `HOME`, `TMPDIR`, `SIMEE_STATE_DIR` (the MCP audit log, token and certificate follow it),
