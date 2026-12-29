@@ -383,6 +383,7 @@
                     Slider(value: value, in: lower ... upper) { Text(node.label ?? "") }
                 }
             }
+            .tint(colors.primary)
         }
     }
 
@@ -703,6 +704,7 @@
                     RoundedRectangle(cornerRadius: radius).fill(colors.surfaceHigh)
                     RoundedRectangle(cornerRadius: radius).fill(colors.tonal)
                 })
+                .compositingGroup() // one shadow for the button, none for its label
                 .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
