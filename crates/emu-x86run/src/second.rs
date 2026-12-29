@@ -26,6 +26,8 @@ pub(crate) const SETS: usize = 1024;
 pub(crate) const MOST_SETS: usize = 4096;
 pub(crate) const WAYS: usize = 4;
 const MOST_SLOTS: usize = MOST_SETS * WAYS;
+/// So that a set is some bits of an address: a division would show in every change of process.
+const _: () = assert!(SETS.is_power_of_two() && MOST_SETS.is_power_of_two());
 /// So many entries are put out by others before it is asked whether the table is too small.
 const WINDOW: u32 = 4096;
 pub(crate) const PAGE_MASK: u64 = !0xfff;
@@ -171,12 +173,12 @@ impl Second {
 
     /// What `space` turns the set of a lower half address by: another set for each of as many spaces in a row as there are sets.
     pub fn turn_of(&self, space: u16) -> usize {
-        usize::from(space) * 613 % self.sets
+        usize::from(space) * 613 & (self.sets - 1)
     }
 
     /// Where the page of `va` is cached for `space`. The miss stub does the same.
     pub fn set_of(&self, va: u64, space: u16) -> usize {
-        let set = (va >> 12) as usize % self.sets;
+        let set = (va >> 12) as usize & (self.sets - 1);
         if lower(va) { set ^ self.turn_of(space) } else { set }
     }
 
