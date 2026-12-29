@@ -190,10 +190,11 @@ on the network and a native library that doesn't load here always make a run ine
   (listed as `outside`), and simee doesn't check that the app meets the role's conditions.
 - An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
   nothing there.
-- An app can draw by itself with a `Canvas` in a `SurfaceView`, and on a Mac from its native library in a window or surface
-  (`ANativeWindow_lock`), as an activity in a library (`NativeActivity`) does. A screenshot shows both. What is drawn in a
-  `TextureView` isn't shown yet, and an `ImageReader` gets no picture drawn with a `Canvas`
-  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a phone.
+- An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and on a Mac from its native library in a window
+  or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
+  `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
+  (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
+  phone.
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
   for a result, which another app might have changed. Of the system's own

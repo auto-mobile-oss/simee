@@ -300,12 +300,17 @@ fn a_web_view_is_empty() {
 
 /// What the fixture's screen is told of the surface it draws in, as on an Android 16 emulator.
 const DREW: &[&str] = &[
+    "image: true 30x20 false [255, 0, 0, 255]",
+    "images: [0, 255, 0, 255] null",
     "created: true Rect(0, 0 - 1080, 300)",
     "changed: 4 1080x300",
     "filled: 1080x300 false",
     "redraw",
     "changed: 4 1080x200",
     "destroyed: true",
+    "texture: 1080x300 true",
+    "texture filled: 1080x300 false",
+    "bitmap: 1080x300 ff0000ff",
 ];
 
 /// Whether the pixel at `x`, `y` of the PNG is `color`.
@@ -315,7 +320,7 @@ fn shows(png: &Path, (x, y): (usize, usize), color: [u8; 3]) -> bool {
     picture.rgba[at..at + 3] == color
 }
 
-/// A screen that draws by itself: in a SurfaceView, and as an activity in a library that has the window to itself.
+/// A screen that draws by itself: in a SurfaceView, a TextureView and an ImageReader, and as an activity in a library that has the window to itself.
 #[test]
 #[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
 fn an_app_draws_in_its_own_surfaces() {
@@ -344,6 +349,7 @@ fn an_app_draws_in_its_own_surfaces() {
     let missing: Vec<&&str> = DREW.iter().filter(|b| !said.contains(**b)).collect();
     assert!(missing.is_empty(), "missing {missing:#?} in {said}");
     assert!(shows(&shot, (540, 250), [255, 0, 0]), "the surface is red");
+    assert!(shows(&shot, (540, 450), [0, 0, 255]), "the TextureView under it is blue");
 
     if cfg!(not(target_os = "macos")) {
         return eprintln!("an app's native libraries load on a Mac only so far");

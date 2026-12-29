@@ -72,6 +72,12 @@ object Natives {
   /** Has the Surfaces an app draws into kept by [answers] (Surfaces.kt); [was] is what answered Surface's natives. */
   @JvmStatic external fun surfaces(surface: Class<*>, queue: Class<*>, answers: Class<*>, was: LongArray): Boolean
 
+  /** And a SurfaceTexture's, a TextureView's and its layer's. */
+  @JvmStatic external fun textures(texture: Class<*>, view: Class<*>, layer: Class<*>): Boolean
+
+  /** And has them told of an ImageReader's Surface and images, which [surface] and [image] made. */
+  @JvmStatic external fun readers(reader: Class<*>, surface: Long, image: Long): Boolean
+
   /** Has android.os.Trace's sections, and this program's spans, kept from here on. */
   @JvmStatic external fun spans(trace: Class<*>): Boolean
 

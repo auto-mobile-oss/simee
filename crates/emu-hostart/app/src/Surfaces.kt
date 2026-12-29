@@ -6,12 +6,18 @@ package simee.host
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.HardwareRenderer
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.graphics.TextureLayer
+import android.media.ImageReader
 import android.view.Surface
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import java.lang.ref.WeakReference
 
 object Surfaces {
   /** What is behind a Surface: the picture last given to the screen, and the one being drawn. */
@@ -23,6 +29,13 @@ object Surfaces {
 
     /** Which Surfaces and queues have it: with none it is gone. */
     var held = 1
+
+    /** The SurfaceTexture it is, which is told of each picture. */
+    var texture: WeakReference<SurfaceTexture>? = null
+
+    /** The ImageReader it is, and the pictures that wait there. */
+    var reader: WeakReference<ImageReader>? = null
+    val waiting = ArrayDeque<Bitmap>()
   }
 
   /** By the number that Java has for a pointer: far below any address (`OURS` in hostapp.c). */
@@ -52,7 +65,10 @@ object Surfaces {
       // These have nothing to do for one of these: no other process shows it.
       "nativeIsConsumerRunningBehind", "nativeAllocateBuffers", "nativeSetScalingMode", "nativeForceScopedDisconnect", "nativeSetSharedBufferModeEnabled",
       "nativeSetAutoRefreshEnabled", "nativeSetFrameRate", "nativeDestroy")
+    val reader = ImageReader::class.java
+    check(Natives.textures(SurfaceTexture::class.java, TextureView::class.java, TextureLayer::class.java)) { "SurfaceTexture's natives were not replaced" }
     check(Natives.surfaces(surface, android.graphics.BLASTBufferQueue::class.java, javaClass, LongArray(own.size) { Natives.entryOf(surface, own[it]) })) { "Surface's natives were not replaced" }
+    check(Natives.readers(reader, Natives.entryOf(reader, "nativeGetSurface"), Natives.entryOf(reader, "nativeImageSetup"))) { "ImageReader's natives were not replaced" }
   }
 
   // What the natives ask, each under its own name.
@@ -118,11 +134,29 @@ object Surfaces {
       w.shown = w.next
       w.next = was
       w.frames++
+      w.keep()
     }
+    tell(w)
+  }
+
+  /** Keeps the picture for an ImageReader, which gets each in its turn, and no more than it has room for. */
+  private fun Window.keep() {
+    val most = reader?.get()?.maxImages ?: return
+    waiting += shown!!.copy(shown!!.config!!, false)
+    if (waiting.size > most) waiting.removeFirst()
+  }
+
+  /** Tells who shows it that there is a new picture. */
+  private fun tell(w: Window) {
+    w.texture?.let { if (it.get() != null) method(SurfaceTexture::class.java, "postEventFromNative", 1).on(null, it) }
+    w.reader?.let { if (it.get() != null) method(ImageReader::class.java, "postEventFromNative", 1).on(null, it) }
   }
 
   /** The number of a Surface that is one of these, and is there. */
-  fun numberOf(surface: Surface) = (surface.get("mNativeObject") as Long).takeIf { of(it) != null }
+  fun numberOf(surface: Surface): Long? {
+    val h = surface.get("mNativeObject") as Long
+    return if (of(h) != null) h else foreign(h).takeIf { it != 0L }
+  }
 
   /** Width, height and format; null once it is gone. */
   fun shape(id: Long): IntArray? = of(id)?.let { intArrayOf(it.width, it.height, it.format) }
@@ -147,7 +181,9 @@ object Surfaces {
       if (!w.drawing) w.next = w.shown
       w.shown = b
       w.frames++
+      w.keep()
     }
+    tell(w)
   }
 
   /**
@@ -192,6 +228,175 @@ object Surfaces {
   fun fromQueue(had: Long, queue: Long): Long {
     if (had != queue) hold(queue)
     return queue
+  }
+
+  // SurfaceTexture, by the number in its mSurfaceTexture.
+
+  private fun of(t: SurfaceTexture) = of(t.get("mSurfaceTexture") as Long)
+
+  @JvmStatic
+  fun texture(t: SurfaceTexture, weak: WeakReference<SurfaceTexture>) {
+    val id = make(1, 1, PixelFormat.RGBA_8888)
+    of(id)!!.texture = weak
+    t.set("mSurfaceTexture", id)
+  }
+
+  @JvmStatic
+  fun textureSize(t: SurfaceTexture, width: Int, height: Int) {
+    val w = of(t) ?: return
+    synchronized(w) {
+      w.width = width
+      w.height = height
+    }
+  }
+
+  /** Released, or collected: whoever still has a Surface of it can draw into it no more. */
+  @JvmStatic
+  @Synchronized
+  fun textureGone(t: SurfaceTexture) {
+    all -= t.get("mSurfaceTexture") as Long
+  }
+
+  @JvmStatic fun textureReleased(t: SurfaceTexture) = of(t) == null
+
+  @JvmStatic
+  fun textureSurface(t: SurfaceTexture): Long {
+    val id = t.get("mSurfaceTexture") as Long
+    require(of(id) != null) { "the SurfaceTexture was released" }
+    hold(id)
+    return id
+  }
+
+  // TextureView. Its own code makes the SurfaceTexture and tells the app, once it has a renderer's layer.
+
+  @JvmStatic fun window(v: TextureView, t: SurfaceTexture) = v.set("mNativeWindow", textureSurface(t))
+
+  @JvmStatic
+  fun windowGone(v: TextureView) {
+    release(v.get("mNativeWindow") as Long)
+    v.set("mNativeWindow", 0L)
+  }
+
+  private val views = java.util.WeakHashMap<TextureLayer, WeakReference<TextureView>>()
+
+  /** What a TextureView's layer asks of its renderer: only for its picture. */
+  private object Layers : HardwareRenderer() {
+    override fun copyLayerInto(layer: TextureLayer, bitmap: Bitmap): Boolean {
+      val picture = views[layer]?.get()?.surfaceTexture?.let { pictureOf(it) } ?: return false
+      Canvas(bitmap).drawBitmap(picture, null, Rect(0, 0, bitmap.width, bitmap.height), null)
+      return true
+    }
+
+    override fun detachSurfaceTexture(layer: Long) {}
+
+    override fun pushLayerUpdate(layer: TextureLayer) {}
+
+    override fun onLayerDestroyed(layer: TextureLayer) {}
+  }
+
+  private fun pictureOf(t: SurfaceTexture) = of(t)?.let { synchronized(it) { it.shown } }
+
+  private fun textures(root: View): List<TextureView> {
+    val found = ArrayList<TextureView>()
+    fun look(v: View) {
+      if (v.visibility != View.VISIBLE) return
+      if (v is TextureView) found += v
+      if (v is ViewGroup) for (i in 0 until v.childCount) look(v.getChildAt(i))
+    }
+    look(root)
+    return found
+  }
+
+  /**
+   * Gives a layer to each TextureView about to be drawn first, as TextureView.getTextureLayer does with a window's
+   * renderer, which is none here: Screen draws the windows.
+   */
+  fun layers(root: View) {
+    for (v in textures(root)) {
+      if (v.get("mLayer") != null || v.width == 0 || v.height == 0) continue
+      // The host's renderer makes none, so this one has nothing behind it: drawing it draws nothing.
+      val layer = bare<TextureLayer>()
+      layer.set("mRenderer", Layers)
+      layer.set("mFinalizer", bare<com.android.internal.util.VirtualRefBasePtr>())
+      synchronized(views) { views[layer] = WeakReference(v) }
+      v.set("mLayer", layer)
+      val made = v.get("mSurface") == null
+      if (made) v.set("mSurface", SurfaceTexture(false))
+      val texture = v.get("mSurface") as SurfaceTexture
+      if (made) window(v, texture)
+      texture.setDefaultBufferSize(v.width, v.height)
+      texture.setOnFrameAvailableListener(v.get("mUpdateListener") as SurfaceTexture.OnFrameAvailableListener, v.handler)
+      if (made) v.surfaceTextureListener?.onSurfaceTextureAvailable(texture, v.width, v.height)
+    }
+  }
+
+  /**
+   * Has [draw] draw the window at [root] with its TextureViews' pictures: each is its view's drawing cache for that
+   * while, which a parent draws in the view's place with all that applies to a view.
+   */
+  fun withTextures(root: View, draw: () -> Unit) {
+    val shown =
+      textures(root).filter { v ->
+        val picture = v.surfaceTexture?.let { pictureOf(it) } ?: return@filter false
+        if (v.width == 0 || v.height == 0) return@filter false
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        b.density = Bitmap.DENSITY_NONE
+        val all = Rect(0, 0, v.width, v.height)
+        Canvas(b).apply {
+          concat(v.getTransform(null))
+          if (v.isOpaque) drawRect(all, android.graphics.Paint())
+          drawBitmap(picture, null, all, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        }
+        v.set("mDrawingCache", b)
+        true
+      }
+    try {
+      draw()
+    } finally {
+      for (v in shown) v.set("mDrawingCache", null)
+    }
+  }
+
+  // ImageReader. Its Surface stays Android's, for a renderer of Android's; what an app draws there itself comes here.
+
+  /** An ImageReader's own number, by its Surface's pointer. */
+  private val readers = HashMap<Long, Long>()
+
+  @JvmStatic
+  @Synchronized
+  fun reader(r: ImageReader, surface: Surface) {
+    if (r.imageFormat != PixelFormat.RGBA_8888 && r.imageFormat != PixelFormat.RGBX_8888 && r.imageFormat != PixelFormat.RGB_565) return
+    for ((h, id) in readers.toList()) if (all[id]?.reader?.get() == null) readers.remove(h).also { all -= id }
+    val id = make(r.width, r.height, r.imageFormat)
+    all[id]!!.reader = WeakReference(r)
+    readers[surface.get("mNativeObject") as Long] = id
+  }
+
+  @JvmStatic @Synchronized fun foreign(surface: Long): Long = readers[surface]?.takeIf { all[it]?.reader?.get() != null } ?: 0
+
+  /**
+   * With no [image]: whether [r] has none (ACQUIRE_NO_BUFFERS), as far as known, which is once something was drawn into it
+   * here. With one: puts the picture that waited longest there.
+   */
+  @JvmStatic
+  fun image(r: ImageReader, image: android.media.Image?): Int {
+    val w = synchronized(this) { all.values.firstOrNull { it.reader?.get() === r } } ?: return 0
+    val b =
+      synchronized(w) {
+        if (w.frames == 0L) return 0
+        if (image == null) return if (w.waiting.isEmpty()) 1 else 0
+        w.waiting.removeFirst()
+      }
+    image!!.set("mIsImageValid", true)
+    val plane = image.planes[0]
+    val row = b.rowBytes
+    val pixels = java.nio.ByteBuffer.allocate(row * b.height).also { b.copyPixelsToBuffer(it) }
+    for (y in 0 until minOf(b.height, r.height)) {
+      plane.buffer.position(y * plane.rowStride)
+      plane.buffer.put(pixels.array(), y * row, minOf(row, plane.rowStride))
+    }
+    plane.buffer.rewind()
+    return 0
   }
 
   /** The app's SurfaceViews in a window, each with the picture it shows; those under the window first, as they lie. */
