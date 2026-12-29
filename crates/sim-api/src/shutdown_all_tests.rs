@@ -149,3 +149,20 @@ fn every_booted_device_is_down_after_it_and_a_leased_one_is_not() {
     assert_eq!((&second["stopped"], state(&second, "all-one")), (&json!(1), None), "{second}");
     assert_eq!(all(&mut s, true)["devices"], json!([]));
 }
+
+/// `devices` answers that a set nothing has made has no devices (#6025); "nothing to stop" would be a
+/// guess when the set is mistyped or its volume isn't mounted.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_device_set_that_is_not_there_is_refused() {
+    let scratch = sim_core::scratch::Scratch::new("simee-shutdown-all-set");
+    let set = scratch.join("typo");
+    let refused = |env: Option<String>, p: Value| {
+        let mut s = Session { fake_env_set: Some(env), fake_running: Some(Vec::new()), ..Session::default() };
+        let err = call(&mut s, &p).expect_err("refused");
+        assert!(err.contains("typo doesn't exist"), "{p}: {err}");
+    };
+    refused(Some(set.display().to_string()), json!({}));
+    refused(None, json!({"platform": "ios", "set": set}));
+    assert!(!set.exists());
+}

@@ -12,9 +12,9 @@ pub(crate) const RES_XML_START_ELEMENT: u16 = 0x0102;
 pub(crate) const UTF8_FLAG: u32 = 1 << 8;
 /// `Res_value`'s string type.
 pub(crate) const TYPE_STRING: u8 = 0x03;
-/// `Res_value`'s decimal, hexadecimal and boolean integers.
 /// A reference and an attribute, and each looked up by a shared library's own package id.
 const TYPE_REFERENCES: [u8; 4] = [0x01, 0x02, 0x07, 0x08];
+/// `Res_value`'s decimal, hexadecimal and boolean integers.
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
 const TYPE_INT_BOOLEAN: u8 = 0x12;

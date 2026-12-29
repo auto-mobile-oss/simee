@@ -154,6 +154,10 @@ fn a_fresh_namespace_lists_no_simulators_and_makes_no_set() {
     assert!(ok && serde_json::from_str::<serde_json::Value>(&out).unwrap() == json!([]), "{out}{err}");
     let (ok, out, err) = run(&["--in-process", "devices", "--platform", "ios"], "");
     assert!(ok && out.starts_with("no devices (") && out.contains(&set), "{out}{err}");
+    let (ok, out, err) = run(&["--in-process", "call", "farm_status", "{}"], "");
+    let farm: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+    let phones = farm["headroom"].as_array().into_iter().flatten().find(|h| h["platform"] == "ios" && h["form_factor"] == "phone");
+    assert!(ok && phones.is_some_and(|h| h["booted"] == 0 && h["reusable"] == 0), "{out}{err}");
     let typo = root.0.join("typo");
     let open = r#"{"requirements": {"platform": "ios"}}"#;
     let (ok, _, err) = run(&["--in-process", "call", "session_open", open], typo.to_str().unwrap());

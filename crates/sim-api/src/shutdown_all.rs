@@ -172,7 +172,13 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(set) = &set {
         ask["set"] = set.clone();
     }
-    let rows = crate::methods::call(s, "devices", &ask)?;
+    // A set that isn't there is mistyped or on a volume that isn't mounted: its devices may well run.
+    let rows = if platform == Some(Platform::Android) {
+        crate::methods::call(s, "devices", &ask)?
+    } else {
+        let on = crate::methods::device_set(s, p);
+        crate::methods::listed_in(&on, || crate::methods::call(s, "devices", &ask))?
+    };
     let sessions = match crate::state_dir() {
         Some(state) => crate::session_broker::open_devices(&state)?,
         None => Vec::new(),

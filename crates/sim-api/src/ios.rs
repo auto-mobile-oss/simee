@@ -8868,6 +8868,13 @@ mod tests {
         let env = crate::methods::environment_set(&s);
         assert!(crate::methods::set_made(&env).expect_err("missing").contains("doesn't exist"));
         assert!(!scratch.join("root").exists(), "nothing makes it");
+        // Nor by one that was mounted while its devices were listed.
+        let mounted = crate::methods::listed_in(&env, || std::fs::create_dir_all(&set).map(|()| json!([])).map_err(|e| e.to_string()));
+        assert!(mounted.expect_err("not there before").contains("doesn't exist") && !set.exists());
+        std::fs::create_dir_all(&set).expect("set");
+        assert_eq!(crate::methods::listed_in(&env, || Ok(json!([]))), Ok(json!([])));
+        let unmounted = crate::methods::listed_in(&env, || std::fs::remove_dir(&set).map(|()| json!([])).map_err(|e| e.to_string()));
+        assert!(unmounted.expect_err("not there after").contains("doesn't exist"));
         std::fs::create_dir_all(&set).expect("set");
         assert_eq!(crate::methods::set_made(&env), Ok(()));
         assert_eq!(crate::methods::set_made(&Ok(None)), Ok(()));

@@ -5566,7 +5566,7 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 
 /// The iOS device set the call uses: its `set`, else the environment's, else the default set
 /// (#409). An unusable one fails only the methods that connect to the simulator service.
-fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
+pub(crate) fn device_set(s: &Session, p: &Value) -> Result<Option<String>, String> {
     #[cfg(test)]
     if let Some(env) = &s.fake_env_set {
         return crate::params::device_set_with(p, env.as_deref());
@@ -5591,6 +5591,19 @@ pub(crate) fn set_made(set: &Result<Option<String>, String>) -> Result<(), Strin
         }
         _ => Ok(()),
     }
+}
+
+/// What `list` answers for the iOS device set `set`, refused when the set isn't made ([`set_made`]) before
+/// the listing or after it: a volume mounted, or gone, meanwhile makes the answer no evidence. A host
+/// without simulators has no set to look at.
+pub(crate) fn listed_in(set: &Result<Option<String>, String>, list: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    if !cfg!(target_os = "macos") {
+        return list();
+    }
+    set_made(set)?;
+    let listed = list()?;
+    set_made(set)?;
+    Ok(listed)
 }
 
 /// How a lifecycle call heeds the admission verdict (#275).

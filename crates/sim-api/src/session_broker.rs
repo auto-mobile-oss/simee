@@ -346,10 +346,9 @@ fn list_devices(t: &mut dyn Methods, platform: Platform) -> Result<Vec<Listed>, 
         Platform::Android => "android",
         Platform::Ios => "ios",
     };
-    let v = t.call("devices", &json!({"platform": platform, "brief": true})).map_err(|e| format!("devices: {e}"))?;
-    if platform == "ios" {
-        crate::methods::set_made(&crate::default_device_set()).map_err(|e| format!("devices: {e}"))?;
-    }
+    let mut list = || t.call("devices", &json!({"platform": platform, "brief": true}));
+    let v = if platform == "ios" { crate::methods::listed_in(&crate::default_device_set(), list) } else { list() };
+    let v = v.map_err(|e| format!("devices: {e}"))?;
     Ok(v.as_array().into_iter().flatten().filter_map(Listed::new).collect())
 }
 
@@ -1639,10 +1638,16 @@ fn exited(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
             .is_ok_and(|all| all.iter().any(|i| i.observed_at_ms >= opened_ms(r)))
 }
 
+/// Whether the session's local device is there: listed, or in the namespace's other iOS device set,
+/// which an older simee uses and this command doesn't list (#6026).
+fn there(store: &Store, r: &Record, found: Option<&Listed>) -> bool {
+    found.is_some() || (r.platform == Platform::Ios && sim_core::namespace::has_device(&store.state, &r.device))
+}
+
 /// Whether the session's local device is lost.
 fn gone(store: &Store, r: &Record, listed: &[Listed]) -> bool {
     let found = listed.iter().find(|d| d.id == r.device);
-    found.is_none() || exited(store, r, found)
+    !there(store, r, found) || exited(store, r, found)
 }
 
 /// Runs the recovery decisions over the store's open sessions and the devices the table lists:
@@ -1725,7 +1730,7 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
                 let found = listed.iter().find(|d| d.id == r.device);
                 let (exists, booted) = match &r.remote {
                     Some(_) => (!lost.contains(&r.session.as_str()), !lost.contains(&r.session.as_str())),
-                    None => (found.is_some(), found.is_some_and(|d| d.booted)),
+                    None => (there(store, r, found), found.is_some_and(|d| d.booted)),
                 };
                 DeviceRow {
                     id: r.device.clone(),

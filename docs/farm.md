@@ -1271,7 +1271,8 @@ and one that is there stays in use under that name: simee never renames it, sinc
 With both there, simee uses the one that has devices, and `ios-set.noindex` when neither or both do. Both do only when
 an older simee and a newer one created devices in turn; each command then names the other set on stderr, `doctor` lists
 it as `another set`, and `--set <state dir>/ios-set` reaches its devices. `SIMEE_IOS_DEVICE_SET` overrides all of this. To
-move an old set out of the index, delete its devices (or the whole namespace) and let the next `create` make a new one.
+move an old set out of the index, delete its devices, then remove the `ios-set` directory (an empty one stays in use):
+the next `create` makes `ios-set.noindex`.
 
 Until the set is made, `devices` (`simee list`) answers with no simulators, `runtimes` and `device_types` with what the
 host has, and `farm_status` with no reusable ones; none of them makes the directory (#6025). A call that needs a simulator

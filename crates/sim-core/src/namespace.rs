@@ -163,6 +163,13 @@ fn has_devices(dir: &Path) -> Option<bool> {
     Some(entries.flatten().any(device))
 }
 
+/// Whether a device set of the namespace whose state directory is `state` has the device `udid`, under
+/// either name: the sessions there are one list for both sets, and a command lists the devices of one.
+pub fn has_device(state: &Path, udid: &str) -> bool {
+    let kept = |set| state.join(set).join(udid).join("device.plist").is_file();
+    crate::device::is_udid(udid) && [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(kept)
+}
+
 /// The shared-server guard: a client in an isolated environment (a namespace, or `SIMEE_STATE_DIR`)
 /// that would reach the default socket's server refuses, unless `allow_shared`.
 pub fn guard(isolated_by: Option<&str>, socket: &Path, default_socket: &Path, allow_shared: bool) -> Result<(), String> {

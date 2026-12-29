@@ -1049,6 +1049,35 @@ fn session_recovery_reattaches_a_live_device_and_releases_a_missing_one() {
     assert_eq!(close(&mut after, &dir, &json!({"session": live}), 6_000).expect("closes")["released"], true);
 }
 
+/// #6026: an older simee's session is on a device in `ios-set`, while this one lists `ios-set.noindex`.
+#[test]
+fn a_session_on_a_device_in_the_namespaces_other_set_is_not_lost() {
+    const OLD: &str = "409409A0-0000-4000-8000-000000000409";
+    const NEW: &str = "409409A0-0000-4000-8000-000000000410";
+    let dir = state_dir("both-sets");
+    let plist = |set: &str, udid: &str| dir.join(set).join(udid).join("device.plist");
+    for file in [plist("ios-set", OLD), plist("ios-set.noindex", NEW)] {
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("device");
+        std::fs::write(file, "").expect("plist");
+    }
+    let with = |udid: &str| {
+        let mut t = Fake::new(&[(udid, "Booted")]);
+        t.platform = "ios";
+        t
+    };
+    let session = open(&mut with(OLD), &dir, &json!({"requirements": {"platform": "ios"}}), 1_000).expect("opens")["session"].clone();
+    let state = |now: u64| {
+        let all = list(&mut with(NEW), &dir, &json!({"all": true}), now).expect("lists");
+        assert_eq!(all["sessions"][0]["session"], session, "{all}");
+        all["sessions"][0]["state"].clone()
+    };
+    let store = Store::new(&dir);
+    super::feed::look(&mut with(NEW), &store);
+    assert_eq!(state(2_000), "open");
+    std::fs::remove_file(plist("ios-set", OLD)).expect("deleted");
+    assert_eq!(state(3_000), "failed", "in neither set");
+}
+
 #[test]
 fn session_recovery_fails_a_lapsed_session_whose_device_is_gone_without_a_reset() {
     let dir = state_dir("lapsed-gone");
