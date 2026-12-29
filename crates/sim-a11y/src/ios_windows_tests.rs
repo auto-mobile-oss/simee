@@ -419,39 +419,112 @@ fn springboards_elements_turn_and_a_widgets_content_moves() {
     assert_eq!(find(&o, "Contacts").expect("icon").1.bounds, before);
 }
 
-/// An unfolded iPhone Duo with Settings in front, in the sizes issue #5917 and the read of #2998
-/// give: the app upright on the inner screen (951 x 669 points), SpringBoard's inner windows in the
-/// stored panel's space (669 x 951), its outer screen's (466 x 678) dark. Not a recorded read.
-fn unfolded_duo(outer_last: bool) -> Observation {
-    let switcher = |[w, h]: [f64; 2]| {
-        json!({"class": "SBMainSwitcherWindow", "type": 2, "frame": [0, 0, w, h],
-               "children": [card(SETTINGS.1, "Settings", [0.0, 0.0, w, h], false)]})
-    };
-    let mut windows = vec![switcher([669.0, 951.0]), switcher([466.0, 678.0])];
-    if !outer_last {
-        windows.reverse();
-    }
+const INNER: [f64; 2] = [669.0, 951.0];
+const OUTER: [f64; 2] = [466.0, 678.0];
+
+/// An iPhone Duo in the sizes issue #5917 and the read of #2998 give, not a recorded read:
+/// SpringBoard's switcher on each screen, in that screen's stored space, `last` the one it gives
+/// last, both with the cards `cards` makes for its size; then an app of `windows`, each its class and
+/// frame in points and a row labeled by its number.
+fn duo(last: [f64; 2], cards: &dyn Fn([f64; 2]) -> Vec<Value>, windows: &[(&str, [f64; 4])]) -> Observation {
+    let first = if last == INNER { OUTER } else { INNER };
+    let switcher = |s: [f64; 2]| json!({"class": "SBMainSwitcherWindow", "type": 2, "frame": [0, 0, s[0], s[1]], "children": cards(s)});
     let sb = json!({"pid": 1, "bundle": "com.apple.springboard", "role": "springboard",
-                    "tree": {"class": "App", "type": 1, "children": windows}});
-    let about = el("Row", "About", [16.0, 320.0, 354.0, 52.0], vec![]);
-    let body = json!({"t": "observe", "v": 1, "ms": 1, "processes": [sb, app(SETTINGS, [951.0, 669.0], vec![about])]}).to_string();
+                    "tree": {"class": "App", "type": 1, "children": [switcher(first), switcher(last)]}});
+    let own: Vec<Value> = windows
+        .iter()
+        .enumerate()
+        .map(|(i, (class, f))| {
+            let row = el("Row", &format!("row {i}"), [f[0] + 16.0, f[1] + 20.0, 200.0, 52.0], vec![]);
+            json!({"class": class, "type": 2, "frame": f, "children": [row]})
+        })
+        .collect();
+    let app = json!({"pid": SETTINGS.0, "bundle": SETTINGS.1, "role": "app", "tree": {"class": "App", "type": 1, "children": own}});
+    let body = json!({"t": "observe", "v": 1, "ms": 1, "processes": [sb, app]}).to_string();
     match parse(body.as_bytes(), Screen { scale: 3.0, width_px: 1398, height_px: 2034 }).expect("read") {
         Reply::Observation(o) => o,
         other => panic!("{other:?}"),
     }
 }
 
+/// One card as large as its screen: an app that fills it.
+fn full(s: [f64; 2]) -> Vec<Value> {
+    vec![card(SETTINGS.1, "Settings", [0.0, 0.0, s[0], s[1]], false)]
+}
+
+/// Two windows of one app side by side on the upright inner screen, the left one `left` points wide:
+/// their cards in the space of the panel as stored, a quarter turn from upright.
+fn beside(left: f64) -> impl Fn([f64; 2]) -> Vec<Value> {
+    move |s| {
+        if s == OUTER {
+            return Vec::new();
+        }
+        let mut cards = vec![
+            card(SETTINGS.1, "Settings", [0.0, s[1] - left, s[0], left], false),
+            card(SETTINGS.1, "Settings", [0.0, 0.0, s[0], s[1] - left], false),
+        ];
+        for (i, c) in cards.iter_mut().enumerate() {
+            c["identifier"] = json!(format!("card:{}:sceneID:{i}", SETTINGS.1));
+        }
+        cards
+    }
+}
+
+fn inner(turn: u8) -> Option<Panel> {
+    Some(Panel { raw: (2007, 2853), scale: 3.0, turn })
+}
+
+/// The app's windows after the read is arranged, as (bounds, its row's bounds).
+fn app_windows(o: &Observation) -> Vec<(Bounds, Bounds)> {
+    let row = |w| all(w).into_iter().find(|n| n.label.is_some()).and_then(|n| n.bounds).expect("a row");
+    o.windows.iter().filter(|w| w.pid == SETTINGS.0).map(|w| (w.bounds.expect("bounds"), row(&w.root))).collect()
+}
+
+fn px(x: i32, y: i32, width: i32, height: i32) -> Bounds {
+    Bounds { x, y, width, height }
+}
+
 #[test]
-fn the_front_app_of_an_unfolded_duo_stays_where_it_is() {
-    for turn in [1, 3] {
-        for outer_last in [false, true] {
-            let mut o = unfolded_duo(outer_last);
-            AppOrder::default().apply_on(&mut o, turn, Some(Panel { raw: (2007, 2853), scale: 3.0, turn }));
-            assert!(o.errors.is_empty(), "turn {turn}: {:?}", o.errors);
-            let settings = o.windows.iter().find(|w| w.pid == SETTINGS.0).expect("the app's window");
-            assert_eq!(settings.bounds, Some(Bounds { x: 0, y: 0, width: 2853, height: 2007 }), "turn {turn}");
-            let about = all(&settings.root).into_iter().find(|n| n.label.as_deref() == Some("About")).expect("About");
-            assert_eq!(about.bounds, Some(Bounds { x: 48, y: 960, width: 1062, height: 156 }), "turn {turn}");
+fn the_front_app_of_a_duo_stays_where_it_is_in_each_posture_and_orientation() {
+    // Unfolded, turned either way (the app upright, 951 x 669) or as the panel is stored.
+    let unfolded = [(1, [951.0, 669.0]), (3, [951.0, 669.0]), (0, INNER), (2, INNER)].map(|(turn, s)| (turn, inner(turn), s));
+    // Folded: portrait, and turned (its app upright, SpringBoard's windows not).
+    let folded = [(0, None, OUTER), (1, None, [678.0, 466.0]), (3, None, [678.0, 466.0])];
+    for (rotation, panel, [w, h]) in unfolded.into_iter().chain(folded) {
+        for last in [INNER, OUTER] {
+            let mut o = duo(last, &full, &[("UIWindow", [0.0, 0.0, w, h])]);
+            AppOrder::default().apply_on(&mut o, rotation, panel);
+            let at = format!("rotation {rotation}, {panel:?}, {last:?} last");
+            assert!(o.errors.is_empty(), "{at}: {:?}", o.errors);
+            let whole = px(0, 0, (w * 3.0) as i32, (h * 3.0) as i32);
+            assert_eq!(app_windows(&o), [(whole, px(48, 60, 600, 156))], "{at}");
+            assert!(o.focus.is_some(), "{at}: the app has the focus");
         }
     }
+}
+
+#[test]
+fn a_sheet_over_the_front_app_of_an_unfolded_duo_stays_where_it_is() {
+    let windows = [("UIWindow", [0.0, 0.0, 951.0, 669.0]), ("SheetWindow", [200.0, 100.0, 540.0, 500.0])];
+    let mut o = duo(OUTER, &full, &windows);
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let expected = [(px(0, 0, 2853, 2007), px(48, 60, 600, 156)), (px(600, 300, 1620, 1500), px(648, 360, 600, 156))];
+    assert_eq!(app_windows(&o), expected);
+}
+
+#[test]
+fn two_windows_side_by_side_on_an_unfolded_duo_go_to_their_cards_or_are_left_out() {
+    let windows = |left: f64| [("UIWindow", [0.0, 0.0, left, 669.0]), ("UIWindow", [0.0, 0.0, 951.0 - left, 669.0])];
+    let mut o = duo(OUTER, &beside(300.0), &windows(300.0));
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let expected = [(px(0, 0, 900, 2007), px(48, 60, 600, 156)), (px(900, 0, 1953, 2007), px(948, 60, 600, 156))];
+    assert_eq!(app_windows(&o), expected);
+
+    // Of one size, with nothing else to tell them apart: neither is guessed.
+    let mut o = duo(OUTER, &beside(475.5), &windows(475.5));
+    AppOrder::default().apply_on(&mut o, 1, inner(1));
+    assert_eq!(app_windows(&o), []);
+    assert!(o.errors.iter().any(|e| e.pid == SETTINGS.0 && e.error.contains("left out")), "{:?}", o.errors);
 }

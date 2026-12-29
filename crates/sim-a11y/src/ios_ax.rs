@@ -863,7 +863,9 @@ impl AppOrder {
         match panel {
             Some(panel) => {
                 upright_on(o, panel);
-                self.apply(o, 0);
+                let (w, h) = if panel.turn % 2 == 1 { (panel.raw.1, panel.raw.0) } else { panel.raw };
+                let shown = i32::try_from(w).ok().zip(i32::try_from(h).ok());
+                self.apply_in(o, 0, shown);
             }
             None => self.apply(o, rotation),
         }
@@ -876,8 +878,13 @@ impl AppOrder {
     /// windows are first put where they are on screen (`ios_windows::arrange`, for an interface turned
     /// `rotation` clockwise quarter turns from portrait), so `o` is as the helper gave it.
     pub fn apply(&mut self, o: &mut Observation, rotation: u8) {
+        self.apply_in(o, rotation, None);
+    }
+
+    /// [`AppOrder::apply`] with the size of the screen in use, where the device has two.
+    fn apply_in(&mut self, o: &mut Observation, rotation: u8, screen: Option<(i32, i32)>) {
         let read = o.windows.len();
-        let ranks = ios_windows::arrange(o, rotation);
+        let ranks = ios_windows::arrange(o, rotation, screen);
         let mut apps: Vec<i32> = Vec::new();
         for w in &o.windows {
             if w.kind == WindowKind::Application && !apps.contains(&w.pid) {
