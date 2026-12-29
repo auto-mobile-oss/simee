@@ -14,6 +14,19 @@ on:
       - "crates/**"
       - "apps/**"
       - "xtask/**"
+      # What the tests read elsewhere; scripts/bazel-gen.py --check names a file missing here.
+      - "assets/**"
+      - "clients/**"
+      - "demos/**"
+      - "docs/**"
+      - "ondevice/android/protocol/**"
+      - "ondevice/android/prototype-app-shell/**"
+      - "ondevice/ios/prototype-agent/**"
+      - "ondevice/schemas/**"
+      - "ondevice/test/**"
+      - "scripts/**"
+      - "shims/ios-camera/**"
+      - "tests/mediamtx/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -23,7 +36,6 @@ on:
       - ".bazelignore"
       - "**/BUILD.bazel"
       - "bazel/**"
-      - "scripts/bazel-gen.py"
       - ".github/workflows/bazel.yml"
   workflow_dispatch:
 

@@ -259,6 +259,18 @@ def pins():
                "`cargo metadata --format-version 1 >/dev/null` in bazel/codecs")
 
 
+def unwatched(root_groups):
+    """The files above crates/ that tests read and a pull request can change without starting bazel.yml."""
+    workflow = open(os.path.join(ROOT, ".github/workflows/bazel.yml"), encoding="utf-8").read()
+    paths = re.findall(r'^      - "(.+)"$', workflow.split("\n  pull_request:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0], re.M)
+    for srcs, _ in root_groups.values():
+        for src in srcs:
+            # `glob(["docs/**"], ...)`, "docs/api.md" or "//ondevice/android/protocol:src/x.kt".
+            f = src.split('"')[1].removeprefix("//").replace(":", "/")
+            if f not in paths and not any(p.endswith("/**") and f.startswith(p[:-2]) for p in paths):
+                yield f
+
+
 def main():
     check = "--check" in sys.argv
     if wrong := list(pins()):
@@ -443,6 +455,10 @@ def main():
             f"    srcs = {' + '.join(parts)},\n    visibility = [\"//{d}:__pkg__\"],\n)\n"
         )
     builds["BUILD.bazel"] = root
+    if missing := sorted(set(unwatched(root_groups))):
+        print("tests read these, but .github/workflows/bazel.yml's `pull_request.paths` doesn't name them:", *missing, sep="\n  ",
+              file=sys.stderr)
+        return 1
 
     stale = []
     for path, text in sorted(builds.items()):

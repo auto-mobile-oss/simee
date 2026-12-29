@@ -32,8 +32,8 @@ build:rbe --remote_executor=grpcs://<app>.fly.dev
 `scripts/ondevice-build.sh` also reads these four lines from `~/.config/simee/grotz.bazelrc` (mode 600), so one
 file serves every checkout and worktree on a machine. A `user.bazelrc` in the checkout comes first.
 
-CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
-or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
+CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates,
+a file their tests read or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
 of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
 also run `cargo test` on the same crates and put Cargo's time beside Bazel's, so main keeps the
 comparison; a pull request skips that step (it took 334 s after `bazel test`'s 222 s on 2026-12-20,
@@ -69,7 +69,7 @@ scripts/rust-grotz-test.sh --list   # which packages that covers, and which not
 ```
 
 Compile with `cargo` while you work, which is faster for a small change, and run this before a push. It says at the end where the
-tests ran and what it left out: the packages Bazel doesn't build (`xtask` and the Windows ones), clippy and
+tests ran and what it left out: the packages it doesn't test on grotz (`xtask`, the Windows ones and `simee-whep-tests`), clippy and
 all code for macOS, since grotz builds for Linux. `SIMEE_GROTZ=off` runs the same packages here.
 
 Measured on 2026-12-28 from a busy Mac, once each:
