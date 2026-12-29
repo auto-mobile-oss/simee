@@ -157,6 +157,8 @@ class App(from: File, data: File, private val framework: File, private val allow
       "resolveContentProvider" to { a -> providers.find { a[0] in it.authority.orEmpty().split(';') } },
       "resolveIntent" to { a -> resolved(a).firstOrNull() },
       "queryIntentActivities" to { a -> ParceledListSlice(resolved(a)) },
+      // Whose dialogs ask for permissions and roles.
+      "getPermissionControllerPackageName" to { _ -> "com.google.android.permissioncontroller" },
       "getSdkSandboxPackageName" to { _ -> "com.android.sdksandbox" },
       "getPackagesForUid" to { _ -> arrayOf(name) },
       "getPackageUid" to { a -> if (a[0] == name) info.uid else if (a[0] == Platform.NAME) platform.application.uid else -1 },

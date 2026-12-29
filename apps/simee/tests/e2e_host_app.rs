@@ -246,6 +246,49 @@ fn a_media_session_opens() {
     assert!(texts.iter().any(|t| t == "SESSION: true"), "{v:#}");
 }
 
+/// What the fixture's screen with a WebView says, as an Android 16 emulator without a network does.
+const BROWSED: &[&str] = &[
+    "package: com.google.android.webview 133.0.6943.137 694313732",
+    "feature: true",
+    "roles: [ASSISTANT, BROWSER, CALL_REDIRECTION, CALL_SCREENING, DIALER, EMERGENCY, HOME, SMS, WALLET]",
+    "held: []",
+    "getJavaScriptEnabled: false",
+    "getTextZoom: 100",
+    "new: null  100 false 0 0",
+    "error: https://simee.invalid/page true GET -2 net::ERR_NAME_NOT_RESOLVED",
+    "title: Webpage not available",
+    "visible: https://simee.invalid/page",
+    "started: about:blank null about:blank about:blank",
+    "error: file:///android_asset/none.html true GET -1 net::ERR_FILE_NOT_FOUND",
+    "list: 3 2 file:///android_asset/none.html true",
+    "cookies: true true one=1; two=2 null",
+    "datagram: true true ::/:: IOException sendto failed: ENETUNREACH (Network is unreachable) SocketTimeoutException",
+    "over",
+];
+
+/// A WebView shows no page here, and the screen around it is the app's.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn a_web_view_is_empty() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-browsing");
+    let apk = dir.join("browsing.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    // The screen does one thing after the other for 7 seconds, which the drag waits for.
+    let args = [apk, "--activity", "simee.fixture.broadcasts.Browsing", "--step", "swipe 500,1500 500,1490 7500", "--step", "observe"];
+    let (passed, v) = host_app(&args);
+    assert!(passed, "{v:#}");
+    let said = v["steps"][1]["texts"][0].as_str().unwrap_or_default();
+    let missing: Vec<&&str> = BROWSED.iter().filter(|b| !said.lines().any(|l| l == **b)).collect();
+    assert!(missing.is_empty(), "missing {missing:#?} in {said}");
+    assert!(v["stood_in"].to_string().contains("WebView: an empty one"), "{v:#}");
+
+    let (passed, v) = host_app(&[apk, "--activity", "simee.fixture.broadcasts.Browsing", "--strict"]);
+    assert!(!passed && v["status"] == "refused", "{v:#}");
+}
+
 /// What the fixture's screen says of its PendingIntents, of the system's own package and of the phone, as an Android 16
 /// emulator does.
 const ASKED: &[&str] = &[
