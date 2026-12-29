@@ -246,9 +246,18 @@ pub unsafe fn wide<'a>(s: *const u32) -> &'a [u32] {
     unsafe { std::slice::from_raw_parts(s, sys::wcslen(s)) }
 }
 
-/// Every argument is an address, which the host takes as it is, but a `long double`'s: the text it covers is found
-/// with two `%n` and read here.
 pub unsafe extern "C" fn vsscanf(text: *const c_char, format: *const c_char, list: *const Arguments) -> c_int {
+    unsafe { scan(Some(text), format, list, |format, slots| sys::vsscanf_l(text, utf8(), format, slots)) }
+}
+
+/// Every argument is an address, which the host takes as it is, but a `long double`'s: the text it covers is found
+/// with two `%n` and read here. That is for a text: a stream's is gone by then.
+pub unsafe fn scan(
+    text: Option<*const c_char>,
+    format: *const c_char,
+    list: *const Arguments,
+    host: impl FnOnce(*const c_char, *mut c_void) -> c_int,
+) -> c_int {
     let mut a = unsafe { *list };
     let f = unsafe { CStr::from_ptr(format) }.to_bytes();
     let at = |i: usize| f.get(i).copied().unwrap_or(0);
@@ -280,6 +289,9 @@ pub unsafe extern "C" fn vsscanf(text: *const c_char, format: *const c_char, lis
         let letter = at(i);
         i += 1;
         if f.get(size..i).is_some_and(|s| s.contains(&b'L')) && matches!(letter | 32, b'a' | b'e' | b'f' | b'g') {
+            if text.is_none() {
+                unsupported("fscanf", "a long double, conversion", i64::from(letter));
+            }
             out.extend_from_slice(b" %n%*");
             out.extend_from_slice(&f[width..size]);
             out.extend_from_slice(&[b'l', letter]);
@@ -309,7 +321,8 @@ pub unsafe extern "C" fn vsscanf(text: *const c_char, format: *const c_char, lis
         }
     }
     let out = CString::new(out).unwrap_or_default();
-    let r = unsafe { sys::vsscanf_l(text, utf8(), out.as_ptr(), slots.as_ptr().cast_mut().cast()) };
+    let r = host(out.as_ptr(), slots.as_ptr().cast_mut().cast());
+    let Some(text) = text else { return r };
     let mut found = 0;
     for (to, place) in &quads {
         // Written by the host through the addresses above.

@@ -1287,3 +1287,141 @@ fn zlib_and_numbers_for_addresses() {
         assert_eq!((CStr::from_ptr(host.as_ptr()), CStr::from_ptr(port.as_ptr())), (c"10.0.2.15", c"80"));
     }
 }
+
+/// The numbers here are what an Android 16 emulator answers.
+#[test]
+fn another_threads_time_is_told() {
+    let getclock = f!(c"pthread_getcpuclockid", fn(*mut c_void, *mut c_int) -> c_int);
+    let gettime = f!(c"clock_gettime", fn(c_int, *mut TimeSpec) -> c_int);
+    let getres = f!(c"clock_getres", fn(c_int, *mut TimeSpec) -> c_int);
+    let this = f!(c"pthread_self", fn() -> *mut c_void);
+    let gettid = f!(c"gettid", fn() -> c_int);
+    let gettid_of = f!(c"pthread_gettid_np", fn(*mut c_void) -> c_int);
+    let (say, hear) = std::sync::mpsc::channel();
+    let (end, over) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let began = std::time::Instant::now();
+        let mut n = 1u64;
+        while began.elapsed().as_millis() < 60 {
+            n = std::hint::black_box(n.wrapping_mul(3));
+        }
+        // SAFETY: functions of these types.
+        say.send(unsafe { (this() as usize, gettid()) }).unwrap();
+        over.recv().unwrap_err();
+    });
+    let (thread, id) = hear.recv().unwrap();
+    let (mut clock, mut time) = (0, TimeSpec::default());
+    // SAFETY: as above, a thread that is still there, and a place for each answer.
+    unsafe {
+        assert_eq!((getclock(thread as *mut c_void, &mut clock), gettid_of(thread as *mut c_void)), (0, id));
+        assert_eq!(clock, !id << 3 | 6);
+        assert_eq!(gettime(clock, &mut time), 0);
+        assert!(time.seconds > 0 || time.nanoseconds > 1_000_000, "{time:?}");
+        assert_eq!((getres(clock, &mut time), time), (0, TimeSpec { seconds: 0, nanoseconds: 1 }));
+        assert_eq!((getclock(this(), &mut clock), gettime(clock, &mut time), clock), (0, 0, !gettid() << 3 | 6));
+        assert_eq!((gettime(!3 << 3 | 6, &mut time), errno()), (-1, 22));
+    }
+    drop(end);
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_stream_is_scanned_and_opened_again() {
+    let path = std::env::temp_dir().join(format!("simee-elfload-scan-{}", std::process::id()));
+    std::fs::write(&path, "12 abc 3.5 [x y] 0x1f 7\nsecond 9").unwrap();
+    let name = CString::new(path.to_str().unwrap()).unwrap();
+    let (mut a, mut b, mut e, mut w, mut z) = (0, 0, 0f64, [0u8; 20], [0u8; 20]);
+    // SAFETY: functions of these types, with memory of this test's.
+    unsafe {
+        let f = f!(c"fopen", fn(*const c_char, *const c_char) -> *mut c_void)(name.as_ptr(), c"r".as_ptr());
+        let all = f!(c"fscanf", fn(*mut c_void, *const c_char, *mut c_int, *mut u8, *mut f64, *mut u8, *mut c_int) -> c_int);
+        let n = all(f, c"%d %19s %lf [%19[^]]] %x".as_ptr(), &mut a, w.as_mut_ptr(), &mut e, z.as_mut_ptr(), &mut b);
+        assert_eq!((n, a, text(&w), e, text(&z), b), (5, 12, "abc", 3.5, "x y", 31));
+        let one = f!(c"fscanf", fn(*mut c_void, *const c_char, *mut c_int) -> c_int);
+        assert_eq!((one(f, c"%d".as_ptr(), &mut a), a), (1, 7));
+        assert_eq!(one(f, c"%d".as_ptr(), &mut a), 0);
+        assert_eq!((one(f, c" second %d".as_ptr(), &mut a), a), (1, 9));
+        assert_eq!(one(f, c"%d".as_ptr(), &mut a), -1);
+        let freopen = f!(c"freopen", fn(*const c_char, *const c_char, *mut c_void) -> *mut c_void);
+        let f = freopen(name.as_ptr(), c"r".as_ptr(), f);
+        assert_eq!((one(f, c"%d".as_ptr(), &mut a), a), (1, 12));
+        assert_eq!((freopen(c"/none/x".as_ptr(), c"r".as_ptr(), f).is_null(), errno()), (true, 2));
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_browsers_library_finds_the_rest() {
+    /// `struct hostent`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Entry {
+        name: *const c_char,
+        aliases: *const *const c_char,
+        family: c_int,
+        length: c_int,
+        addresses: *const *const [u8; 4],
+    }
+    // SAFETY: functions of these types, with memory of this test's.
+    unsafe {
+        let shared = f!(c"ASharedMemory_create", fn(*const c_char, usize) -> c_int)(c"x".as_ptr(), 4096);
+        let keep = f!(c"ASharedMemory_setProt", fn(c_int, c_int) -> c_int);
+        let mmap = f!(c"mmap", fn(*mut c_void, usize, c_int, c_int, c_int, i64) -> *mut c_void);
+        let map = |p| mmap(std::ptr::null_mut(), 4096, p, 1, shared, 0).addr() as isize;
+        assert!(map(3) > 0);
+        assert_eq!(keep(shared, 1), 0);
+        assert_eq!((map(3), errno()), (-1, 1));
+        assert!(map(1) > 0);
+        assert_eq!((keep(shared, 3), errno()), (-1, 22));
+        assert_eq!((keep(9999, 1), errno()), (-1, 9));
+
+        let find_host = f!(c"gethostbyname", fn(*const c_char) -> *const Entry);
+        let e = *find_host(c"10.0.2.2".as_ptr());
+        assert_eq!((CStr::from_ptr(e.name), e.family, e.length, **e.addresses), (c"10.0.2.2", 2, 4, [10, 0, 2, 2]));
+        assert!((*e.aliases).is_null() && (*e.addresses.add(1)).is_null());
+        let error = f!(c"__get_h_errno", fn() -> *mut c_int);
+        assert_eq!((find_host(c"simee.invalid".as_ptr()).is_null(), *error()), (true, 1));
+        assert!(find_host(c"::1".as_ptr()).is_null());
+        let back = f!(c"gethostbyaddr", fn(*const [u8; 4], u32, c_int) -> *const Entry);
+        assert_eq!(CStr::from_ptr((*back(&[127, 0, 0, 1], 4, 2)).name), c"localhost");
+        assert!(back(&[4, 3, 2, 1], 4, 2).is_null());
+        assert_eq!(CStr::from_ptr(f!(c"inet_ntoa", fn(u32) -> *const c_char)(0x0100_007f)), c"127.0.0.1");
+
+        let toward = f!(c"nexttoward", fn(f64, std::arch::aarch64::uint64x2_t) -> f64);
+        let q = |q: u128| std::mem::transmute::<u128, std::arch::aarch64::uint64x2_t>(q);
+        let one = quad::of(1.0);
+        assert_eq!([toward(1.0, q(one)), toward(1.0, q(one + 1)), toward(1.0, q(one - 1))], [1.0, 1.0f64.next_up(), 1.0f64.next_down()]);
+        assert_eq!(toward(0.0, q(quad::of(-1.0))), -f64::from_bits(1));
+        assert!(toward(1.0, q(quad::of(f64::NAN))).is_nan());
+
+        let used = f!(c"mallinfo", fn() -> [usize; 10]);
+        let before = used();
+        let big = f!(c"malloc", fn(usize) -> *mut c_void)(5_000_000);
+        let after = used();
+        assert!(after[7] >= before[7] + 4_000_000 && after[4] >= after[7], "{before:?} {after:?}");
+        f!(c"free", fn(*mut c_void))(big);
+        let exec = f!(c"execv", fn(*const c_char, *const *const c_char) -> c_int);
+        let none = [std::ptr::null()];
+        assert_eq!((exec(c"/none/x".as_ptr(), none.as_ptr()), errno()), (-1, 2));
+        assert_eq!((exec(c"/usr".as_ptr(), none.as_ptr()), errno()), (-1, 13));
+        assert!((0..1024).contains(&f!(c"sched_getcpu", fn() -> c_int)()));
+
+        let link = std::env::temp_dir().join(format!("simee-elfload-link-{}", std::process::id()));
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        let name = CString::new(link.to_str().unwrap()).unwrap();
+        assert_eq!(f!(c"lutimes", fn(*const c_char, *const [[i64; 2]; 2]) -> c_int)(name.as_ptr(), &[[100, 5], [200, 6]]), 0);
+        assert_eq!(std::os::unix::fs::MetadataExt::mtime(&std::fs::symlink_metadata(&link).unwrap()), 200);
+        std::fs::remove_file(&link).unwrap();
+    }
+}
+
+#[test]
+fn a_double_as_a_long_double_keeps_its_place() {
+    use std::cmp::Ordering::{Equal, Less};
+    let all = [f64::NEG_INFINITY, f64::MIN, -1.5, -f64::MIN_POSITIVE, -f64::from_bits(3), -f64::from_bits(1), 0.0];
+    let all: Vec<f64> = all.into_iter().chain(all.iter().rev().skip(1).map(|d| -d)).collect();
+    for pair in all.windows(2) {
+        assert_eq!(quad::order(quad::of(pair[0]), quad::of(pair[1])), Some(Less), "{pair:?}");
+    }
+    assert_eq!((quad::order(quad::of(-0.0), quad::of(0.0)), quad::order(quad::of(f64::NAN), 0)), (Some(Equal), None));
+}
