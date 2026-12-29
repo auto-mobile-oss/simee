@@ -3022,9 +3022,11 @@ mod tests {
         env.set_display_name("phone", "Work phone").expect("renamed");
         let state = root.join("state");
         let own = sim_core::namespace::device_set(&state).path;
-        let set = own.display().to_string();
-        (s.fake_env_set, s.fake_state_dir) = (Some(Some(set.clone())), Some(state));
-        s.ios.use_set(Ok(Some(set)));
+        // As a call resolves it: macOS's `/tmp` is a link.
+        let named = |set: &std::path::Path| crate::params::device_set_with(&json!({"set": set.to_str()}), None).expect("a set");
+        let set = named(&own);
+        (s.fake_env_set, s.fake_state_dir) = (Some(set.clone()), Some(state));
+        s.ios.use_set(Ok(set));
         let mut resolved = |device: &str| crate::methods::resolve(&mut s, &json!({"device": device}));
         for device in ["booted", "Work phone"] {
             assert_eq!(resolved(device), Ok((sim_core::platform::Platform::Android, "phone".to_owned())), "{device}");
@@ -3033,14 +3035,14 @@ mod tests {
         assert!(err.contains("doesn't exist"), "{err}");
         assert!(!own.exists());
         // Another set that isn't there was named by somebody: no Android device stands in for its simulators.
-        let typo = root.join("typo");
-        s.ios.use_set(Ok(Some(typo.display().to_string())));
+        let typo = named(&root.join("typo"));
+        s.ios.use_set(Ok(typo.clone()));
         for device in ["booted", "Work phone"] {
             let err = crate::methods::resolve(&mut s, &json!({"device": device})).expect_err("a mistyped set");
             assert!(err.contains("typo doesn't exist"), "{device}: {err}");
         }
         // Named by the environment, it is still nobody's own.
-        s.fake_env_set = Some(Some(typo.display().to_string()));
+        s.fake_env_set = Some(typo);
         let err = crate::methods::resolve(&mut s, &json!({"device": "booted"})).expect_err("a mistyped set");
         assert!(err.contains("typo doesn't exist"), "{err}");
     }
