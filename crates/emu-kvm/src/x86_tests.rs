@@ -602,3 +602,61 @@ fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
     let moved = vm.clock_ns().expect("clock") - at;
     assert!((3_600_000_000_000..3_601_000_000_000).contains(&moved), "{moved}");
 }
+
+/// A guest that writes to each page of a new mapping stops at each of them; not where the VM has filled
+/// it first. And the spare vCPU that takes leaves the guest's clock as good as it was.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
+    const AT: u64 = 0x10_0000;
+    const LEN: u64 = 0x10_0000;
+    // mov ebx, AT; mov ecx, 256; l: mov [rbx], ecx; add ebx, 4096; dec ecx; jnz l; mov dx, 0x70; out dx, al
+    const FILL: [u8; 27] =
+        [0xbb, 0, 0, 0x10, 0, 0xb9, 0, 1, 0, 0, 0x89, 0x0b, 0x81, 0xc3, 0, 0x10, 0, 0, 0xff, 0xc9, 0x75, 0xf4, 0x66, 0xba, 0x70, 0, 0xee];
+    let exits = |ready: bool| {
+        let (vm, mut vcpus, ram) = long_mode_vm(1, &FILL, |vm| vm.split_irqchip().expect("irqchip"));
+        if ready {
+            assert!(vm.can_make_ready(), "Linux 6.11 or newer");
+            let kvm = crate::open().expect("open");
+            let spare = vm.create_vcpu(crate::SPARE_VCPU).expect("spare");
+            spare.set_cpuid(&kvm.supported_cpuid().expect("cpuid"), 0, 1, kvm.tsc_deadline()).expect("cpuid");
+            vm.set_spare_vcpu(spare);
+        }
+        // SAFETY: a new descriptor of an anonymous file, owned by `file` alone.
+        let file = unsafe {
+            let fd = libc::memfd_create(c"blob".as_ptr(), libc::MFD_CLOEXEC);
+            assert!(fd >= 0, "memfd");
+            <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd)
+        };
+        file.set_len(LEN).expect("size");
+        let blob = GuestRam::map_shared(AT, LEN, std::os::fd::AsFd::as_fd(&file), 0).expect("blob");
+        let host = blob.host_range(AT, LEN as usize).expect("range");
+        let ahead = 5_000_000u64.wrapping_sub(crate::host_tsc());
+        vcpus[0].set_tsc_offset(ahead).expect("offset");
+        vm.set_spare_tsc_offset(ahead).expect("the spare's offset");
+        vm.map_raw(host, AT).expect("map");
+        vm.make_ready(host, AT);
+        let counters = vcpus[0].counters().expect("counters").expect("Linux 5.14 or newer");
+        assert!(matches!(vcpus[0].run().expect("run"), Exit::IoOut { port: 0x70, .. }));
+        let mut last = [0; 4];
+        blob.read(AT + LEN - 0x1000, &mut last).expect("read");
+        assert_eq!(u32::from_le_bytes(last), 1, "the guest filled it");
+        let steady = vm.clock_is_steady();
+        vm.unmap_raw(AT, LEN as usize).expect("unmap");
+        drop(ram);
+        (counters.read().expect("counters").exits, steady)
+    };
+    let ((without, clock), (with, clock_with)) = (exits(false), exits(true));
+    assert!(without >= 256, "{without} exits");
+    assert!(with < 64, "{with} exits with the pages there, {without} without");
+    assert_eq!(clock_with, clock, "whether kvm-clock is steady");
+}
+
+/// Taking a slot away leaves the guest its other memory's mappings, where this kernel can.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_slot_that_goes_takes_only_its_own_mappings() {
+    let (vm, _vcpus, _ram) = long_mode_vm(1, &[0xf4], |_| ());
+    let known = vm.keep_mappings_of_other_slots().expect("asked");
+    assert!(known, "Linux 6.12 or newer");
+}

@@ -22,6 +22,9 @@ pub struct HostAppArgs {
     /// A file of steps, one a line, done before the `--step`s; empty lines and those that start with # are passed over.
     #[arg(long)]
     pub steps_file: Option<String>,
+    /// A permission the app starts with (repeat), as if you had given it before, such as android.permission.MANAGE_EXTERNAL_STORAGE.
+    #[arg(long)]
+    pub grant: Vec<String>,
     /// End the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
@@ -64,6 +67,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
     let mut p = json!({"apk": abs(&a.apk)});
     if !steps.is_empty() {
         p["steps"] = json!(steps);
+    }
+    if !a.grant.is_empty() {
+        p["grant"] = json!(a.grant);
     }
     for (k, v) in [("activity", a.activity.clone()), ("backend", a.backend.clone()), ("system_image", a.system_image.as_deref().map(abs))] {
         if let Some(v) = v {
@@ -136,6 +142,7 @@ mod tests {
             activity: None,
             steps: vec![],
             steps_file: None,
+            grant: vec![],
             strict: false,
             no_sandbox: false,
             timeout_s: None,
@@ -156,6 +163,7 @@ mod tests {
         let p = params(&HostAppArgs {
             steps_file: Some(file.to_string_lossy().into_owned()),
             steps: vec!["screenshot a.png".into(), "screenshot".into(), "text  x ".into()],
+            grant: vec!["android.permission.CAMERA".into()],
             strict: true,
             no_sandbox: true,
             timeout_s: Some(9),
@@ -164,6 +172,7 @@ mod tests {
         .expect("params");
         let shot = format!("screenshot {}", cwd.join("a.png").display());
         assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
+        assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }
