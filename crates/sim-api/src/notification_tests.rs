@@ -58,6 +58,10 @@ struct Phone {
     banner: u64,
     /// The cells' keys have changed since the first read of them.
     moved: bool,
+    /// iOS 26.5: a closed stack takes no click, only a touch.
+    deaf: bool,
+    /// Reads the unlocked lock screen slides away for, drawn as an open Notification Center.
+    leaving: i32,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -198,6 +202,10 @@ impl Io for Phone {
             return Ok(frame("android", source, windows));
         }
         let mut inside = Vec::new();
+        if self.leaving > 0 && self.open {
+            self.leaving -= 1;
+            self.open = self.leaving > 0;
+        }
         if self.locked {
             inside.push(n("proud-lock", "", [0, 0, 10, 10], &[], vec![]));
         }
@@ -260,8 +268,10 @@ impl Io for Phone {
                 return Ok(json!({"apps": [{"bundle_id": "a.chat", "label": "Chat"}, {"bundle_id": "a.chat.beta", "label": "Beta"}]}));
             }
             "foreground" => return Ok(json!({"locked": self.locked})),
-            "wake_and_unlock" => self.locked = false,
+            "wake_and_unlock" => (self.locked, self.open) = (false, self.leaving > 0),
             "global_action" if call["action"] == "notifications" => self.open = self.now >= self.banner,
+            "act" if self.deaf && !self.expanded && call["action"] == "click" => return Ok(json!({"accepted": false})),
+            "tap" if self.ios && !self.grouped.is_empty() && !self.expanded => self.expanded = true,
             "act" if self.moved => {
                 self.moved = false;
                 return Err("stale: window 5 has no node `cell` now".into());
@@ -432,10 +442,10 @@ fn ios_taps_through_a_stack_and_the_open_button() {
     assert_eq!((&r["notification"]["text"], f.open), (&json!("Ship it"), false));
     // Open, the stack, the row, its Open button; the app is in front, so no Home.
     assert_eq!(f.methods(), ["global_action", "act", "act", "tap"]);
-    // A row whose key changed under the first tap is read again.
+    // A row whose key changed under the first click is read again, and touched.
     let mut f = Phone { grouped: vec!["Ada", "Bob"], moved: true, ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opened");
-    assert_eq!(f.methods(), ["global_action", "act", "act", "act", "tap"]);
+    assert_eq!(f.methods(), ["global_action", "act", "tap", "act", "tap"]);
 }
 
 #[test]
@@ -624,4 +634,24 @@ fn source_is_store_or_screen_and_ioss_own() {
     assert!(asks(Platform::Ios, "shade").expect_err("no such one").contains("not `shade`"));
     assert!(asks(Platform::Android, "screen").expect_err("Android").contains("iOS's"));
     assert_eq!(list_drawn(&mut iphone(&TWO), &json!({"device": "d"}), None).expect("rows").get("fallback_reason"), None);
+}
+
+#[test]
+fn a_stack_that_takes_no_click_is_touched() {
+    for storeless in [false, true] {
+        let mut f = Phone { grouped: vec!["Ada", "Bob"], deaf: true, storeless, ..iphone(&TWO) };
+        f.call(json!({"action": "dismiss", "title": "Ada"})).expect("dismissed");
+        assert_eq!((f.notes.len(), f.notes[0].0), (1, "Bob"), "{:?}", f.sent);
+        // The middle of the stack.
+        assert!(f.sent.iter().any(|(m, c)| m == "tap" && (&c["x"], &c["y"]) == (&json!(200), &json!(245))), "{:?}", f.sent);
+    }
+}
+
+#[test]
+fn the_lock_screen_sliding_away_is_no_open_notification_center() {
+    let mut f = Phone { locked: true, leaving: 4, ..iphone(&TWO) };
+    f.call(json!({"action": "dismiss", "title": "Ada", "unlock": true})).expect("dismissed");
+    assert_eq!((f.notes.len(), f.notes[0].0), (1, "Bob"));
+    let opened = f.sent.iter().position(|(m, c)| m == "global_action" && c["action"] == "notifications").expect("opened");
+    assert!(f.sent[..opened].iter().all(|(m, _)| m != "swipe"), "{:?}", f.sent);
 }

@@ -104,6 +104,80 @@ fn screenshot_native_and_stock_agree_on_android() {
     screenshot_parity(&avd);
 }
 
+/// Keys as Android received them (#5656), under simee's emu or a stock emulator: `key`'s Back and
+/// `button`'s Home each take Settings away, by every backend that runs here, and `type`, `select`
+/// and `key` by usage change the text of Settings' search field. A stock emulator refuses the native
+/// path (its console passes no key on), and `auto` falls back there.
+#[test]
+#[ignore = "needs a booted AVD (API 33+) in SIMEE_E2E_AVD"]
+fn keys_reach_android_by_every_backend() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    const SETTINGS: &str = "com.android.settings";
+    let mut session = sim_api::Session::default();
+    // A search left open keeps its text, which would be typed after.
+    close_settings(&mut session, &avd);
+    let mut call = |method: &str, mut p: Value| {
+        p["device"] = json!(avd);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    let front = |call: &mut dyn FnMut(&str, Value) -> Result<Value, String>| {
+        call("foreground", json!({})).map(|f| f["bundle_id"].as_str().unwrap_or_default().to_owned()).unwrap_or_default()
+    };
+    let mut ran = Vec::new();
+    for (method, press) in [("key", json!({"android_keycode": "BACK"})), ("button", json!({"button": "home"}))] {
+        for backend in ["auto", "native", "stock"] {
+            call("terminate", json!({"bundle_id": SETTINGS})).ok();
+            call("launch", json!({"bundle_id": SETTINGS})).expect("launch");
+            until("Settings in front", &mut || front(&mut call) == SETTINGS);
+            let mut p = press.clone();
+            p["backend"] = json!(backend);
+            match call(method, p) {
+                Err(e) if backend == "native" && e.contains("stock emulator") => ran.push(format!("{method} native refused")),
+                Err(e) => panic!("{method} {backend}: {e}"),
+                Ok(out) => {
+                    ran.push(format!("{method} {backend} by {}", out["backend_used"]));
+                    until(&format!("{method} {backend} left Settings in front: {out}"), &mut || front(&mut call) != SETTINGS);
+                }
+            }
+        }
+    }
+    eprintln!("{avd}: {ran:?}");
+
+    // What the field holds after each call, read from the screen.
+    let adb = |args: &str| {
+        let android = sim_android::Android::default();
+        let adb = android.device(&avd).and_then(|d| d.adb(&android)).expect("adb");
+        adb.shell_unlisted(args, std::time::Duration::from_secs(20)).expect(args).1
+    };
+    let field = || {
+        adb(
+            "uiautomator dump /data/local/tmp/simee-keys.xml >/dev/null 2>&1; cat /data/local/tmp/simee-keys.xml; rm -f /data/local/tmp/simee-keys.xml",
+        )
+    };
+    adb("am start -W -a android.settings.APP_SEARCH_SETTINGS");
+    until("the search field", &mut || field().contains("class=\"android.widget.EditText\""));
+    let mut holds = |method: &str, p: Value, text: &str| {
+        let out = call(method, p.clone()).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+        until(&format!("{text:?} after {method} {p} ({out})"), &mut || field().contains(&format!("text=\"{text}\"")));
+    };
+    holds("type", json!({"text": "hello world"}), "hello world");
+    holds("select", json!({"extent": "left", "count": 3}), "hello world");
+    holds("type", json!({"text": "x"}), "hello wox");
+    holds("key", json!({"usage": 0x2a}), "hello wo");
+    holds("type", json!({"text": "Wifi 5%s it's", "clear": true}), "Wifi 5%s it's");
+    close_settings(&mut session, &avd);
+}
+
 /// An overlay display (#4101) shot and tapped both ways: one size, one picture. The overlay setting is
 /// put back as it was found.
 #[test]
@@ -801,7 +875,7 @@ fn notification_post_native_and_stock_agree_on_android() {
 /// same report for a package with verified domains (`SIMEE_E2E_LINKS_APP`, else Google Messages,
 /// which Google images carry), with and without a user's selections.
 #[test]
-#[ignore = "needs a booted AVD (API 31+) in SIMEE_E2E_AVD"]
+#[ignore = "needs a booted AVD (API 33+) in SIMEE_E2E_AVD"]
 fn app_links_native_and_stock_agree_on_android() {
     let _device = device_lock();
     let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {

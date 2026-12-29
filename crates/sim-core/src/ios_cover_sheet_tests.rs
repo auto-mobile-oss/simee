@@ -73,6 +73,15 @@ fn ios_cover_sheet_window_with_clock_is_the_tray() {
     assert_eq!(detect(&frame(root, "ios")), nc(false));
 }
 
+/// As iOS 26.5 draws a scrolled list: it has no name, and the clock is gone.
+#[test]
+fn ios_cover_sheet_window_with_a_cell_is_the_tray() {
+    let cell = n("ListCell", "UIView", vec![n("NotificationShortLookView", "UIView", vec![])]);
+    assert_eq!(detect(&frame(n("SBCoverSheetWindow", "UIWindow", vec![cell.clone()]), "ios")), nc(true));
+    // A banner's row, in another window.
+    assert_eq!(detect(&frame(n("SBBannerWindow", "UIWindow", vec![cell]), "ios")), None);
+}
+
 #[test]
 fn ios_cover_sheet_window_without_clock_or_list_is_nothing() {
     assert_eq!(detect(&frame(n("SBCoverSheetWindow", "UIWindow", vec![]), "ios")), None);
