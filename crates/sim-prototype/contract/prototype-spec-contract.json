@@ -28014,20 +28014,23 @@
       "android": "material"
     },
     "chip": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no chip. The node is a gray capsule that is filled while it is selected, as over a list of search results."
     },
     "card": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no card. The node is a rounded panel in the system's own surface colors, as in an inset list."
     },
     "iconButton": {
       "ios": "native",
       "android": "material"
     },
     "fab": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no floating action button. The node is the system's prominent button, round or a capsule, on glass since iOS 26."
     },
     "segmentedButton": {
       "ios": "native",
@@ -28042,8 +28045,9 @@
       "android": "neutral"
     },
     "badge": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS puts badges on tabs and app icons only. The node is drawn like a tab's."
     },
     "progress": {
       "ios": "convention",
