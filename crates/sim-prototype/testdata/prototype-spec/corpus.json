@@ -191,6 +191,7 @@
     "media-video-node-limit.json",
     "media-video-player-captions.json",
     "media-video-player-fullscreen.json",
+    "media-video-player-pip.json",
     "media-video-player-screen-named-data.json",
     "media-video-player.json",
     "media-video-poster-exact-image-limit.json",
@@ -1242,6 +1243,7 @@
     "media-video-player-inline-without-id.json",
     "media-video-player-negative-start.json",
     "media-video-player-no-source.json",
+    "media-video-player-pip-not-boolean.json",
     "media-video-player-position-key-not-number.json",
     "media-video-player-position-key-undeclared.json",
     "media-video-player-requires-undeclared.json",
@@ -2192,6 +2194,7 @@
     "strict-gate-prototype_platform_mediaLibrary_v1.json",
     "strict-gate-prototype_platform_media_fullscreen_v1.json",
     "strict-gate-prototype_platform_media_items_v1.json",
+    "strict-gate-prototype_platform_media_pip_v1.json",
     "strict-gate-prototype_platform_media_queue_v1.json",
     "strict-gate-prototype_platform_media_v1.json",
     "strict-gate-prototype_platform_namespace_v1.json",
@@ -3124,6 +3127,11 @@
     ],
     "media-video-player-fullscreen.json": [
       "prototype_platform_media_fullscreen_v1",
+      "prototype_platform_media_v1",
+      "prototype_platform_v1"
+    ],
+    "media-video-player-pip.json": [
+      "prototype_platform_media_pip_v1",
       "prototype_platform_media_v1",
       "prototype_platform_v1"
     ],
