@@ -112,8 +112,12 @@ pub(crate) fn path<'a, N: Hit>(root: &'a N, x: i32, y: i32, shown: &dyn Fn(&N) -
 /// A split view's column (a sidebar, the page beside it).
 const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
-/// `node`'s children, topmost first: the later over the earlier, but a split view's narrower column
-/// over a wider one it lies on. iOS 27.2 lists Settings' page, as wide as the screen, after the
+/// The dialog a web page's `alert`, `confirm` or `prompt` shows in Safari, as large as the page. iOS
+/// 27.2 lists it before the page it is drawn over.
+const PAGE_DIALOG: &str = "SFDialogView";
+
+/// `node`'s children, topmost first: the later over the earlier, but a page's dialog over the page
+/// ([`PAGE_DIALOG`]), and a split view's narrower column over a wider one it lies on. iOS 27.2 lists Settings' page, as wide as the screen, after the
 /// sidebar drawn over its left part (an unfolded iPhone Duo, #3055).
 fn topmost_first<N: Hit>(node: &N) -> Vec<&N> {
     let mut children: Vec<&N> = node.children().iter().rev().collect();
@@ -125,6 +129,8 @@ fn topmost_first<N: Hit>(node: &N) -> Vec<&N> {
     for (slot, c) in slots.into_iter().zip(columns) {
         children[slot] = c;
     }
+    // Stable: the rest stay as listed.
+    children.sort_by_key(|c| c.native("class").and_then(Value::as_str) != Some(PAGE_DIALOG));
     children
 }
 

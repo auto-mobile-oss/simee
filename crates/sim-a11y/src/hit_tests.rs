@@ -83,3 +83,28 @@ fn a_split_views_sidebar_is_over_the_page_it_lies_on() {
     // Other views: the later is on top, as drawn.
     assert_eq!(split("UIView")(480), [None, None]);
 }
+
+/// A web page's dialog in Safari (iOS 27.2) is listed before the page it is drawn over, so the page
+/// was what its OK button's pixel hit.
+#[test]
+fn a_web_pages_dialog_is_over_the_page() {
+    let node = |key: &str, role: &str, label: Option<&str>, class: &str, y: i32, height: i32, children: Vec<serde_json::Value>| {
+        serde_json::json!({"key": key, "id": key, "role": role, "label": label, "order": 1, "enabled": true,
+            "bounds": {"x": 0, "y": y, "width": 1206, "height": height}, "actions": [], "native": {"class": class}, "children": children})
+    };
+    let hit = |class: &str| {
+        let ok = node("ok", "button", Some("OK"), "UIButton", 1352, 99, vec![]);
+        let dialog =
+            node("dialog", "group", None, class, 0, 2622, vec![node("box", "group", None, "SFDialogContentView", 1034, 447, vec![ok])]);
+        let page = node("page", "web", None, "WKScrollView", 0, 2622, vec![]);
+        let mut v: serde_json::Value = serde_json::from_str(SWIFTUI).expect("json");
+        let app = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["kind"] == "app").expect("app");
+        app["root"] =
+            node("root", "group", None, "UIWindow", 0, 2622, vec![node("view", "web", None, "_SFWebView", 0, 2622, vec![dialog, page])]);
+        app["bounds"] = app["root"]["bounds"].clone();
+        both(&v.to_string(), 600, 1400).map(|n| n.1)
+    };
+    assert_eq!(hit("SFDialogView"), [Some("OK".to_owned()), Some("OK".to_owned())]);
+    // Any other view: the later is on top, as drawn.
+    assert_eq!(hit("UIView"), [None, None]);
+}

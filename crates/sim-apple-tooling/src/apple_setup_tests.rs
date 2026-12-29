@@ -31,6 +31,7 @@ fn full() -> Probe {
         homebrew_ask: false,
         arm64: true,
         installer: INSTALLER.into(),
+        can_sudo: Some(true),
     }
 }
 
@@ -268,4 +269,16 @@ fn versions_parse() {
 </dict>
 </plist>"#;
     assert_eq!(license_id(plist).as_deref(), Some("EA2002"));
+}
+
+#[test]
+fn a_user_without_sudo_is_told_before_the_run() {
+    let mut p = full();
+    p.can_sudo = Some(false);
+    assert_eq!(plan(&p, &ios()).notes, Vec::<String>::new(), "nothing needs root");
+    p.installed[1].first_launch_done = Some(false);
+    let notes = plan(&p, &ios()).notes;
+    assert!(notes.len() == 1 && notes[0].contains("needs_admin") && notes[0].contains("prepare --print"), "{notes:?}");
+    p.can_sudo = Some(true);
+    assert_eq!(plan(&p, &ios()).notes, Vec::<String>::new());
 }

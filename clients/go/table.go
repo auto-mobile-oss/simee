@@ -9,7 +9,7 @@ var methodHashes = [...]uint64{
 	0x610956c89d8b9276, // identity
 	0xfed5f303966e4063, // host
 	0x966b3467d90e71b3, // devtools
-	0xf9500d23bd1f361d, // doctor
+	0x15f776fd6d549077, // doctor
 	0x0e5e2d31c838e731, // devices_usage
 	0xb9ad6a8e7e37a9d9, // memory_sample
 	0x2850c3f778c62ac6, // form_factors
@@ -17,8 +17,8 @@ var methodHashes = [...]uint64{
 	0xd25a0a8a9f9a6222, // runtimes
 	0x514484e24accdf1d, // devices_partial
 	0xea7d8589f8e5c1b3, // runtimes_partial
-	0xacbb39003fd5b261, // tooling_inventory
-	0x6d1d38ec9bd55c32, // tooling_check
+	0x6c832e8f69797e14, // tooling_inventory
+	0x104d3de96609203a, // tooling_check
 	0xaccc4b476735ee02, // tooling_sdk
 	0x1797cf1976057430, // tooling_install
 	0x316846b012011f3f, // tooling_images
@@ -29,9 +29,9 @@ var methodHashes = [...]uint64{
 	0xfe500d8a63904f91, // storage
 	0x71bc8da69603ea35, // reclaim
 	0x31f502df627db2fb, // storage_mark
-	0x69e66784e04ce562, // tooling_setup_plan
-	0x67fe84e15a74125a, // tooling_xcode
-	0x1539efcc270c841a, // tooling_setup
+	0x383872a816ddfd86, // tooling_setup_plan
+	0xacafeacec686705e, // tooling_xcode
+	0xbc10e9c3f67d713f, // tooling_setup
 	0xb10f3ac58c84c09e, // tooling_policy
 	0xdfd26c0ff1c4f0cd, // tooling_pin
 	0x9cceb53c564ac5fb, // device_types
@@ -282,7 +282,7 @@ var methodHashes = [...]uint64{
 	0xbdb17f38efcd8f7a, // observe
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
-	0x3abe08b5eedae11e, // act
+	0x435a10f27cfe8319, // act
 	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
