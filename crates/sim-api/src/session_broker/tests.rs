@@ -639,7 +639,9 @@ fn a_device_named_like_the_hardware_is_not_that_hardware() {
 fn session_open_makes_only_the_namespaces_own_device_set() {
     let dir = state_dir("own-set");
     let resolved = |p: &Path| crate::params::device_set_with(&json!({"set": p.to_str()}), None).expect("a set").expect("named");
-    let own = PathBuf::from(resolved(&dir.join("ios-set")));
+    let own = PathBuf::from(resolved(&dir.join("ios-set.noindex")));
+    // What an older simee called it, for a server that has it in its environment.
+    assert!(is_own_set(&dir, own.to_str().expect("utf-8")) && is_own_set(&dir, &resolved(&dir.join("ios-set"))));
     let p = json!({"requirements": {"platform": "ios", "hardware": {"exact": "iPhone18,3"}}});
     let ios = |set: &Path| {
         let mut t = Fake::new(&[]);
@@ -1011,9 +1013,9 @@ fn requirement_resolve_lists_the_runtimes_its_hardware_runs_on() {
 fn requirement_resolve_answers_before_a_namespaces_set_is_made() {
     let dir = state_dir("resolve-set");
     let mut t = Fake::new(&[]);
-    (t.platform, t.set) = ("ios", Some(dir.join("ios-set")));
+    let set = sim_core::namespace::device_set(&dir).path;
+    (t.platform, t.set) = ("ios", Some(set.clone()));
     let p = json!({"requirements": {"platform": "ios"}});
-    let set = dir.join("ios-set");
     std::fs::create_dir_all(&*dir).expect("state");
     let named = crate::params::device_set_with(&json!({"set": set}), None).expect("set").expect("a set");
     assert!(lacks_own_set(&dir, &named, &p));
@@ -1045,6 +1047,35 @@ fn session_recovery_reattaches_a_live_device_and_releases_a_missing_one() {
     assert_eq!(failed["receipt"]["release"]["outcome"], "destroyed");
     // The live one still closes.
     assert_eq!(close(&mut after, &dir, &json!({"session": live}), 6_000).expect("closes")["released"], true);
+}
+
+/// #6026: an older simee's session is on a device in `ios-set`, while this one lists `ios-set.noindex`.
+#[test]
+fn a_session_on_a_device_in_the_namespaces_other_set_is_not_lost() {
+    const OLD: &str = "409409A0-0000-4000-8000-000000000409";
+    const NEW: &str = "409409A0-0000-4000-8000-000000000410";
+    let dir = state_dir("both-sets");
+    let plist = |set: &str, udid: &str| dir.join(set).join(udid).join("device.plist");
+    for file in [plist("ios-set", OLD), plist("ios-set.noindex", NEW)] {
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("device");
+        std::fs::write(file, "").expect("plist");
+    }
+    let with = |udid: &str| {
+        let mut t = Fake::new(&[(udid, "Booted")]);
+        t.platform = "ios";
+        t
+    };
+    let session = open(&mut with(OLD), &dir, &json!({"requirements": {"platform": "ios"}}), 1_000).expect("opens")["session"].clone();
+    let state = |now: u64| {
+        let all = list(&mut with(NEW), &dir, &json!({"all": true}), now).expect("lists");
+        assert_eq!(all["sessions"][0]["session"], session, "{all}");
+        all["sessions"][0]["state"].clone()
+    };
+    let store = Store::new(&dir);
+    super::feed::look(&mut with(NEW), &store);
+    assert_eq!(state(2_000), "open");
+    std::fs::remove_file(plist("ios-set", OLD)).expect("deleted");
+    assert_eq!(state(3_000), "failed", "in neither set");
 }
 
 #[test]

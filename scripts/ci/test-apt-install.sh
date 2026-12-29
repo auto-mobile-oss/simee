@@ -118,7 +118,8 @@ check "no packages is a usage error" "$(is test $? -eq 2)"
 bare=$(grep -n 'apt-get install' "$root/.github/workflows/ci.yml" | grep -v '^ *#' || true)
 check "ci.yml has no bare apt-get install" "$(is test -z "$bare")"
 check "the script is executable, as the workflows run it" "$(is test -x "$script")"
-check "the linux job installs nasm and mold through the script" "$(is grep -q 'scripts/ci/apt-install.sh nasm mold' "$root/.github/workflows/ci.yml")"
+check "the linux job installs mold through the script" "$(is grep -q 'scripts/ci/apt-install.sh mold' "$root/.github/workflows/ci.yml")"
+check "the linux job installs the pinned nasm" "$(is grep -q 'scripts/ci/nasm.sh' "$root/.github/workflows/ci.yml")"
 check "the linux jobs fetch the pinned ffmpeg, falling back to the script" "$(is grep -q 'scripts/ci/ffmpeg-fetch.sh' "$root/.github/workflows/ci.yml")"
 check "ffmpeg-fetch.sh is executable, or every job falls back to apt" "$(is test -x "$root/scripts/ci/ffmpeg-fetch.sh")"
 

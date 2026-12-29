@@ -1360,14 +1360,16 @@ fn with_ios<T>(s: &mut dyn Ctx, f: impl FnOnce(&dyn Host, &mut dyn IosHost, &Env
 
 /// The shim to insert: `explicit` (`SIMEE_CAMERA_SHIM`), else `ios-camera/` beside the simee
 /// executable or one directory up (`target/ios-camera`, where `shims/ios-camera/build.sh` puts it
-/// for `target/{debug,release}/simee`). Its hooks must be beside it. A missing shim names the
+/// for `target/{debug,release}/simee`), around the path simee was run by and then the file it links
+/// to. Its hooks must be beside it. A missing shim names the
 /// build command.
 pub fn find_shim(explicit: Option<PathBuf>, exe: Option<PathBuf>) -> Result<PathBuf, String> {
     let candidates: Vec<PathBuf> = match explicit {
         Some(path) => vec![std::path::absolute(&path).unwrap_or(path)],
         None => {
-            let dir = exe.as_deref().and_then(Path::parent);
-            dir.into_iter().flat_map(|d| [d.join("ios-camera").join(SHIM), d.parent().unwrap_or(d).join("ios-camera").join(SHIM)]).collect()
+            let exes = exe.as_deref().map(sim_core::exe::invoked_and_linked).unwrap_or_default();
+            let dirs = exes.iter().filter_map(|e| e.parent());
+            dirs.flat_map(|d| [d.join("ios-camera").join(SHIM), d.parent().unwrap_or(d).join("ios-camera").join(SHIM)]).collect()
         }
     };
     for shim in &candidates {

@@ -248,6 +248,57 @@ final class PrototypeMediaModuleTests: XCTestCase {
         XCTAssertEqual(player(module, "a")?["captionTrack"], .string(""), "one that can't be read is passed over")
     }
 
+    func testOnePlayerFillsTheWindowAtATimeAsLongAsANodeDrawsIt() async throws {
+        let module = try module()
+        let events = module.events
+        var shown: PrototypeVideoSlot?
+        module.onFullscreen = { shown = $0 }
+        let undrawn = await call(module, "enterFullscreen")
+        XCTAssertEqual(undrawn, .failure(.unavailable, "no videoPlayer on screen shows 'main'"))
+
+        let main = try PrototypeVideoSlot(
+            playerId: "main", video: JSONDecoder().decode(PrototypeVideoNode.self, from: Data("{}".utf8))
+        )
+        let inline = NSObject(), over = NSObject()
+        module.enter(main)
+        module.draw(main, inline)
+        await call(module, "enterFullscreen")
+        XCTAssertTrue(shown === main)
+        XCTAssertEqual(player(module)?["fullscreen"], .bool(true))
+        let clip = try XCTUnwrap(engine.players.first)
+        module.drawFull(main, over)
+        XCTAssertTrue(clip.surface === over)
+        module.drawFull(main, nil)
+        XCTAssertTrue(clip.surface === inline)
+
+        let other = try slot("a")
+        module.enter(other)
+        module.toggleFullscreen(other)
+        XCTAssertTrue(shown === other)
+        await call(module, "exitFullscreen")
+        XCTAssertTrue(shown === other, "another player's call leaves it")
+        module.leave(other)
+        XCTAssertNil(shown)
+        XCTAssertFalse(module.exitFullscreen())
+
+        module.toggleFullscreen(main)
+        XCTAssertTrue(module.exitFullscreen())
+        module.toggleFullscreen(main)
+        clip.fail(.decode, "broken")
+        XCTAssertNil(shown, "a player that fails says so in its place")
+        let failed = await call(module, "enterFullscreen")
+        XCTAssertEqual(failed, .failure(.unavailable, "decode: broken"))
+        let modes = try await drain(events, module, keeping: Self.clip + ",")
+            .filter { $0.event == "media.fullscreenChanged" }
+            .compactMap { event -> String? in
+                guard let data = event.data.objectFields, case let .bool(full)? = data["fullscreen"] else { return nil }
+                return "\(data["player"]?.stringValue ?? "") \(full)"
+            }
+        XCTAssertEqual(modes, [
+            "main true", "main false", "a true", "a false", "main true", "main false", "main true", "main false",
+        ])
+    }
+
     func testTrackIdsAreToldApartByTheirCodeUnits() async throws {
         let module = try module("", data: #"{"one":[{"startMs":0,"endMs":9,"text":"1"}],"#
             + #""two":[{"startMs":0,"endMs":9,"text":"2"}]}"#)
@@ -469,7 +520,10 @@ final class PrototypeMediaModuleTests: XCTestCase {
         let base = PrototypePlatformRegistry(modules: [
             PrototypeMediaModule(engine: engine, library: library, interval: nil),
         ])
-        XCTAssertEqual(base.capabilities.filter { $0.contains("media") }, ["prototype_platform_media_v1"])
+        XCTAssertEqual(
+            base.capabilities.filter { $0.contains("media") },
+            ["prototype_platform_media_fullscreen_v1", "prototype_platform_media_v1"]
+        )
         let one = base.forPresentation()
         XCTAssertFalse(one.modules["media"] as? PrototypeMediaModule === base.modules["media"] as? PrototypeMediaModule)
         XCTAssertTrue(try one.configureMedia(for: spec(Self.clip)))
