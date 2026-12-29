@@ -12,6 +12,16 @@ const PRIVATE_ANONYMOUS: c_int = 0x1002;
 pub type Key = c_ulong;
 pub type AtFork = Option<unsafe extern "C" fn()>;
 
+/// `malloc_statistics_t`: how much memory is given out, and how much was taken for it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Heap {
+    pub blocks: u32,
+    pub used: usize,
+    pub most: usize,
+    pub taken: usize,
+}
+
 /// `div_t` and `ldiv_t`: what `div` and `ldiv` answer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +280,8 @@ unsafe extern "C" {
     pub fn vsnprintf_l(to: *mut c_char, size: usize, l: P, format: S, list: P) -> c_int;
     pub fn vswprintf_l(to: *mut u32, size: usize, l: P, format: *const u32, list: P) -> c_int;
     pub fn vsscanf_l(text: S, l: P, format: S, list: P) -> c_int;
+    pub fn vfscanf_l(f: P, l: P, format: S, list: P) -> c_int;
+    pub fn freopen(path: S, mode: S, f: P) -> P;
     // Streams.
     pub static __stdinp: P;
     pub static __stdoutp: P;
@@ -521,6 +533,10 @@ unsafe extern "C" {
     pub fn atof(s: S) -> f64;
     pub fn div(a: c_int, b: c_int) -> Division<c_int>;
     pub fn ldiv(a: c_long, b: c_long) -> Division<c_long>;
+    pub fn inet_ntoa(address: u32) -> *mut c_char;
+    pub fn pthread_cpu_number_np(to: *mut usize) -> c_int;
+    pub fn proc_pidinfo(process: c_int, what: c_int, which: u64, to: P, size: c_int) -> c_int;
+    pub fn malloc_zone_statistics(zone: P, to: *mut Heap);
     pub fn imaxabs(n: i64) -> i64;
     pub fn arc4random() -> u32;
     pub fn arc4random_uniform(end: u32) -> u32;

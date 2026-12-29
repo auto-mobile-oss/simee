@@ -743,3 +743,46 @@ putenv	ours	yes	-	read	pairs with getenv: the overlay getenv reads (process.rs)
 __pthread_cleanup_push	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
 __pthread_cleanup_pop	ours	no	-	read	bionic's cleanup record, not glibc's (threads.rs)
 __tls_get_addr	ours	no	-	read	x86-64 only: where a thread-local variable of a library is, from its module and offset (os/linux/thread.rs)
+pthread_getcpuclockid	same	yes	-	read	
+fscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vfscanf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+vprintf	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+freopen	shim	yes	-	read	answers /system/fonts itself (fonts.rs), and refuses the three streams simee reads
+vsyslog	shim	yes	-	read	`%Lf` and `%Lg` take a 128-bit long double: the format is read here (print.rs)
+lutimes	same	yes	timeval	measured	
+execve	ours	yes	-	read	no program is started here: process.rs
+execv	ours	yes	-	read	no program is started here: process.rs
+mallinfo	shim	yes	-	read	glibc's struct has ints where Android's has size_t
+sched_getcpu	same	yes	-	read	
+ASharedMemory_setProt	ours	no	-	read	Android-only functions; process.rs
+imaxdiv	same	yes	ldiv_t	measured	
+lldiv	same	yes	ldiv_t	measured	
+nexttoward	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+nexttowardf	shim	yes	-	read	long double: 128-bit on Android, 80-bit in glibc (quad.rs)
+inet_ntoa	same	yes	in_addr	measured	
+gethostbyname	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+gethostbyname2	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+gethostbyaddr	ours	yes	-	read	names are answered here, as there is no network: sockets.rs
+__get_h_errno	ours	no	-	read	goes with gethostbyname: sockets.rs
+getprotobyname	ours	yes	-	read	Android answers none: sockets.rs
+getprotobynumber	ours	yes	-	read	Android answers none: sockets.rs
+ASystemFontIterator_open	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_next	ours	no	-	read	Android-only functions; fonts.rs
+ASystemFontIterator_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_close	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getFontFilePath	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getWeight	ours	no	-	read	Android-only functions; fonts.rs
+AFont_isItalic	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getLocale	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getCollectionIndex	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisCount	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisTag	ours	no	-	read	Android-only functions; fonts.rs
+AFont_getAxisValue	ours	no	-	read	Android-only functions; fonts.rs
+APerformanceHint_getManager	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_createSession	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_getPreferredUpdateRateNanos	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_updateTargetWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_reportActualWorkDuration	ours	no	-	read	Android-only functions; process.rs
+APerformanceHint_closeSession	ours	no	-	read	Android-only functions; process.rs
+android_res_nquery	ours	no	-	read	Android-only functions; sockets.rs
+android_res_nresult	ours	no	-	read	Android-only functions; sockets.rs
