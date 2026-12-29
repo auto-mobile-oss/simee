@@ -53,6 +53,7 @@ mod golden;
 mod hardware_kb;
 pub(crate) mod helpers;
 mod keychain;
+mod notifications;
 mod park;
 mod paste;
 mod privacy;
@@ -6793,6 +6794,31 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         ),
         "push" => stock_settings::push(s, p),
         "notification_post" => stock_settings::notification_post(s, p),
+        // The device's own store (#5632), read on the host.
+        "notifications" => crate::backend::run(
+            "notifications",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| notifications::list(&d, p)),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("simctl lists no notifications: no stock path".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> { Err("simctl lists no notifications: no stock path".into()) },
+            ),
+        ),
+        "notifications_watch" => crate::backend::run(
+            "notifications_watch",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|s: &mut Session| s.device(p), |_: &mut Session, d: Device| notifications::watch(&d, p)),
+            (
+                |_: &mut Session| -> Result<(), String> { Err("simctl lists no notifications: no stock path".into()) },
+                |_: &mut Session, ()| -> Result<Value, String> { Err("simctl lists no notifications: no stock path".into()) },
+            ),
+        ),
         "status_bar" => stock_settings::status_bar(s, p),
         "clear_status_bar" => stock_settings::clear_status_bar(s, p),
         "content_size" => stock_settings::content_size(s, p),
@@ -8259,6 +8285,7 @@ mod tests {
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
                 "app_links" => p["state"] = json!("verified"),
+                "notifications" => p["source"] = json!("store"),
                 "signposts" => p["category"] = json!("a"),
                 "a11y_audit" => p["level"] = json!("aa"),
                 "act" => p["args"] = json!({}),

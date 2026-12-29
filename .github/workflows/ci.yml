@@ -1012,10 +1012,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
-      # The Playground just built, on host ART, end to end (#4487). It doesn't test the sandbox: Linux has none yet, so
-      # the app runs as this runner's user. So it is the last step, only ever starts the APK this job built, has no
-      # secret in its environment, and starts nothing before Bazel and each file with grotz's key are gone.
-      - name: host_app's end-to-end tests (not its sandbox)
+      # The sandbox's own tests, then the Playground just built, confined, on host ART, end to end (#4487). It is the last
+      # step, only ever starts the APK this job built, has no secret in its environment, and starts nothing before
+      # Bazel and each file with grotz's key are gone.
+      - name: host_app's sandbox and end-to-end tests
         timeout-minutes: 3
         run: |
           scripts/ci/host-app.sh forget-key

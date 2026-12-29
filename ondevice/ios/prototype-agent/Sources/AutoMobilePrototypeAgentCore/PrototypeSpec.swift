@@ -166,8 +166,8 @@ struct PrototypeSpec: Decodable {
         motion = try container.decodeIfPresent(String.self, forKey: .motion)
         // The host validator owns the strict shape; a malformed block means "no storage" here.
         storage = (try? container.decodeIfPresent(PrototypeStorageBlock.self, forKey: .storage))
-        let raw = try container.decode(JSONValue.self, forKey: .root)
-        authoredRoot = raw
+        authoredRoot = try container.decode(JSONValue.self, forKey: .root)
+        let raw = PrototypeBottomAccessory.placed(authoredRoot).root
         platformHandlers = try container.decodeIfPresent(JSONValue.self, forKey: .platform)?.objectFields?["on"]?
             .objectFields ?? [:]
         strings = container.contains(.strings) ? try container.decode(JSONValue.self, forKey: .strings) : nil
@@ -237,6 +237,7 @@ struct PrototypeSpec: Decodable {
     )
         throws -> PrototypeNode
     {
+        let raw = PrototypeBottomAccessory.placed(raw).root
         try PrototypeStrings.validate(
             spec: ["root": raw].merging(strings.map { ["strings": $0] } ?? [:]) { $1 },
             nodes: stringNodes(raw)
