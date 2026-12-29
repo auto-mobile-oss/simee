@@ -4,8 +4,8 @@
 //! - A move's answer names the element (window, key, label, box). The box shows once a frame of the
 //!   pane's own feed has that element at that box, on the frame's first display (the one on the
 //!   stage): the answer doesn't say which display the box is on.
-//! - A frame read before the answer may be older than the move: without the element it only hides
-//!   the box. One read after it, without the element or with the reader's focus elsewhere, ends it.
+//! - A frame read before the answer may be older than the move: without the element at the box the
+//!   move answered it only hides the box. One read after it, without the element or with the reader's focus elsewhere, ends it.
 //! - The feed may report the move's own change (a switch turned, a list still scrolling) for
 //!   [`SETTLES_NS`] after the answer: until then the box follows its element. After that any change
 //!   of what the screen shows ends it, by [`screen_reader::signature`], which leaves the status bar
@@ -74,11 +74,12 @@ impl Outline {
     /// The feed's newest frame. False: the outline is over.
     pub fn frame(&mut self, f: &ObserveFrame) -> bool {
         let settling = f.captured_ns <= self.at_ns.saturating_add(SETTLES_NS);
-        let now = self.find(f, settling);
+        // `captured_ns` is when the read ended: whether it also began after the answer.
+        let fresh = f.captured_ns.saturating_sub(f.read_ms.saturating_mul(1_000_000)) > self.at_ns;
+        let now = self.find(f, settling && fresh);
         let (Some(now), true) = (now, self.has_focus(f)) else {
             self.seen = None;
-            // `captured_ns` is when the read ended: this one also began after the answer.
-            return f.captured_ns.saturating_sub(f.read_ms.saturating_mul(1_000_000)) <= self.at_ns;
+            return !fresh;
         };
         if !settling && self.seen.is_some_and(|s| s.signature != now.signature) {
             return false;
@@ -103,15 +104,15 @@ impl Outline {
         screen_reader::focused(f).is_none_or(|(w, n)| w.id == self.window && n.key == self.key)
     }
 
-    /// The element in `f`, at its box, or while `settling` at the box it has now.
-    fn find(&self, f: &ObserveFrame, settling: bool) -> Option<Seen> {
+    /// The element in `f`, at its box, or with `anywhere` at the box it has now.
+    fn find(&self, f: &ObserveFrame, anywhere: bool) -> Option<Seen> {
         let d = f.displays.first().filter(|d| d.width > 0 && d.height > 0)?;
         let w = f.windows.iter().find(|w| w.id == self.window && w.display == d.id)?;
         let on_display =
             |b: &Bounds| solid(b) && b.x < d.width && b.y < d.height && b.x.saturating_add(b.width) > 0 && b.y.saturating_add(b.height) > 0;
         let boxes = w.root.as_ref()?.walk().into_iter().filter(|n| self.is(n)).filter_map(|n| n.bounds).filter(on_display);
         let mut boxes = boxes.collect::<Vec<_>>().into_iter();
-        let bounds = boxes.clone().find(|b| *b == self.bounds).or_else(|| boxes.next().filter(|_| settling))?;
+        let bounds = boxes.clone().find(|b| *b == self.bounds).or_else(|| boxes.next().filter(|_| anywhere))?;
         Some(Seen { signature: screen_reader::signature(f), bounds, display: (d.width as f32, d.height as f32) })
     }
 
@@ -215,6 +216,19 @@ mod tests {
         assert_eq!(o.shown(), None);
         assert!(o.frame(&frame(SOON, |_| {})));
         assert!(o.shown().is_some());
+    }
+
+    #[test]
+    fn a_frame_from_before_a_scroll_doesnt_draw_the_old_place() {
+        // Next scrolled the list: the held frame has the element where it was before.
+        let before = |v: &mut Value| row(v, 1)["bounds"] = json!({"x": 0, "y": 120, "width": 100, "height": 14});
+        let mut o = outline();
+        assert!(o.frame(&frame(AT - 1, before)));
+        assert_eq!(o.shown(), None);
+        assert!(o.frame(&frame(AT + 5_000_000, before)), "a read the answer came during");
+        assert_eq!(o.shown(), None);
+        assert!(o.frame(&frame(SOON, |_| {})));
+        assert_eq!(json!(o.shown().unwrap().0), answer()["focused"]["bounds"]);
     }
 
     #[test]

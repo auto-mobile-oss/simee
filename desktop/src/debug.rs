@@ -1922,11 +1922,14 @@ impl Debug {
                 // Only the stage device's: a read that comes back after a switch is dropped.
                 Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => {
                     // A poll that found the screen as it was redraws nothing.
-                    if value["frames"].as_array().is_some_and(Vec::is_empty) && value["ended"] != true {
+                    let same = value["frames"].as_array().is_some_and(Vec::is_empty);
+                    if same && value["ended"] != true {
                         unchanged += 1;
                     }
                     self.a11y.took(&device, &value);
-                    self.reader.saw(self.a11y.newest());
+                    if !same {
+                        self.reader.saw(self.a11y.newest());
+                    }
                 }
                 Tag::Observe => {}
                 Tag::Failures if self.failures_follow.accepts(&device, seq) => {

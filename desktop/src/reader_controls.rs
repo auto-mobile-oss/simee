@@ -112,13 +112,13 @@ impl ReaderControls {
     }
 }
 
-/// Each poll: the outline goes when the picture turned, folded, or isn't the device's own (the
-/// Android Auto head unit in its place). True when it went.
+/// Each poll: the outline goes when the picture turned, folded, or isn't the device's own (CarPlay
+/// or the Android Auto head unit in its place). True when it went.
 pub fn tidy(s: &mut State) -> bool {
     if s.debug.reader.outline.is_none() {
         return false;
     }
-    let now = s.car_view().is_none().then(|| s.screen_view());
+    let now = (s.car_view().is_none() && !s.carplay_shown()).then(|| s.screen_view());
     let gone = s.debug.reader.outline.as_mut().is_some_and(|o| !o.picture(now));
     if gone {
         s.debug.reader.outline = None;
@@ -207,6 +207,11 @@ fn demo_move(s: &State) -> Value {
 /// is selected in the tree, for the two outlines side by side.
 pub fn scene(s: &mut State) {
     crate::sidebar::scene(s, crate::sidebar::PaneId::Accessibility, false, true);
+    demo_outlines(s);
+}
+
+/// The demo's move and selection, over the frame the pane holds.
+fn demo_outlines(s: &mut State) {
     let (w, h) = s.screen_size();
     s.debug.a11y.model.pick((w / 2) as i32, (0.24 * h as f32 + 0.075 * h as f32 * 1.5) as i32);
     s.debug.reader = ReaderControls { on: Some(true), ..ReaderControls::default() };
@@ -387,5 +392,47 @@ mod tests {
         assert!(!shown(|s| s.offline_turn = sim_core::rotation::Rotation::Deg90), "turned");
         assert!(!shown(|s| s.offline_size = (s.offline_size.0 * 2, s.offline_size.1)), "unfolded");
         assert!(!shown(|s| s.debug.a11y.failed("x", "the feed ended".into())), "changes can't be noticed any more");
+    }
+
+    /// `base` with the pane open on the demo's tree and move.
+    fn over(s: &mut State, base: fn(&mut State)) {
+        base(s);
+        s.prefs.current.pane = Some(PaneId::Accessibility);
+        s.debug.pane = Some(PaneId::Accessibility);
+        crate::a11y_pane::demo(s);
+        demo_outlines(s);
+    }
+
+    #[test]
+    fn the_poll_drops_the_outline_when_the_picture_turns() {
+        let mut rt = window(scene);
+        assert!(rt.state.debug.reader.outlined().is_some(), "polls keep it while nothing changes");
+        rt.update(|s, _| s.offline_turn = sim_core::rotation::Rotation::Deg90);
+        crate::registry::testing::settle(&mut rt);
+        assert_eq!(rt.state.debug.reader.outlined(), None);
+    }
+
+    #[test]
+    fn a_move_while_carplay_shows_draws_nothing_on_its_picture() {
+        let rt = window(|s| over(s, crate::bodies::carplay_scene));
+        assert!(rt.state.carplay_shown());
+        assert!(info(&rt, "device-screen").is_some() && info(&rt, "reader-outline").is_none());
+    }
+
+    #[test]
+    fn a_duos_inner_screen_and_the_3d_view_have_the_box_in_its_place() {
+        let views: [fn(&mut State); 2] = [
+            |s| over(s, crate::bodies::duo_scene),
+            |s| {
+                scene(s);
+                s.scene.view3d = crate::scene::Toggle { on: true, supported: true, ..crate::scene::Toggle::default() };
+            },
+        ];
+        for (n, view) in views.into_iter().enumerate() {
+            let rt = window(view);
+            assert_eq!(rt.state.scene.view3d.on, n == 1);
+            let b = boxed(&rt, "reader-outline").expect("outlined");
+            assert!(b.iter().zip([0.0, 0.39, 1.0, 0.07]).all(|(a, b)| (a - b).abs() < 0.01), "view {n}: {b:?}");
+        }
     }
 }
