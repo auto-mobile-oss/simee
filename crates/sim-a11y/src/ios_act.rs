@@ -810,7 +810,7 @@ fn stand_in(n: &A11yNode) -> bool {
 /// whatever its box says. A keyboard slid off the screen keeps its elements below it, and the one behind
 /// its predictions is taller than the screen (iOS 27.2: 3630 pixels, from 1800 above the keyboard).
 fn beside_keyboard(n: &A11yNode, x: i32, y: i32) -> bool {
-    n.native.get("class").and_then(Value::as_str) == Some("UIInputSetHostView") && n.bounds.is_some_and(|b| !b.contains(x, y))
+    n.native.get("class").and_then(Value::as_str) == Some(crate::act::KEYBOARD_HOST) && n.bounds.is_some_and(|b| !b.contains(x, y))
 }
 
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
@@ -940,7 +940,9 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
         |n: &A11yNode| !dims(n) && view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
     // UIKit gives a view with user interaction off no touch, nor anything inside it (an iPad menu's
     // glass, drawn after its list on iOS 27.2, #5498). What holds the node is still looked into.
-    let dead = |n: &A11yNode| untouched(n) && !lineage.iter().any(|l| std::ptr::eq(*l, n));
+    // Nor does a scroll bar: iOS 27.2 lists an alert's over its text field, though nothing there scrolls.
+    let scroll_bar = |n: &A11yNode| n.native.get("class").and_then(Value::as_str) == Some(crate::hit::SCROLL_BAR);
+    let dead = |n: &A11yNode| (untouched(n) || scroll_bar(n)) && !lineage.iter().any(|l| std::ptr::eq(*l, n));
     let mut path = Vec::new();
     if !top(&w.root, x, y, &dead, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;
