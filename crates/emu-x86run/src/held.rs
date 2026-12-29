@@ -39,6 +39,10 @@ impl Slots {
         }
     }
 
+    pub fn has(&self, i: usize) -> bool {
+        self.words[i / 64] >> (i % 64) & 1 != 0
+    }
+
     /// The first from `from` on. The set may change between two calls.
     pub fn next(&self, from: usize) -> Option<usize> {
         if from >= SLOTS {
@@ -111,11 +115,16 @@ impl Owners {
 
 /// The page numbers in one table and the jump cache beside it, with what an invalidation has to know about each.
 ///
-/// Every jump in the jump cache is to a page that has a number here, and its place is one of the page's `lines`.
+/// Every jump in the jump cache is to a page that has a number here or is aside, and its place is one of the page's `lines`.
 #[derive(Debug)]
 pub(crate) struct CodePages {
     page: Box<[Numbered; area::PAGES]>,
     filled: Slots,
+    /// The page that was last in each slot before the one that is, with its number: it keeps its jumps. Where a program and a library
+    /// have busy pages with the same slots, each change between them would take all of the other's jumps otherwise. A slot that is
+    /// empty has none, and it is never the same page as the slot's.
+    aside: Box<[(Numbered, u32); area::PAGES]>,
+    has_aside: Slots,
     /// Where pieces of 2 MiB pages have been since all was cleared, by a few bits of the page's number, the halves of the address
     /// space apart as in [`Pieces`].
     large: u64,
@@ -156,7 +165,8 @@ impl Numbered {
 impl CodePages {
     pub fn new() -> CodePages {
         let page = Box::new([Numbered::default(); area::PAGES]);
-        CodePages { page, filled: Slots::NONE, large: 0, huge: false, global: false, local: false }
+        let aside = Box::new([(Numbered::default(), 0); area::PAGES]);
+        CodePages { page, filled: Slots::NONE, aside, has_aside: Slots::NONE, large: 0, huge: false, global: false, local: false }
     }
 
     pub fn at(&self, slot: usize) -> Numbered {
@@ -177,6 +187,31 @@ impl CodePages {
         self.local |= !global;
     }
 
+    /// The page that is aside in `slot`, and its number.
+    pub fn aside(&self, slot: usize) -> Option<(Numbered, u32)> {
+        self.has_aside.has(slot).then(|| self.aside[slot])
+    }
+
+    /// Takes out what is aside in `slot`.
+    pub fn take_aside(&mut self, slot: usize) -> Option<(Numbered, u32)> {
+        let was = self.aside(slot)?;
+        self.has_aside.remove(slot);
+        Some(was)
+    }
+
+    /// Puts the page in `slot`, which is numbered `number`, aside with its jumps. Another one is put in the slot next.
+    pub fn put_aside(&mut self, slot: usize, number: u32) {
+        debug_assert!(self.filled.has(slot) && !self.has_aside.has(slot));
+        self.aside[slot] = (self.page[slot], number);
+        self.has_aside.add(slot);
+    }
+
+    /// Puts `it` back in `slot` with the jumps it kept.
+    pub fn put_back(&mut self, slot: usize, it: Numbered) {
+        self.put(slot, it.page);
+        self.page[slot].lines = it.lines;
+    }
+
     /// Notes that the jump cache has an entry for `va` now. False, and then it may not, when its page has no number.
     pub fn note_jump(&mut self, va: u64) -> bool {
         let it = &mut self.page[area::page_offset(va) / 4];
@@ -194,8 +229,9 @@ impl CodePages {
         was
     }
 
-    /// Empties `slot`. What was in it.
+    /// Empties `slot`, which has nothing aside. What was in it.
     pub fn remove(&mut self, slot: usize) -> Numbered {
+        debug_assert!(!self.has_aside.has(slot));
         self.filled.remove(slot);
         std::mem::take(&mut self.page[slot])
     }
@@ -207,7 +243,7 @@ impl CodePages {
 
     /// After the last slot was emptied.
     pub fn emptied(&mut self) {
-        debug_assert!(self.filled.is_empty());
+        debug_assert!(self.filled.is_empty() && self.has_aside.is_empty());
         (self.large, self.huge, self.global, self.local) = (0, false, false, false);
     }
 
@@ -265,6 +301,7 @@ mod tests {
             let from = (x >> 20) as usize % (SLOTS + 2);
             assert_eq!(set.next(from), plain.range(from..).next().copied());
             assert_eq!(set.is_empty(), plain.is_empty());
+            assert_eq!(set.has(i), plain.contains(&i));
         }
         for i in 0..SLOTS {
             set.remove(i);
