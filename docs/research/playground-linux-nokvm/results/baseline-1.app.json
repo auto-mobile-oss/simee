@@ -1,0 +1,366 @@
+{
+ "label": "baseline-1",
+ "avd": "baseline1",
+ "pid": 96994,
+ "cpu_idle_app_foreground": {
+  "seconds": 60.0,
+  "emu_cores": 0.21,
+  "host_busy_cores": 0.22,
+  "steal_cores": 0.0
+ },
+ "per_call_ms": {
+  "observe": {
+   "n": 7,
+   "median": 2853,
+   "min": 2576,
+   "max": 3827,
+   "all": [
+    3827,
+    3114,
+    2943,
+    2769,
+    2853,
+    2576,
+    2576
+   ]
+  },
+  "screenshot": {
+   "n": 7,
+   "median": 21,
+   "min": 18,
+   "max": 44,
+   "all": [
+    44,
+    21,
+    21,
+    18,
+    19,
+    19,
+    25
+   ]
+  },
+  "tap_xy": {
+   "n": 7,
+   "median": 28,
+   "min": 25,
+   "max": 29,
+   "all": [
+    25,
+    28,
+    28,
+    27,
+    29,
+    29,
+    28
+   ]
+  },
+  "key_back": {
+   "n": 7,
+   "median": 42,
+   "min": 34,
+   "max": 46,
+   "all": [
+    43,
+    34,
+    40,
+    46,
+    42,
+    42,
+    43
+   ]
+  }
+ },
+ "startup_cold": {
+  "call_ms": 50674,
+  "rc": 0,
+  "out": "cold start of dev.jasonpearson.automobile.playground: median 14944.0 ms, p90 16464.0 ms over 3 runs",
+  "err": ""
+ },
+ "startup_warm": {
+  "call_ms": 43715,
+  "rc": 0,
+  "out": "warm start of dev.jasonpearson.automobile.playground: median 5568.0 ms, p90 5781.0 ms over 3 runs",
+  "err": ""
+ },
+ "startup_cold_json": {
+  "activity": "dev.jasonpearson.automobile.playground/.MainActivity",
+  "kind": "cold",
+  "max_ms": 16103.0,
+  "median_ms": 15842.0,
+  "method": "am start -W TotalTime (the logcat Displayed time)",
+  "min_ms": 14951.0,
+  "p90_ms": 16103.0,
+  "runs": 3,
+  "samples_ms": [
+   16103.0,
+   15842.0,
+   14951.0
+  ]
+ },
+ "startup_warm_json": {
+  "activity": "dev.jasonpearson.automobile.playground/.MainActivity",
+  "kind": "warm",
+  "max_ms": 6615.0,
+  "median_ms": 5244.0,
+  "method": "am start -W TotalTime (the logcat Displayed time)",
+  "min_ms": 5101.0,
+  "p90_ms": 6615.0,
+  "runs": 3,
+  "samples_ms": [
+   6615.0,
+   5101.0,
+   5244.0
+  ]
+ },
+ "cpu_scroll_list": {
+  "seconds": 9.0,
+  "emu_cores": 2.13,
+  "host_busy_cores": 2.47,
+  "steal_cores": 0.0
+ },
+ "scroll_frame_stats": {
+  "age_ms": 0,
+  "deadline_missed": 29,
+  "device": "baseline1",
+  "fps_moving": 8.8,
+  "high_input_latency": 6,
+  "idle_gaps": 18,
+  "janky_frames": 29,
+  "janky_pct": 90.62,
+  "missed_vsync": 27,
+  "moving_s": 1.594,
+  "p50_ms": 550.0,
+  "p90_ms": 850.0,
+  "p95_ms": 1000.0,
+  "p99_ms": 1250.0,
+  "package": "dev.jasonpearson.automobile.playground",
+  "platform": "android",
+  "refresh_hz": 60.0,
+  "reset": false,
+  "slow_bitmap_uploads": 0,
+  "slow_draw_commands": 29,
+  "slow_ui_thread": 29,
+  "source": "dumpsys gfxinfo (since the app's stats were last reset)",
+  "total_frames": 32
+ },
+ "scroll_frames": "11.0 fps  long=1 (some) over 5 s  p95=59.5 ms  frames=23",
+ "cpu_transitions": {
+  "seconds": 42.3,
+  "emu_cores": 2.21,
+  "host_busy_cores": 2.42,
+  "steal_cores": 0.0
+ },
+ "transitions_frame_stats": {
+  "age_ms": 0,
+  "deadline_missed": 36,
+  "device": "baseline1",
+  "fps_moving": null,
+  "high_input_latency": 13,
+  "idle_gaps": 3,
+  "janky_frames": 36,
+  "janky_pct": 83.72,
+  "missed_vsync": 29,
+  "moving_s": 0.0,
+  "p50_ms": 550.0,
+  "p90_ms": 3400.0,
+  "p95_ms": 3650.0,
+  "p99_ms": 4050.0,
+  "package": "dev.jasonpearson.automobile.playground",
+  "platform": "android",
+  "refresh_hz": 60.0,
+  "reset": false,
+  "slow_bitmap_uploads": 2,
+  "slow_draw_commands": 34,
+  "slow_ui_thread": 36,
+  "source": "dumpsys gfxinfo (since the app's stats were last reset)",
+  "total_frames": 43
+ },
+ "transitions_frames": "idle  long=1 (some) over 5 s  p95=350.2 ms  frames=24",
+ "cpu_explore": {
+  "seconds": 174.7,
+  "emu_cores": 2.28,
+  "host_busy_cores": 2.54,
+  "steal_cores": 0.0
+ },
+ "explore_10": {
+  "ms": 174747,
+  "rc": 0,
+  "out": "{ \"app\": \"dev.jasonpearson.automobile.playground\", \"coverage\": { \"found\": 25, \"percent\": 36, \"pressed\": 9 }, \"current\": \"AutoMobile Playground\", \"duration_ms\": 174693, \"interactions\": 10, \"new_screens\": [], \"new_transitions\": 0, \"screens\": [ \"AutoMobile Playground (4)\", \"AutoMobile Playground\" ], \"s"
+ },
+ "memory": {
+  "balloon": "none",
+  "balloon_bytes": 0,
+  "guest": {
+   "available_bytes": null,
+   "caches_bytes": null,
+   "free_bytes": null,
+   "total_bytes": null
+  },
+  "guest_ram_resident_bytes": 2130706432,
+  "host_rss_bytes": 3455696896,
+  "released_bytes": 0,
+  "reported_bytes": 0,
+  "reporting": false,
+  "target_bytes": 0
+ },
+ "mem_meminfo": {
+  "categories": [
+   {
+    "heap_alloc_bytes": 13569024,
+    "heap_free_bytes": 2760704,
+    "heap_size_bytes": 20156416,
+    "name": "Native Heap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 9723904,
+    "pss_bytes": 9792512,
+    "rss_bytes": 13520896,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "heap_alloc_bytes": 7385088,
+    "heap_free_bytes": 7384064,
+    "heap_size_bytes": 14769152,
+    "name": "Dalvik Heap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 10760192,
+    "pss_bytes": 10933248,
+    "rss_bytes": 18759680,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Dalvik Other",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 6529024,
+    "pss_bytes": 12561408,
+    "rss_bytes": 19304448,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Stack",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 1523712,
+    "pss_bytes": 1523712,
+    "rss_bytes": 1531904,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Ashmem",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 14336,
+    "rss_bytes": 626688,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Other dev",
+    "private_clean_bytes": 12288,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 15360,
+    "rss_bytes": 331776,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".so mmap",
+    "private_clean_bytes": 114688,
+    "private_dirty_bytes": 393216,
+    "pss_bytes": 3220480,
+    "rss_bytes": 42291200,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".jar mmap",
+    "private_clean_bytes": 131072,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 3283968,
+    "rss_bytes": 46768128,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".apk mmap",
+    "private_clean_bytes": 118784,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 779264,
+    "rss_bytes": 3129344,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".ttf mmap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 66560,
+    "rss_bytes": 393216,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".dex mmap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 17408,
+    "rss_bytes": 933888,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".oat mmap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 0,
+    "pss_bytes": 40960,
+    "rss_bytes": 1859584,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": ".art mmap",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 9015296,
+    "pss_bytes": 9527296,
+    "rss_bytes": 32837632,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Other mmap",
+    "private_clean_bytes": 49152,
+    "private_dirty_bytes": 4096,
+    "pss_bytes": 3283968,
+    "rss_bytes": 8032256,
+    "swapped_dirty_bytes": 0
+   },
+   {
+    "name": "Unknown",
+    "private_clean_bytes": 0,
+    "private_dirty_bytes": 98357248,
+    "pss_bytes": 98366464,
+    "rss_bytes": 99315712,
+    "swapped_dirty_bytes": 0
+   }
+  ],
+  "objects": {
+   "activities": 1,
+   "app_contexts": 5,
+   "asset_managers": 0,
+   "assets": 9,
+   "death_recipients": 0,
+   "local_binders": 31,
+   "parcel_count": 29,
+   "parcel_memory": 10,
+   "proxy_binders": 61,
+   "view_root_impl": 1,
+   "views": 14,
+   "web_views": 0
+  },
+  "pid": 3942,
+  "total": {
+   "heap_alloc_bytes": 20954112,
+   "heap_free_bytes": 10144768,
+   "heap_size_bytes": 34925568,
+   "name": "TOTAL",
+   "private_clean_bytes": 425984,
+   "private_dirty_bytes": 136306688,
+   "pss_bytes": 153426944,
+   "rss_bytes": 289636352,
+   "swapped_dirty_bytes": 0
+  }
+ },
+ "emu_status": {
+  "VmHWM": "3375048 kB",
+  "VmRSS": "3375048 kB"
+ }
+}

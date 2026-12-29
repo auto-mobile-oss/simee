@@ -1,0 +1,14 @@
+{
+ "label": "baseline-2",
+ "avd": "baseline2",
+ "opts": "",
+ "boot_completed_ms": 94671,
+ "launcher_ms": 112626,
+ "host_jiffies": {
+  "busy": 30898,
+  "idle": 14462,
+  "steal": 3,
+  "total": 45363
+ },
+ "emu_rss": "VmHWM:=2788560 VmRSS:=2788560 "
+}

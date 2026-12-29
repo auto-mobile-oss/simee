@@ -1,0 +1,360 @@
+emu: display profile software-lite (540x960 at 240 dpi, 30 Hz): the default for a headless boot on x86_64 Linux (no display on this host); -profile full keeps the AVD's own display
+emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board
+emu: not on KVM, which is several times faster: -accel off
+emu: gfxstream renderer from /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64 (simee's gfxstream release simee-2026.12.30 (preferred; rest of lib64 from simee r37.3.10))
+emu: baseline2 on emulator-5554 (adb port 5555)
+emu: Android's /init is changed in memory: it doesn't wait 2 s for a link that never comes (EMU_INIT_WAIT=stock boots it as shipped)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(904)] Gfxstream Renderer Version: Meson Build
+gfxstream: [features.cpp(215)] Gfxstream feature RefCountPipe enabled
+gfxstream: [features.cpp(215)] Gfxstream feature GlDirectMem enabled
+gfxstream: [features.cpp(215)] Gfxstream feature GuestVulkanMaxApiVersion 1.3.0
+gfxstream: [features.cpp(215)] Gfxstream feature VulkanVirtualQueue enabled
+gfxstream: [features.cpp(215)] Gfxstream feature HasSharedSlotsHostMemoryAllocator enabled
+gfxstream: [features.cpp(215)] Gfxstream feature YuvCache enabled
+gfxstream: [vulkan_dispatch.cpp(127)] initIcdPaths: ICD set to 'lavapipe', using Lavapipe ICD
+gfxstream: [vulkan_dispatch.cpp(92)] Setting ICD filenames for the loader = /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/lvp_icd.json
+gfxstream: [shared_library.cpp(43)] SharedLibrary::open for [/workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/libvulkan.so.1]
+gfxstream: [vulkan_dispatch.cpp(219)] Added library: /workspaces/sdk/simee/renderer-fork/simee-2026.12.30/lib64/vulkan/libvulkan.so.1
+gfxstream: [vk_common_operations.cpp(1184)] llvmpipe (LLVM 22.1.8, 256 bits) can't export dma-bufs, so they aren't used.
+gfxstream: [vk_common_operations.cpp(1366)] Selecting Vulkan device: llvmpipe (LLVM 22.1.8, 256 bits), Version: 1.4.354
+gfxstream: [vk_common_operations.cpp(1370)] Using Vulkan externalMemoryMode: OpaqueFd for VkEmulation
+gfxstream: [vk_utils.cpp(318)] Format VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16 does not support YCbCr sampler conversion
+gfxstream: [vk_common_operations.cpp(1722)] Initializing VkEmulation features:
+gfxstream: [vk_common_operations.cpp(1724)]     glInteropSupported: false
+gfxstream: [vk_common_operations.cpp(1725)]     useDeferredCommands: true
+gfxstream: [vk_common_operations.cpp(1727)]     createResourceWithRequirements: true
+gfxstream: [vk_common_operations.cpp(1729)]     useVulkanComposition: true
+gfxstream: [vk_common_operations.cpp(1731)]     useVulkanNativeSwapchain: true
+gfxstream: [vk_common_operations.cpp(1732)]     enable guestRenderDoc: false
+gfxstream: [vk_common_operations.cpp(1734)]     enable Ycbcr emulation: false
+gfxstream: [vk_common_operations.cpp(1735)]     guestVulkanOnly: true
+gfxstream: [vk_common_operations.cpp(1737)]     useDedicatedAllocations: false
+gfxstream: [vk_common_operations.cpp(1741)]     guestVulkanMaxApiVersion: 1.3.0
+gfxstream: [vk_common_operations.cpp(1743)]     enableProtectedMemoryEmulation: false
+gfxstream: [vk_common_operations.cpp(1747)]     VulkanDisableShaderFloatControls2: disabled (Default reason)
+emu: vCPUs started 474 ms after launch (143 ms in machine setup)
+gfxstream: [compositor_vk.cpp(200)] Created CompositorVk
+gfxstream: [frame_buffer.cpp(1681)] Graphics Adapter Vendor llvmpipe (Vendor 0x10005)
+gfxstream: [frame_buffer.cpp(1682)] Graphics Adapter llvmpipe (LLVM 22.1.8, 256 bits)
+gfxstream: [frame_buffer.cpp(1683)] Graphics API Version Vulkan 1.4.344, Mesa 26.2.8 (git-5f6766a8f1) (LLVM 22.1.8), Mesa 26.2.8 (git-5f6766a8f1) (LLVM 22.1.8) (VK_DRIVER_ID_MESA_LLVMPIPE Driver Version 0x6802008 Decoded As 26.2.8)
+gfxstream: [frame_buffer.cpp(1684)] Graphics API Extensions VK_KHR_device_group_creation VK_KHR_external_fence_capabilities VK_KHR_external_memory_capabilities VK_KHR_external_semaphore_capabilities VK_KHR_get_physical_device_properties2 VK_KHR_get_surface_capabilities2 VK_KHR_surface VK_KHR_surface_maintenance1 VK_KHR_surface_protected_capabilities VK_KHR_xcb_surface VK_KHR_xlib_surface VK_EXT_debug_report VK_EXT_debug_utils VK_EXT_headless_surface VK_EXT_surface_maintenance1 VK_EXT_swapchain_colorspace VK_KHR_portability_enumeration VK_LUNARG_direct_driver_loading
+gfxstream: [frame_buffer.cpp(1685)] Graphics Device Extensions VK_KHR_8bit_storage VK_KHR_16bit_storage VK_KHR_acceleration_structure VK_KHR_bind_memory2 VK_KHR_buffer_device_address VK_KHR_compute_shader_derivatives VK_KHR_cooperative_matrix VK_KHR_copy_commands2 VK_KHR_copy_memory_indirect VK_KHR_create_renderpass2 VK_KHR_dedicated_allocation VK_KHR_deferred_host_operations VK_KHR_depth_stencil_resolve VK_KHR_descriptor_update_template VK_KHR_device_address_commands VK_KHR_device_group VK_KHR_draw_indirect_count VK_KHR_driver_properties VK_KHR_dynamic_rendering VK_KHR_dynamic_rendering_local_read VK_KHR_external_fence VK_KHR_external_fence_fd VK_KHR_external_memory VK_KHR_external_memory_fd VK_KHR_external_semaphore VK_KHR_external_semaphore_fd VK_KHR_format_feature_flags2 VK_KHR_get_memory_requirements2 VK_KHR_global_priority VK_KHR_image_format_list VK_KHR_imageless_framebuffer VK_KHR_incremental_present VK_KHR_index_type_uint8 VK_KHR_line_rasterization VK_KHR_load_store_op_none VK_KHR_maintenance1 VK_KHR_maintenance2 VK_KHR_maintenance3 VK_KHR_maintenance4 VK_KHR_maintenance5 VK_KHR_maintenance6 VK_KHR_maintenance7 VK_KHR_maintenance8 VK_KHR_maintenance9 VK_KHR_maintenance10 VK_KHR_maintenance11 VK_KHR_map_memory2 VK_KHR_multiview VK_KHR_pipeline_library VK_KHR_push_descriptor VK_KHR_ray_query VK_KHR_ray_tracing_maintenance1 VK_KHR_ray_tracing_pipeline VK_KHR_ray_tracing_position_fetch VK_KHR_relaxed_block_layout VK_KHR_robustness2 VK_KHR_sampler_mirror_clamp_to_edge VK_KHR_sampler_ycbcr_conversion VK_KHR_separate_depth_stencil_layouts VK_KHR_shader_atomic_int64 VK_KHR_shader_clock VK_KHR_shader_draw_parameters VK_KHR_shader_expect_assume VK_KHR_shader_float16_int8 VK_KHR_shader_float_controls VK_KHR_shader_float_controls2 VK_KHR_shader_integer_dot_product VK_KHR_shader_maximal_reconvergence VK_KHR_shader_non_semantic_info VK_KHR_shader_quad_control VK_KHR_shader_relaxed_extended_instruction VK_KHR_shader_subgroup_extended_types VK_KHR_shader_subgroup_rotate VK_KHR_shader_terminate_invocation VK_KHR_shader_untyped_pointers VK_KHR_spirv_1_4 VK_KHR_storage_buffer_storage_class VK_KHR_swapchain VK_KHR_swapchain_maintenance1 VK_KHR_swapchain_mutable_format VK_KHR_synchronization2 VK_KHR_timeline_semaphore VK_KHR_unified_image_layouts VK_KHR_uniform_buffer_standard_layout VK_KHR_variable_pointers VK_KHR_vertex_attribute_divisor VK_KHR_vulkan_memory_model VK_KHR_workgroup_memory_explicit_layout VK_KHR_zero_initialize_workgroup_memory VK_EXT_4444_formats VK_EXT_attachment_feedback_loop_dynamic_state VK_EXT_attachment_feedback_loop_layout VK_EXT_blend_operation_advanced VK_EXT_border_color_swizzle VK_EXT_calibrated_timestamps VK_EXT_color_write_enable VK_EXT_conditional_rendering VK_EXT_custom_border_color VK_EXT_debug_marker VK_EXT_depth_bias_control VK_EXT_depth_clip_control VK_EXT_depth_clip_enable VK_EXT_depth_range_unrestricted VK_EXT_descriptor_buffer VK_EXT_descriptor_heap VK_EXT_descriptor_indexing VK_EXT_device_generated_commands VK_EXT_dynamic_rendering_unused_attachments VK_EXT_extended_dynamic_state VK_EXT_extended_dynamic_state2 VK_EXT_extended_dynamic_state3 VK_EXT_external_memory_dma_buf VK_EXT_external_memory_host VK_EXT_fragment_shader_interlock VK_EXT_global_priority VK_EXT_global_priority_query VK_EXT_graphics_pipeline_library VK_EXT_hdr_metadata VK_EXT_host_image_copy VK_EXT_host_query_reset VK_EXT_image_2d_view_of_3d VK_EXT_image_robustness VK_EXT_image_sliced_view_of_3d VK_EXT_image_view_min_lod VK_EXT_index_type_uint8 VK_EXT_inline_uniform_block VK_EXT_legacy_vertex_attributes VK_EXT_line_rasterization VK_EXT_load_store_op_none VK_EXT_memory_budget VK_EXT_memory_priority VK_EXT_mesh_shader VK_EXT_multi_draw VK_EXT_multisampled_render_to_single_sampled VK_EXT_multisampled_render_to_swapchain VK_EXT_mutable_descriptor_type VK_EXT_nested_command_buffer VK_EXT_non_seamless_cube_map VK_EXT_pageable_device_local_memory VK_EXT_pipeline_creation_cache_control VK_EXT_pipeline_creation_feedback VK_EXT_pipeline_library_group_handles VK_EXT_pipeline_protected_access VK_EXT_pipeline_robustness VK_EXT_post_depth_coverage VK_EXT_primitive_restart_index VK_EXT_primitive_topology_list_restart VK_EXT_primitives_generated_query VK_EXT_private_data VK_EXT_provoking_vertex VK_EXT_queue_family_foreign VK_EXT_rasterization_order_attachment_access VK_EXT_robustness2 VK_EXT_sample_locations VK_EXT_sampler_filter_minmax VK_EXT_scalar_block_layout VK_EXT_separate_stencil_usage VK_EXT_shader_atomic_float VK_EXT_shader_atomic_float2 VK_EXT_shader_demote_to_helper_invocation VK_EXT_shader_image_atomic_int64 VK_EXT_shader_object VK_EXT_shader_replicated_composites VK_EXT_shader_stencil_export VK_EXT_shader_subgroup_ballot VK_EXT_shader_subgroup_vote VK_EXT_shader_viewport_index_layer VK_EXT_subgroup_size_control VK_EXT_swapchain_maintenance1 VK_EXT_texel_buffer_alignment VK_EXT_tooling_info VK_EXT_transform_feedback VK_EXT_vertex_attribute_divisor VK_EXT_vertex_input_dynamic_state VK_EXT_ycbcr_2plane_444_formats VK_EXT_ycbcr_image_arrays VK_EXT_zero_initialize_device_memory VK_AMDX_shader_enqueue VK_ANDROID_external_memory_android_hardware_buffer VK_ARM_rasterization_order_attachment_access VK_GOOGLE_decorate_string VK_GOOGLE_hlsl_functionality1 VK_GOOGLE_user_type VK_NV_cooperative_matrix2
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(963)] Gfxstream features:
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     AsyncComposeSupport: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     BypassVulkanDeviceFeatureOverrides: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     EglOnEgl: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_EGL_BIT || gfxstream::base::getEnvironmentVariable("ANDROID_EGL_ON_EGL") == "1")
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     ExternalBlob: enabled (Required by SystemBlob)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlAsyncSwap: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDirectMem: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDma: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlDma2: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlPipeChecksum: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlProgramBinaryLinkStatus: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GlesDynamicVersion: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GrallocSync: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GuestVulkanMaxApiVersion: 1.3.0 (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     GuestVulkanOnly: enabled ((rendererFlags & STREAM_RENDERER_FLAGS_USE_VK_BIT) && !(rendererFlags & STREAM_RENDERER_FLAGS_USE_GLES_BIT))
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HasSharedSlotsHostMemoryAllocator: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HostComposition: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     HwcMultiConfigs: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Minigbm: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     MinimalLogging: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     NativeTextureDecompression: disabled (false)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     NoDelayCloseColorBuffer: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     RefCountPipe: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Surfaceless: disabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     SystemBlob: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_SYSTEM_BLOB)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuFenceContexts: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuNativeSync: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VirtioGpuNext: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Vulkan: enabled (rendererFlags & STREAM_RENDERER_FLAGS_USE_VK_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateDeviceMemoryOnly: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateHostMemory: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateHostVisibleAsUdmabuf: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAllocateUncachedHostVisibleAsCached: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAstcEmulation: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanAsyncColorBufferImport: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanBatchedDescriptorSetUpdate: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanCommandBufferCheckpoints: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDebugUtils: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDisableCoherentMemoryAndEmulate: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanDisableShaderFloatControls2: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanEnsureCachedCoherentMemoryAvailable: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanEtc2Emulation: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanExternalMemoryMode: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanExternalSync: enabled (rendererFlags & STREAM_RENDERER_FLAGS_VULKAN_EXTERNAL_SYNC)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanIgnoredHandles: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanMaxSafeHeapSize: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanNativeSwapchain: enabled (rendererFlags & STREAM_RENDERER_FLAGS_VULKAN_NATIVE_SWAPCHAIN_BIT)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanNullOptionalStrings: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanProtectedMemoryEmulation: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanQueueSubmitWithCommands: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanRobustness: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanShaderFloat16Int8: enabled (true)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanSnapshots: disabled (gfxstream::base::getEnvironmentVariable("ANDROID_GFXSTREAM_CAPTURE_VK_SNAPSHOT") == "1")
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanUseDedicatedAhbMemoryType: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidation: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidationExcludeFilter: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanValidationIncludeFilter: (Unset) (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     VulkanVirtualQueue: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     Yuv420888ToNv21: disabled (Default reason)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(968)]     YuvCache: enabled (Overridden via STREAM_RENDERER_PARAM_RENDERER_FEATURES)
+gfxstream: [virtio_gpu_gfxstream_renderer.cpp(978)] Gfxstream initialized successfully!
+emu: rendering on llvmpipe (LLVM 22.1.8, 256 bits), memory shared as OpaqueFd
+emu: renderer initialized in 257 ms (off the boot path)
+emu: renderer ready 114 ms after the vCPUs started (they didn't wait)
+emu: guest wrote unmapped port 0xcfb
+emu: guest read unmapped port 0x87
+emu: gpu: released 0 resources in 0 ms and 0 contexts in 0 ms of the last boot
+emu: gpu: first command 0x0108 0 ms after activation
+gfxstream: [virtio_gpu_frontend.cpp(712)] Format support:
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B5G6R5_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B8G8R8A8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_B8G8R8X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_NV12: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_P010: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_P210: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R10G10B10A2_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R16_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R16G16B16A16_FLOAT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8A8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_R8G8B8X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_YV12: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z16_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z24_UNORM_S8_UINT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z24X8_UNORM: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z32_FLOAT_S8X24_UINT: supported
+gfxstream: [virtio_gpu_frontend.cpp(729)]  VIRGL_FORMAT_Z32_FLOAT: supported
+emu: gpu: first fence signaled 0 ms after it was made (29325 ms after activation)
+emu: camera: factory query "list"
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632abd80c60 for application:'surfaceflinger' engine:'android platform' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632abd80c60 (ctx_id:2, process:'', app:'surfaceflinger') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632abdbe770 for application:'surfaceflinger' instance:0x5632abd80c60. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632ad919870 for application:'surfaceflinger' engine:'android platform' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632ad919870 (ctx_id:2, process:'', app:'surfaceflinger') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea20050cf0 for application:'bootanimation' engine:'ANGLE' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea20050cf0 (ctx_id:5, process:'', app:'bootanimation') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea2006cc20 for application:'bootanimation' instance:0x7fea20050cf0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea00314a50 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea00314a50 (ctx_id:9, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea0055f0a0 for application:'android framework' instance:0x7fea00314a50. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: bluetooth: unsupported HCI command 0xfd53 (answered Unknown HCI Command)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fea2006cc20
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea20050cf0 for application:'bootanimation' engine:'ANGLE'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea1227cd50 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea1227cd50 (ctx_id:5, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea12322900 for application:'android framework' instance:0x7fea1227cd50. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: boot completed in 96.1s
+emu: at boot completed:  vcpu0: mmio_read=1220 mmio_write=9398 pio_read=1810 pio_write=2409
+emu: at boot completed:  vcpu1: mmio_read=222 mmio_write=8911 pio_read=9 pio_write=14
+emu: at boot completed:  vcpu2: mmio_read=195 mmio_write=10689 pio_read=30 pio_write=33
+emu: at boot completed:  vcpu3: mmio_read=1132 mmio_write=7832 pio_read=1167 pio_write=1350
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea0e897430 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea0e897430 (ctx_id:11, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea0ef994e0 for application:'android framework' instance:0x7fea0e897430. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe344f2d620 for application:'system_server' engine:'ANGLE' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe344f2d620 (ctx_id:13, process:'', app:'system_server') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe344fa77b0 for application:'system_server' instance:0x7fe344f2d620. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe344fa77b0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe344f2d620 for application:'system_server' engine:'ANGLE'.
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fea0055f0a0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea00314a50 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe344f6d200 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe344f6d200 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe344f32160 for application:'android framework' instance:0x7fe344f6d200. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe344f32160
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe344f6d200 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea17fdbea0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea17fdbea0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea176e1870 for application:'android framework' instance:0x7fea17fdbea0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe346656d30 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe346656d30 (ctx_id:13, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe345b9f100 for application:'android framework' instance:0x7fe346656d30. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fea176e1870
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea17fdbea0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6864bf0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6864bf0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6864bf0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6864bf0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea17edec20 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea17edec20 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fdc21700410 for application:'android framework' instance:0x7fea17edec20. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fdc21700410
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea17edec20 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea00314a50 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea00314a50 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea0055f0a0 for application:'android framework' instance:0x7fea00314a50. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fea0055f0a0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea00314a50 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b944b050 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b944b050 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b944b050. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b944b050 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6918830 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6918830 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6918830. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6918830 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6918830 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6918830 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6913970 for application:'android framework' instance:0x5632b6918830. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6913970
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6918830 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe346bc0010 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe346bc0010 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe346f72b10 for application:'android framework' instance:0x7fe346bc0010. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe346f72b10
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe346bc0010 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe34c855670 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe34c855670 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe34ca015a0 for application:'android framework' instance:0x7fe34c855670. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe34ca015a0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe34c855670 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe346bc1020 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe346bc1020 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe3453d67d0 for application:'android framework' instance:0x7fe346bc1020. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe3453d67d0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe346bc1020 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe34c855670 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe34c855670 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe34ca015a0 for application:'android framework' instance:0x7fe34c855670. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe34ca015a0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe34c855670 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe34c84b9a0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe34c84b9a0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe34c84d510 for application:'android framework' instance:0x7fe34c84b9a0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe34c84d510
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe34c84b9a0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe34f10e1d0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe34f10e1d0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe34e417930 for application:'android framework' instance:0x7fe34f10e1d0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe34e417930
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe34f10e1d0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe34db1e0f0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe34db1e0f0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe34d93d8f0 for application:'android framework' instance:0x7fe34db1e0f0. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe34d93d8f0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe34db1e0f0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b681b640 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b681b640
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b681b640 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b681b640
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b681b640 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b681b640
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b8d17a30 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b8d17a30
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x5632b6c76f00 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x5632b6a09bb0 for application:'android framework' instance:0x5632b6c76f00. ASTC emulation:on CPU decoding:off. Protected memory:off
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x5632b6a09bb0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x5632b6c76f00 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fe346d8b5d0 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fe346d8b5d0 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fe346ba57e0 for application:'android framework' instance:0x7fe346d8b5d0. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fe346ba57e0
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fe346d8b5d0 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fea17fc1780 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fea17fc1780 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fea176e1870 for application:'android framework' instance:0x7fea17fc1780. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+gfxstream: [vk_decoder_global_state.cpp(5068)] Destroyed VkDevice:0x7fea176e1870
+gfxstream: [vk_decoder_global_state.cpp(18593)] Destroyed VkInstance:0x7fea17fc1780 for application:'android framework' engine:'android framework'.
+gfxstream: [vk_decoder_global_state.cpp(2103)] Created VkInstance:0x7fdc29ddf100 for application:'android framework' engine:'android framework' process:'' clientApiVersion:1.1.0.
+gfxstream: [vk_decoder_global_state.cpp(544)] Marking VkInstance:0x7fdc29ddf100 (ctx_id:15, process:'', app:'android framework') non-snapshottable: VulkanSnapshots disabled
+gfxstream: [vk_decoder_global_state.cpp(3724)] Created VkDevice:0x7fdc2a2b6a00 for application:'android framework' instance:0x7fdc29ddf100. ASTC emulation:on CPU decoding:off. Protected memory:off
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 set params (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 prepare (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 start (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 stop (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: snd: stream 0 release (48000 Hz, 2 ch, format 5, period 2176 B, buffer 8704 B)
+emu: simee's own x86-64 CPU: vcpu0 Counters { tlb_misses: 38007373, walks: 38007374, blocks: 6157772, copied: 2763067, unfit: 22951, refused: 4254, lookups: 37784330, entries: 73142880, interpreted: 13057100, polls_taken: 286035, invalidated: 211030, watched_writes: 6519, after_retired: 0, beside_code: 252032, let_through: 247857, return_misses: 0, evictions: 111, split_locks: 0, yields: 66479, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 785017.4 ms: 763.3 grace (13709), 63.7 exclusive (138), 360.2 parked (362), 20650.0 lock (1858998), 1051.7 serialize (118204), 396.6 spinning (66479), 368077.9 halted (83079), 393653.9 running or not accounted for }; vcpu1 Counters { tlb_misses: 35929385, walks: 35929386, blocks: 6486394, copied: 3090447, unfit: 24638, refused: 4516, lookups: 38083550, entries: 72002964, interpreted: 13550733, polls_taken: 289889, invalidated: 146283, watched_writes: 3236, after_retired: 0, beside_code: 276846, let_through: 274437, return_misses: 0, evictions: 131, split_locks: 0, yields: 75621, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 785017.7 ms: 753.5 grace (12992), 73.8 exclusive (167), 347.9 parked (320), 20395.5 lock (1839099), 1101.1 serialize (126306), 361.8 spinning (75621), 348335.7 halted (71633), 1317.6 unstarted (2), 412330.8 running or not accounted for }; vcpu2 Counters { tlb_misses: 35672741, walks: 35672745, blocks: 6104059, copied: 2986495, unfit: 23677, refused: 4291, lookups: 36613461, entries: 69913779, interpreted: 12717373, polls_taken: 333088, invalidated: 114100, watched_writes: 2254, after_retired: 0, beside_code: 203458, let_through: 200589, return_misses: 0, evictions: 146, split_locks: 0, yields: 54925, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 785019.6 ms: 599.2 grace (11588), 67.5 exclusive (169), 313.4 parked (316), 20210.7 lock (1813607), 1025.8 serialize (117299), 277.1 spinning (54925), 393053.9 halted (83357), 1320.8 unstarted (1), 368151.1 running or not accounted for }; vcpu3 Counters { tlb_misses: 35130722, walks: 35130724, blocks: 6227554, copied: 2887328, unfit: 23640, refused: 4483, lookups: 35793110, entries: 68265637, interpreted: 11510596, polls_taken: 287452, invalidated: 160063, watched_writes: 7449, after_retired: 0, beside_code: 229246, let_through: 225778, return_misses: 0, evictions: 116, split_locks: 0, yields: 57511, checked: 0, checked_in_part: 0, in_part: [0, 0, 0, 0], rechecked: 0, spent: 785020.3 ms: 761.6 grace (14190), 78.3 exclusive (145), 319.4 parked (324), 20074.9 lock (1802009), 1075.5 serialize (120094), 382.6 spinning (57511), 383446.1 halted (69640), 1325.6 unstarted (1), 377556.4 running or not accounted for }
+emu: gpu reset: 29 mappings removed in 8 ms, 16 contexts and 39 resources left for the next boot; 0 of 0 fences never signaled
+emu: stopped after 785.3s: Requested
+emu:   vcpu0: mmio_read=1909 mmio_write=38279 pio_read=1810 pio_write=2409
+emu:   vcpu1: mmio_read=917 mmio_write=36253 pio_read=9 pio_write=14
+emu:   vcpu2: mmio_read=1082 mmio_write=42352 pio_read=30 pio_write=33
+emu:   vcpu3: mmio_read=1884 mmio_write=36453 pio_read=1167 pio_write=1350
+emu:   logcat bytes dropped (its output fell behind): 0

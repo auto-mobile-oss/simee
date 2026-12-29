@@ -1,0 +1,14 @@
+{
+ "label": "optimized-3",
+ "avd": "optimized3",
+ "opts": "-no-boot-anim",
+ "boot_completed_ms": 94897,
+ "launcher_ms": 107572,
+ "host_jiffies": {
+  "busy": 28226,
+  "idle": 15316,
+  "steal": 3,
+  "total": 43545
+ },
+ "emu_rss": "VmHWM:=2759436 VmRSS:=2759436 "
+}
