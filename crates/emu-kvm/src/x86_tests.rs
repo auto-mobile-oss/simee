@@ -608,7 +608,7 @@ fn a_vcpus_tsc_is_the_hosts_plus_its_offset() {
 ///
 /// Where KVM has no accessed bits in its second-level page tables, the guest still stops at each: KVM
 /// (Linux 7.0's `mark_spte_for_access_track`) gives a page filled ahead no access, to see when the guest
-/// first uses it. `kvm_intel.eptad` says which. It is off on GitHub's Xeon Platinum 8573C (#5591).
+/// first uses it. `kvm_intel.eptad` says which. It is off on some of GitHub's machines (#5591).
 #[test]
 #[ignore = "needs /dev/kvm (x86_64)"]
 fn a_mapping_made_ready_stops_the_guest_at_none_of_its_pages() {
