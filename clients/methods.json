@@ -160,8 +160,53 @@
           ],
           "type": "string"
         },
+        "published_unknown": {
+          "type": "string"
+        },
         "updates": {
           "type": "integer"
+        },
+        "xcodes": {
+          "items": {
+            "properties": {
+              "app": {
+                "type": "string"
+              },
+              "first_launch_done": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "license_accepted": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "needs_root": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "app",
+              "version",
+              "license_accepted",
+              "first_launch_done",
+              "needs_root"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2283,6 +2328,9 @@
             "null"
           ]
         },
+        "published": {
+          "type": "boolean"
+        },
         "reason": {
           "type": "string"
         },
@@ -2296,6 +2344,9 @@
           "type": "string"
         },
         "sdk_build": {
+          "type": "string"
+        },
+        "served_by": {
           "type": "string"
         },
         "status": {
@@ -3705,9 +3756,17 @@
     },
     {
       "deprecated": null,
-      "description": "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
+      "description": "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode (the one in use, and `installed`: each Xcode's license_accepted, first_launch_done and needs_root, null where it can't be told), hypervisor (hv_support on a Mac; on Linux kvm {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary counts the findings by status, and its `ready` is whether none is a fail. `platform` judges the host for that platform alone (#6024): `features` and `findings` leave the other's out, the host's own (disk, drives, volumes) stay, and `summary.platform` says what was judged (`android`, `ios`, or `all`). `simee doctor` renders it",
       "input_schema": {
-        "properties": {},
+        "properties": {
+          "platform": {
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "name": "doctor",
@@ -3984,6 +4043,14 @@
               "ok": {
                 "type": "integer"
               },
+              "platform": {
+                "enum": [
+                  "android",
+                  "ios",
+                  "all"
+                ],
+                "type": "string"
+              },
               "ready": {
                 "type": "boolean"
               },
@@ -3996,7 +4063,8 @@
               "info",
               "warn",
               "fail",
-              "ready"
+              "ready",
+              "platform"
             ],
             "type": "object"
           },
@@ -4241,7 +4309,7 @@
         ],
         "type": "object"
       },
-      "parameters": "",
+      "parameters": "platform?(android|ios)",
       "platforms": [
         "Android",
         "iOS"
@@ -5505,7 +5573,7 @@
     },
     {
       "deprecated": null,
-      "description": "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't installed)",
+      "description": "Which installed tools have a newer release, changing nothing but caches. Android: system images, platform-tools and simee's renderer against Google's SDK manifests, each in the channel it was installed from (`channel`, default stable, when unrecorded), never a downgrade (`ahead`); the SDK's own `emulator` is sdkmanager's. Reads the day's manifest cache, fetching older ones (never an archive); `refresh` fetches all, `offline` none; `unknown` is never up to date, `stale` says the manifests are old. iOS (macOS; `apple` unless platform is ios): each Xcode and each OS's newest runtime against what `xcodes` lists (when installed and not offline), and every SDK's runtime pairing (`missing` when its build isn't installed and no runtime of its major.minor serves it; a download `fix` only for a build Apple's catalog lists, which is asked unless offline). `xcodes` says of each installed Xcode whether its license is accepted, its first launch done and `needs_root`",
       "input_schema": {
         "properties": {
           "channel": {
@@ -6158,7 +6226,7 @@
     },
     {
       "deprecated": null,
-      "description": "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks room (the archive, its unpacked copy and a margin). Android downloads also need the package's license accepted, as `tooling_install` says (#3029): without `accept_android_sdk_license: true`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` or an acceptance remembered for the SDK root an item is `needs_license`, naming the license and its URL, and nothing is downloaded. A complete stage is reused and a partial download resumes. Per item `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+      "description": "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class (a pin or `never` refuses; `ask` needs `confirm: true`, which the CLI prompt and MCP confirmation supply after a person says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks room (the archive, its unpacked copy and a margin). Android downloads also need the package's license accepted, as `tooling_install` says (#3029): without `accept_android_sdk_license: true`, `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` or an acceptance remembered for the SDK root an item is `needs_license`, naming the license and its URL, and nothing is downloaded. A complete stage is reused and a partial download resumes. Per item `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download, `skipped` when Apple's catalog doesn't list the build), each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, filled by a stage, or a read-only https mirror. simee installs nothing here, but some Xcodes' `-downloadPlatform` installs the runtime itself and then fails: that item is `installed` (`staged: false`, xcodebuild's error in `warning`, no cache entry, a line in `<state dir>/tooling/history.jsonl`), and needs no `tooling_apply`. Each result says its `source`. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
       "input_schema": {
         "properties": {
           "accept_android_sdk_license": {
@@ -7462,7 +7530,7 @@
     },
     {
       "deprecated": null,
-      "description": "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+      "description": "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `prepare: plan` (#6016) reads what of the Xcode's setup needs root (the one simee uses, or the installed release `version` names): its license (`license`: the agreement's name, `license_id`, where its text is, `accepted`), `first_launch_done`, with `select` also `xcode-select`, `needs_root` and `script`, a shell script an administrator reads and runs once as root; it is safe to repeat and accepts the agreement only when run with `--accept-license`. simee runs none of it. `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
       "input_schema": {
         "properties": {
           "action": {
@@ -7481,10 +7549,16 @@
           "limit": {
             "type": "integer"
           },
+          "prepare": {
+            "type": "string"
+          },
           "prerelease": {
             "type": "boolean"
           },
           "refresh": {
+            "type": "boolean"
+          },
+          "select": {
             "type": "boolean"
           },
           "unpin": {
@@ -7768,10 +7842,116 @@
               "version"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "accept_flag": {
+                "type": "string"
+              },
+              "app": {
+                "type": "string"
+              },
+              "build": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "can_sudo": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "first_launch_done": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "license": {
+                "properties": {
+                  "accepted": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "license_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "license_id",
+                  "accepted",
+                  "text"
+                ],
+                "type": "object"
+              },
+              "needs_root": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "next": {
+                "type": "string"
+              },
+              "prepare": {
+                "enum": [
+                  "plan"
+                ],
+                "type": "string"
+              },
+              "script": {
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "prepare",
+              "app",
+              "version",
+              "build",
+              "why",
+              "license",
+              "first_launch_done",
+              "needs_root",
+              "can_sudo",
+              "steps",
+              "script",
+              "accept_flag",
+              "next"
+            ],
+            "type": "object"
           }
         ]
       },
-      "parameters": "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?",
+      "parameters": "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?, prepare?, select?",
       "platforms": [
         "iOS"
       ],
@@ -7781,7 +7961,7 @@
     },
     {
       "deprecated": null,
-      "description": "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
+      "description": "Run a reviewed guided-setup plan. `platform: android` (#3671): the steps in order, the downloads through `tooling_install` with the token as their confirmation; the elevated step shows one UAC prompt (simee never elevates silently; a declined prompt stops with `declined`), and on Windows the run ends with `status: needs_restart` (simee never restarts the machine): after the restart, repeat the call with the same token and what is left runs, the rest `already_done`. `status` is `complete`, `needs_restart`, `needs_license` (a download's license isn't accepted: repeat with `accept_android_sdk_license: true` and the same token; setup never accepts it for you), `declined`, `failed` or `cancelled`; every step is logged to the setup log. Apple's (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. A user who can't use sudo (not root, not in the `admin` group; #6016) never tries it: the run ends with `status: needs_admin`, and `needs_admin` has the `script` an administrator runs once and the command (`run`) that accepts the license it names; the same call then goes on without sudo. simee never handles an Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
       "input_schema": {
         "properties": {
           "accept_android_sdk_license": {
@@ -7894,6 +8074,44 @@
           "log": {
             "type": "string"
           },
+          "needs_admin": {
+            "properties": {
+              "license": {
+                "properties": {
+                  "license_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "license_id"
+                ],
+                "type": "object"
+              },
+              "run": {
+                "type": "string"
+              },
+              "script": {
+                "type": "string"
+              },
+              "xcode": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "script",
+              "run",
+              "xcode",
+              "license"
+            ],
+            "type": "object"
+          },
           "next": {
             "type": "string"
           },
@@ -7942,6 +8160,7 @@
                     "needs_sign_in",
                     "needs_restart",
                     "needs_license",
+                    "needs_admin",
                     "declined",
                     "failed",
                     "cancelled",
@@ -7964,6 +8183,7 @@
               "complete",
               "needs_restart",
               "needs_license",
+              "needs_admin",
               "declined",
               "failed",
               "cancelled"
