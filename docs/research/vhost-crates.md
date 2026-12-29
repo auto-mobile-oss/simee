@@ -1,6 +1,7 @@
 # rust-vmm's vhost and vfio-user crates for software mode's servers
 
-Research for [#2725](https://github.com/auto-mobile-oss/simee/issues/2725). Software mode on
+Research for [#2725](https://github.com/auto-mobile-oss/simee/issues/2725). **History:** v0.6.0 was the last release with QEMU,
+and these servers went with it (#5252). Software mode on
 Linux (QEMU under TCG as the frontend, issue #55) reaches emu's devices through two protocol
 servers that simee wrote itself:
 
@@ -160,7 +161,7 @@ ends the connection". In detail:
 Two cheaper changes go after the class directly, and neither needs a dependency:
 
 1. **Exercise the configurations QEMU really sends.** The software-mode workflow
-   (`.github/workflows/software-mode.yml`) boots one AVD under QEMU. A cell at 4096 MB or more
+   (`.github/workflows/software-mode.yml`, gone since) boots one AVD under QEMU. A cell at 4096 MB or more
    would have caught #2266 before the bench matrix did. The unit tests already replay QEMU's
    message sequences, and each new layout found in the field should get one, as #2346's did.
    Fuzzing `read_msg` and `handle` for both servers belongs with

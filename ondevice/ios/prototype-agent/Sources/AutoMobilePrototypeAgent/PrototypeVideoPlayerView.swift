@@ -79,7 +79,9 @@
             }
             .overlay(alignment: .bottom) {
                 if slot.video.controls != "none", picture.note == nil {
-                    PrototypeVideoControls(picture: picture, tag: tag) {
+                    PrototypeVideoControls(
+                        picture: picture, tag: tag, platform: model.spec?.theme?.drawsPlatformInputs == true
+                    ) {
                         media.toggle(slot)
                     } seek: {
                         media.seek(slot, to: $0)
@@ -157,6 +159,7 @@
     private struct PrototypeVideoControls: View {
         let picture: PrototypeVideoPicture
         let tag: String
+        let platform: Bool
         let toggle: () -> Void
         let seek: (Int) -> Void
         /// Where a finger holds the bar; the player seeks once, when it lets go.
@@ -189,7 +192,24 @@
             .padding(.trailing, 12)
             .foregroundColor(.white)
             .tint(.white)
-            .background(Color.black.opacity(0.5))
+            .modifier(PrototypeVideoControlsSurface(platform: platform))
+        }
+    }
+
+    /// A strip across the picture, or a dark floating capsule as the system's player has.
+    private struct PrototypeVideoControlsSurface: ViewModifier {
+        let platform: Bool
+
+        func body(content: Content) -> some View {
+            if !platform {
+                content.background(Color.black.opacity(0.5))
+            } else if #available(iOS 26, *) {
+                // Tinted, so that the white controls stay readable on a bright picture.
+                content.glassEffect(.regular.tint(.black.opacity(0.5)), in: Capsule())
+                    .environment(\.colorScheme, .dark).padding(10)
+            } else {
+                content.background(Capsule().fill(.thinMaterial)).environment(\.colorScheme, .dark).padding(10)
+            }
         }
     }
 

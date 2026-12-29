@@ -202,11 +202,14 @@ class _AddMediaResultAddedItem(TypedDict):
 
 
 class AddMediaResultAddedItem(_AddMediaResultAddedItem, total=False):
+    asset_id: Optional[str]
     device_path: str
-    indexed: bool
+    indexed: Optional[bool]
     name: str
+    reason: str
     scan: Optional[str]
     uri: Optional[str]
+    warning: str
 
 
 class _Admission(TypedDict):
@@ -1323,7 +1326,23 @@ class _CrashReportsResult(TypedDict):
 
 
 class CrashReportsResult(_CrashReportsResult, total=False):
+    details: List[Dict[str, Any]]
     pending_unknown: str
+
+
+class _CrashReportsResultItem(TypedDict):
+    at: Optional[str]
+    kind: Literal["crash", "watchdog", "anr", "native_crash", "incomplete"]
+    package: Optional[str]
+    pid: Optional[float]
+    process: Optional[str]
+    summary: Optional[str]
+    tag: Optional[str]
+
+
+class CrashReportsResultItem(_CrashReportsResultItem, total=False):
+    path: str
+    report: str
 
 
 class CrashReportsResultUnreportedItem(TypedDict):
@@ -4347,7 +4366,9 @@ class NotificationResult(_NotificationResult, total=False):
     cursor: str
     fallback_reason: str
     kept: float
+    locked: bool
     notification: Dict[str, Any]
+    source: Literal["store", "screen"]
     warning: str
 
 
@@ -4361,17 +4382,39 @@ class NotificationsResult(_NotificationsResult, total=False):
     fallback_reason: str
 
 
-class _NotificationsResult2(TypedDict):
+class NotificationsResult2(TypedDict):
+    backend_used: Literal["native"]
     count: float
     notifications: List[NotificationsResult2NotificationsItem]
-
-
-class NotificationsResult2(_NotificationsResult2, total=False):
-    backend_used: Literal["native"]
-    warning: str
+    source: Literal["store"]
 
 
 class NotificationsResult2NotificationsItem(TypedDict):
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class _NotificationsResult3(TypedDict):
+    count: float
+    notifications: List[NotificationsResult3NotificationsItem]
+    source: Literal["screen"]
+
+
+class NotificationsResult3(_NotificationsResult3, total=False):
+    backend_used: Literal["native"]
+    fallback_reason: str
+    warning: str
+
+
+class NotificationsResult3NotificationsItem(TypedDict):
     app: Optional[str]
     stacked: bool
     text: Optional[str]
@@ -4416,6 +4459,33 @@ class _NotificationsWatchResult(TypedDict):
 
 class NotificationsWatchResult(_NotificationsWatchResult, total=False):
     fallback_reason: str
+
+
+class NotificationsWatchResult2(TypedDict):
+    added: List[NotificationsWatchResult2AddedItem]
+    backend_used: Literal["native"]
+    cursor: str
+    removed: List[NotificationsWatchResult2RemovedItem]
+    source: Literal["store"]
+
+
+class NotificationsWatchResult2AddedItem(TypedDict):
+    again: bool
+    app: Optional[str]
+    bundle_id: str
+    identifier: str
+    key: str
+    posted_ms: float
+    subtitle: Optional[str]
+    text: Optional[str]
+    thread: Optional[str]
+    title: Optional[str]
+    updated_ms: float
+
+
+class NotificationsWatchResult2RemovedItem(TypedDict):
+    bundle_id: Optional[str]
+    key: str
 
 
 class NotificationsWatchResultAddedItem(TypedDict):
@@ -6143,11 +6213,37 @@ _RelocateResult = TypedDict("_RelocateResult", {
 
 
 class RelocateResult(_RelocateResult, total=False):
+    backend_used: str
     blocked: str
     copied: Literal["reflink", "sparse copy", "copy"]
+    fallback_reason: str
     free_bytes: float
     next: str
     note: str
+    previous_udid: str
+    relocated: RelocateResultRelocated
+    repathed: RelocateResultRepathed
+    udid: str
+
+
+class _RelocateResultRelocated(TypedDict):
+    checkpointed: float
+    files: float
+    links: float
+    relocate_s: float
+    verified: float
+
+
+class RelocateResultRelocated(_RelocateResultRelocated, total=False):
+    checkpoint_failed: List[str]
+    reindexed: List[str]
+
+
+class RelocateResultRepathed(TypedDict):
+    dropped: float
+    files: float
+    left: List[str]
+    links: float
 
 
 class _RenameResult(TypedDict):

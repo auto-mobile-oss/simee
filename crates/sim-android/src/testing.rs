@@ -1274,7 +1274,9 @@ impl FakeAdb {
 /// The fake adb: logs the call, then hands it to the script for its command (and, for `shell`, for the
 /// first word of what it runs). Each part holds only the arms and helpers its calls need, as `sh`
 /// parses a whole script before running any of it. See [`FAKE_ADB_PARTS`].
-const FAKE_ADB: &str = r#"echo "$*" >> "${0%/*}/adb.log"
+const FAKE_ADB: &str = r#"# A line on its input (`shell_unlisted`) runs, and is logged, as if it were an argument.
+case "$*" in "-s "*" shell -T") set -- -s "$2" shell "$(cat)";; esac
+echo "$*" >> "${0%/*}/adb.log"
 d="${0%/*}"
 # The command word and, for `shell`, the first word of what it runs: each part holds only the
 # arms its calls need: sh parses a script whole, and one script for every call was 78 KB. The
@@ -1991,6 +1993,8 @@ dumpsys_meminfo() {
 }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # Where the focused field's selection is (#5853): `caret` beside the script, else nothing.
+    "dumpsys input_method | grep mCursorSel") cat "$d/caret" 2>/dev/null; exit 0;;
     "dumpsys package "*" | grep -e versionCode -e versionName")
       pkg=${2#dumpsys package }; pkg=${pkg%% *}
       if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
@@ -2513,6 +2517,8 @@ case "$2" in
     *"mAppUidStatsMap"*) net_traffic;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `type` under the stock emulator (#5656).
+    "input text "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
     # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds

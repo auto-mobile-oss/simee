@@ -1404,9 +1404,11 @@ fn screenshot_stock(adb: &sim_android::apps::Adb, p: &Value) -> Result<Value, St
     crate::params::captured_at(sim_hostclock::mono_ns(), shaped_png_result(w, h, png, p))
 }
 
-/// `key {android_keycode}`'s native check (#2437): every key has a scan code on emu's keyboard.
-fn key_native_check(p: &Value) -> Result<(crate::params::AndroidKey, Vec<u16>), String> {
+/// `key {android_keycode}`'s native check (#2437): simee's emu runs the device and every key
+/// has a scan code on its keyboard.
+fn key_native_check(d: &sim_android::Device, p: &Value) -> Result<(crate::params::AndroidKey, Vec<u16>), String> {
     let key = crate::params::android_key(p)?.ok_or("missing `android_keycode`")?;
+    d.check_console_keys()?;
     let scans = sim_core::keys::scancodes(&key.keys)?;
     Ok((key, scans))
 }
@@ -2372,9 +2374,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
             let usage = usage_key_request(p)?;
-            d.key(usage, Direction::Down)?;
-            sleep(Duration::from_millis(15));
-            null(d.key(usage, Direction::Up))
+            null(d.press_key(&android, usage, sim_core::keys::PRESS_HOLD))
         }
         // Any KEYCODE_*, combinations and long presses (#2437): emu's keyboard or `adb shell input`.
         "key" => crate::backend::run(
@@ -2383,7 +2383,7 @@ fn on_device(s: &mut Session, method: &str, p: &Value, udid: &str, android: Andr
             p,
             &mut (),
             |_| d.api_level(&android),
-            (|_: &mut ()| key_native_check(p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
+            (|_: &mut ()| key_native_check(&d, p), |_: &mut (), (key, scans)| key_native(&d, &key, &scans)),
             (|_: &mut ()| key_stock_check(&d, &android, p), |_: &mut (), (adb, key)| key_stock(&adb, &key)),
         ),
         // Tasks and their windowing modes (#2483): the list through the guest agent or adb; a mode
@@ -6373,7 +6373,7 @@ mod tests {
     /// Under the stock emulator (no display socket) `auto` runs `tap` and `swipe` by adb and says
     /// why; `native` is refused with the fix; `button` stays native (the stock console takes it).
     #[test]
-    fn touch_falls_back_to_adb_under_the_stock_emulator() {
+    fn touch_and_keys_fall_back_to_adb_under_the_stock_emulator() {
         let root = sim_core::scratch::Scratch::short("sa-app-inputstock");
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
@@ -6383,7 +6383,7 @@ mod tests {
         android.running_dir = Some(root.join("running"));
         android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
         let adb = fake_adb(&android);
-        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
         let mut s = Session::with_android(android);
         let tap = run(&mut s, "tap", json!({"x": 7, "y": 8})).expect("auto");
         assert_eq!(tap["backend_used"], "stock", "{tap}");
@@ -6391,7 +6391,25 @@ mod tests {
         assert!(adb.calls().iter().any(|c| c == "shell input touchscreen tap 7 8"), "{:?}", adb.calls());
         let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "native"})).expect_err("no display socket");
         assert!(e.contains("needs simee's emu"), "{e}");
-        assert_eq!(run(&mut s, "button", json!({"button": "back"})).expect("console")["backend_used"], "native");
+        // Its console answers OK to a key and passes none on (#5656), so `auto` presses with adb's
+        // `input` and says why, `native` is refused, and a key by usage and text go the same way.
+        for (method, p, call) in [
+            ("key", json!({"android_keycode": "BACK"}), "shell input keyevent 4"),
+            ("button", json!({"button": "home"}), "shell input keyevent 3"),
+        ] {
+            let out = run(&mut s, method, p.clone()).expect("auto");
+            assert_eq!(out["backend_used"], "stock", "{out}");
+            assert!(out["fallback_reason"].as_str().is_some_and(|r| r.contains("stock emulator")), "{out}");
+            assert!(adb.calls().iter().any(|c| c == call), "{call}: {:?}", adb.calls());
+            let mut native = p;
+            native["backend"] = json!("native");
+            assert!(run(&mut s, method, native).expect_err("native").contains("stock emulator"));
+        }
+        run(&mut s, "key", json!({"usage": 40})).expect("return");
+        run(&mut s, "type", json!({"text": "hi"})).expect("type");
+        let calls = adb.calls();
+        assert!(calls.iter().any(|c| c == "shell input keyevent 66") && calls.iter().any(|c| c == "shell input text 'hi'"), "{calls:?}");
+        assert!(!emulator.console.lock().expect("log").iter().any(|l| l.starts_with("event send")), "no key went to the console");
 
         // touch_latency (#2521) reads frames off emu's display socket: refused under the stock
         // emulator, and a bad parameter before that, each before the overlay's setting is touched.

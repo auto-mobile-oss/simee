@@ -30,6 +30,7 @@ table=(
   "a sim-core source|crates/sim-core/src/accessibility.rs"
   "the desktop|desktop/src/main.rs"
   "an on-device module|ondevice/MAP.md ondevice/NOTICE"
+  "host_app's tests|apps/simee/tests/e2e_host_app.rs"
   "the kvm smoke script|scripts/kvm-smoke.sh"
   "the KVM crate|crates/emu-kvm/src/vm.rs"
 )
@@ -57,7 +58,7 @@ s = dict(l.rstrip("\n").split("=", 1) for l in open(sys.argv[2]) if "=" in l)
 t = s.get("tests", "")
 old = {  # the conditions the jobs carried while they needed `plan`
     "linux": s["linux"] == "true", "linux-host": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
-    "ondevice-android": s["ondevice"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
+    "ondevice-android": s["ondevice"] == "true" or s["host_app"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
     "windows-cross-lint": s["lint"] == "true",
     "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t,

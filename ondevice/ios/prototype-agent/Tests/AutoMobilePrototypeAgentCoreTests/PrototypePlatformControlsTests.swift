@@ -40,6 +40,11 @@ final class PrototypePlatformControlsTests: XCTestCase {
         }
     }
 
+    /// Its tag names the layout only: without this SwiftUI gives it to every element inside.
+    func testAnAdaptiveLayoutKeepsTheTagsInsideIt() {
+        XCTAssertEqual(prototypeAccessibilityGrouping(type: "adaptive", tappable: false), .contain)
+    }
+
     func testSegmentsShareTheWidthAndMirrorInRightToLeft() {
         let size = CGSize(width: 300, height: 32)
         let ltr = PrototypeSegments(count: 3, size: size, rightToLeft: false)
@@ -79,5 +84,78 @@ final class PrototypePlatformControlsTests: XCTestCase {
         XCTAssertEqual(spec.root.selectedOption(state: session.state), 0)
         XCTAssertNil(spec.root.selectedOption(state: ["size": .string("xl")]))
         XCTAssertNil(spec.root.selectedOption(state: [:]))
+    }
+
+    func testAMenusDividersMakeSectionsAndEntriesKeepTheirIndex() throws {
+        func sections(_ items: String) throws -> [[String]] {
+            try decodeSpec("""
+            {"id":"menu","window":{"placement":{"type":"fullscreen"}},"state":{"open":true},
+             "root":{"type":"menu","openWhen":{"key":"open","equals":true},"items":[\(items)]}}
+            """).root.menuSections.map { $0.map { "\($0.index) \($0.entry.label)" } }
+        }
+        let divider = "{\"type\":\"divider\"}"
+        func item(_ label: String) -> String { "{\"label\":\"\(label)\"}" }
+        XCTAssertEqual(try sections([item("Cut"), item("Copy")].joined(separator: ",")), [["0 Cut", "1 Copy"]])
+        XCTAssertEqual(
+            try sections([divider, item("Cut"), divider, divider, item("Copy"), divider].joined(separator: ",")),
+            [["1 Cut"], ["4 Copy"]]
+        )
+    }
+
+    func testOnlyASheetBelowItsFullHeightFloats() {
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: true), 8)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 800, container: 800, floats: true), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: 400, container: 800, floats: false), 0)
+        XCTAssertEqual(prototypePlatformSheetInset(height: nil, container: 800, floats: true), 0)
+    }
+
+    /// The frames iPadOS 27.2 gave its own sheets on three iPads.
+    func testAnIPadsSheetIsACardOfTheSystemsSize() {
+        func card(_ sizing: String?, _ width: Double, _ height: Double, detents: Int = 1) -> [Double?]? {
+            PrototypePlatformSheetCard(
+                sizing: sizing, regularWidth: true, detents: detents, window: (width, height)
+            ).map { [$0.width, $0.height, $0.bottom] }
+        }
+        for sizing in [nil, "form"] {
+            XCTAssertEqual(card(sizing, 820, 1180), [580, 660, 260])
+            XCTAssertEqual(card(sizing, 1133, 744), [580, 660, 42])
+            XCTAssertEqual(card(sizing, 820, 1180, detents: 2), [580, 1128, 20])
+        }
+        XCTAssertNil(card("page", 820, 1180))
+        XCTAssertEqual(card("page", 1180, 820), [928, 756, 32])
+        XCTAssertEqual(card("page", 1032, 1376), [928, 1312, 32])
+        XCTAssertEqual(card("fitted", 1180, 820), [nil, 756, 32])
+        // Smaller than any iPad's window: inside it still.
+        XCTAssertEqual(card("form", 500, 400), [500, 336, 32])
+        for sizing in [nil, "form", "page", "fitted"] {
+            XCTAssertNil(PrototypePlatformSheetCard(
+                sizing: sizing, regularWidth: false, detents: 1, window: (956, 440)
+            ))
+        }
+    }
+
+    func testACardShrinksToItsLowestHeightAndThenMovesDown() {
+        func drag(_ heights: [Double], _ current: Double, _ drag: Double) -> [Double] {
+            let shown = prototypePlatformSheetCardDrag(heights: heights, current: current, drag: drag)
+            return [shown.height, shown.offset]
+        }
+        XCTAssertEqual(drag([300, 600], 600, 100), [500, 0])
+        XCTAssertEqual(drag([300, 600], 600, 350), [300, 50])
+        XCTAssertEqual(drag([300, 600], 300, -400), [600, 0])
+        XCTAssertEqual(drag([600], 600, -50), [600, 0])
+        XCTAssertEqual(drag([], 200, 30), [200, 30])
+    }
+
+    func testTheSearchRoleSetsTheLastTabApart() throws {
+        func search(_ labels: [String], _ fields: String) throws -> Int? {
+            let items = labels.map { "{\"label\":\"\($0)\"}" }.joined(separator: ",")
+            return try decodeSpec("""
+            {"id":"tabs","window":{"placement":{"type":"fullscreen"}},"root":{"type":"tabBar","items":[\(items)]\(fields)}}
+            """).root.searchTab
+        }
+        let role = ",\"ios\":{\"tab\":{\"role\":\"search\"}}"
+        XCTAssertEqual(try search(["Home", "Files", "Search"], role), 2)
+        XCTAssertNil(try search(["Home", "Files", "Search"], ""))
+        XCTAssertNil(try search(["Search"], role))
     }
 }

@@ -32,8 +32,10 @@ steps=(
   # not go unchecked. STRICT: a test whose tool is missing fails, not skips. Tests that run in another
   # job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
   'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh'
+  # In script-tests-exceptions.txt, because mek runs that list and has no JDK.
+  'script|test-dex-names|SCRIPT_TESTS_STRICT=1 bash scripts/host-art/test-dex-names.sh'
   'lint|lint.sh|scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
-  # The macOS test list names every crate with macOS-specific code, and Software mode's push paths
+  # The macOS test list names every crate with macOS-specific code, and Linux x86 boot's push paths
   # every file its build reads (this reads `cargo metadata`).
   'repo|ci-scope check|python3 scripts/ci-scope.py check'
   'repo|check-map|python3 scripts/check-map.py'

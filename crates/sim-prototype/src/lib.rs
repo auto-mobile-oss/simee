@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+mod accessory;
 pub mod asset;
 mod ble;
 pub mod budget;

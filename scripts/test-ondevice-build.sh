@@ -73,7 +73,7 @@ run() {
   done
   shift
   rm -f "$work/log"
-  env -u RELEASE_KEYSTORE_PATH -u RELEASE_KEYSTORE_PASSWORD -u RELEASE_KEY_ALIAS -u RELEASE_KEY_PASSWORD -u GRADLE_USER_HOME \
+  env -u WAAAGH_BUILD_CORES -u ONDEVICE_JOBS -u RELEASE_KEYSTORE_PATH -u RELEASE_KEYSTORE_PASSWORD -u RELEASE_KEY_ALIAS -u RELEASE_KEY_PASSWORD -u GRADLE_USER_HOME \
     HOME="$work/home" PATH="$work/bin:$PATH" FAKE_BAZEL_LOG="$work/log" ${vars[@]+"${vars[@]}"} \
     bash "$work/scripts/ondevice-build.sh" --out "$work/out" "$@" >"$work/stdout" 2>"$work/stderr"
 }
@@ -154,10 +154,38 @@ check "no output or command line has a password" "$(grep -q secret "$work/log" "
 run "${key[@]:0:3}" -- android
 check "half a release key signs nothing" "$(grep -q ' sign ' "$work/log" || echo ok)"
 
+# Without Bazel: xcodebuild and swift test take the cap as flags.
+cat >"$work/bin/xcodebuild" <<'STUB'
+#!/bin/sh
+case "$*" in
+  -version) echo "Xcode 27.2" ;;
+  -showsdks) echo "-sdk iphonesimulator27.2" ;;
+  *) echo "xcodebuild $*" >>"$FAKE_BAZEL_LOG" ;;
+esac
+STUB
+cat >"$work/bin/swift" <<'STUB'
+#!/bin/sh
+echo "swift $*" >>"$FAKE_BAZEL_LOG"
+STUB
+mkdir -p "$work/ondevice/ios/control-proxy"
+printf '#!/bin/sh\n' >"$work/bin/xcodegen"
+chmod +x "$work/bin/swift" "$work/bin/xcodegen"
+run DEVELOPER_DIR=/none ONDEVICE_JOBS=5 -- --test ios:iphone
+check "ONDEVICE_JOBS caps xcodebuild, swift test and the prototype agent's compile" \
+  "$(grep -q '^xcodebuild .* -jobs 5 ' "$work/log" && grep -q '^swift test --jobs 5 ' "$work/log" &&
+    grep -q '^xcrun .* swiftc .* -j 5 ' "$work/log" && echo ok)"
+
 mkdir -p "$work/home/.gradle"
 printf '%s\n' "# comment" "${key[@]/=/ = }" >"$work/home/.gradle/gradle.properties"
 run -- android
 check "a release key in ~/.gradle/gradle.properties signs them too" "$([ "$(grep -c '^passwords in the environment$' "$work/log")" = 2 ] && echo ok)"
+
+# A grant's cores reach Bazel: it reads no variable for them.
+run DEVELOPER_DIR=/none WAAAGH_BUILD_CORES=6 -- --bazel --test ios
+check "a waaagh grant caps the iOS build with Bazel" \
+  "$([ "$(grep -v cquery "$work/log" | grep -c -- '--jobs=6 --local_cpu_resources=6 --xcode_version=27.2')" = 2 ] && echo ok)"
+run WAAAGH_BUILD_CORES=6 -- android
+check "a grant leaves the Android build's flags alone" "$(grep -qx 'build --config=android //ondevice/android:apks' "$work/log" && echo ok)"
 
 mkdir -p "$work/out/ios/fixtures/Playground.app"
 : >"$work/out/ios/fixtures/Playground.app/stale"

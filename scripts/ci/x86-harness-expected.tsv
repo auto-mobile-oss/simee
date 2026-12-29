@@ -2,8 +2,8 @@
 # x86-harness-verdict.py, which says what the words mean. Tab-separated: form factors, step, always or
 # sometimes, a pattern the step's log must match, why, and for a screen AutoMobile doesn't see a pattern
 # for what the guest itself says is in front. A row needs a reason that isn't the board: the
-# same failure on QEMU's board (`board: qemu` in x86-images.yml), or a gap docs/automobile-tool-matrix.md
-# names. A failure that isn't here, or doesn't match, fails the job; so does a step here that passes.
+# same failure on another board (these were checked on QEMU's, which emu had until v0.6.0), or a gap
+# docs/automobile-tool-matrix.md names. A failure that isn't here, or doesn't match, fails the job; so does a step here that passes.
 
 # What emu doesn't do on any host.
 *	deviceSnapshot --action capture --snapshotName simee-harness	always	Unable to save snapshot: This feature is not currently supported	no VM snapshots (#173)

@@ -275,6 +275,18 @@ Run the devices of a network drive from one machine only.
 
 `scripts/ci/storage-boot.sh` boots a device on ext4, then moves it with `simee relocate` to XFS and to exFAT and boots it there.
 
+## Moving a device
+
+`simee relocate <device> <directory>` shows what a move would do, and with `--run` moves the device. It copies, checks the copy,
+and only then removes the original; after a kill the same command finishes the move.
+
+A simulator goes to another device set, which `--ios-device-set` names. What differs from an Android device:
+
+- **It gets a new UDID.** CoreSimulator gives every copy its own; its name stays.
+- **Its apps, their data and the device's settings come along.** The first boot rebuilds the list of installed apps, which holds full paths.
+- **A golden, a linked simulator or a paired watch is refused.** Links don't reach into another set: `unlink` first.
+- **Runtimes stay on the startup volume.** macOS lets nobody move them.
+
 ## A volume that moves to another host
 
 Put what must outlive a machine on the volume, and what can be made again on the machine's own disk:
@@ -292,7 +304,8 @@ hosts mount it at once. simee can't see that a device runs on another host.
 The next host then boots the devices without downloading anything, also when the last one went away while they ran. PID files left by
 the old host don't count there, on Linux. On macOS, one that names a PID now used by another program can still make a device look
 running if your home folder moved along; remove `~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini` then. What a device loses
-when its host goes away depends on `emu -disk-cache`: with the default, up to everything since its last orderly stop.
+when its host goes away depends on `emu -disk-cache`: by default nothing its apps had synced, with `unsafe` up to everything since its
+last orderly stop.
 `scripts/ci/moved-volume.sh` tests this on Linux with namespaces standing in for the hosts.
 
 ## A full disk
@@ -324,8 +337,6 @@ A directory option can name a place on an external drive or an attached volume. 
 - An Android device whose drive goes away while it runs stops within a few seconds, and `emu` says why. Other devices go on. With the
   drive back, boot it again.
 
-An x86-64 device on QEMU (`-accel off` with that board) isn't stopped: QEMU handles its disks itself.
-
 ## Slow disks
 
 simee works on spinning disks and throttled network volumes; boots and stops take longer there. `simee shutdown` waits while a device
@@ -338,9 +349,9 @@ time was small or none. Boot one at a time on such a disk (`--concurrency 1`), a
 (`--timeout`). simee doesn't measure the disk or lower the number itself. More than three devices at once weren't measured, and
 neither were iOS simulators on a slow disk.
 
-By default a guest's `fsync` doesn't wait for the drive, so a slow disk costs it nothing. With `emu -disk-cache fsync` it does:
-boots take about as long, but an app that syncs many small files waits for the disk each time. The default has a price when the
-host dies: [farm.md](farm.md#with-no-notice).
+A guest's `fsync` waits for the drive once the device's first boot is over: boots take about as long, but an app that syncs many
+small files waits for a slow disk each time. With `emu -disk-cache unsafe` it doesn't wait, which has a price when the host dies:
+[farm.md](farm.md#with-no-notice).
 
 To see how many requests your disk serves while devices boot, run `iostat -x 1` on Linux (`r/s` and `w/s`) or `iostat -d 1` on macOS (`tps`).
 

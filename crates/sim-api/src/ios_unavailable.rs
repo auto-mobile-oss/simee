@@ -32,6 +32,19 @@ pub(crate) fn camera_surfaces(_udid: &str, _data_dir: &std::path::Path) -> Optio
     None
 }
 
+/// No simulator to move here (#5613).
+pub(crate) mod relocate {
+    use serde_json::Value;
+
+    pub(crate) fn unfinished(_: &str, _: &str) -> Result<Option<()>, String> {
+        Ok(None)
+    }
+
+    pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+        Err(super::REASON.to_owned())
+    }
+}
+
 /// No HID input is sent on this host.
 pub fn track_input() {}
 

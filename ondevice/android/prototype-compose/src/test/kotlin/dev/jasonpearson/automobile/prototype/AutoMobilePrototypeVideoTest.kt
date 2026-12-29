@@ -141,6 +141,20 @@ class AutoMobilePrototypeVideoTest {
   }
 
   @Test
+  fun `a write to data gives the player that reads it its file`() {
+    val note = """{"type":"videoPlayer","id":"clip","source":{"data":"/data/note"}}"""
+    val root =
+      """{"type":"column","children":[$note,{"type":"button","testTag":"take","label":"Take",
+        "onTap":[{"type":"setData","path":"/data/note/asset","value":{"value":"taken"}}]}]}"""
+    show(embeddedSpec(root, """"requires":{"platform":["media"]},"data":{"note":{}},"""))
+    compose.onNodeWithTag("clip/error").assertIsDisplayed()
+    compose.onNodeWithTag("take").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/error").assertDoesNotExist()
+    assertEquals("file:///taken.mp4", engine.live.single().uri)
+  }
+
+  @Test
   fun `another screen of a stack releases the player of the one it covers`() {
     show(
       spec(

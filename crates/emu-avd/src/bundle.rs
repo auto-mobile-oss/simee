@@ -8,7 +8,7 @@ use sim_bundle::{AndroidImage, Base, Captures, Contents, Device, GuestIdentity, 
 pub use sim_bundle::{Extracted, Manifest, Options, Summary};
 use sim_core::platform::Platform;
 
-use crate::{CLONED_DISKS, Env, Error, Result, held_lock, parse_ini, read, state_dir, valid_avd_name};
+use crate::{CLONED_DISKS, Env, Error, Result, golden_clone, held_lock, parse_ini, read, state_dir, valid_avd_name};
 
 /// The image files whose BLAKE3 identifies a system image (those an image has).
 pub const IMAGE_FILES: [&str; 4] = ["system.img", "vendor.img", "kernel-ranchu", "ramdisk.img"];
@@ -257,7 +257,7 @@ impl Env {
             return Err(Error::Config(format!("{name} is running ({} is held); stop it before exporting it", lock.display())));
         }
         let disks_dir = state_dir(&avd.dir);
-        if !disks_dir.join("userdata.img").is_file() {
+        if !golden_clone::has_user_data(&disks_dir) {
             return Err(Error::Config(format!("{name} has no simee user data yet (boot it once with emu, then stop it)")));
         }
         let lock_path = disks_dir.join("instance.lock");
@@ -265,6 +265,7 @@ impl Env {
         if !crate::try_lock_settled(&lock) {
             return Err(Error::Config(format!("{name} is running; stop it before exporting it")));
         }
+        self.finish_clone(&avd)?;
         let identity = self.image_identity(&avd.sysdir)?;
         let (config, dropped) = portable_config(&read(&avd.dir.join("config.ini"))?);
         let mut contents = Contents { disks: Vec::new(), files: vec![("config.ini".into(), config.into_bytes())] };

@@ -14,7 +14,7 @@ on:
       - CI
       - Windows
       - Website
-      - Software mode
+      - Linux x86 boot
       - MCP conformance
       - KVM arm64
       - Post-merge desktop Linux

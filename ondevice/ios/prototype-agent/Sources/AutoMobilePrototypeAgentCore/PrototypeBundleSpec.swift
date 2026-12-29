@@ -136,6 +136,9 @@ struct PrototypeBundleReferences {
         if case let .array(entries) = fields["styleWhen"] { for entry in entries { font(entry.objectFields?["style"]) }
         }
         if case let .array(spans) = fields["spans"] { for span in spans { font(span.objectFields?["style"]) } }
+        if let accessory = PrototypeBottomAccessory.drawn(fields) {
+            collect(accessory, path: "\(path).ios.bottomAccessory", keys: keys)
+        }
         for key in keys[path] ?? [] {
             if key == "child", let child = fields[key] { collect(child, path: "\(path).child", keys: keys) }
             if key == "children", case let .array(children) = fields[key] {

@@ -23,7 +23,9 @@ INTERPOSE(fake_BKSDisplayServicesStart, BKSDisplayServicesStart)
 + (id)identityForIdentifier:(id)i; + (id)parametersForSpecification:(id)s;
 - (id)_initWithWidth:(NSUInteger)w height:(NSUInteger)h scale:(NSUInteger)s refreshRate:(double)r gamut:(NSUInteger)g hdr:(NSUInteger)d;
 - (id)_initWithType:(NSInteger)t UIKitMainLike:(BOOL)m displayID:(unsigned)d connectionType:(NSInteger)c connectionSeed:(unsigned)s pid:(int)p external:(BOOL)e uniqueIdentifier:(id)u secure:(BOOL)x alwaysConnected:(BOOL)a root:(id)r;
+- (id)_initWithType:(NSInteger)t UIKitMainLike:(BOOL)m displayID:(unsigned)d connectionType:(NSInteger)c connectionSeed:(unsigned)s pid:(int)p external:(BOOL)e uniqueIdentifier:(id)u secure:(BOOL)x root:(id)r; // iOS 26
 - (id)_initWithIdentity:(id)i hardwareIdentifier:(id)h name:(id)n deviceName:(id)dn seed:(unsigned)sd comparable:(BOOL)c tags:(NSUInteger)t currentMode:(id)m preferredMode:(id)p otherModes:(id)o cloningSupported:(BOOL)cl overscanned:(BOOL)ov overscanCompensation:(NSInteger)oc safeOverscanRatio:(CGSize)sr pixelSize:(CGSize)ps nativeBounds:(CGRect)nb bounds:(CGRect)b pixelDensity:(id)pd latency:(double)l originatingConfiguration:(id)oc2 validityCheck:(NSUInteger)v;
+- (id)_initWithIdentity:(id)i hardwareIdentifier:(id)h name:(id)n deviceName:(id)dn seed:(unsigned)sd comparable:(BOOL)c tags:(NSUInteger)t currentMode:(id)m preferredMode:(id)p otherModes:(id)o cloningSupported:(BOOL)cl overscanned:(BOOL)ov overscanCompensation:(NSInteger)oc safeOverscanRatio:(CGSize)sr pixelSize:(CGSize)ps nativeBounds:(CGRect)nb bounds:(CGRect)b latency:(double)l originatingConfiguration:(id)oc2 validityCheck:(NSUInteger)v; // iOS 26
 - (id)initWithDisplayConfiguration:(id)c;
 - (void)setSettings:(id)s;
 - (void)setFrame:(CGRect)f; - (void)setForeground:(BOOL)f; - (void)setDisplayConfiguration:(id)d; - (void)setInterfaceOrientation:(NSInteger)o;
@@ -42,13 +44,20 @@ static id display(void) {
   static id cfg; static dispatch_once_t once;
   dispatch_once(&once, ^{
     id mode = [[NSClassFromString(@"FBSDisplayMode") alloc] _initWithWidth:1206 height:2622 scale:3 refreshRate:60 gamut:0 hdr:0];
-    id ident = [[NSClassFromString(@"FBSDisplayIdentity") alloc] _initWithType:0 UIKitMainLike:YES displayID:1 connectionType:0
-        connectionSeed:0 pid:0 external:NO uniqueIdentifier:nil secure:NO alwaysConnected:YES root:nil];
+    // iOS 27 added one argument to each of the two initializers below.
+    BOOL ios27 = [NSClassFromString(@"FBSDisplayIdentity") instancesRespondToSelector:@selector(_initWithType:UIKitMainLike:displayID:connectionType:connectionSeed:pid:external:uniqueIdentifier:secure:alwaysConnected:root:)];
+    id ident = [NSClassFromString(@"FBSDisplayIdentity") alloc];
+    ident = ios27 ? [ident _initWithType:0 UIKitMainLike:YES displayID:1 connectionType:0 connectionSeed:0 pid:0 external:NO uniqueIdentifier:nil secure:NO alwaysConnected:YES root:nil]
+        : [ident _initWithType:0 UIKitMainLike:YES displayID:1 connectionType:0 connectionSeed:0 pid:0 external:NO uniqueIdentifier:nil secure:NO root:nil];
     CGRect px = CGRectMake(0, 0, 1206, 2622);
-    cfg = [[NSClassFromString(@"FBSDisplayConfiguration") alloc] _initWithIdentity:ident hardwareIdentifier:nil name:@"LCD"
+    id c = [NSClassFromString(@"FBSDisplayConfiguration") alloc];
+    cfg = ios27 ? [c _initWithIdentity:ident hardwareIdentifier:nil name:@"LCD"
         deviceName:@"primary" seed:1 comparable:YES tags:0 currentMode:mode preferredMode:mode otherModes:nil cloningSupported:YES
         overscanned:NO overscanCompensation:0 safeOverscanRatio:CGSizeMake(1, 1) pixelSize:px.size nativeBounds:px
-        bounds:CGRectMake(0, 0, 402, 874) pixelDensity:nil latency:0 originatingConfiguration:nil validityCheck:0];
+        bounds:CGRectMake(0, 0, 402, 874) pixelDensity:nil latency:0 originatingConfiguration:nil validityCheck:0]
+        : [c _initWithIdentity:ident hardwareIdentifier:nil name:@"LCD" deviceName:@"primary" seed:1 comparable:YES tags:0 currentMode:mode preferredMode:mode
+        otherModes:nil cloningSupported:YES overscanned:NO overscanCompensation:0 safeOverscanRatio:CGSizeMake(1, 1) pixelSize:px.size nativeBounds:px
+        bounds:CGRectMake(0, 0, 402, 874) latency:0 originatingConfiguration:nil validityCheck:0];
     LOG("display %s\n", [cfg description].UTF8String ?: "nil");
   });
   return cfg;
@@ -331,9 +340,13 @@ __attribute__((constructor)) static void install(void) {
   swap("_UIScreenInitialDisplayConfigurationLoader", "initialDisplayContext", (IMP)fake_initialDisplayContext);
   Method m = class_getClassMethod(objc_getClass("CAContext"), sel_registerName("remoteContextWithOptions:"));
   method_setImplementation(m, (IMP)fake_remoteContext);
-  // Core Animation waits 5 s for the render server to name its displays; there are none.
-  method_setImplementation(class_getClassMethod(objc_getClass("CADisplay"), sel_registerName("displays")), imp_implementationWithBlock(^id(id c) { return @[]; }));
+  // Core Animation waits 5 s for the render server to name its displays. iOS 26 stops an app with accessibility on if there is none.
+  method_setImplementation(class_getClassMethod(objc_getClass("CADisplay"), sel_registerName("displays")), imp_implementationWithBlock(^id(id c) { return @[hostDisplay()]; }));
   method_setImplementation(class_getClassMethod(objc_getClass("CADisplay"), sel_registerName("mainDisplay")), imp_implementationWithBlock(^id(id c) { return hostDisplay(); }));
+  // Whoever builds a configuration from that display gets the one above. An initializer returns a reference the caller owns.
+  BOOL ios27 = [NSClassFromString(@"FBSDisplayConfiguration") instancesRespondToSelector:sel_registerName("_initWithImmutableDisplay:originalDisplay:isMainDisplay:assertIfInvalid:")];
+  swap("FBSDisplayConfiguration", ios27 ? "_initWithImmutableDisplay:originalDisplay:isMainDisplay:assertIfInvalid:" : "_initWithImmutableDisplay:originalDisplay:assertIfInvalid:",
+      imp_implementationWithBlock(^void *(void *me) { return (void *)CFBridgingRetain(display()); }));
   { // asks the display hardware for a frame rate: every method answers nothing
     unsigned n = 0; Class c = objc_getClass("CADynamicFrameRateSource"); Method *m = class_copyMethodList(c, &n);
     for (unsigned i = 0; i < n; i++) if (strcmp(sel_getName(method_getName(m[i])), "dealloc") && method_getName(m[i]) != @selector(initWithDisplay:))

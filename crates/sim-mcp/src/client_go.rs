@@ -17,9 +17,38 @@ struct Line {
     tag: String,
 }
 
-/// An exported Go name: `1s` is `X1s`.
+/// The words a Go name writes in capitals throughout, as Go's own packages and the client's hand-written
+/// half do (`Session.ID`, `Options.ReleaseURL`, `Options.AVDDir`).
+const INITIALISMS: &[&str] = &[
+    "ABI", "ADB", "ANR", "API", "ART", "AVD", "CPU", "DNS", "DPI", "FPS", "GPS", "GPU", "HTML", "HTTP", "HTTPS", "ID", "IOS", "IP", "JSON",
+    "MCP", "OS", "PID", "PNG", "SDK", "TCP", "TLS", "UDID", "UDP", "UI", "UID", "URI", "URL", "UUID", "VM", "XML",
+];
+
+/// `DeviceIds` as Go writes it: `DeviceIDs`.
+fn initialisms(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while !rest.is_empty() {
+        let end = rest.char_indices().skip(1).find(|(_, c)| c.is_ascii_uppercase()).map_or(rest.len(), |(i, _)| i);
+        let word = &rest[..end];
+        let upper = word.to_ascii_uppercase();
+        let plural = upper.strip_suffix('S').filter(|one| INITIALISMS.contains(one));
+        match plural {
+            _ if INITIALISMS.contains(&upper.as_str()) => out.push_str(&upper),
+            Some(one) => {
+                out.push_str(one);
+                out.push('s');
+            }
+            None => out.push_str(word),
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// An exported Go name: `1s` is `X1s`, `device_id` is `DeviceID`.
 fn go_name(wire: &str) -> String {
-    let name = pascal(wire);
+    let name = initialisms(&pascal(wire));
     if name.starts_with(|c: char| c.is_ascii_digit()) { format!("X{name}") } else { name }
 }
 
@@ -38,7 +67,7 @@ fn go_type(ty: &Ty) -> String {
         Ty::Object => "map[string]any".into(),
         Ty::List(item) => format!("[]{}", go_type(item)),
         Ty::Map(value) => format!("map[string]{}", go_type(value)),
-        Ty::Record(name) => name.clone(),
+        Ty::Record(name) => initialisms(name),
         Ty::Union(types) => {
             let mut some: Vec<String> = types.iter().filter(|t| **t != Ty::Null).map(go_type).collect();
             let null = some.len() < types.len();
@@ -91,7 +120,8 @@ fn go_record(record: &Record) -> String {
         let (ty, tag) = if f.required { (ty, f.name.clone()) } else { (nilable(&ty), format!("{},omitzero", f.name)) };
         Line { comment: choices(&f.ty), name: go_name(&f.name), ty, tag }
     });
-    go_struct(&format!("{} is part of a result.", record.name), &record.name, &lines.collect::<Vec<_>>())
+    let name = initialisms(&record.name);
+    go_struct(&format!("{name} is part of a result."), &name, &lines.collect::<Vec<_>>())
 }
 
 /// `results.go`: a struct for each object a method answers with.
@@ -192,6 +222,17 @@ pub(crate) fn go_methods(types: &Types) -> String {
 #[test]
 fn go_types_say_what_may_be_missing() {
     assert_eq!(go_name("1s"), "X1s");
+    let names = [
+        ("open_url", "OpenURL"),
+        ("device_ids", "DeviceIDs"),
+        ("bundleId", "BundleID"),
+        ("ui", "UI"),
+        ("identity", "Identity"),
+        ("os", "OS"),
+    ];
+    for (wire, go) in names {
+        assert_eq!(go_name(wire), go);
+    }
     assert_eq!(go_type(&Ty::Union(vec![Ty::Number, Ty::Null])), "*float64");
     assert_eq!(go_type(&Ty::Union(vec![Ty::Object, Ty::Null])), "map[string]any");
     assert_eq!(go_type(&Ty::Union(vec![Ty::List(Box::new(Ty::Text)), Ty::Record("R".into())])), "json.RawMessage");

@@ -348,7 +348,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "timeout_s" if method == "build_app" => Int,
         // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
         "apk" | "activity" | "system_image" if method == "host_app" => Str,
-        "steps" if method == "host_app" => Strings,
+        "steps" | "grant" if method == "host_app" => Strings,
         "strict" | "install" | "sandbox" if method == "host_app" => Bool,
         "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
@@ -427,7 +427,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
-        "absent" if method == "notification" => Bool,
+        "absent" | "unlock" if method == "notification" => Bool,
         "picture" | "importance" if method == "notification_post" => Str,
         // Its buttons: {label, intent}.
         "actions" if method == "notification_post" => Objects,
@@ -656,6 +656,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "album" => Str,
         // add_files (#3047): downloads or documents.
         "location" if method == "add_files" => Str,
+        // add_files on iOS (#5589): photos, videos and other files too.
+        "any_type" => Bool,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
@@ -1562,7 +1564,7 @@ mod tests {
             (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
             (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
-            (Platform::Android, "relocate") => text(Ok(crate::relocate::executes(p))),
+            (_, "relocate") => text(Ok(crate::relocate::executes(p))),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
@@ -1706,6 +1708,8 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
+            (Platform::Ios, "crash_reports") => text(crate::ios_failures::reports_request(p)),
+            (Platform::Android, "crash_reports") => text(crate::android_crash::request(p)),
             (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();

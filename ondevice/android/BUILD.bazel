@@ -37,6 +37,7 @@ test_suite(
         "//ondevice/android/prototype-app-shell/map:dependency_boundary",
         "//ondevice/android/prototype-app-shell/map:shrunk_icons",
         "//ondevice/android/prototype-compose:dependency_boundary",
+        "//ondevice/android/prototype-recorder:dependency_boundary",
         "//ondevice/android/prototype-saved:dependency_boundary",
         "//ondevice/android/prototype-video-media3:dependency_boundary",
         "//ondevice/android/protoviewer:dependency_boundary",

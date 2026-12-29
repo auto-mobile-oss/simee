@@ -22,3 +22,8 @@ fun Method.on(receiver: Any?, vararg args: Any?): Any? =
   } catch (e: java.lang.reflect.InvocationTargetException) {
     throw e.targetException
   }
+
+val unsafe = field(sun.misc.Unsafe::class.java, "theUnsafe").get(null) as sun.misc.Unsafe
+
+/** One whose constructor didn't run: every field is 0 or null. */
+inline fun <reified T> bare(): T = unsafe.allocateInstance(T::class.java) as T

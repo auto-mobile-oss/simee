@@ -6,7 +6,8 @@ enum PrototypeStrictCapabilities {
     /// Fields whose names are free-form: the contract declares every field with these names as a record.
     static let freeFormMaps: Set<String> = ["headers", "query", "params", "args"]
 
-    static func required(_ spec: [String: JSONValue], includeAgentGates: Bool = false) -> Set<String> {
+    static func required(_ authored: [String: JSONValue], includeAgentGates: Bool = false) -> Set<String> {
+        let spec = PrototypeBottomAccessory.placed(spec: authored)
         var result = PrototypePlatformValidator.backendCapabilities(spec)
         // Array requirements name capabilities directly; the object form declares platform needs below.
         result.formUnion(PrototypePlatformValidator.capabilities(spec["requires"]))
@@ -19,7 +20,7 @@ enum PrototypeStrictCapabilities {
             if tokens == ["notifications", "authorization"] { authorizationRead = true }
             else { fullNotifications = true }
         }
-        if PrototypeContractValidator.locatedActionTypes(.object(spec)).contains("hideKeyboard") {
+        if PrototypeContractValidator.locatedActionTypes(.object(authored)).contains("hideKeyboard") {
             need("hide_keyboard")
         }
         if includeAgentGates {

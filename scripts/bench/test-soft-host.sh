@@ -73,62 +73,24 @@ check "cloud-host.sh: a bad --kind or an unknown option is refused, exit 2" "$(
 )"
 check "cloud-host.sh --plan writes nothing" "$(if [ ! -e "$work/cloud" ]; then echo ok; fi)"
 
-# Without --qemu, --build-qemu or EMU_X86_BOARD=qemu the boots run on simee's own CPU and nothing asks for a QEMU.
-# Where they are to run in one, it is checked before any build round (#4388): a checker that fails stops
-# soft-host.sh and cloud-host.sh with exit 2 and nothing written; no QEMU at all does too; --skip-boot and
-# a given --qemu don't need it.
-printf '#!/bin/sh\necho "qemu-deps: missing: ninja" >&2\nexit 1\n' >"$work/deps-fail"
-printf '#!/bin/sh\nexit 0\n' >"$work/deps-ok"
-chmod +x "$work/deps-fail" "$work/deps-ok"
-soft() { # exit code of soft-host.sh with the given checker and options; the build and boot are --skip-build'ed
-  local deps=$1
-  shift
-  env -u EMU_QEMU EMU_X86_BOARD="${board:-}" SIMEE_BENCH_CACHE="$work/empty-cache" SIMEE_QEMU_DEPS="$deps" "$here/soft-host.sh" --emu /bin/true --simee /bin/true \
-    --skip-build --out "$work/q" --port 5720 "$@" >"$work/soft.out" 2>&1
+# This checkout's emu has no QEMU: naming one without another emu stops the run before any build round
+# (#4388); with --emu (v0.6.0's, say) the environment is that emu's business.
+soft() { # exit code of soft-host.sh with nothing to build
+  "$here/soft-host.sh" --skip-build --quick --no-quiet-gate --image "$work/no-image" --out "$work/q" --port 5720 "$@" >"$work/soft.out" 2>&1
   echo $?
 }
-check "soft-host.sh --build-qemu: missing build dependencies stop it, exit 2" "$(
-  [ "$(soft "$work/deps-fail" --build-qemu)" = 2 ] && grep -q 'qemu-deps: missing: ninja' "$work/soft.out" && echo ok
-)"
-check "...before anything is measured or written" "$(if [ ! -e "$work/q" ] || [ -z "$(ls "$work/q")" ]; then echo ok; fi)"
-check "soft-host.sh with EMU_X86_BOARD=qemu, no QEMU and no --build-qemu is exit 2 and says how to get one" "$(
-  board=qemu
-  [ "$(soft "$work/deps-ok")" = 2 ] && grep -q 'give --qemu or EMU_QEMU, or --build-qemu' "$work/soft.out" && echo ok
-)"
-check "cloud-host.sh: missing build dependencies are exit 2 before any run directory exists" "$(
-  env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/empty-cache" SIMEE_QEMU_DEPS="$work/deps-fail" "$here/cloud-host.sh" --out "$work/cloud2" -- --build-qemu >"$work/cloud.out" 2>&1
-  rc=$?
-  [ "$rc" = 2 ] && grep -q 'QEMU cannot be built here' "$work/cloud.out" && [ ! -e "$work/cloud2" ] && echo ok
-)"
-check "cloud-host.sh asks for QEMU's dependencies with --build-qemu alone, and not with --skip-boot, a given --qemu or EMU_QEMU, or a cached QEMU" "$(
-  e() { env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/empty-cache" "$@" "$here/cloud-host.sh" --plan --out "$work/cloud3" -- --build-qemu; }
-  plain=$(env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/empty-cache" "$here/cloud-host.sh" --plan --out "$work/cloud3")
-  mkdir -p "$work/warm/qemu/bin"
-  : >"$work/warm/qemu/bin/qemu-system-x86_64"
-  chmod +x "$work/warm/qemu/bin/qemu-system-x86_64"
-  grep -q '^qemu-deps: not needed$' <<<"$plain" &&
-    grep -q '^qemu-deps: checked first$' <<<"$(e env)" &&
-    grep -q '^qemu-deps: not needed$' <<<"$(e env EMU_QEMU=/x)" &&
-    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/warm" "$here/cloud-host.sh" --plan --out "$work/cloud3" -- --build-qemu)" &&
-    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU "$here/cloud-host.sh" --plan --skip-boot --out "$work/cloud3" -- --build-qemu)" &&
-    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU "$here/cloud-host.sh" --plan --out "$work/cloud3" -- --build-qemu --qemu /x)" && echo ok
-)"
-# A QEMU that is given but missing or too old is found before the build rounds, not after.
-printf '#!/bin/sh\necho "QEMU emulator version 8.2.2"\n' >"$work/qemu-old"
-chmod +x "$work/qemu-old"
-check "soft-host.sh: a stale EMU_QEMU (missing) is exit 2 before any build" "$(
-  [ "$(soft "$work/deps-ok" --qemu "$work/gone")" = 2 ] && grep -q 'not QEMU 11.1 or newer' "$work/soft.out" && echo ok
-)"
-check "soft-host.sh: an EMU_QEMU older than 11.1 is exit 2 before any build" "$(
-  [ "$(soft "$work/deps-ok" --qemu "$work/qemu-old")" = 2 ] && grep -q 'not QEMU 11.1 or newer' "$work/soft.out" && echo ok
-)"
-check "soft-host.sh with no QEMU named gets past the QEMU check: simee's own CPU runs the guest" "$(
+for v in EMU_X86_BOARD=qemu EMU_QEMU=/x; do
+  check "soft-host.sh with $v and no --emu is exit 2 and says what to do" "$(
+    export "${v?}"
+    export SIMEE_BENCH_CACHE="$work/empty-cache"
+    [ "$(soft)" = 2 ] && grep -q 'v0.6.0 was the last emu with QEMU' "$work/soft.out" && [ -z "$(ls "$work/q" 2>/dev/null)" ] && echo ok
+  )"
+done
+check "soft-host.sh takes EMU_X86_BOARD=qemu with an --emu of its own" "$(
   # /bin/true is no emu: it stops later, at the image or the boot.
-  soft "$work/deps-fail" --quick --no-quiet-gate --image "$work/no-image" >/dev/null
-  ! grep -qE 'qemu-deps: missing|no QEMU 11.1' "$work/soft.out" && echo ok
+  export EMU_X86_BOARD=qemu SIMEE_BENCH_CACHE="$work/empty-cache"
+  soft --emu /bin/true --simee /bin/true >/dev/null
+  ! grep -q 'emu has no QEMU' "$work/soft.out" && echo ok
 )"
-check "soft-host.sh --skip-boot gets past the QEMU check (the deps checker is never run)" "$(
-  rc=$(soft "$work/deps-fail" --skip-boot --build-qemu --quick --no-quiet-gate)
-  [ "$rc" != 2 ] && ! grep -q 'qemu-deps: missing' "$work/soft.out" && echo ok
-)"
+check "soft-host.sh --qemu is refused, exit 2" "$([ "$(soft --qemu /x)" = 2 ] && echo ok)"
 [ "$fails" = 0 ] || exit 1

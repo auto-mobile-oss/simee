@@ -1,17 +1,24 @@
 --- a/rules/android_binary/r8.bzl
 +++ b/rules/android_binary/r8.bzl
-@@ -39,6 +39,10 @@
+@@ -39,6 +39,11 @@
  
  visibility(PROJECT_VISIBILITY)
  
 +def _resource_set_for_r8(_os, _inputs_size):
-+    # The heap R8 may take (-Xmx8G below). Without it Bazel counts 250 MB, and two at once fill a 16 GB machine.
-+    return {"memory": 8192, "cpu": 1}
++    # R8's peak with the 2 GB heap below, and room to spare. Without it Bazel counts 250 MB, and several at once fill a
++    # 16 GB machine.
++    return {"memory": 2560, "cpu": 1}
 +
  def process_r8(ctx, validation_ctx, jvm_ctx, packaged_resources_ctx, build_info_ctx, **_unused_ctxs):
      """Runs R8 for desugaring, optimization, and dexing.
  
-@@ -191,6 +195,7 @@
+@@ -187,10 +192,12 @@
+         ],
+         mnemonic = "AndroidR8",
+         jvm_flags = [
+-            "-Xmx8G",
++            "-Xms512m",  # below the heap's limit; java.bzl's own is 3G
++            "-Xmx2G",
              "-Dcom.android.tools.r8.dumpkeepradiustofile=" + keep_radius.path,
          ],
          progress_message = "R8 Optimizing, Desugaring, and Dexing %{label}",

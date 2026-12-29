@@ -2,10 +2,10 @@
 
 Can a simulator-built iOS app run on the simulator runtime's own libraries with no simulator booted, and
 what does that save? The iOS counterpart of [host-art.md](host-art.md). Trial on 2026-12-28, macOS 27.3,
-Xcode 27.2, iOS 27.2 runtime (24B8117), iPhone 17 Pro geometry. Sources: [ios-host-app/](ios-host-app/).
+Xcode 27.2, iOS 27.2 runtime (24B8117), iPhone 17 Pro geometry; repeated on iOS 26.5 (23F77). Sources: [ios-host-app/](ios-host-app/).
 
 - **[verified]**: run here. **[inferred]**: reasoned, not run.
-- Every time and size below was measured on a busy Mac (1-minute load 10 to 90), so none of them is publishable.
+- Every time and size below was measured on a busy Mac (1-minute load 12 to 261), so none of them is publishable.
 
 ## Answer
 
@@ -17,7 +17,8 @@ the simulator's processes is started: one inserted library (`fakes.m`, about 350
 
 Two follow-up trials the same day also worked: pictures drawn by Core Animation's own renderer match a
 simulator's screenshots, and simee's Playground app runs unmodified with a full accessibility tree
-([Trial 1](#trial-1-pictures), [Trial 2](#trial-2-playground)). Neither needed a daemon of iOS.
+([Trial 1](#trial-1-pictures), [Trial 2](#trial-2-playground)). Neither needed a daemon of iOS. A third ran the same sources on
+iOS 26.5 with small changes and the same result ([Trial 3](#trial-3-ios-265)).
 
 What it saves is memory, processes and the boot. Launching the app is not faster than launching it in a
 simulator that is already booted.
@@ -156,6 +157,42 @@ hang (`unavailable.m`). All were run **[verified]** except where noted:
 The log also names the keychain, photo library, location, push, contacts and calendars when an app looks their services up;
 no app here did.
 
+## Trial 3: iOS 26.5
+
+**Works, with small changes [verified].** The same Playground binary and the same walk, against a simulator on 26.5:
+
+| | iOS 27.2 | iOS 26.5 |
+| --- | --- | --- |
+| Screens that open | 26 of 26 | 26 of 26 |
+| Same accessibility elements, within 2 points | 23 | 23 |
+| Same picture, whole screen | 23 | 23 (mean at most 0.06, max 12) |
+| App footprint | 54 to 71 MB | 55 to 72 MB |
+| A picture, median (range) | 76 ms (61-181) | 76 ms (57-237) |
+
+The three that differ are the same on both: the share sheet, StoreKit's error row and the rotating icon. On 26.5 one screen
+(Device Events) was still sliding in at the first try and matched when both sides were run again with 6 s more: the open
+question above, on both versions.
+
+What the older runtime took **[verified]**. `uses.txt` lists the 59 private names the sources depend on, and `uses.m` looks each
+one up. 56 are the same on both, types included; three initializers have one argument fewer on 26.5.
+
+| Part | On 26.5 |
+| --- | --- |
+| Display server, scene, screen edges, window context, event routing, display ticks, dictation, touches, GPU, shared surfaces, share sheet, web view, notifications, biometrics | as it is |
+| Display configuration | another selector: `FBSDisplayIdentity` and `FBSDisplayConfiguration` without `alwaysConnected:` and `pixelDensity:` |
+| List of displays | an addition: with accessibility on, `FBSDisplayMonitor` stops the app if `+[CADisplay displays]` is empty, so it names the stand-in display, and a configuration made from that is ours (selector differs by one argument) |
+| Shader compiler | a correction: 26.5's crashes when two compiles share a process. launchd starts one per connection; ours now does one compile at a time |
+| Keyboard | an addition: UIKit takes the focus away when the keyboard's service fails, so that notice is dropped |
+| Shared library cache | another path: CoreSimulator makes it on the Mac (3.0 GB), the 27.2 runtime contains it. Without it the app ran at 236 to 241 MB |
+
+The host walk and the gallery ran again on 27.2 with the changed sources: the same results. In one run of four a title there
+lacked its static text trait.
+
+Nothing was rewritten. The list of names could show only the first of these five changes: the others took running the app.
+
+Pictures of `Gallery.swift` match as in Trial 1, except Liquid Glass: mean 1.48, and 3.2% of pixels differ by more than 8 (0.04%
+on 27.2). Glass buttons come out slightly lighter than in the simulator. The cause is not known.
+
 ## Not known
 
 - Animations frame by frame, rotation, a second scene, video, maps, keychain, photos, location, app groups and
@@ -163,8 +200,9 @@ no app here did.
 - Why a push is sometimes slow (above).
 - Whether an XCUITest or CtrlProxy can drive the app. The trials used their own driver inside the process.
 - Whether each fake is needed: they were added one at a time and never removed one at a time.
-- Other iOS versions, and apps that are not ours. Every fake names private API, so each yearly release can
-  break it.
+- iOS versions other than 27.2 and 26.5, and apps that are not ours. Every fake names private API, so each yearly release
+  can break it.
+- Whether a compile at a time slows an app that has many shaders.
 
 ## Recommendation
 
@@ -172,8 +210,9 @@ no app here did.
 `host_test` is for Android. The stop condition (many real daemons) was not met: the only extra process is the
 shader compiler. In this order:
 
-1. Run the same walk on the iOS 26 runtime. If the fakes need a rewrite for each release, stop there.
-2. Only then a `host_app`-style method for iOS, with simee's own tree reader.
+1. Done: the walk on iOS 26.5. The fakes needed small additions, not a rewrite.
+2. Next, `host_app` for iOS ([design/host-app-ios.md](../design/host-app-ios.md)). Run `uses` against each new runtime first: it names
+   the interfaces that moved, though not the changes in behavior.
 
 Tests that need the share sheet, a picker, web views, the keyboard, notifications or StoreKit stay on a
 simulator.
@@ -191,4 +230,6 @@ bash pg-walk.sh <Playground.app> < pg-screens.txt           # trial 2, then the 
 bash pg-simwalk.sh <udid> <Playground.app> < pg-screens.txt
 python3 -I trees.py "$O/w" "$O/ws" demos forms              # trees
 python3 compare.py "$O/w/forms-ca.png" "$O/ws/forms.png"    # pictures
+"$O/launch" "$R" "$H" "$O/uses" < uses.txt                 # trial 3: which private names this runtime has
+export RUNTIME='iOS 26.5'                                   # then the same commands, in a fresh shell
 ```

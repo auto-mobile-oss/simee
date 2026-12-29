@@ -1,9 +1,16 @@
 # simee (Go client)
 
 A typed client for simee's JSON-lines API. It needs only the standard library and Go 1.24 or newer. The
-module is `simee.dev/go`, package `simee`; no version of it is tagged yet. Once one is, `go get simee.dev/go` needs
-Go 1.25 or newer when it reads the repository itself: an older `go` doesn't know a module can be in a subdirectory
-of one. Versions are tagged `clients/go/v1.2.3`.
+module is `simee.dev/go`, package `simee`:
+
+```sh
+go get simee.dev/go
+```
+
+The first version is v0.7.0. Its version is the simee release it was made for, tagged `clients/go/v0.7.0`. Before 1.0, a new minor version may rename or
+retype generated parameters and results. With
+`GOPROXY=direct`, `go` reads the repository itself and has to be 1.25 or newer: an older one doesn't know a module can be
+in a subdirectory of one.
 
 ```go
 client, err := simee.Connect(ctx, simee.Options{Start: "simee"})
@@ -61,8 +68,7 @@ client, err := simee.Connect(ctx, simee.Options{
 })
 ```
 
-This works from the first release after v0.5.1 on: v0.5.1 has none of the directory options, so naming one with it is a
-`*simee.SimeeTooOldError`. The version installed is the one this client was made for, `simee.Version`.
+A simee older than v0.6.0 has none of the directory options, so naming one with it is a `*simee.SimeeTooOldError`. The version installed is the one this client was made for, `simee.Version`.
 
 - `simee.Find(ctx, options)` looks in `Options.Executable`, `Options.InstallDir`, `$SIMEE_INSTALL_DIR`, `PATH`, then
   `~/.simee/bin`, and says the path, the version and which of them it was (`By`). One you named that doesn't run is an

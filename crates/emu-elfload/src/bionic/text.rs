@@ -397,6 +397,28 @@ pub unsafe extern "C" fn wcstold(s: *const u32, end: *mut *const u32) -> uint64x
     parsed(&text, s, end)
 }
 
+/// The next number after `x` on the way to a `long double`.
+#[allow(improper_ctypes_definitions, reason = "Android passes a long double in a q register, as this type is")]
+pub extern "C" fn nexttoward(x: f64, y: uint64x2_t) -> f64 {
+    // SAFETY: two types of 16 bytes, each of which may hold any.
+    match quad::order(quad::of(x), unsafe { std::mem::transmute::<uint64x2_t, u128>(y) }) {
+        None => f64::NAN,
+        Some(std::cmp::Ordering::Equal) => x,
+        Some(std::cmp::Ordering::Less) => x.next_up(),
+        Some(std::cmp::Ordering::Greater) => x.next_down(),
+    }
+}
+#[allow(improper_ctypes_definitions, reason = "as above")]
+pub extern "C" fn nexttowardf(x: f32, y: uint64x2_t) -> f32 {
+    // SAFETY: as above.
+    match quad::order(quad::of(f64::from(x)), unsafe { std::mem::transmute::<uint64x2_t, u128>(y) }) {
+        None => f32::NAN,
+        Some(std::cmp::Ordering::Equal) => x,
+        Some(std::cmp::Ordering::Less) => x.next_up(),
+        Some(std::cmp::Ordering::Greater) => x.next_down(),
+    }
+}
+
 /// A string for a message, or what stands for none.
 pub unsafe fn shown(s: *const c_char) -> String {
     if s.is_null() { "?".into() } else { unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned() }
@@ -427,4 +449,44 @@ pub extern "C" fn lower(c: c_int) -> c_int {
 }
 pub extern "C" fn upper(c: c_int) -> c_int {
     if islower(c) != 0 { c & !0x20 } else { c }
+}
+
+/// BSD's table of the kinds of characters, which older code reads by itself: EOF first, then each byte.
+static KINDS: [u8; 257] = {
+    // Upper case, lower case, digit, space, punctuation, control, hexadecimal letter, blank.
+    const fn kind(c: u8) -> u8 {
+        match c {
+            b' ' => 8 | 0x80,
+            b'\t'..=b'\r' => 8 | 0x20,
+            0..=0x1f | 0x7f => 0x20,
+            b'0'..=b'9' => 4,
+            b'A'..=b'F' => 1 | 0x40,
+            b'G'..=b'Z' => 1,
+            b'a'..=b'f' => 2 | 0x40,
+            b'g'..=b'z' => 2,
+            0x80.. => 0,
+            _ => 0x10,
+        }
+    }
+    let mut kinds = [0; 257];
+    let mut c = 0;
+    while c < 256 {
+        kinds[c + 1] = kind(c as u8);
+        c += 1;
+    }
+    kinds
+};
+/// `_ctype_`: where it is.
+pub static CTYPE: &[u8; 257] = &KINDS;
+
+/// Android's answers for what has no exponent are others: for 0, and for infinity and what is no number.
+pub extern "C" fn ilogb(a: f64) -> c_int {
+    if a == 0.0 {
+        return -c_int::MAX;
+    }
+    // SAFETY: a number.
+    if a.is_finite() { unsafe { crate::sys::ilogb(a) } } else { c_int::MAX }
+}
+pub extern "C" fn ilogbf(a: f32) -> c_int {
+    ilogb(a.into())
 }

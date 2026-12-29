@@ -106,9 +106,11 @@ fn compile(compiler: &Path, source: &Path, library: &Path, canceled: &(dyn Fn() 
 pub struct Host<'a> {
     pub runtime: &'a Runtime,
     pub framework: &'a Framework,
-    /// The image's `framework-res.apk`, with `platform.xml` beside it ([`crate::framework::resources`]).
+    /// The image's `framework-res.apk`, with what [`crate::framework::beside`] names next to it ([`crate::framework::resources`]).
     pub resources: &'a Path,
     pub native: &'a Native,
+    /// The folder with ANGLE's libraries and a renderer in software ([`OPENGL`]), for the app's own OpenGL.
+    pub opengl: Option<&'a Path>,
     /// What confines the app's code to the run's folder; without one it runs as this user.
     pub sandbox: Option<&'a Sandbox>,
     pub canceled: &'a (dyn Fn() -> bool + Sync),
@@ -210,6 +212,8 @@ pub struct Request<'a> {
     /// The activity's class, or the launcher's.
     pub activity: Option<&'a str>,
     pub steps: &'a [Step],
+    /// Permissions the app starts with. One its manifest doesn't ask for ends the run.
+    pub grant: &'a [String],
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -247,6 +251,9 @@ pub fn read_screenshot(work: &Path, i: usize) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+/// What [`Host::opengl`] holds: ANGLE, and SwiftShader's Vulkan under it.
+pub const OPENGL: [&str; 3] = ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftshader.dylib"];
+
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_SCREENSHOT: u64 = 32 << 20;
 
@@ -259,8 +266,22 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
     paths.extend([f.icu_data.clone(), f.keyboard.clone(), f.build_prop.clone(), f.fonts.clone()]);
-    paths.extend([host.resources.to_owned(), host.resources.with_file_name("platform.xml")]);
+    paths.push(host.resources.to_owned());
+    paths.extend(crate::framework::beside(host.resources));
+    paths.extend(shared_libraries(host.resources));
+    paths.extend(host.opengl.map(Path::to_owned));
     paths
+}
+
+/// The JARs beside `resources` an app's manifest can name with `uses-library`: a dot in the name tells them from the
+/// system's own, as in the program's `App.kt`.
+fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
+    let files = resources.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|f| f.path());
+    let mut jars: Vec<_> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "jar") && p.file_stem().is_some_and(|s| s.to_string_lossy().contains('.')))
+        .collect();
+    jars.sort();
+    jars
 }
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
@@ -273,7 +294,23 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     let steps: String =
         req.steps.iter().enumerate().map(|(i, s)| format!("{}\n", s.to_json(&screenshot(req.work, i).to_string_lossy()))).collect();
     let steps = put("steps.jsonl", steps.as_bytes())?;
+    // Where no native library loads, an app without an arm64 build of its own runs as any other: `not_loaded` names them.
+    if LOADER.is_some() {
+        mapped::for_arm64(req.apk)?;
+    }
+    // Who signed the app, and the system: a line of hex for each certificate.
+    for (name, signers) in [("signers.txt", mapped::signers(req.apk)?), ("platform-signers.txt", mapped::signers_in(req.host.resources)?)] {
+        let lines: Vec<String> = signers.iter().map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+        put(name, lines.join("\n").as_bytes())?;
+    }
+    if !req.grant.is_empty() {
+        put("grants.txt", req.grant.join("\n").as_bytes())?;
+    }
     let text = |p: &Path| p.display().to_string();
+    put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
+    if let Some(folder) = req.host.opengl {
+        put("opengl.txt", text(folder).as_bytes())?;
+    }
     let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {

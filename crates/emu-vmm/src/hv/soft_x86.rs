@@ -7,7 +7,7 @@
 //! - **Port I/O and MMIO** are calls on the vCPU's thread ([`Board`]), onto the shared dispatch in [`crate::vcpu`].
 //! - **Doorbells** are looked up before the bus and rung on that thread ([`Hypervisor::serve_notifies`]).
 //! - **What devices write to RAM** reaches the machine through [`GuestRam::on_write`], for it to forget code made from
-//!   those bytes. RAM that another process writes (a vhost-user or vfio-user peer) can't be watched, and is refused.
+//!   those bytes. RAM that another process writes ([`GuestRam::map_shared`]) can't be watched, and is refused.
 //! - **Time** is the host's TSC, for the guest's and for the board's timers ([`Hypervisor::board_time`]). The guest clock and
 //!   the profiler stay unbound.
 use std::sync::atomic::{AtomicU64, Ordering};

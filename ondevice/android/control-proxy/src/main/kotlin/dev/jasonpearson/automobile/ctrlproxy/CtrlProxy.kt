@@ -68,6 +68,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.imeLiftPx
 import dev.jasonpearson.automobile.ctrlproxy.prototype.isPrototypeWindow
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeForegroundOrUnscoped
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeIdOfTitle
+import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeMediaItemStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeStorageRoot
 import dev.jasonpearson.automobile.ctrlproxy.storage.StorageSubscriptionManager
 import dev.jasonpearson.automobile.protocol.DirectoryPrototypeMediaFiles
@@ -567,7 +568,9 @@ class CtrlProxy : AccessibilityService() {
   }
   // Device media items (#4055), in a cache directory of their own so that no upload cleanup
   // reaches them.
-  internal val prototypeMediaItems by lazy { prototypeMediaItemStore(cacheDir) }
+  internal val prototypeMediaItems by lazy {
+    prototypeMediaItemStore(File(cacheDir, "prototype-media-items"))
+  }
   internal val prototypeDeviceMedia by lazy {
     PrototypeDeviceMedia(prototypeMediaItems, AndroidPrototypeMediaProbe()) {
       prototypeImages.invalidate(it)

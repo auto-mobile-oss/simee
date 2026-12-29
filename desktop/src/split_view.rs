@@ -679,7 +679,7 @@ pub fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, 
     };
     match info.platform {
         Platform::Ios => {
-            if s.ctx.is_none() {
+            if !matches!(s.ctx, Some(Ok(_))) {
                 s.ctx = Some(crate::device::open_context().map_err(|e| e.message));
             }
             let ctx = match &s.ctx {

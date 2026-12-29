@@ -7,6 +7,8 @@ flushed jump cache), which had measured no Android guest since the patches were 
 **None of these numbers are benchmarks.** They come from GitHub's hosted runners: shared machines, no quiet gate, a
 different CPU from run to run. An arm compares only with the other arms of its own run and runner.
 
+**History.** v0.6.0 was the last release whose emu could run a guest in QEMU (#5252). The patches, `scripts/bench/qemu-arms.sh` and `qemu-arms.yml` are in [that tag](https://github.com/auto-mobile-oss/simee/tree/v0.6.0/scripts/qemu).
+
 ## Summary
 
 - **Eight more patches, `-O3` and LTO make software mode faster in use and at idle**, on every runner measured, against the release
@@ -27,7 +29,7 @@ is measured as: time and CPU to `sys.boot_completed`; host cores over 60 s after
 starts and scrolling (`gfxinfo`); a tap to the first changed frame; single guest operations (`scripts/qemu/tcg-ops.c`,
 [tcg-pingpong.c](tcg-pingpong.c)); the correctness tests of section 3; memory, crashes and ANRs.
 
-To repeat the runs, dispatch the workflow with these `builds` and `arms`. Section 2, 3 rounds and 2 replicas (its builds
+To repeat the runs, dispatch the workflow at a branch from tag v0.6.0 with these `builds` and `arms`. Section 2, 3 rounds and 2 replicas (its builds
 were `-O2` without LTO, QEMU's defaults, which the two extra flags bring back):
 
 ```text
@@ -144,7 +146,7 @@ What an idea can save at most is the share of the vCPUs' time it touches, in use
 
 ## 7. Results of the patch set
 
-`full` is 0001 and 0003 with 0005 to 0012, built with `-O3` and LTO: what `scripts/qemu-build.sh` builds now. `shipped` is 0001 and
+`full` is 0001 and 0003 with 0005 to 0012, built with `-O3` and LTO: what v0.6.0's `scripts/qemu-build.sh` builds. `shipped` is 0001 and
 0003 (release `simee-2026.12.24`). `flags` is
 `shipped` with `-O3` and LTO only. Run 51617172215: medians of 3 rounds on each of four runners, shipped / flags / full.
 

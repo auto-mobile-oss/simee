@@ -19,7 +19,7 @@
 # --quick: one round, --settle 20.
 # Reproduces docs/benchmarks.md "Frame pacing". On Linux without KVM, emu runs the
 # AVD (an x86_64 image) on simee's own x86-64 CPU. "Software mode through emu -avd"'s swipes ran in
-# QEMU: EMU_X86_BOARD=qemu in the environment, or an arm emu:EMU_X86_BOARD=qemu. The note says which.
+# QEMU, which v0.6.0's emu was the last to have: BENCH_EMU=<its path> EMU_X86_BOARD=qemu. The note says which.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 device=phone

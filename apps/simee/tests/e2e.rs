@@ -800,6 +800,33 @@ fn system_alert_answers_the_location_prompt_both_ways() {
     }
 }
 
+/// `add_media` by either backend answers what the Photos library took (#5590): the same file is a
+/// new asset in each call, and a valid video in a codec the simulator can't read is said not to be there. That
+/// video used to end the simee process: CoreSimulator throws for it.
+#[test]
+fn add_media_says_which_files_the_library_took() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let fixture = |name: &str| format!("{}/../../crates/sim-camera/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let (h264, vp9) = (fixture("clip-64x48.mp4"), fixture("clip-vp9-64x48.mp4"));
+    let mut seen = std::collections::HashSet::new();
+    for backend in ["native", "stock"] {
+        let mut add = |paths: &[&String]| {
+            let p = serde_json::json!({"device": udid, "paths": paths, "backend": backend});
+            sim_api::call_method(&mut session, "add_media", &p)
+        };
+        let got = add(&[&vp9, &h264, &h264]).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let indexed: Vec<_> = got["added"].as_array().expect("added").iter().map(|a| a["indexed"].clone()).collect();
+        assert_eq!(indexed, [false, true, true], "{backend}: {got}");
+        let id = got["added"][1]["asset_id"].as_str().expect("asset_id").to_owned();
+        assert_eq!(got["added"][2]["asset_id"], id.as_str(), "{backend}: one path, one asset: {got}");
+        assert!(id.ends_with("/L0/001") && seen.insert(id), "{backend}: a new asset: {got}");
+        assert!(got["added"][0]["reason"].as_str().is_some_and(|r| r.contains("codec")), "{backend}: {got}");
+        let e = add(&[&vp9]).expect_err("a call that adds nothing is an error");
+        assert!(e.contains("No file was added"), "{backend}: {e}");
+    }
+}
+
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
 /// longer fails when the front app can't be told yet. Five launches and crashes by stock, then
 /// one native; each one crashed the pid it named, and the report it names, if any, still exists.
@@ -835,6 +862,49 @@ fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
         if let Some(report) = c["report"].as_str() {
             assert!(std::path::Path::new(report).exists(), "{report} is gone: {c}");
         }
+    }
+}
+
+/// Two apps crash on one simulator (#5588): `crash_reports` keeps each one's report apart by
+/// `bundle_id`, as paths and with `details`, and without it lists both.
+#[test]
+fn crash_reports_tells_two_crashed_apps_apart() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, mut p: serde_json::Value| {
+        p["device"] = serde_json::json!(udid);
+        sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"))
+    };
+    let apps = ["com.apple.Preferences", "com.apple.mobilesafari"];
+    let crashed = apps.map(|app| {
+        call("launch", serde_json::json!({"bundle_id": app}));
+        let c = call("crash_app", serde_json::json!({"bundle_id": app, "timeout_ms": 60_000}));
+        (app, c["pid"].as_u64().expect("pid"))
+    });
+    let mut paths = Vec::new();
+    for (app, pid) in crashed {
+        // macOS files a report seconds after the crash, more on a loaded Mac.
+        let waited = call("crash_reports", serde_json::json!({"bundle_id": app, "details": true, "wait_ms": 60_000}));
+        assert_eq!(waited["pending"], false, "{app} {pid}: {waited}");
+        assert!(waited["details"].as_array().is_some_and(|d| d.iter().any(|e| e["pid"] == pid)), "{app} {pid}: {waited}");
+        let entries = call("crash_reports", serde_json::json!({"bundle_id": app, "details": true}));
+        let entries = entries.as_array().expect("entries");
+        assert!(entries.iter().all(|e| e["package"] == app), "{app}: {entries:?}");
+        let ours = entries.iter().find(|e| e["pid"] == pid).unwrap_or_else(|| panic!("no report of {app} {pid}: {entries:?}"));
+        for key in ["at", "tag", "process", "path"] {
+            assert!(ours[key].is_string(), "{key}: {ours}");
+        }
+        let plain = call("crash_reports", serde_json::json!({"bundle_id": app}));
+        let listed: Vec<_> = entries.iter().map(|e| e["path"].clone()).collect();
+        assert_eq!(plain, serde_json::json!(listed), "both forms list the same reports");
+        paths.push(ours["path"].clone());
+    }
+    let whole = call("crash_reports", serde_json::json!({}));
+    let details = call("crash_reports", serde_json::json!({"details": true}));
+    for path in &paths {
+        assert!(whole.as_array().is_some_and(|w| w.contains(path)), "{path} in {whole}");
+        assert!(details.as_array().is_some_and(|d| d.iter().any(|e| &e["path"] == path)), "{path} in {details}");
     }
 }
 
@@ -966,7 +1036,7 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
     post(&mut call, "message");
     let found = call("notification", mine("find", "Ada"));
     let n = &found["notification"];
-    assert_eq!((&n["title"], &n["text"], &n["stacked"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(false)), "{found}");
+    assert_eq!((&n["title"], &n["text"], &n["bundle_id"]), (&json!("Ada"), &json!("Lunch at noon?"), &json!(APP)), "{found}");
     let mut reply = mine("reply", "Ada");
     reply["reply"] = json!("At noon");
     let sent = call("notification", reply);
@@ -985,8 +1055,75 @@ fn playground_notifications_are_found_opened_answered_and_cleared() {
     post(&mut call, "plain");
     post(&mut call, "message");
     let cleared = call("notification", json!({"action": "clear_all", "bundle_id": APP}));
-    // Two rows, or one if iOS stacked them.
-    assert!(matches!(cleared["cleared"].as_array().map(Vec::len), Some(1 | 2)), "{cleared}");
+    assert_eq!(cleared["cleared"].as_array().map(Vec::len), Some(2), "{cleared}");
     assert_eq!(listed(&mut call), Vec::<Value>::new());
     call("notification", json!({"action": "find", "bundle_id": OTHER, "title": "simee e2e"}));
+}
+
+/// Keys (#5632), the feed and the wait (#5630) and a locked device (#5633), on pushes to an app every simulator has. Of
+/// four that read the same in two threads, each dismissal takes the one its key names. Leaves none of its own.
+///
+/// `SIMEE_E2E_UDID=<udid> cargo test -p simee --test e2e -- --ignored --nocapture ios_notifications_are_told_apart`
+#[test]
+#[ignore = "needs a booted iPhone or iPad, and locks and unlocks it"]
+fn ios_notifications_are_told_apart_by_key_and_listed_while_locked() {
+    use serde_json::{Value, json};
+    const APP: &str = "com.apple.MobileSMS";
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let mut try_call = |method: &str, mut p: Value| {
+        p["device"] = json!(udid);
+        sim_api::call_method(&mut session, method, &p)
+    };
+    let mut call = |method: &str, p: Value| try_call(method, p.clone()).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    const TITLE: &str = "simee e2e key";
+    let clear = json!({"action": "clear_all", "bundle_id": APP, "title": TITLE, "unlock": true});
+    call("notification", clear.clone());
+    let push = |call: &mut dyn FnMut(&str, Value) -> Value, thread: &str| {
+        let aps = json!({"alert": {"title": TITLE, "body": "Same"}, "thread-id": thread});
+        call("push", json!({"bundle_id": APP, "payload": {"aps": aps}}));
+    };
+    let mine = |call: &mut dyn FnMut(&str, Value) -> Value| -> Vec<(String, String)> {
+        let list = call("notifications", json!({"bundle_id": APP}));
+        let of = |n: &Value, k: &str| n[k].as_str().unwrap_or_default().to_owned();
+        let all = list["notifications"].as_array().expect("a list").iter();
+        all.filter(|n| n["title"] == TITLE).map(|n| (of(n, "key"), of(n, "thread"))).collect()
+    };
+    let start = call("notifications_watch", json!({}))["cursor"].clone();
+    for thread in ["a", "a", "b", "a"] {
+        push(&mut call, thread);
+    }
+    let arrived = call("notification", json!({"action": "wait", "cursor": start, "title": TITLE}));
+    assert_eq!(arrived["notification"]["text"], "Same", "{arrived}");
+    // The third push may still be on its way to the store.
+    let mut left = Vec::new();
+    for _ in 0..20 {
+        left = mine(&mut call);
+        if left.len() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!((left.len(), &mine(&mut call)), (4, &left), "listed twice with the same keys");
+    // The middle one of three in a stack, then the other thread's.
+    for wanted in [left.iter().filter(|(_, thread)| thread == "a").nth(1).cloned(), left.iter().find(|(_, t)| t == "b").cloned()] {
+        let wanted = wanted.expect("posted");
+        call("notification", json!({"action": "dismiss", "key": wanted.0}));
+        left.retain(|n| *n != wanted);
+        assert_eq!(mine(&mut call), left, "only {} went", wanted.0);
+    }
+
+    call("button", json!({"button": "lock"}));
+    let cursor = call("notifications_watch", json!({}))["cursor"].clone();
+    push(&mut call, "a");
+    let got = call("notifications_watch", json!({"cursor": cursor, "wait_ms": 5000}));
+    assert_eq!((&got["added"][0]["title"], &got["added"][0]["again"]), (&json!(TITLE), &json!(false)), "{got}");
+    let key = got["added"][0]["key"].clone();
+    call("notification", json!({"action": "find", "key": key}));
+    let out = call("notification", json!({"action": "dismiss", "key": key, "unlock": true}));
+    assert_eq!(out["locked"], true, "{out}");
+    assert_eq!(mine(&mut call), left);
+    let out = call("notification", clear);
+    assert_eq!((out["cleared"].as_array().map(Vec::len), mine(&mut call)), (Some(left.len()), Vec::new()), "{out}");
 }

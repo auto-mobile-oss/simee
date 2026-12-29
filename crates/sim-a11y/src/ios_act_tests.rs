@@ -1044,3 +1044,94 @@ fn a_menus_glass_covers_none_of_its_entries() {
     let o = menu(true);
     assert_eq!(covered_by(press(&o, Role::Button)).key.as_deref(), Some("shine"), "a view that takes touches still covers");
 }
+
+/// A prototype's tappable row on iOS 27.2 (#5847): SwiftUI lists the row's title three times inside the
+/// row's button, in one box, and only the middle one has its text. `change` alters the last of them.
+#[test]
+fn a_text_in_a_tappable_row_is_not_covered_by_its_nameless_echo() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |holder: Role, change: Change| {
+        let part = |label: &str, key: &str| {
+            let mut n = boxed(Role::Button, label, key, (208, 2150, 719, 51), vec![]);
+            n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+            n
+        };
+        let mut last = part("", "button[10]");
+        change(&mut last);
+        let parts = vec![part("", "button[8]"), part("Song 0", "button[9]"), last];
+        let o = app(vec![boxed(holder, "", "player", (63, 2103, 1080, 144), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.label.as_deref() == Some("Song 0"));
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped(Role::Button, |_| {}), Ok((567, 2175)), "the title's own center");
+    let covers: [(&str, Change); 6] = [
+        ("a name", |n| n.label = Some("Delete".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("an identifier", |n| n.identifier = Some("delete".into())),
+        ("a box of its own", |n| n.bounds = Some(Bounds { x: 200, y: 2140, width: 740, height: 70 })),
+        ("another role", |n| n.role = Role::Image),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIButton")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped(Role::Button, change)).key.as_deref(), Some("button[10]"), "{what}");
+    }
+    assert_eq!(covered_by(tapped(Role::Group, |_| {})).key.as_deref(), Some("button[10]"), "beside each other in no button");
+}
+
+/// An icon button of a prototype on iOS 27.2: SwiftUI lists the view around it before and after it, as
+/// groups with the button's label and identifier. `change` alters the last of the three.
+#[test]
+fn a_swiftui_button_is_not_covered_by_its_own_container() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |change: Change| {
+        let part = |role: Role, key: &str| {
+            let mut n = boxed(role, "Add", key, (180, 1377, 132, 132), vec![]);
+            n.identifier = Some("add".into());
+            n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+            n
+        };
+        let mut last = part(Role::Group, "group[34]");
+        change(&mut last);
+        let parts = vec![part(Role::Group, "group[33]"), part(Role::Button, "button#add"), last];
+        let o = app(vec![boxed(Role::Group, "", "content", (0, 0, 1206, 2622), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::Button);
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped(|_| {}), Ok((246, 1443)), "the button's own center");
+    let covers: [(&str, Change); 6] = [
+        ("another name", |n| n.label = Some("Busy".into())),
+        ("another identifier", |n| n.identifier = Some("busy".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("a box of its own", |n| n.bounds = Some(Bounds { x: 170, y: 1370, width: 150, height: 150 })),
+        ("something to press", |n| n.actions = vec!["click".into()]),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIView")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped(change)).key.as_deref(), Some("group[34]"), "{what}");
+    }
+}
+
+/// The keyboard's window on iOS 27.2 with a view behind its predictions that starts 1800 pixels above
+/// the keyboard: it covers only where the keyboard is, and nothing once that slid off the screen.
+#[test]
+fn a_keyboard_covers_nothing_outside_its_box() {
+    let at = |top: i32, button: i32| {
+        let mut o = app(vec![boxed(Role::Button, "Clear", "clear", (1014, button, 144, 144), vec![])], false);
+        let class = |mut n: A11yNode, class: &str| {
+            n.native.insert("class".into(), json!(class));
+            n
+        };
+        let behind = boxed(Role::Group, "", "behind", (0, top - 1800, 1206, 3630), vec![]);
+        let host = class(boxed(Role::Group, "", "host", (0, top, 1206, 810), vec![behind]), "UIInputSetHostView");
+        let mut keyboard = o.windows[0].clone();
+        keyboard.kind = WindowKind::Keyboard;
+        keyboard.class = Some("UIRemoteKeyboardWindow".into());
+        keyboard.root = class(boxed(Role::Group, "", "keyboard", (0, 0, 1206, 2622), vec![host]), "UIRemoteKeyboardWindow");
+        o.windows.insert(0, keyboard);
+        let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::Button);
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(at(2622, 1191), Ok((1086, 1263)), "slid off the screen");
+    assert_eq!(at(1812, 1191), Ok((1086, 1263)), "above a keyboard that shows");
+    assert_eq!(covered_by(at(1812, 1900)).key.as_deref(), Some("behind"), "under a keyboard that shows");
+}

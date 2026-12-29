@@ -14,8 +14,6 @@ set -euo pipefail
 emu=${1:?emu} adb_bin=${2:?adb} avd=${3:?avd} image=${4:?image dir} out=${5:?output dir}
 mkdir -p "$out"
 export EMU_X86_BOARD=native
-# A path that can't run: the native board must not look for QEMU.
-export EMU_QEMU=/nonexistent/qemu-system-x86_64
 port=5554
 adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
 fail() {

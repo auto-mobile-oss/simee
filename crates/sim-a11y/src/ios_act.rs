@@ -782,6 +782,13 @@ fn stand_in(n: &A11yNode) -> bool {
     n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
 }
 
+/// Whether `n` holds the keyboard and (`x`, `y`) is outside it: nothing inside takes a touch there,
+/// whatever its box says. A keyboard slid off the screen keeps its elements below it, and the one behind
+/// its predictions is taller than the screen (iOS 27.2: 3630 pixels, from 1800 above the keyboard).
+fn beside_keyboard(n: &A11yNode, x: i32, y: i32) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("UIInputSetHostView") && n.bounds.is_some_and(|b| !b.contains(x, y))
+}
+
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
@@ -852,7 +859,7 @@ fn above(
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
     let passes =
         |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
-    if top(&w.root, x, y, &|_| false, &passes, &mut path) {
+    if top(&w.root, x, y, &|n| beside_keyboard(n, x, y), &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
     if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
@@ -875,7 +882,7 @@ fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
 
 /// What covers the node whose path from its window's root is `lineage` at (`x`, `y`) in its own
 /// window `w`: the topmost element there, unless that is the node, inside it, one of its
-/// ancestors (nothing else drawing there), or the node read [`twice`].
+/// ancestors (nothing else drawing there), or the node read [`twice`] or [`echoed`].
 fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
     let whole = w.bounds.unwrap_or(screen);
     // In a remote view placed in the window (#2838), the view is the service's window: an element
@@ -900,7 +907,7 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     if lineage.iter().any(|n| std::ptr::eq(*n, *deepest)) {
         return None;
     }
-    if twice(lineage, &path) {
+    if twice(lineage, &path) || echoed(lineage, &path) {
         return None;
     }
     Some(cover(w, id, deepest, (x, y)))
@@ -925,6 +932,39 @@ fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
             && copy[1..depth].iter().zip(&original[1..]).all(|(p, l)| same(p, l))
             && mirrors(&copy[depth - 1..], original[depth - 1])
     })
+}
+
+/// Whether the topmost element, at the end of `path`, is SwiftUI's echo of the node at the end of
+/// `lineage`: a SwiftUI element beside it, in its exact box and without children, of one of two kinds.
+///
+/// A nameless one (#5847): SwiftUI lists what a button's label is made of inside the button, each part
+/// several times in one box: iOS 27.2 has a nameless button before and after the one named like the text
+/// (`button#player/button[8]`, `[9]` and `[10]`), and a press on any of them is the outer button's. It is
+/// in a button and has the node's role, and nothing to tell it by: no label, value or identifier.
+///
+/// The node's container: SwiftUI lists the view around a button as a group before and after it, with the
+/// button's own label and identifier (an icon button of a prototype on iOS 27.2). It has no value and
+/// nothing to press.
+fn echoed(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
+    let ([.., holder, node], [.., beside, echo]) = (lineage, path) else { return false };
+    let swiftui = |n: &A11yNode| n.native.get("class").and_then(Value::as_str) == Some("SwiftUI.AccessibilityNode");
+    let nothing = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+    let nameless = || holder.role == Role::Button && node.role == echo.role && nothing(&echo.label) && nothing(&echo.identifier);
+    let container = || {
+        echo.role == Role::Group
+            && !echo.is_interactive()
+            && !(nothing(&echo.label) && nothing(&echo.identifier))
+            && node.label == echo.label
+            && node.identifier == echo.identifier
+    };
+    std::ptr::eq(*holder, *beside)
+        && swiftui(node)
+        && swiftui(echo)
+        && node.bounds.is_some()
+        && node.bounds == echo.bounds
+        && nothing(&echo.value)
+        && echo.children.is_empty()
+        && (nameless() || container())
 }
 
 /// Whether `copy`, a path down from a copy of `of`, reads element for element like `of`'s own

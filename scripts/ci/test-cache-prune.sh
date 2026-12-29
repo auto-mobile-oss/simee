@@ -43,8 +43,6 @@ entry() { # id, key, created_at, ref, last_accessed_at
   printf ,
   entry 14 chrome-Linux-X64-140.0.7339.80 2026-12-01T00:00:00Z
   printf ,
-  entry 15 qemu-9.2.0-x86_64-Linux-v1 2026-12-01T00:00:00Z
-  printf ,
   entry 16 golden-android-36-default-x86_64-abc-def-v1 2026-12-01T00:00:00Z
   printf ,
   entry 20 windows-sysimg-android-36-google_apis-x86_64-v1 2026-12-01T00:00:00Z
@@ -52,10 +50,6 @@ entry() { # id, key, created_at, ref, last_accessed_at
   entry 21 windows-sysimg-android-36-google_apis-x86_64-v2 2026-12-05T00:00:00Z
   printf ,
   entry 22 windows-sysimg-android-36-google_apis_playstore-x86_64-v1 2026-12-01T00:00:00Z
-  printf ,
-  entry 23 qemu-11.1.3-x86_64-Linux-v1 2026-12-05T00:00:00Z
-  printf ,
-  entry 24 qemu-11.1.3-aarch64-Linux-v1 2026-12-01T00:00:00Z
   printf ,
   entry 26 toolchain-Linux-X64-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
   printf ,
@@ -95,15 +89,13 @@ lacks "main's only entry of a prefix stays" "delete 8 "
 has "an older toolchain goes" "would delete 9 "
 has "an older Chrome goes" "would delete 12 "
 for id in 10 11 13 14; do lacks "the newest toolchain or Chrome per platform stays ($id)" "delete $id "; done
-has "an older QEMU version goes" "would delete 15 "
-for id in 23 24; do lacks "the newest QEMU per arch and OS stays ($id)" "delete $id "; done
 lacks "golden images are left alone" "delete 16 "
 has "an older system image version goes" "would delete 20 "
 for id in 21 22; do lacks "the newest system image per tag and ABI stays ($id)" "delete $id "; done
 has "an older ci-setup toolchain goes" "would delete 26 "
 has "an older ci-setup dependency entry goes" "would delete 28 "
 for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
-has "reports the total" "10.00 GB"
+has "reports the total" "9.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?

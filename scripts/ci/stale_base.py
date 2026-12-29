@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 LABEL = "red-from-main"
 LABEL_COLOR = "b60205"
@@ -42,6 +43,7 @@ MAX_PAGES = 10  # a listing is read this many pages deep: 1000 commits, runs or 
 VERDICTS = ("success", "failure")
 FAILED = ("failure", "timed_out")
 MAX_NOTES = 10  # GitHub keeps this many errors of a step: that many tests may not be all of them
+LOCK_WAITS = (0, 2, 10)  # seconds before each try at locking a conversation again
 AGGREGATE = "ci-ok"  # the job that reports the others; never compared
 
 
@@ -230,15 +232,36 @@ def sticky_body(found, issue):
     return "\n".join(lines)
 
 
+def write_comment(gh, number, method, path, body):
+    """Comment on a pull request. They are locked (lock-conversations.yml), and GitHub refuses a workflow's
+    comment on a locked conversation, so it is unlocked for the moment that takes and locked again, whether
+    or not the comment was taken."""
+    lock = f"issues/{number}/lock"
+    gh.write("DELETE", lock, {})
+    try:
+        return gh.write(method, path, {"body": body})
+    finally:
+        for wait in LOCK_WAITS:
+            time.sleep(wait)
+            try:
+                if gh.write("PUT", lock, {}):
+                    break
+            except subprocess.TimeoutExpired as e:
+                log(f"PUT {lock}: {e}")
+        else:
+            log(f"#{number} stays unlocked until the daily run of lock-conversations.yml")
+
+
 def upsert_comment(gh, number, body, marker):
     """Update the PR's comment carrying `marker`, or add one. Returns what was done."""
     comments = gh.get_all(f"issues/{number}/comments?per_page={PER_PAGE}")
     mine = next((c for c in comments if marker in c.get("body", "")), None)
     if mine is None:
-        return "commented" if gh.write("POST", f"issues/{number}/comments", {"body": body}) else "comment failed"
+        return "commented" if write_comment(gh, number, "POST", f"issues/{number}/comments", body) else "comment failed"
     if mine["body"] == body:
         return "comment unchanged"
-    return "comment updated" if gh.write("PATCH", f"issues/comments/{mine['id']}", {"body": body}) else "comment failed"
+    done = write_comment(gh, number, "PATCH", f"issues/comments/{mine['id']}", body)
+    return "comment updated" if done else "comment failed"
 
 
 def ensure_label(gh):

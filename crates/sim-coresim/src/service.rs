@@ -657,6 +657,16 @@ impl Context {
         Ok(Device { obj: cloned.map_err(|e| rt::service_error("clone", &e))?, kit: self.kit })
     }
 
+    /// [`Context::clone_device`] into another set, on any volume (`simctl clone <device> <name> <set>`).
+    pub fn clone_device_into(&self, device: &Device, name: &str, to: &Context) -> Result<Device> {
+        self.can_clone_into()?;
+        // SAFETY: the method exists (checked) and takes (SimDevice, NSString, SimDeviceSet, NSError**),
+        // returning the new SimDevice (nil with the error set on failure).
+        let cloned: std::result::Result<Obj, Retained<NSError>> =
+            unsafe { msg_send![&*self.set, cloneDevice: &*device.obj, name: &*rt::nsstring(name), toSet: &*to.set, error: _] };
+        Ok(Device { obj: cloned.map_err(|e| rt::service_error("clone", &e))?, kit: self.kit })
+    }
+
     /// Renames a device (`simctl rename`): the service writes the new name into the device's
     /// `device.plist`, so a rescan, `simctl list` and Simulator.app read it. A running device can
     /// be renamed.
@@ -675,6 +685,11 @@ impl Context {
     /// Whether this CoreSimulator has what [`Context::clone_device`] calls.
     pub fn can_clone(&self) -> Result<()> {
         rt::require(&self.set, sel!(cloneDevice:name:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Context::clone_device_into`] calls.
+    pub fn can_clone_into(&self) -> Result<()> {
+        rt::require(&self.set, sel!(cloneDevice:name:toSet:error:))
     }
 
     /// Whether this CoreSimulator has what [`Context::delete`] calls.
@@ -1265,7 +1280,9 @@ impl Device {
     pub fn add_media(&self, paths: &[String]) -> Result<()> {
         let urls: Vec<Obj> = paths.iter().map(|p| rt::file_url(p)).collect();
         let urls = rt::object_array(&urls);
-        device_call!(self, "add media", addMedia: &*urls)
+        // It throws, making an error with no domain, for a video the device can't read: a damaged
+        // one, or a valid one in a codec it lacks (VP9). The other files are added all the same.
+        rt::catching("add media", || device_call!(self, "add media", addMedia: &*urls))
     }
 
     /// Adds the certificate file at `path` to a booted device's trusted roots (what `simctl

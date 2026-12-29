@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn every_table_checksums_and_is_aligned() {
-        let img = image(4, vec![crate::acpi::goldfish_pipe_ssdt(0x1e, 0x2000)]);
+        let img = image(4, vec![crate::acpi::fixed_goldfish_pipe_ssdt(0xfed8_0000, 0x2000, 20)]);
         let tables = listed(&img);
         let sigs: Vec<_> = tables.iter().map(|t| t.0).collect();
         assert_eq!(sigs, [*b"FACP", *b"APIC", *b"HPET", *b"SSDT"]);
@@ -700,7 +700,7 @@ mod tests {
         for cpus in [0, MAX_CPUS + 1] {
             assert_eq!(build_for_board(&AcpiConfig { cpus, high: None, sleep: false, extra: vec![] }), Err(AcpiError::Cpus(cpus)));
         }
-        let ssdt = crate::acpi::goldfish_pipe_ssdt(0x1e, 0x2000);
+        let ssdt = crate::acpi::fixed_goldfish_pipe_ssdt(0xfed8_0000, 0x2000, 20);
         assert!(
             build_for_board(&AcpiConfig { cpus: 1, high: None, sleep: false, extra: vec![ssdt.clone()] }).is_ok(),
             "a length that isn't a multiple of 4"
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn tables_that_overflow_the_bios_area_are_refused() {
-        let mut big = crate::acpi::goldfish_pipe_ssdt(0x1e, 0x2000);
+        let mut big = crate::acpi::fixed_goldfish_pipe_ssdt(0xfed8_0000, 0x2000, 20);
         big.resize(0x2_0000, 0);
         big[4..8].copy_from_slice(&0x2_0000u32.to_le_bytes());
         let cfg = AcpiConfig { cpus: 1, high: None, sleep: false, extra: vec![big] };
