@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.os.SystemProperties
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.FutureTask
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -116,6 +117,10 @@ object HostApp {
     field(ServiceManager::class.java, "sServiceManager").set(null, Fake(answered).implement(Class.forName("android.os.IServiceManager"), answered))
     // What an app's process does as it starts: the framework's modules (media, telephony, NFC) find their services by it.
     method(android.app.ActivityThread::class.java, "initializeMainlineModules", 0).on(null)
+    // What the zygote does for them all: an app then finds "AndroidKeyStore" among its security providers. Every start
+    // asks for those, and making them takes 30 ms: beside what comes before the app's own code.
+    val providers = FutureTask { Spans.of("security_providers") { method(Class.forName("android.security.keystore2.AndroidKeyStoreProvider"), "install", 0).on(null) } }
+    Thread(providers, "providers").start()
     val permissions = Spans.of("permissions") { Permissions(File(resources)) }
     fakes.answers = mapOf("permissionmgr" to permissions.answers)
     val signers = File(work, "signers.txt").readLines().filter { it.isNotBlank() }.map(::Signature)
@@ -129,6 +134,7 @@ object HostApp {
     val stack = Stack(app, config, permissions)
     fakes.answers = Spans.of("services") { services(app, config, stack, permissions) }
     Thread.setDefaultUncaughtExceptionHandler { t, e -> crash = "on ${t.name}: ${trace(e)}" }
+    providers.get()
     val thread = Spans.of("bind_application") { bind(app, config) { stack.thread = it } }
     if (token != null) live?.attach(token)
     frames()

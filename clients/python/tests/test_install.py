@@ -161,7 +161,8 @@ class Case(unittest.TestCase):
         return server
 
     def install(self, server: Files, version: str = "9.8.7", **options: Any) -> simee.Found:
-        return simee.install_simee(options.pop("install_dir", self.dir), version, release_url=server.url, **options)
+        options.setdefault("install_dir", self.dir)
+        return simee.install_simee(version=version, release_url=server.url, **options)
 
     def assert_nothing_installed(self) -> None:
         left = set(os.listdir(self.dir)) if os.path.isdir(self.dir) else set()
@@ -180,7 +181,7 @@ class FindTests(Case):
             path = self.put(folder, f"1.0.{number}")
             self.assertEqual(simee.find_simee(install_dir=self.dir), (path, f"1.0.{number}", by))
         named = self.put("named", "2.0.0")
-        self.assertEqual(simee.find_simee(named, self.dir), (named, "2.0.0", "executable"))
+        self.assertEqual(simee.find_simee(executable=named, install_dir=self.dir), (named, "2.0.0", "executable"))
 
     def test_a_named_one_that_does_not_run_is_an_error_and_an_unnamed_one_is_passed_over(self) -> None:
         self.put("home/.simee/bin")
@@ -213,13 +214,15 @@ class InstallTests(Case):
                 f.write(data)
         os.environ["SIMEE_DOWNLOAD_DIR"] = self.at("downloads")
         nobody = "http://127.0.0.1:1"
-        self.assertEqual(simee.install_simee(self.dir, "v9.8.7", release_url=nobody).version, "9.8.7")
+        self.assertEqual(
+            simee.install_simee(install_dir=self.dir, version="v9.8.7", release_url=nobody).version, "9.8.7"
+        )
         # The checksum counts there too, and the caller's files stay.
         archive = self.at("downloads/simee") + min(files)
         with open(archive, "ab") as f:
             f.write(b"x")
         with self.assertRaisesRegex(simee.ChecksumMismatch, archive):
-            simee.install_simee(self.at("other"), "9.8.7", release_url=nobody)
+            simee.install_simee(install_dir=self.at("other"), version="9.8.7", release_url=nobody)
         self.assertTrue(os.path.exists(archive))
 
     def test_a_bad_checksum_installs_and_keeps_nothing(self) -> None:
@@ -254,7 +257,7 @@ class InstallTests(Case):
         server.files["/moved"] = server.files[archive]
         self.assertEqual(self.install(server).version, "9.8.7", "a redirect on this machine is fine")
         with self.assertRaises(simee.DownloadFailed) as raised:
-            simee.install_simee(self.at("other"), "9.8.7", release_url="http://127.0.0.1:1")
+            simee.install_simee(install_dir=self.at("other"), version="9.8.7", release_url="http://127.0.0.1:1")
         self.assertTrue(raised.exception.retryable, "nobody listens")
 
     def test_only_https_is_used_off_this_machine(self) -> None:
@@ -266,7 +269,7 @@ class InstallTests(Case):
             "/tmp",
         ):
             with self.subTest(url), self.assertRaisesRegex(simee.DownloadFailed, "only https"):
-                simee.install_simee(self.dir, "9.8.7", release_url=url)
+                simee.install_simee(install_dir=self.dir, version="9.8.7", release_url=url)
         self.assertFalse(os.path.exists(self.dir))
         # A server on this machine is no reason to leave https either.
         asked = urllib.request.Request("https://example.invalid/a")
@@ -311,7 +314,7 @@ class InstallTests(Case):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import simee\n"
             f"sys.modules['simee.install']._target = lambda: {TARGET!r}\n"
-            "print(simee.install_simee(sys.argv[2], '9.8.7', release_url=sys.argv[3]).version)"
+            "print(simee.install_simee(install_dir=sys.argv[2], version='9.8.7', release_url=sys.argv[3]).version)"
         )
         argv = [sys.executable, "-I", "-c", script, SRC, self.dir, server.url]
         both = [subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
@@ -368,7 +371,7 @@ class InstallTests(Case):
     def test_a_version_is_a_version(self) -> None:
         for version in ("latest", "../1.0.0", "1.0.0/..", "1.0"):
             with self.subTest(version), self.assertRaises(ValueError):
-                simee.install_simee(self.dir, version)
+                simee.install_simee(install_dir=self.dir, version=version)
 
     def test_a_directory_that_cannot_be_made_is_an_install_error(self) -> None:
         self.put("file")
@@ -490,7 +493,9 @@ class StartTests(Case):
                 download_dir="/d",
                 release_url="https://m",
             )._find()
-            install.assert_called_once_with(self.dir, "2.0.0", True, "/d", "https://m")
+            install.assert_called_once_with(
+                install_dir=self.dir, version="2.0.0", replace=True, download_dir="/d", release_url="https://m"
+            )
         with self.assertRaisesRegex(simee.OtherVersionInstalled, "1.0.0, not 2.0.0"):
             simee.Client("/s", start=True, version="2.0.0")._find()
 

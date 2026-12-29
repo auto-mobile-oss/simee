@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Says whether a push to main reaches the macOS `lint-test` job: `push_mac=true|false` on stdout
-# and in GITHUB_OUTPUT. A pull request is scoped by `ci-scope.py range`; a push to main runs
-# everything else, but the Mac job is the expensive one (a hosted macOS runner, about 38 minutes
-# with cold caches), so on a push it runs only when the change since the last successful run of
+# Says whether what was merged to main reaches the macOS `lint-test` job: `push_mac=true|false` on
+# stdout and in GITHUB_OUTPUT. A pull request is scoped by `ci-scope.py range`; the Mac job is the
+# expensive one (a hosted macOS runner, about 38 minutes with cold caches), so main's hourly run
+# (#5627) starts it only when the change since the last successful run of
 # the post-merge Mac workflow sets one of the scopes `lint-test` reads (mac, desktop_mac, streaming_mac, ondevice). Anything
 # this can't read (no last successful run, a commit that isn't fetchable, ci-scope failing) is
-# `true`: scoping fails safe, as `job-scope.sh` does. Any other event prints `false`: the job's own
-# condition reads the pull request scopes there.
+# `true`: scoping fails safe, as `job-scope.sh` does. Any event but `schedule` prints `false`: the
+# job's own condition reads the pull request scopes there. So does an hour whose commit already failed
+# here: running it again tells nothing new, and re-running the failed run stays possible.
 #
 # Needs `actions: read` on the token. Run by `post-merge-mac.yml`'s `scope` job from the repository root, after the checkout (depth 2).
 #
@@ -35,18 +36,29 @@ emit() {
 }
 scope_py="${SCOPE_PY:-scripts/ci-scope.py}"
 
-[[ ${GITHUB_EVENT_NAME:-} == push ]] || emit false
-# The base is the head of the last successful CI run for a push to main, not the push's `before`:
-# a newer push replaces a pending run and cancels a running one, so the merges between two
-# finished runs were never diffed (7b553ff replaced e2da4a6's cancelled run). Anything
+[[ ${GITHUB_EVENT_NAME:-} == schedule ]] || emit false
+# The base is the head of the last successful hourly run, so every merge since is diffed, those of a
+# failed or cancelled run included. A run that skipped the Mac job because its commit had failed
+# before also ends in success: a commit with a failed run is never the base. Anything
 # else (no run, no token, a base that isn't fetchable) runs the Mac job.
 repo="${GITHUB_REPOSITORY:-}"
 base=
 if [[ -n $repo ]]; then
-  base="$(gh api "/repos/$repo/actions/workflows/${MAC_WORKFLOW:-post-merge-mac.yml}/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null)"
+  runs="$(gh api "/repos/$repo/actions/workflows/${MAC_WORKFLOW:-post-merge-mac.yml}/runs?branch=main&event=schedule&status=completed&per_page=100" --jq '.workflow_runs[] | "\(.conclusion) \(.head_sha)"' 2>/dev/null)" || runs=
+  failed="$(sed -n 's/^failure //p' <<<"$runs")"
+  if [[ -n $failed ]] && grep -qxF "$(git rev-parse HEAD)" <<<"$failed"; then
+    echo "push-mac-scope: this commit already failed here: not running it again" >&2
+    emit false
+  fi
+  while read -r conclusion sha; do
+    if [[ $conclusion == success ]] && ! grep -qxF "$sha" <<<"$failed"; then
+      base=$sha
+      break
+    fi
+  done <<<"$runs"
 fi
 if [[ ! $base =~ ^[0-9a-f]{40}$ ]]; then
-  echo "push-mac-scope: no last successful push run of CI on main: running the Mac job" >&2
+  echo "push-mac-scope: no last successful hourly run on main: running the Mac job" >&2
   emit true
 fi
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then

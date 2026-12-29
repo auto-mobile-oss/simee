@@ -11,3 +11,10 @@ func settlePrototypeSheet(heights: [Double], current: Double, drag: Double, dism
     if dismissOnSwipe, desired < smallest / 2 { return nil }
     return heights.min { abs($0 - desired) < abs($1 - desired) }
 }
+
+/// How far iOS keeps a sheet from the sides and the bottom: since iOS 26 one below its full height
+/// `floats`; at full height, and before, it reaches the edges.
+func prototypePlatformSheetInset(height: Double?, container: Double, floats: Bool) -> Double {
+    guard floats, let height, height < container else { return 0 }
+    return 8
+}
