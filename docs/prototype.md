@@ -722,6 +722,10 @@ mismatch and on a fixture that now matches but is still listed
 | `searchBar` | drawn as the system's search field, which has no room for a spec's results and buttons |
 | `iconButton` | the system's round button; there is no outlined one, so `outlined` is gray |
 | `progress` | the system's bar and spinner; a bar without a value and a ring that fills are drawn |
+| `chip` | a gray capsule, filled while selected: iOS has no chip |
+| `card` | a rounded panel in the system's surface colors: iOS has no card |
+| `fab` | the system's prominent button, round or a capsule, on glass since iOS 26 |
+| `badge` | drawn like a tab's |
 | `radioGroup` | rows with a checkmark after the chosen one: iOS has no radio button |
 | `tabBar`, `bottomNav` | `UITabBar`; with `ios.tab.role: search` on the bar, its last tab in a circle of its own since iOS 26, and `ios.bottomAccessory` above the tabs |
 | `topAppBar` | `UINavigationBar`; the title is large for `medium` and `large`, or as `ios.navigationTitle` says |

@@ -656,6 +656,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "album" => Str,
         // add_files (#3047): downloads or documents.
         "location" if method == "add_files" => Str,
+        // add_files on iOS (#5589): photos, videos and other files too.
+        "any_type" => Bool,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,

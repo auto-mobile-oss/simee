@@ -2482,7 +2482,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
          device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): \
-         native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
+         native through CoreSimulator, stock `simctl addmedia`, then \
+         the device's Photos library read, up to 10 s, until it lists each file: indexed, asset_id (PHAsset's localIdentifier), a reason with indexed: false (a file the device refuses, such as \
+         a damaged or VP9 video; the others are still added, and a call that adds none is an error) or null (the library can't be read), and a warning for a file it took but read no picture from. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
@@ -2490,7 +2492,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
@@ -2502,7 +2504,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
          documents: its top), the local File Provider's storage found by its app group \
          (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
-         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+         then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos \
+         library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",

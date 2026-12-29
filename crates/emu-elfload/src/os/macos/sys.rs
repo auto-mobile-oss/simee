@@ -6,6 +6,7 @@ pub const NONE: c_int = 0;
 pub const READ: c_int = 1;
 pub const WRITE: c_int = 2;
 pub const EXECUTE: c_int = 4;
+pub const F_DUPFD_CLOEXEC: c_int = 67;
 const PRIVATE_ANONYMOUS: c_int = 0x1002;
 
 pub type Key = c_ulong;

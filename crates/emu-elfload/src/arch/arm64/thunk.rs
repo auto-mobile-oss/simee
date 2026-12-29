@@ -3,6 +3,9 @@
 
 use emu_elfmath::branch;
 
+/// What code is written in: words of four bytes.
+pub type Unit = u32;
+
 /// The room each piece of code takes at most: 17 instructions.
 pub const EACH: usize = 68;
 

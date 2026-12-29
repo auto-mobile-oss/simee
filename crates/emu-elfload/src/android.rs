@@ -5,7 +5,7 @@ use std::ffi::{CStr, c_char};
 use crate::{sys, thunk};
 
 /// Code that ends the process and names what `library` called.
-pub fn stop(library: &CStr, kind: &'static CStr, name: &CStr) -> Vec<u32> {
+pub fn stop(library: &CStr, kind: &'static CStr, name: &CStr) -> Vec<thunk::Unit> {
     thunk::call([library, kind, name].map(|s| s.as_ptr() as u64), missing as *const () as u64)
 }
 
