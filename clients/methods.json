@@ -4013,6 +4013,357 @@
     },
     {
       "deprecated": null,
+      "description": "`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices`",
+      "input_schema": {
+        "properties": {
+          "booted": {
+            "type": "boolean"
+          },
+          "brief": {
+            "type": "boolean"
+          },
+          "form_factor": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "devices_partial",
+      "output_schema": {
+        "properties": {
+          "devices": {
+            "items": {
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "boot_blocker": {
+                  "type": "string"
+                },
+                "device_type_id": {
+                  "type": "string"
+                },
+                "displays": {
+                  "items": {
+                    "properties": {
+                      "height": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "on": {
+                        "type": "boolean"
+                      },
+                      "scale": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "width": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "kind",
+                      "width",
+                      "height",
+                      "scale",
+                      "on"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "form_factor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "golden": {
+                  "properties": {
+                    "created_unix": {
+                      "type": "number"
+                    },
+                    "runtime": {
+                      "type": "string"
+                    },
+                    "runtime_build": {
+                      "type": "string"
+                    },
+                    "xcode": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "runtime",
+                    "runtime_build",
+                    "xcode",
+                    "created_unix"
+                  ],
+                  "type": "object"
+                },
+                "lease": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/defs/lease"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "links": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "parked": {
+                  "type": "boolean"
+                },
+                "parked_since": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "platform": {
+                  "enum": [
+                    "ios",
+                    "android"
+                  ],
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "boolean"
+                },
+                "runner": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "stock"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "enum": [
+                        "simee"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "runtime_id": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "sub_platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "udid": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "udid",
+                "name",
+                "state",
+                "runtime_id",
+                "device_type_id",
+                "available",
+                "platform",
+                "form_factor",
+                "sub_platform",
+                "runner"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "ios",
+                    "android"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform",
+                "error"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "parameters": "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "lifecycle"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "`runtimes` when one platform may not answer: always {runtimes, missing}, missing as in `devices_partial`",
+      "input_schema": {
+        "properties": {
+          "explain": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "runtimes_partial",
+      "output_schema": {
+        "properties": {
+          "missing": {
+            "items": {
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "platform": {
+                  "enum": [
+                    "ios",
+                    "android"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform",
+                "error"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "runtimes": {
+            "items": {
+              "properties": {
+                "availability_error": {
+                  "type": "string"
+                },
+                "availability_fix": {
+                  "type": "string"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "build": {
+                  "type": "string"
+                },
+                "identifier": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "supported_device_types": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "identifier",
+                "name",
+                "version",
+                "build",
+                "available",
+                "platform"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runtimes",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "parameters": "platform?; iOS: explain?, set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ],
+      "toolsets": [
+        "lifecycle"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device set (goldens `golden_ensure` recorded listed as `ios_golden`, in use while booted or cloned), and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the size walk",
       "input_schema": {
         "properties": {

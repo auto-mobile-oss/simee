@@ -191,6 +191,39 @@ func (c *Client) Runtimes(ctx context.Context, params RuntimesParams) (result []
 	return result, err
 }
 
+// DevicesPartialParams is what Client.DevicesPartial takes.
+type DevicesPartialParams struct {
+	Booted     *bool   `json:"booted,omitzero"`
+	Brief      *bool   `json:"brief,omitzero"`
+	FormFactor *string `json:"form_factor,omitzero"`
+	// One of "android", "ios".
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// DevicesPartial calls `devices_partial`: `devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS.
+func (c *Client) DevicesPartial(ctx context.Context, params DevicesPartialParams) (result DevicesPartialResult, err error) {
+	err = c.do(ctx, "devices_partial", params, params.Extra, false, &result)
+	return result, err
+}
+
+// RuntimesPartialParams is what Client.RuntimesPartial takes.
+type RuntimesPartialParams struct {
+	Explain  *bool   `json:"explain,omitzero"`
+	Platform *string `json:"platform,omitzero"`
+	Set      *string `json:"set,omitzero"`
+	// Extra holds parameters by their wire names: `owner`, or one newer than this file.
+	Extra map[string]any `json:"-"`
+}
+
+// RuntimesPartial calls `runtimes_partial`: `runtimes` when one platform may not answer: always {runtimes, missing}, missing as in `devices_partial` Platforms: Android, iOS.
+func (c *Client) RuntimesPartial(ctx context.Context, params RuntimesPartialParams) (result RuntimesPartialResult, err error) {
+	err = c.do(ctx, "runtimes_partial", params, params.Extra, false, &result)
+	return result, err
+}
+
 // ToolingInventoryParams is what Client.ToolingInventory takes.
 type ToolingInventoryParams struct {
 	// One of "system_image", "renderer", "ffmpeg", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden", "xcode", "sim_runtime", "sim_device", "ios_golden".

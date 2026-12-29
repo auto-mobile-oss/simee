@@ -747,8 +747,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
-        "explain" if method == "runtimes" => Bool,
-        "brief" if method == "devices" => Bool,
+        "explain" if matches!(method, "runtimes" | "runtimes_partial") => Bool,
+        "brief" if matches!(method, "devices" | "devices_partial") => Bool,
         "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
         // focus_navigate (#2522): the element to focus, and the most presses.
         "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,

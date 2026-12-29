@@ -79,6 +79,18 @@ class Methods:
         params.update(extra)
         return self.call("runtimes", {k: v for k, v in params.items() if v is not None})
 
+    def devices_partial(self, *, booted: Optional[bool] = None, brief: Optional[bool] = None, form_factor: Optional[str] = None, platform: Optional[Literal["android", "ios"]] = None, set: Optional[str] = None, **extra: Any) -> _r.DevicesPartialResult:
+        """`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, no device says its `links`. A platform named in `platform` that doesn't answer is an error, as in `devices` Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"booted": booted, "brief": brief, "form_factor": form_factor, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("devices_partial", {k: v for k, v in params.items() if v is not None})
+
+    def runtimes_partial(self, *, explain: Optional[bool] = None, platform: Optional[str] = None, set: Optional[str] = None, **extra: Any) -> _r.RuntimesPartialResult:
+        """`runtimes` when one platform may not answer: always {runtimes, missing}, missing as in `devices_partial` Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"explain": explain, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("runtimes_partial", {k: v for k, v in params.items() if v is not None})
+
     def tooling_inventory(self, *, kind: Optional[Literal["system_image", "renderer", "ffmpeg", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden", "xcode", "sim_runtime", "sim_device", "ios_golden"]] = None, platform: Optional[Literal["android", "ios"]] = None, sizes: Optional[bool] = None, **extra: Any) -> Union[_r.AppleInventory, _r.ToolingInventoryResult]:
         """What the host's tools take, changing nothing. Android: system images, simee's renderer revisions, the SDK's own emulator package (never managed), platform-tools, .downloads, the host's ffmpeg (found or missing, its path, version and the encoders the recording transcode needs; simee never installs it), and in every known AVD home its AVDs, orphan .avd directories and goldens. iOS (macOS; `apple` unless platform is ios): Xcodes, simulator runtimes with their devices, every known device set (goldens `golden_ensure` recorded listed as `ios_golden`, in use while booted or cloned), and `mismatches`, SDKs paired with a runtime build that isn't installed. Each item has its revision, allocated bytes, last use, what references it, whether a running device uses it (null when not detected); sizes false skips the size walk Platforms: Android, iOS."""
         params: Dict[str, Any] = {"kind": kind, "platform": platform, "sizes": sizes}
@@ -2257,6 +2269,8 @@ METHOD_NAMES = (
     "form_factors",
     "devices",
     "runtimes",
+    "devices_partial",
+    "runtimes_partial",
     "tooling_inventory",
     "tooling_check",
     "tooling_sdk",
