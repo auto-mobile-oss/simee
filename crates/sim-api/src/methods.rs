@@ -3242,8 +3242,6 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // AutoMobile's focusNavigate (#2522).
     (
         "focus_navigate",
-        // TalkBack and VoiceOver moved with their own gestures (#673).
-        "screen_reader_nav",
         "device, label?, element_id?, text?, content_desc?, resource_id?, direction?(up|down|left|right), max_steps?, settle_ms?, select?, backend?(auto|native|stock); iOS: set?",
         "Moves D-pad focus to an element, on Android (Android TV above all) and Apple TV: {success, status (focused, max_steps, \
          stuck), steps, path (the elements that held focus, in order), focused_element, selected, message?, blocked_by? (ime, \
@@ -4597,6 +4595,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ime_action",
     // Focus moved to an element with the D-pad or Siri Remote (#2522).
     "focus_navigate",
+    // TalkBack and VoiceOver moved with their own gestures (#673).
+    "screen_reader_nav",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
