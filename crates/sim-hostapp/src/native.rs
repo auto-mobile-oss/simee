@@ -70,14 +70,14 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The directory of a build: the source, simee, the Xcode and the runtime decide it.
-fn directory(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str) -> PathBuf {
+/// The directory of a build: simee's version, its source, the Xcode and the runtime decide it.
+fn directory(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str, simee: &str, sources: &[(&str, &str)]) -> PathBuf {
     let mut sha = Sha256::new();
-    for part in [env!("CARGO_PKG_VERSION"), TARGET, &xcode.identity, runtime_build] {
+    for part in [simee, TARGET, &xcode.identity, runtime_build] {
         sha.update(part);
         sha.update([0]);
     }
-    for (name, text) in SOURCES {
+    for (name, text) in sources {
         sha.update(name);
         sha.update([0]);
         sha.update(text);
@@ -87,7 +87,7 @@ fn directory(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str) -> PathBu
 
 /// The native half under `cache` for the runtime of this build, made unless it is there.
 pub fn build(cache: &Path, xcode: &Toolchain<'_>, runtime_build: &str, canceled: &(dyn Fn() -> bool + Sync)) -> Result<Native> {
-    let dir = directory(cache, xcode, runtime_build);
+    let dir = directory(cache, xcode, runtime_build, env!("CARGO_PKG_VERSION"), &SOURCES);
     let made = Native::at(&dir);
     if made.is_built() {
         return Ok(made);
