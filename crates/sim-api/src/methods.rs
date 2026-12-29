@@ -1778,11 +1778,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). \
-         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; \
-         no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. \
-         ensure_checked taps a toggle not in that state and checks that it flipped. With TalkBack or VoiceOver on, x and y only select; \
-         selector presses the reader's way (screen_reader), or errors",
+        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or a `selector`'s element, held hold_ms (iOS 10, Android 8). \
+         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md). \
+         iOS: the first after a launch waits until it holds still; x, y don't: pause 1 s. \
+         ensure_checked sets a toggle and checks it. With a screen reader on, only selector presses",
     ),
     (
         "swipe",
@@ -3123,8 +3122,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. With VoiceOver on, where one tap only \
-         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap; double_tap_hold for a long press); one that can't be sent \
-         answers accepted: false and no_tap (#6046). The answer adds via (ax or hid) \
+         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap, double_tap_hold); one that can't be sent \
+         answers accepted: false and no_tap (#6046), and may_have_run when the refused action may have run. The answer adds via (ax or hid) \
          and ax_error. \
          Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
          its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its \

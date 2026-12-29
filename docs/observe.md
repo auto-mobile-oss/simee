@@ -299,7 +299,8 @@ sent: `accepted: false` and `no_tap`. Once the first tap was sent, a focus that 
 screen that changed without the double tap is `ambiguous`: VoiceOver may have left that tap to the
 app. So are two taps too far apart for one double tap. A long press with VoiceOver on is the same with the second tap held
 (`gesture: double_tap_hold`, #6066), VoiceOver's own way to pass a press on, 1 s longer than asked, since VoiceOver keeps the
-first part; where it can't be sent, `accepted: false` and `no_tap`. A change in the moment
+first part; where it can't be sent, `accepted: false` and `no_tap`. `may_have_run: true` beside `no_tap` says that the node
+changed after the refusal, or couldn't be read, so the refused action may have run all the same. A change in the moment
 between the last read and the double tap can still misplace the press, as it can any tap. The read after the
 refusal says whether VoiceOver is switched on, so with it off nothing more is asked. An action is sent once:
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the

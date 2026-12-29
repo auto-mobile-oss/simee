@@ -655,6 +655,9 @@ pub(super) fn press_point_in(
     Err(first_cover.map_or(Blocked::OffScreen, Blocked::Covered))
 }
 
+/// [`fallback_point`]'s answer for a node that isn't as it was before the refused action.
+pub const CHANGED: &str = "the node changed after the app refused the action (it may have run anyway): no tap was sent; observe again";
+
 /// The point the tap after a refused `click` or `focus` lands on, from `after`, a read taken after
 /// the refusal: [`press_point_at`] there (`activation` the node's in that read), only when the node (window `window`, key `key`) is in it and
 /// unchanged from `before` (the read the action was sent on): its text, state and its window's
@@ -670,9 +673,8 @@ pub fn fallback_point(
     screen: Screen,
     rotation: u8,
 ) -> Result<(i32, i32), String> {
-    let gone = "the node changed after the app refused the action (it may have run anyway): no tap was sent; observe again";
-    let (w0, n0) = ios_wire::locate(before, window, key).ok_or(gone)?;
-    let (w1, n1) = ios_wire::locate(after, window, key).ok_or(gone)?;
+    let (w0, n0) = ios_wire::locate(before, window, key).ok_or(CHANGED)?;
+    let (w1, n1) = ios_wire::locate(after, window, key).ok_or(CHANGED)?;
     let same = n0.label == n1.label
         && n0.value == n1.value
         && n0.checked == n1.checked
@@ -681,7 +683,7 @@ pub fn fallback_point(
         && n0.enabled == n1.enabled
         && w0.root.count() == w1.root.count();
     if !same {
-        return Err(gone.to_owned());
+        return Err(CHANGED.to_owned());
     }
     press_point_at(after, window, n1, activation, screen, rotation).map_err(|b| b.reason())
 }

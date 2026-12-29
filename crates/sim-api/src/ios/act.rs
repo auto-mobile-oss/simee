@@ -81,6 +81,7 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
             .map_err(|e| coded(code::AMBIGUOUS, format!("the press at ({x}, {y}) may or may not have landed: {e}")))
     };
     let mut no_tap = None;
+    let mut may_have_run = acted.may_have_run;
     let mut pressed = None;
     let mut gesture = None;
     let ask = |s: &mut Session| {
@@ -95,6 +96,7 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
             .map_err(|e| coded(code::AMBIGUOUS, format!("VoiceOver's double tap on the element may or may not have pressed: {e}")))?;
         Ok::<_, String>(match done {
             Pressed::Nothing(why) => Pressed::Nothing(format!("{NOT_SENT}: {why}")),
+            Pressed::Unsure(why) => Pressed::Unsure(format!("{NOT_SENT}: {why}")),
             sent => {
                 gesture = Some(with);
                 sent
@@ -113,7 +115,8 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
                     pressed = Some(at);
                     (true, "hid")
                 }
-                Pressed::Nothing(why) => {
+                // No action went before a long press: nothing can have run.
+                Pressed::Nothing(why) | Pressed::Unsure(why) => {
                     no_tap = Some(why);
                     (false, "hid")
                 }
@@ -129,8 +132,9 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
                 Touch::DoubleTap => double_tap(s, *at, Gesture::DoubleTap)?,
                 Touch::Nothing(why) => Pressed::Nothing(why),
             };
+            may_have_run = matches!(sent, Pressed::Unsure(_));
             match sent {
-                Pressed::Nothing(why) => {
+                Pressed::Nothing(why) | Pressed::Unsure(why) => {
                     no_tap = Some(why);
                     (false, "ax")
                 }
@@ -149,6 +153,9 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     let mut out = answer(act, &acted, accepted, via);
     if let Some(why) = no_tap {
         out["no_tap"] = json!(why);
+    }
+    if may_have_run {
+        out["may_have_run"] = json!(true);
     }
     // Where simee's input pressed, in screen pixels: the node's center, or the point of its
     // visible part nearest it.

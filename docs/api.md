@@ -1152,7 +1152,9 @@ VoiceOver on its double tap (`gesture: double_tap`), its focus put on the elemen
 `accepted: false` with `no_tap` saying why. A tap by `selector` (`tap`, `ensure_checked`, `type`, a plan's `tapOn`) presses its
 element as `act click` does, or as a long press with `hold_ms` of 500 or more: on Android the element's own action, then TalkBack's
 focus and double tap for one that refuses it, on iOS as above. The answer's `screen_reader {reader, via, gesture?}` says which. It is
-sent once: `retry_if_no_change` sends nothing again, `ambiguous` means that it may have pressed, and `not sent` that nothing was. A
+sent once: `retry_if_no_change` sends nothing again, `ambiguous` means that it may have pressed (an app can refuse an action and run
+it all the same, so a node that changed after the refusal is that too), and `not sent` that nothing was. Where simee has no touch input
+of its own (a stock emulator, a phone) the tap is adb's `input tap` as ever, which goes past TalkBack and presses. A
 plan's `doubleTap` stays two taps, which a reader takes as its own double tap. `accessibility_reset` turns either reader off.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the

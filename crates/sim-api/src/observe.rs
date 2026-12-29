@@ -323,6 +323,8 @@ pub struct IosActed {
     /// (`sim_a11y::ios_act::press_point`), or why there is none (covered, off screen, changed
     /// after the refusal). `None` when no press is considered.
     pub press: Option<Result<(i32, i32), String>>,
+    /// Whether the app refused the action and the read after doesn't show the node as it was, or failed: it may have run.
+    pub may_have_run: bool,
     /// Whether VoiceOver was switched on when `press` was found; `None` when no read said.
     pub voiceover: Option<bool>,
     /// The read `press` was found in as an observe frame, and the identity of the node there: what the

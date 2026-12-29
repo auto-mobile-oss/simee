@@ -761,8 +761,12 @@ impl Reader for IosReader {
                         let activation = node.and_then(|n| activation_point(server, n));
                         ios_act::fallback_point(&o, &again, act.window, key, activation, screen, rotation)
                     }
-                    Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
+                    Err(e) => {
+                        acted.may_have_run = true;
+                        Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e)))
+                    }
                 });
+                acted.may_have_run |= matches!(&acted.press, Some(Err(why)) if why == ios_act::CHANGED);
             }
             Ok(Ok(acted))
         })
@@ -851,6 +855,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         custom_actions: acted.custom_actions.map(|names| names.iter().map(|n| ios_act::custom_name(n).to_owned()).collect()),
         press: None,
         voiceover: None,
+        may_have_run: false,
         refused_in: None,
         link,
         owner,

@@ -117,7 +117,8 @@ fn strokes(gesture: Gesture, turn: Rotation) -> Vec<Value> {
 }
 
 /// The guest shell's script: one `uinput` that makes the touch screen, `gesture` `count` times, and is gone.
-fn script(gesture: Gesture, count: u64, turn: Rotation) -> String {
+/// The guest ends it after `limit_s`, so one the host gave up on makes no more of them.
+fn script(gesture: Gesture, count: u64, turn: Rotation, limit_s: u64) -> String {
     let abs = |code: u32, maximum: u32| json!({"code": code, "info": {"value": 0, "minimum": 0, "maximum": maximum, "fuzz": 0, "flat": 0, "resolution": 0}});
     // UI_SET_EVBIT key and abs, UI_SET_KEYBIT BTN_TOUCH, UI_SET_ABSBIT, UI_SET_PROPBIT INPUT_PROP_DIRECT.
     let mut lines = vec![
@@ -131,7 +132,10 @@ fn script(gesture: Gesture, count: u64, turn: Rotation) -> String {
         lines.push(delay(REST_MS));
     }
     let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
-    format!("command -v uinput >/dev/null || {{ echo {MISSING}; exit 1; }}\nuinput - <<'SIMEE'\n{}\nSIMEE", lines.join("\n"))
+    format!(
+        "command -v uinput >/dev/null || {{ echo {MISSING}; exit 1; }}\ntimeout {limit_s} uinput - <<'SIMEE'\n{}\nSIMEE",
+        lines.join("\n")
+    )
 }
 
 /// What the script prints on a guest without the command.
@@ -146,9 +150,10 @@ pub(crate) fn run(adb: &Adb, gesture: Gesture, action: &str, count: u64) -> Resu
         .window_state(adb.deadlines.query)
         .and_then(|w| w.rotation)
         .ok_or("the display's rotation can't be read, so nothing was sent: which way a swipe goes depends on it")?;
-    let limit = Duration::from_millis(READY_MS + count * (REST_MS + 2 * SCROLL_MS)) + adb.deadlines.query;
+    let guest_s = 5 + (READY_MS + count * (REST_MS + 2 * SCROLL_MS)).div_ceil(1000);
+    let limit = Duration::from_secs(guest_s) + adb.deadlines.query;
     let unsure = |why: &str| coded(code::AMBIGUOUS, format!("TalkBack's gesture may or may not have been made: `uinput` failed: {why}"));
-    let (ok, text) = adb.shell_output(&script(gesture, count, turn), limit).map_err(|e| unsure(&e))?;
+    let (ok, text) = adb.shell_output(&script(gesture, count, turn, guest_s), limit).map_err(|e| unsure(&e))?;
     sent(ok, &text, unsure)?;
     let mut out = json!({
         "reader": Reader::TalkBack.as_str(), "action": action, "via": "gesture", "gesture": gesture.name(), "count": count, "sent": count,
@@ -209,24 +214,25 @@ mod tests {
     fn a_flick_goes_the_way_the_upright_screen_shows_however_the_display_is_turned() {
         let right = Gesture::Swipe { fingers: 1, toward: Toward::Right };
         for (turn, from, to) in [(Rotation::Deg0, (3000, 5000), (7000, 5000)), (Rotation::Deg180, (7000, 5000), (3000, 5000))] {
-            let (at, lifts) = touched(&script(right, 1, turn));
+            let (at, lifts) = touched(&script(right, 1, turn, 9));
             assert_eq!((at[0], at[at.len() - 1], lifts), ((0, from.0, from.1), (0, to.0, to.1), 1), "{turn:?}");
         }
-        for turn in [Rotation::Deg90, Rotation::Deg270] {
-            let (at, _) = touched(&script(right, 1, turn));
+        // Turned a quarter clockwise to show upright, the panel's top is the screen's right.
+        for (turn, y) in [(Rotation::Deg90, -4000), (Rotation::Deg270, 4000)] {
+            let (at, _) = touched(&script(right, 1, turn, 9));
             let (first, last) = (at[0], at[at.len() - 1]);
-            assert!(first.1 == last.1 && (first.2 - last.2).abs() == 4000, "along the panel's height: {turn:?} {at:?}");
+            assert!(first.1 == last.1 && last.2 - first.2 == y, "along the panel's height: {turn:?} {at:?}");
         }
     }
 
     #[test]
     fn a_count_is_one_touch_screen_and_a_scroll_two_fingers() {
-        let next = script(Gesture::Swipe { fingers: 1, toward: Toward::Right }, 3, Rotation::Deg0);
+        let next = script(Gesture::Swipe { fingers: 1, toward: Toward::Right }, 3, Rotation::Deg0, 9);
         assert_eq!((next.matches("register").count(), touched(&next).1), (1, 3));
-        let (at, lifts) = touched(&script(Gesture::Swipe { fingers: 2, toward: Toward::Up }, 1, Rotation::Deg0));
+        let (at, lifts) = touched(&script(Gesture::Swipe { fingers: 2, toward: Toward::Up }, 1, Rotation::Deg0, 9));
         assert_eq!((&at[..2], lifts), ([(0, 4000, 7000), (1, 6000, 7000)].as_slice(), 2));
         assert_eq!(&at[at.len() - 2..], [(0, 4000, 3000), (1, 6000, 3000)]);
-        let (at, lifts) = touched(&script(Gesture::DoubleTap, 1, Rotation::Deg0));
+        let (at, lifts) = touched(&script(Gesture::DoubleTap, 1, Rotation::Deg0, 9));
         assert_eq!((at, lifts), (vec![(0, 5000, 5000); 2], 2));
     }
 

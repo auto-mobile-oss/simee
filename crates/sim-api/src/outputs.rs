@@ -804,7 +804,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_audit",
         r#"{source: string, passed: boolean, level: "aa"|"aaa", region?: {x: number, y: number, width: number, height: number}, fail_on: "error"|"warning"|"never", findings: [@audit_finding], summary: {*: integer}, truncated?: {total: integer, omitted: integer, omitted_by_rule: {*: integer}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: integer}, backend_used?: string, fallback_reason?: string}"#,
     ),
-    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, screen_reader?: {reader: string, via: "action"|"gesture", gesture?: string}, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
+    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, screen_reader?: object, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
     ("swipe", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"#),
     ("scroll", "{strokes?: integer, via?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number, system_alerts?: object}"),
@@ -1319,7 +1319,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string, screenshot?: {png?: string, width: number, height: number, captured_ns: integer, seq: integer, skew_ms: integer|null, backend_used?: string, fallback_reason?: string}}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, gesture?: string, note?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: integer, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: integer, at?: {x: number, y: number}, no_tap?: string, may_have_run?: boolean, gesture?: string, note?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
     ("global_action", "{accepted: boolean, action: string, via?: string, showing?: boolean, warning?: string}"),
     (
         "keyboard",

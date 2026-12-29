@@ -141,6 +141,7 @@ type ActResult struct {
 	Key           string       `json:"key"`
 	// Nil is null or absent: both mean no value.
 	Link         *string        `json:"link,omitzero"`
+	MayHaveRun   *bool          `json:"may_have_run,omitzero"`
 	NoTap        *string        `json:"no_tap,omitzero"`
 	Note         *string        `json:"note,omitzero"`
 	Offered      *bool          `json:"offered"`
@@ -7046,19 +7047,22 @@ type ScreenLockResult struct {
 
 // ScreenReaderNavResult is part of a result.
 type ScreenReaderNavResult struct {
-	Action     string                      `json:"action"`
-	Changed    *bool                       `json:"changed,omitzero"`
-	Count      int64                       `json:"count"`
-	FocusError *string                     `json:"focus_error,omitzero"`
-	Focused    map[string]any              `json:"focused"`
-	Gesture    *string                     `json:"gesture"`
-	Moved      *bool                       `json:"moved"`
-	Moves      int64                       `json:"moves"`
-	Note       *string                     `json:"note,omitzero"`
-	Reader     ScreenReaderNavResultReader `json:"reader"`
-	Sent       int64                       `json:"sent"`
-	Via        ScreenReaderNavResultVia    `json:"via"`
-	Visited    []map[string]any            `json:"visited,omitzero"`
+	Action      string  `json:"action"`
+	BackendUsed Backend `json:"backend_used"`
+	// Nil is null or absent: both mean no value.
+	Changed        *bool                       `json:"changed,omitzero"`
+	Count          int64                       `json:"count"`
+	FallbackReason *string                     `json:"fallback_reason,omitzero"`
+	FocusError     *string                     `json:"focus_error,omitzero"`
+	Focused        map[string]any              `json:"focused"`
+	Gesture        *string                     `json:"gesture"`
+	Moved          *bool                       `json:"moved"`
+	Moves          *int64                      `json:"moves"`
+	Note           *string                     `json:"note,omitzero"`
+	Reader         ScreenReaderNavResultReader `json:"reader"`
+	Sent           int64                       `json:"sent"`
+	Via            ScreenReaderNavResultVia    `json:"via"`
+	Visited        []map[string]any            `json:"visited,omitzero"`
 }
 
 // ScreenResult is part of a result.
@@ -8147,6 +8151,7 @@ type TapResult struct {
 	BackendUsed    *string           `json:"backend_used,omitzero"`
 	Checked        *bool             `json:"checked,omitzero"`
 	FallbackReason *string           `json:"fallback_reason,omitzero"`
+	ScreenReader   map[string]any    `json:"screen_reader,omitzero"`
 	Skipped        *TapResultSkipped `json:"skipped,omitzero"`
 	Target         map[string]any    `json:"target,omitzero"`
 }

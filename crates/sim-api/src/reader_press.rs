@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 
 use serde_json::{Map, Value, json};
+use sim_a11y::ios_act::MAX_HOLD_MS;
 use sim_a11y::screen_reader::Reader;
 use sim_a11y::wire::ObserveFrame;
 use sim_core::platform::Platform;
@@ -122,35 +123,51 @@ type Plain = fn(&mut Session, &str, &Value) -> Result<Value, String>;
 
 /// Sends `method` by `plain`, a tap that is for an element by its reader's press instead.
 pub(crate) fn send(s: &mut Session, method: &str, p: &Value, plain: Plain) -> Result<Value, String> {
-    // Not only for a tap: an aim is never left for a later call.
-    let Some(aim) = take_aim().filter(|_| method == "tap") else { return plain(s, method, p) };
-    let (platform, udid) = crate::methods::resolve(s, p)?;
-    if aim.takes == Takes::Unknown && !runs(s, platform, &udid)? {
+    // Only the tap's: a recorded navigation graph reads the screen first, inside the same call.
+    if method != "tap" {
         return plain(s, method, p);
     }
-    let answer = plain(s, "act", &action(platform, &aim, p))?;
-    done(platform, &answer, || crate::screen_reader_nav::press_android(s, &udid, &aim.node))
+    let Some(aim) = take_aim() else { return plain(s, method, p) };
+    let (platform, udid) = crate::methods::resolve(s, p)?;
+    let android = (platform == Platform::Android).then(|| s.android.backend().clone());
+    let touches = || match &android {
+        Some(android) => android.device(&udid).is_ok_and(|d| d.check_display_input().is_ok()),
+        None => true,
+    };
+    let runs = || match &android {
+        Some(android) => crate::android_settings::talkback_runs(android, &android.device(&udid)?),
+        None => crate::ios::voiceover_runs(&mut s.ios, p),
+    };
+    if !takes_it(aim.takes, touches, runs)? {
+        return plain(s, method, p);
+    }
+    let acting = action(platform, &aim, p)?;
+    let answer = plain(s, "act", &acting)?;
+    let held = acting["action"] != "click";
+    done(platform, &answer, || crate::screen_reader_nav::press_android(s, &udid, &aim.node, held))
 }
 
-/// Whether the reader runs, where the read couldn't say.
-fn runs(s: &mut Session, platform: Platform, udid: &str) -> Result<bool, String> {
-    if platform == Platform::Ios {
-        // `act` asks for itself.
-        return Ok(true);
+/// Whether a reader takes the tap. Without simee's touch input (`touches`: a stock emulator, a phone) the tap is adb's
+/// `input tap`, which goes past TalkBack to the app: it presses as it is. `runs` is asked where the read couldn't say.
+fn takes_it(takes: Takes, touches: impl FnOnce() -> bool, runs: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    match takes {
+        Takes::No => Ok(false),
+        _ if !touches() => Ok(false),
+        Takes::Yes => Ok(true),
+        Takes::Unknown => runs().map_err(|e| format!("{}: whether a screen reader runs couldn't be read: {e}", sim_android::ui::NOT_SENT)),
     }
-    let android = s.android.backend().clone();
-    let d = android.device(udid)?;
-    crate::android_settings::talkback_runs(&android, &d)
-        .map_err(|e| format!("{}: whether TalkBack runs couldn't be read: {e}", sim_android::ui::NOT_SENT))
 }
 
 /// The `act` call that presses `aim` as the tap `p` would.
-fn action(platform: Platform, aim: &Aim, p: &Value) -> Value {
+fn action(platform: Platform, aim: &Aim, p: &Value) -> Result<Value, String> {
     let mut call: Map<String, Value> = ["device", "platform", "set", "backend"]
         .into_iter()
         .filter_map(|k| p.get(k).filter(|v| !v.is_null()).map(|v| (k.to_owned(), v.clone())))
         .collect();
     let held = opt_u64(p, "hold_ms").filter(|ms| *ms >= LONG_PRESS_MS);
+    if platform == Platform::Ios && held.is_some_and(|ms| ms > MAX_HOLD_MS) {
+        return Err(format!("{}: with VoiceOver on, `hold_ms` is at most {MAX_HOLD_MS}", sim_android::ui::NOT_SENT));
+    }
     let (name, args) = match (held, platform) {
         (None, _) => ("click", Value::Null),
         (Some(_), Platform::Android) => ("long_click", Value::Null),
@@ -165,14 +182,16 @@ fn action(platform: Platform, aim: &Aim, p: &Value) -> Value {
     if !args.is_null() {
         call.insert("args".into(), args);
     }
-    Value::Object(call)
+    Ok(Value::Object(call))
 }
 
-/// The tap's answer from `act`'s. `by_gesture` is Android's second way, for a node that refuses the click.
+/// The tap's answer from `act`'s. `by_gesture` is Android's second way, for a node that refuses the action. A refused action
+/// may have run all the same: only a node that a read shows as it was is `not sent`, any other is `ambiguous`.
 fn done(platform: Platform, acted: &Value, by_gesture: impl FnOnce() -> Result<Pressed, String>) -> Result<Value, String> {
     let reader = if platform == Platform::Android { Reader::TalkBack } else { Reader::VoiceOver };
     let title = reader.title();
     let nothing = |why: &str| Err(format!("{}: {title} is on, where one tap only selects: {why}", sim_android::ui::NOT_SENT));
+    let unsure = |why: &str| Err(coded(code::AMBIGUOUS, format!("{title} is on, and the element may or may not have been pressed: {why}")));
     let gesture = acted.get("gesture").filter(|g| !g.is_null());
     let mut said = json!({"reader": reader.as_str(), "via": "action"});
     let accepted = acted.get("accepted") == Some(&json!(true));
@@ -185,21 +204,22 @@ fn done(platform: Platform, acted: &Value, by_gesture: impl FnOnce() -> Result<P
         said["via"] = json!("gesture");
         said["gesture"] = gesture.clone();
     } else if !accepted {
-        if let Some(why) = str_param(acted, "no_tap") {
+        let why = str_param(acted, "no_tap").unwrap_or("the app refused the action on the element");
+        if acted.get("may_have_run") == Some(&json!(true)) {
+            return unsure(why);
+        }
+        if platform == Platform::Ios {
             return nothing(why);
         }
-        if platform == Platform::Ios || acted.get("action") != Some(&json!("click")) {
-            return nothing("the app refused the action on the element");
-        }
+        let refused = |why: &str| format!("the app refused the action on the element, and no gesture was sent: {why}");
         match by_gesture() {
             Ok(Pressed::Sent(_)) => {
                 said["via"] = json!("gesture");
                 said["gesture"] = json!("double_tap");
             }
-            Ok(Pressed::Nothing(why)) => return nothing(&format!("the app refused the click action, and no double tap was sent: {why}")),
-            Err(e) => {
-                return Err(coded(code::AMBIGUOUS, format!("{title}'s double tap on the element may or may not have pressed: {e}")));
-            }
+            Ok(Pressed::Nothing(why)) => return nothing(&refused(&why)),
+            Ok(Pressed::Unsure(why)) => return unsure(&refused(&why)),
+            Err(e) => return unsure(&e),
         }
     }
     out.insert("screen_reader".into(), said);
@@ -209,6 +229,12 @@ fn done(platform: Platform, acted: &Value, by_gesture: impl FnOnce() -> Result<P
         }
     }
     Ok(Value::Object(out))
+}
+
+/// The error of a tap whose action the app refused, with `pressed` after it: for the plan runner's tests.
+#[cfg(test)]
+pub(crate) fn refused_error(pressed: Pressed) -> String {
+    done(Platform::Android, &json!({"accepted": false, "action": "click"}), || Ok(pressed)).expect_err("not pressed")
 }
 
 #[cfg(test)]

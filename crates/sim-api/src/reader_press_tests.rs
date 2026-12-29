@@ -62,7 +62,7 @@ fn a_tap_with_no_reader_and_a_tap_in_pixels_go_out_as_given() {
 #[test]
 fn the_press_is_the_act_that_stands_for_the_tap() {
     let aim = aim(Takes::Yes).unwrap();
-    let act = |platform, p: Value| action(platform, &aim, &p);
+    let act = |platform, p: Value| action(platform, &aim, &p).unwrap();
     let click = json!({"device": "d", "backend": "native", "window": 7, "key": "save", "action": "click", "expect": {"label": "Save", "identifier": null}});
     let tap = json!({"device": "d", "backend": "native", "set": null, "x": 50, "y": 50, "wait_settled": true});
     assert_eq!(act(Platform::Android, tap), click, "the node must still be the one found");
@@ -71,6 +71,31 @@ fn the_press_is_the_act_that_stands_for_the_tap() {
     assert_eq!(act(Platform::Android, json!({"hold_ms": 500}))["action"], "long_click");
     let hold = act(Platform::Ios, json!({"hold_ms": 900}));
     assert_eq!((&hold["action"], &hold["args"]), (&json!("press_and_hold"), &json!({"duration_ms": 900})));
+    let e = action(Platform::Ios, &aim, &json!({"hold_ms": 10_001})).unwrap_err();
+    assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("at most 10000"), "{e}");
+}
+
+#[test]
+fn a_read_before_the_tap_inside_its_call_leaves_the_aim() {
+    let mut s = Session::default();
+    with_aim(aim(Takes::Yes), || {
+        send(&mut s, "observe", &json!({}), plain).unwrap();
+        assert!(take_aim().is_some(), "a recorded navigation graph reads first");
+    });
+    assert_eq!(SENT.take(), [("observe".to_owned(), json!({}))]);
+}
+
+#[test]
+fn a_reader_takes_the_tap_only_when_it_runs_and_the_tap_is_simees_touch() {
+    let never = || panic!("asked for nothing");
+    assert_eq!(takes_it(Takes::No, || panic!("asked for nothing"), never), Ok(false));
+    assert_eq!(takes_it(Takes::Yes, || true, never), Ok(true));
+    assert_eq!(takes_it(Takes::Yes, || false, never), Ok(false), "adb's `input tap` presses past TalkBack");
+    // VoiceOver's state unread: off, the touch stays a touch.
+    assert_eq!(takes_it(Takes::Unknown, || true, || Ok(false)), Ok(false));
+    assert_eq!(takes_it(Takes::Unknown, || true, || Ok(true)), Ok(true));
+    let e = takes_it(Takes::Unknown, || true, || Err("no shell".into())).unwrap_err();
+    assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("no shell"), "{e}");
 }
 
 #[test]
@@ -88,7 +113,11 @@ fn the_answer_says_which_way_pressed_or_that_nothing_was() {
     assert!(!pressed_by(&tapped), "{tapped}");
     let e = done(Platform::Ios, &json!({"accepted": false, "no_tap": "a banner is over it"}), never).unwrap_err();
     assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("a banner is over it"), "{e}");
-    let e = done(Platform::Android, &json!({"accepted": false, "action": "long_click"}), never).unwrap_err();
+    let ran = json!({"accepted": false, "no_tap": "the node changed", "may_have_run": true});
+    let e = done(Platform::Ios, &ran, never).unwrap_err();
+    assert!(e.starts_with("ambiguous: ") && e.contains("the node changed"), "{e}");
+    let held = json!({"accepted": false, "action": "long_click"});
+    let e = done(Platform::Android, &held, || Ok(Pressed::Nothing("no other way".into()))).unwrap_err();
     assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("TalkBack is on"), "{e}");
 }
 
@@ -97,8 +126,10 @@ fn a_node_that_refuses_the_click_gets_talkbacks_double_tap_once() {
     let refused = json!({"accepted": false, "action": "click"});
     let sent = done(Platform::Android, &refused, || Ok(Pressed::Sent((50, 50)))).unwrap();
     assert_eq!(sent["screen_reader"], json!({"reader": "talkback", "via": "gesture", "gesture": "double_tap"}));
-    let e = done(Platform::Android, &refused, || Ok(Pressed::Nothing("the element changed".into()))).unwrap_err();
-    assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("the element changed"), "{e}");
+    let e = done(Platform::Android, &refused, || Ok(Pressed::Nothing("a banner is over it".into()))).unwrap_err();
+    assert!(e.starts_with(sim_android::ui::NOT_SENT) && e.contains("a banner is over it"), "{e}");
+    let e = refused_error(Pressed::Unsure("the element changed".into()));
+    assert!(e.starts_with("ambiguous: ") && e.contains("the element changed"), "the refused click may have run: {e}");
     let e = done(Platform::Android, &refused, || Err("the two taps started 400 ms apart".into())).unwrap_err();
     assert!(e.starts_with("ambiguous: ") && e.contains("400 ms apart"), "a press that may have landed: {e}");
 }

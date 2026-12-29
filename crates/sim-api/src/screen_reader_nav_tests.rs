@@ -458,9 +458,11 @@ fn a_press_puts_voiceovers_focus_on_the_node_and_then_double_taps_it() {
 
 #[test]
 fn a_node_that_isnt_as_the_refusal_left_it_gets_no_touch() {
-    let nothing = |mut f: Form, why: &str| {
+    // `may_run`: the node isn't as it was, or can't be read, so the refused action may have run.
+    let left = |mut f: Form, why: &str, may_run: bool| {
         match press_switch(&mut f, &mut voiceover(None)) {
-            Ok(Pressed::Nothing(said)) => assert!(said.contains(why), "{said}"),
+            Ok(Pressed::Nothing(said)) if !may_run => assert!(said.contains(why), "{said}"),
+            Ok(Pressed::Unsure(said)) if may_run => assert!(said.contains(why), "{said}"),
             other => panic!("{why}: {other:?}"),
         }
         assert!(f.log.is_empty(), "{why}: {:?}", f.log);
@@ -468,15 +470,15 @@ fn a_node_that_isnt_as_the_refusal_left_it_gets_no_touch() {
     // With the focus elsewhere, and with it on the node already.
     for at in [0, 2] {
         let on = || voiceover(Some(at));
-        nothing(Form { above: Some(1), ..on() }, "changed or moved");
-        nothing(Form { third: "Bluetooth", ..on() }, "changed or moved");
-        nothing(Form { page: 1, ..on() }, "changed or moved");
-        nothing(Form { on: true, ..on() }, "changed or moved");
-        nothing(Form { extra: true, ..on() }, "changed or moved");
-        nothing(Form { banner: true, ..on() }, "Low battery");
-        nothing(Form { reads: Some(0), ..on() }, "went away");
+        left(Form { above: Some(1), ..on() }, "changed or moved", true);
+        left(Form { third: "Bluetooth", ..on() }, "changed or moved", true);
+        left(Form { page: 1, ..on() }, "changed or moved", true);
+        left(Form { on: true, ..on() }, "changed or moved", true);
+        left(Form { extra: true, ..on() }, "changed or moved", true);
+        left(Form { banner: true, ..on() }, "Low battery", false);
+        left(Form { reads: Some(0), ..on() }, "went away", true);
     }
-    nothing(Form { unread: Some("AX error -25205"), ..voiceover(Some(0)) }, "-25205");
+    left(Form { unread: Some("AX error -25205"), ..voiceover(Some(0)) }, "-25205", false);
 }
 
 #[test]
@@ -579,16 +581,33 @@ fn talkbacks_focus_moves_by_an_action_before_its_double_tap() {
 #[test]
 fn talkbacks_focus_that_doesnt_get_there_presses_nothing() {
     let on = || form(sr::Reader::TalkBack, Some(0));
-    for (f, why) in [
-        (Form { lag: 100, ..on() }, "didn't move within 2 s"),
-        (Form { refuses: Some(Acted::Refused), ..on() }, "can't be put on the element"),
-        (Form { reads: Some(1), ..on() }, "went away"),
-        (Form { late: true, ..on() }, "the screen changed"),
+    for (f, why, may_run) in [
+        (Form { lag: 100, ..on() }, "didn't move within 2 s", false),
+        (Form { refuses: Some(Acted::Refused), ..on() }, "can't be put on the element", false),
+        (Form { reads: Some(1), ..on() }, "went away", true),
+        // The refused click shows late.
+        (Form { late: true, ..on() }, "the screen changed", true),
     ] {
         let mut f = f;
-        let said = press_talkback(&mut f);
-        assert!(matches!(&said, Ok(Pressed::Nothing(said)) if said.contains(why)), "{why}: {said:?}");
+        let said = press_talkback(&mut f).unwrap();
+        let (unsure, text) = match &said {
+            Pressed::Nothing(text) => (false, text),
+            Pressed::Unsure(text) => (true, text),
+            sent => panic!("{why}: {sent:?}"),
+        };
+        assert!(text.contains(why) && unsure == may_run, "{why}: {said:?}");
         assert_eq!(f.log, ["accessibility_focus k2"], "{why}");
+    }
+}
+
+#[test]
+fn a_refused_long_press_says_whether_the_node_is_as_it_was() {
+    let on = || form(sr::Reader::TalkBack, Some(0));
+    let node = Refused::of(&on().read().unwrap().0, 1, "k2", None).unwrap();
+    assert!(matches!(held_again(&mut on(), &node), Pressed::Nothing(_)));
+    for f in [Form { on: true, ..on() }, Form { reads: Some(0), ..on() }] {
+        let mut f = f;
+        assert!(matches!(held_again(&mut f, &node), Pressed::Unsure(_)) && f.log.is_empty());
     }
 }
 

@@ -1379,6 +1379,7 @@ struct Shots {
     /// Whether the reads say a screen reader takes the touches, and whether each tap had an element for it (#6066).
     reader: bool,
     aimed: Vec<bool>,
+    tap_error: String,
 }
 
 impl Shots {
@@ -1393,6 +1394,7 @@ impl Shots {
             found: vec![],
             reader: false,
             aimed: vec![],
+            tap_error: "tap refused".into(),
         }
     }
 
@@ -1421,7 +1423,7 @@ impl Dispatch for Shots {
                 self.found.push(crate::act_around::take_found());
                 self.aimed.push(reader_press::take_aim().is_some());
                 if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps {
-                    Err("tap refused".into())
+                    Err(self.tap_error.clone())
                 } else {
                     Ok(json!({"ok": true}))
                 }
@@ -2298,5 +2300,22 @@ fn a_taps_element_goes_with_it_for_a_screen_readers_press() {
             let want: Vec<bool> = want.iter().map(|w| *w && reader).collect();
             assert_eq!(f.aimed, want, "{name}, reader {reader}");
         }
+    }
+}
+
+/// A step's `retries` press again only where the reader's press surely did nothing: the app refused the click, and the node
+/// is as it was.
+#[test]
+fn retries_dont_press_again_when_a_refused_click_may_have_run() {
+    use crate::screen_reader_nav::Pressed;
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    retries: 2\n";
+    for (name, pressed, taps, status) in [
+        ("unsure", Pressed::Unsure("the element changed".into()), 1, "failed"),
+        ("nothing", Pressed::Nothing("a banner is over it".into()), 2, "passed"),
+    ] {
+        let tap_error = reader_press::refused_error(pressed);
+        let mut f = Shots { reader: true, fail_taps: 1, tap_error, ..Shots::new(vec![save_at(200, false)]) };
+        let rec = holding(&mut f, &format!("refused_{name}"), yaml);
+        assert_eq!((f.sent("tap").len(), rec["status"].as_str()), (taps, Some(status)), "{name}: {rec}");
     }
 }
