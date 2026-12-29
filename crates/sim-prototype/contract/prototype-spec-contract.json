@@ -28006,8 +28006,9 @@
       "android": "material"
     },
     "listItem": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "A cell of the system's list needs the whole list around it. The row has a cell's height, tint and chevron, and the system's switch or checkmark at its end."
     },
     "slider": {
       "ios": "native",
@@ -28064,8 +28065,9 @@
       "android": "material"
     },
     "snackbar": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no snackbar. The node is a floating panel, on glass since iOS 26."
     },
     "timePicker": {
       "ios": "native",
@@ -28106,32 +28108,36 @@
       "android": "neutral"
     },
     "chart": {
-      "ios": "material",
+      "ios": "native",
       "android": "material"
     },
     "tooltip": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's tips (TipKit) decide themselves when they show. The node is drawn like one."
     },
     "drawer": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "iOS has no drawer. The node is a panel in the system's background that slides in from its edge."
     },
     "list": {
-      "ios": "material",
-      "android": "material"
+      "ios": "neutral",
+      "android": "neutral"
     },
     "pasteButton": {
       "ios": "native",
       "android": "material"
     },
     "adaptive": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's split view and tab bar each take over the whole window. The node is drawn like them: a sidebar or a floating bar, a back button with a chevron, a sheet."
     },
     "videoPlayer": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's player has its own controls, without test ids, and takes over what the lock screen shows. The node's controls are drawn like its."
     },
     "castButton": {
       "ios": "material",
@@ -28146,8 +28152,8 @@
       "android": "neutral"
     },
     "cameraPreview": {
-      "ios": "material",
-      "android": "material"
+      "ios": "neutral",
+      "android": "neutral"
     },
     "loadingIndicator": {
       "ios": "material",
@@ -28158,8 +28164,9 @@
       "android": "material"
     },
     "popover": {
-      "ios": "material",
-      "android": "material"
+      "ios": "convention",
+      "android": "material",
+      "why": "The system's popover would cover a dialog opened from it and the dismiss control. In a wide window the node is a glass panel beside its parent, in a narrow one a sheet."
     }
   },
   "stringFields": [

@@ -222,6 +222,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-whpx]
 opt-level = 0
+[profile.ci.package.simee-emu-x86dec]
+opt-level = 0
 [profile.ci.package.simee-encode]
 opt-level = 0
 [profile.ci.package.simee-host]

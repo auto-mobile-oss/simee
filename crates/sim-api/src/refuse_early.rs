@@ -698,8 +698,8 @@ mod tests {
         assert!(refused("crash_reports", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("crash_reports", json!({"wait_ms": -1})).contains("`wait_ms` must be a whole number"));
         assert_eq!(android("crash_reports", json!({"bundle_id": "com.example.app", "wait_ms": 500})), Ok(()));
-        assert!(refused("crash_reports", json!({"details": true})).contains("only for iOS"));
-        assert_eq!(android("crash_reports", json!({"details": false})), Ok(()));
+        assert!(refused("crash_reports", json!({"details": 1})).contains("`details` must be true or false"));
+        assert_eq!(android("crash_reports", json!({"details": true})), Ok(()));
         // `failures_watch`: the app's name, the cursor, the wait.
         assert!(refused("failures_watch", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("failures_watch", json!({"cursor": "nope"})).contains("`cursor`"));

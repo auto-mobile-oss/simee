@@ -579,7 +579,11 @@
             case "contextMenu":
                 PrototypeContextMenuView(node: node, model: model)
             case "snackbar":
-                PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                if platformInputs {
+                    PrototypePlatformSnackbarView(node: node, model: model, text: interpolated(node.text))
+                } else {
+                    PrototypeSnackbarView(node: node, model: model, text: interpolated(node.text))
+                }
             default:
                 EmptyView()
             }

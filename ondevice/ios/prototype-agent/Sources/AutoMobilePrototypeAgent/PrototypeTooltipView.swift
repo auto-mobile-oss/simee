@@ -45,10 +45,15 @@
                             .environment(\.layoutDirection, direction)
                             .overlay {
                                 PrototypeTooltipCaret(placement: placement, rightToLeft: direction == .rightToLeft)
-                                    .fill(ComponentColors(palette: palette).inverseSurface)
+                                    .fill(prototypeTooltipColors(model: model, palette: palette).surface)
                                     .accessibilityHidden(true)
                                     .allowsHitTesting(false)
                             }
+                            // Out here: the node's own drawing is clipped to its box.
+                            .shadow(
+                                color: .black.opacity(model.spec?.theme?.drawsPlatformInputs == true ? 0.2 : 0),
+                                radius: 16, y: 4
+                            )
                             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                             .contentShape(Rectangle())
                             .onTapGesture { model.activate(.node(node)) }
@@ -98,14 +103,34 @@
         @Environment(\.prototypePalette) private var palette
 
         var body: some View {
+            let colors = prototypeTooltipColors(model: model, palette: palette)
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
             Text(interpolatePrototypeText(node.text ?? "", state: model.state, pager: nil))
-                .font(.body)
-                .foregroundStyle(ComponentColors(palette: palette).inverseOnSurface)
+                .font(platform ? .subheadline : .body)
+                .foregroundStyle(colors.content)
                 .padding(12)
                 .frame(maxWidth: 280)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(RoundedRectangle(cornerRadius: 12).fill(ComponentColors(palette: palette).inverseSurface))
+                .background(
+                    RoundedRectangle(cornerRadius: platform ? 16 : 12, style: platform ? .continuous : .circular)
+                        .fill(colors.surface)
+                )
         }
+    }
+
+    /// The bubble and its caret: Material's inverse surface, or a light panel as the system's tips have.
+    @MainActor
+    private func prototypeTooltipColors(
+        model: PrototypeModel, palette: PrototypePalette
+    )
+        -> (surface: Color, content: Color)
+    {
+        let colors = ComponentColors(palette: palette)
+        guard model.spec?.theme?.drawsPlatformInputs == true else {
+            return (colors.inverseSurface, colors.inverseOnSurface)
+        }
+        let own = model.spec?.theme?.colors != nil
+        return (own ? colors.surfaceHigh : Color(UIColor.secondarySystemGroupedBackground), colors.content)
     }
 
     private struct PrototypeSpotlightShape: Shape {

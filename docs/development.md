@@ -713,19 +713,21 @@ crate ships the Apache-2.0 text through a `LICENSE` symlink to the root one. The
    `release/v0.2.0` and opens the PR.
 3. Wait for the PR's Release dry run to pass before merging. [release.yml](../.github/workflows/release.yml)
    runs on a release PR (and, without the Macs, on any other PR that changes it or `scripts/release/`:
-   when such a change concerns macOS, run it by hand on the branch, below): it builds and
-   packages every target, launches each macOS archive's `simee` and `emu` on macOS 15 (the oldest
+   when such a change concerns macOS, run it by hand on the branch, below; one that changes only the Linux profile's
+   scripts runs that job alone): it builds and
+   packages every target, launches each macOS archive's `simee` and `emu`, and `simee.app`, on macOS 15 (the oldest
    macOS simee supports, so a binary built against the newest SDK that needs a newer system fails
    here), and uploads nothing. Merging is the release, so this is where a target that can't build
    shows: v0.5.0's failed only after its tag.
 4. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
-   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
+   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin`
+   (compiled on Apple silicon, started on an Intel Mac) and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
    GitHub release with the archives and the CHANGELOG section as notes. Then the container image goes to
    GitHub's registry ([release-packages.md](release-packages.md#container-image)), and the Python and Go clients out, once
    they have installed the new release on clean machines ([release-packages.md](release-packages.md#client-libraries)). Linux x86_64's `emu` is compiled
-   with a profile of an API 36 boot that the job makes (`scripts/release/pgo.sh`,
+   with a profile of an API 36 boot that the `profile` job makes beside the builds (`scripts/release/pgo.sh`,
    [why](design/x86-translator.md#a-release-with-a-profile)); a warning on the run says when it ships without one.
 
 Every step can be rerun: `scripts/publish.sh` skips crates whose version is already on crates.io,
@@ -1923,6 +1925,10 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
+- `checks` and `script-tests` (a trial since 2026-12-29, for about 20 runs: mek runs most of them beside `ci.yml`'s jobs, and `MEK_JOBS` names
+  neither): `together` runs the `checks-*` reports on one machine, `shellTest` the script tests from the same two lists as `script-tests.sh`.
+  `ci-scope.py check`, `check-rustdoc-fresh.py`, `check-package-files.py`, `check-feature-unification.py` and the translator's planted mistakes run on
+  GitHub only. `test-dex-names.sh` needs a JDK, so it left the list and is a step of its own in `ci.yml`'s `script-tests`.
 - `ondevice-android` (a trial since 2026-12-27: mek runs it beside `ci.yml`'s job, and `MEK_JOBS` doesn't name it): mek's `bazel` job carries `report: "ondevice-android"`
   (tinkworks/mek#455), so mek posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
   When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
