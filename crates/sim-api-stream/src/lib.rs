@@ -245,7 +245,7 @@ impl Publication for sim_rtc::Publisher {
 fn level_note(negotiated: ProfileLevelId, stream: ProfileLevelId) -> String {
     let level = |p: ProfileLevelId| format!("{}.{}", p.level_idc / 10, p.level_idc % 10);
     format!(
-        "the video is H.264 level {} and the server answered level {}: it is sent anyway, and browsers play it; for a viewer that shows nothing, start the stream with a smaller `max_size`",
+        "the video is H.264 level {} and the server answered level {}: it is sent anyway; if a viewer shows nothing, start the stream with a smaller `max_size`",
         level(stream),
         level(negotiated)
     )
