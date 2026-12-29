@@ -681,6 +681,7 @@ fn open_session(
     };
     let mut tried = Vec::new();
     loop {
+        let looked_ms = sim_host::farm::now_ms();
         let (code, why, devices, another) = match attempt(t, &opening, &mut turn, &mut tried) {
             Ok(opened) => return Ok(opened),
             Err(Halt::Refused(refusal)) => return Err(refusal),
@@ -689,7 +690,7 @@ fn open_session(
         if !turn.waits() {
             return Err(refuse(code, why));
         }
-        turn.waiting(code, devices, another);
+        turn.waiting(code, devices, another.then_some(looked_ms));
         crate::progress::call_progress(&format!("waiting for a device: {why}"));
         std::thread::sleep(queue::LOOK_AGAIN.min(std::time::Duration::from_millis(deadline.left_ms())));
         if crate::progress::call_canceled() {
