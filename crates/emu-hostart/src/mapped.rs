@@ -92,6 +92,7 @@ fn write_note(jar: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// What a note beside a copy holds besides the vdex, which ART doesn't read: what the note is of.
+#[cfg(unix)]
 const CHECKED: &str = "simee.checked";
 
 /// Whether [`app`] made this file.
@@ -148,7 +149,8 @@ pub fn only_true_notes(app: &Path, runtime: &str) -> Result<Vec<(PathBuf, Vec<u8
             }
             found => found.map_err(Error::io(&there))?,
         };
-        let same = |want: &Vec<u8>| found.is_file() && found.len() == want.len() as u64 && std::fs::read(&there).is_ok_and(|is| is == *want);
+        let same =
+            |want: &Vec<u8>| found.is_file() && found.len() == want.len() as u64 && std::fs::read(&there).is_ok_and(|is| is == *want);
         if !want.as_ref().is_some_and(same) {
             let gone = if found.is_dir() { std::fs::remove_dir_all(&there) } else { std::fs::remove_file(&there) };
             gone.map_err(Error::io(&there))?;
