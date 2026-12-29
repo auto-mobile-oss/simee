@@ -67,6 +67,7 @@ jobs:
           "$RUNNER_TEMP/bin/emu" -provision 36 -tag "$TAG" -abi x86_64
           "$RUNNER_TEMP/bin/emu" -provision-renderer
           lscpu | grep 'Model name'
+      - run: scripts/ci/apt-install.sh setools
       - run: scripts/ci/log-cost.sh "$RUNNER_TEMP/bin/emu" "$ANDROID_HOME/system-images/android-36/$TAG/x86_64" out
       - if: always()
         run: cat out/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

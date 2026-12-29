@@ -19,28 +19,56 @@ $adb root || true
 sleep 3
 $adb wait-for-device
 {
-  $adb shell 'id; uname -r; getprop ro.boot.logcat; ps -AZ | grep -w logcat; grep -rn -A8 goldfish-logcat /vendor/etc/init/ /system/etc/init/; ls -lZ /dev/hvc1; which strace stty logwrapper; stty -a -F /dev/hvc1 </dev/hvc1; grep -c . /proc/tty/drivers; cat /proc/tty/drivers'
+  $adb shell 'ls -lZ /dev/hvc* /dev/vport*; for p in /sys/class/virtio-ports/*; do echo "$p $(cat $p/name 2>/dev/null)"; done; getprop | grep vport; grep -rn "vport\|hvc" /vendor/etc/ueventd.rc /vendor/ueventd.rc /system/etc/ueventd.rc /vendor/etc/selinux/vendor_file_contexts /system/etc/selinux/plat_file_contexts; ps -AZ | grep -E "logcat|qemu|ranchu"'
+  $adb shell cat /vendor/etc/init/hw/init.ranchu.rc
 } >"$out/guest.txt" 2>&1 || true
+$adb pull /sys/fs/selinux/policy "$out/policy" || true
+sesearch -A -s logpersist -c chr_file "$out/policy" >"$out/logpersist.txt" 2>&1 || true
 python3 -I - "$out" <<'P'
 import sys
 line = "a line of about the usual length, with nothing that needs escaping, as an app writes it %05d\n"
 open(sys.argv[1] + "/lines.txt", "w").write("".join(line % i for i in range(5000)))
 P
 $adb push "$out/lines.txt" /data/local/tmp/lines.txt
-lc=$($adb shell pidof logcat | tr -d '\r' | awk '{print $1}')
-$adb shell "timeout 6 strace -f -p $lc -e trace=write,writev -s 200 -o /data/local/tmp/st.txt & sleep 1; logwrapper head -n 30 /data/local/tmp/lines.txt; log -t multi \"\$(head -n 12 /data/local/tmp/lines.txt)\"; wait; tail -60 /data/local/tmp/st.txt" >"$out/strace.txt" 2>&1 || true
+python3 -I - "$out" <<'P'
+import sys
+# A stack trace as Android logs it: one entry, its lines after a tab.
+trace = "java.lang.IllegalStateException: a failure as an app logs it\n" + "".join("\tat com.example.app.Some.method(Some.java:%d)\n" % i for i in range(18))
+open(sys.argv[1] + "/trace.txt", "w").write(trace)
+P
+$adb push "$out/trace.txt" /data/local/tmp/trace.txt
+cat >"$out/burst.sh" <<'P'
+lc=$(pidof logcat | tr ' ' '\n' | head -1)
+s() { awk '{print $14+$15}' /proc/$lc/stat; }
+a=$(s)
+if [ "$1" = lines ]; then
+  for i in 1 2 3 4; do logwrapper cat /data/local/tmp/lines.txt; done
+else
+  t=$(cat /data/local/tmp/trace.txt)
+  i=0
+  while [ $i -lt 1000 ]; do log -t trace "$t"; i=$((i + 1)); done
+fi
+sleep 2
+b=$(s)
+echo "$lc $((b - a))"
+P
+$adb push "$out/burst.sh" /data/local/tmp/burst.sh
+ticks() { awk '{print $14+$15}' "/proc/$pid/stat"; }
 for r in 1 2 3 4 5 6; do
   modes='opost -opost'
   [ $((r % 2)) = 0 ] && modes='-opost opost'
   for m in $modes; do
     $adb shell "stty -F /dev/hvc1 $m" || true
-    sleep 1
-    h=$(awk '{print $14, $15}' /proc/$pid/stat)
-    g=$($adb shell "s() { awk '{print \$14+\$15}' /proc/$lc/stat; }; a=\$(s); t=\$(date +%s%N); i=0; while [ \$i -lt 4 ]; do logwrapper cat /data/local/tmp/lines.txt; i=\$((i+1)); done; sleep 2; echo \$a \$(s) \$(( (\$(date +%s%N) - t) / 1000000 ))" | tr -d '\r')
-    echo "$r $m guest(before after ms): $g host(user sys before, after): $h $(awk '{print $14, $15}' /proc/$pid/stat) lines $(cat "$out"/logcat.txt* | grep -c 'a line of about' || true)"
+    for what in lines traces; do
+      sleep 1
+      a=$(ticks)
+      g=$($adb shell "sh /data/local/tmp/burst.sh $what" | tr -d '\r' | tail -1)
+      b=$(ticks)
+      echo "$r $m $what logcat pid and ticks: $g emu ticks: $((b - a))"
+    done
   done
 done | tee "$out/cost.txt"
 tail -c 3000 "$out/logcat.txt" | tail -8 | cat -A | cut -c1-200 >"$out/tail.txt"
 kill -INT $pid
 wait $pid || true
-cat "$out/guest.txt" "$out/strace.txt"
+cat "$out/guest.txt" "$out/logpersist.txt"
