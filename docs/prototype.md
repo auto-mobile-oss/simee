@@ -294,7 +294,7 @@ says which way a call went: `host_art`, `ctrlproxy` or `prototype_agent`.
 
 | Change | What happens |
 | --- | --- |
-| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state |
+| `/data`, `/state` or a whole node (`replaceNode`) | `patch` changes the running app; it keeps the rest of its state, what was typed and how far a list was scrolled |
 | anything else: the window, the theme, storage, the requirements, an asset, the label | `patch` refuses it and says so; `show` the new spec, which starts a new app with the spec's own state (`restarted: true`); its revisions go on from the last |
 
 - A patch's `screen` says when the change was on the screen: `first_frame_ms` and `last_frame_ms` count from the request's arrival in
