@@ -924,16 +924,23 @@
         /// Filled (default), tonal, elevated, outlined or text, with an optional leading icon.
         @ViewBuilder private var buttonView: some View {
             let button = Button { model.activate(.node(node)) } label: {
-                if let symbol = prototypeSymbol(node.icon) {
-                    // The icon is decoration: a hidden glyph, so the button is one element named by
-                    // its label rather than also exposing the icon's name (#10899).
-                    HStack(spacing: 6) {
-                        PrototypeGlyph(symbol: symbol)
+                Group {
+                    if let symbol = prototypeSymbol(node.icon) {
+                        // The icon is decoration: a hidden glyph, so the button is one element named by
+                        // its label rather than also exposing the icon's name (#10899).
+                        HStack(spacing: 6) {
+                            PrototypeGlyph(symbol: symbol)
+                            buttonLabel
+                        }
+                    } else {
                         buttonLabel
                     }
-                } else {
-                    buttonLabel
                 }
+                .modifier(PrototypeFilledButtonLabel(
+                    style: node.ios?.buttonStyle, variant: node.variant,
+                    color: ComponentColors(palette: palette).authored(style?.color)
+                        ?? ComponentColors(palette: palette).onPrimary
+                ))
             }
             .accessibilityLabel(node.plainText(state: model.state, pager: pagerPosition, derived: derivedContext))
             // A button claims its label's width before its siblings shrink, so a tight row never cuts
@@ -1152,7 +1159,10 @@
                 ))
                 .modifier(PrototypeStylePaintModifier(
                     style: style, shape: shape, palette: palette,
-                    clipsContent: PrototypeStyleCorners.clipsContent(nodeType: node.type),
+                    clipsContent: PrototypeStyleCorners.clipsContent(
+                        nodeType: node.type,
+                        authorsShape: style?.cornerRadius != nil || style?.cornerStyle != nil || style?.surface == "glass"
+                    ),
                     styleAnimation: styleAnimation,
                     shimmerAnimated: PrototypeMotion(specMotion: model.spec?.motion, reduceMotion: reduceMotion)
                         .spatial,
