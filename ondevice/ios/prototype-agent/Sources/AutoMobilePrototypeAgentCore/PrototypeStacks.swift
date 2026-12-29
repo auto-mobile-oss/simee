@@ -65,6 +65,12 @@ enum PrototypeStacks {
                 (node.dismiss?.onTap ?? [], "\(path).dismiss.onTap"),
                 (node.action?.onTap ?? [], "\(path).action.onTap"),
             ]
+            for (index, item) in (node.type == "button" ? node.menuItems ?? [] : []).enumerated() {
+                groups.append((item.entry?.onTap ?? [], "\(path).split.menu[\(index)].onTap"))
+            }
+            for (index, item) in (node.fabItems ?? []).enumerated() {
+                groups.append((item.onTap ?? [], "\(path).menu.items[\(index)].onTap"))
+            }
             for group in groups {
                 for (index, action) in group.actions.enumerated() {
                     try validate(action, path: "\(group.path)[\(index)]", stacks: stacks)

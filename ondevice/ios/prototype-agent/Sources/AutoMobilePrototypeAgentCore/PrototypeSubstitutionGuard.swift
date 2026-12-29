@@ -245,7 +245,18 @@ private struct PrototypeSubstitutionGuard {
     private mutating func componentFields(_ fields: [String: JSONValue], path: String, scope: Scope?) throws {
         switch fields["type"]?.stringValue {
         case "text": try field(fields, "text", path: path, text: true, scope: scope)
-        case "button", "fab": try field(fields, "label", path: path, text: true, scope: scope)
+        case "button", "fab":
+            try field(fields, "label", path: path, text: true, scope: scope)
+            for (key, items) in PrototypeM3Expressive.menus {
+                guard case let .array(entries)? = fields[key]?.objectFields?[items] else { continue }
+                for (index, entry) in entries.enumerated() {
+                    let at = "\(path).\(key).\(items)[\(index)]"
+                    if let own = entry.objectFields {
+                        try field(own, "trailingText", path: at, text: true, scope: scope)
+                    }
+                    try part(entry, path: at, scope: scope)
+                }
+            }
         case "segmentedButton":
             try optionFields(fields, path: path, scope: scope)
         case "textField":

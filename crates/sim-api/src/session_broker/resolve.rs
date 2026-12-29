@@ -12,8 +12,8 @@ use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use super::{
-    Another, Halt, Listed, Look, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place,
-    prepare, refuse, requirement_of,
+    Another, Halt, Listed, Store, Within, another, check, first_of, held, host_busy, look, makes, may_make, no_room, order, place, prepare,
+    refuse, requirement_of,
 };
 
 /// `no_set`: the iOS device set the call uses is the namespace's own, and nothing has made it yet.
@@ -39,7 +39,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     out["requirement"] = json!(req);
     check(&req)?;
     let look = look(t, &Store::new(state), &req, within)?;
-    let Look { want, open_devices, .. } = &look;
+    let want = &look.want;
     out["requirement"] = json!(want);
     // A snapshot or golden brings its own runtime, and a client that may not make a device gets none
     // of these. A host that can't list them still answers about its devices.
@@ -53,7 +53,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     order(&mut matches, state, want.platform);
     let mut free = Vec::new();
     for d in &matches {
-        let held = open_devices.contains(&d.id) || held(t, &d.id);
+        let held = look.taken(d) || held(t, &d.id);
         if !held {
             free.push(*d);
         }
@@ -67,14 +67,14 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
         may_make(within, make)?;
         let what = first_of(t, &look)?;
         out["create"] = create_json(&what);
-        return admitted(t, state, want.platform, what.form_factor(&look));
+        return admitted(t, state, want.platform, what.form_factor(&look), None);
     }
     let Some(first) = free.first() else {
         // As an open: another is made if the host has room for it.
         let every = |why: String| refuse(Code::DeviceCap, format!("every matching device is held ({why})"));
         let what = another(t, &look, within, make).map_err(every)?;
         let kind = place::Kind { platform: want.platform, form_factor: what.form_factor(&look) };
-        place::look(t, state, kind).map_err(|held| every(no_room(held)))?;
+        place::look(t, state, kind, None).map_err(|held| every(no_room(held)))?;
         out["create"] = create_json(&what);
         return Ok(());
     };
@@ -82,7 +82,7 @@ fn answer(t: &mut dyn Methods, state: &Path, wire: &Value, (within, make): (With
     let boot = if first.booted {
         Ok(())
     } else {
-        admitted(t, state, want.platform, first.row["form_factor"].as_str().and_then(FormFactor::parse))
+        admitted(t, state, want.platform, first.row["form_factor"].as_str().and_then(FormFactor::parse), Some(&first.id))
     };
     match free.iter().find(|d| d.booted || boot.is_ok()) {
         Some(d) => out["device"] = json!(d.id),
@@ -103,8 +103,14 @@ fn create_json(what: &Another) -> Value {
 }
 
 /// Whether the host admits a boot now.
-fn admitted(t: &mut dyn Methods, state: &Path, platform: Platform, form_factor: Option<FormFactor>) -> Result<(), String> {
-    let Err(held) = place::look(t, state, place::Kind { platform, form_factor }) else { return Ok(()) };
+fn admitted(
+    t: &mut dyn Methods,
+    state: &Path,
+    platform: Platform,
+    form_factor: Option<FormFactor>,
+    device: Option<&str>,
+) -> Result<(), String> {
+    let Err(held) = place::look(t, state, place::Kind { platform, form_factor }, device) else { return Ok(()) };
     match host_busy(held.verdict, &held.by.into_iter().collect::<Vec<_>>(), Vec::new()) {
         Halt::Busy { code, why, .. } => Err(refuse(code, why)),
         Halt::Refused(refusal) => Err(refusal),
