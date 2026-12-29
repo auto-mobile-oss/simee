@@ -33,10 +33,18 @@ pub const START_COMMAND: &str = "am start -S -W -a android.settings.FINGERPRINT_
 pub const COUNT_COMMAND: &str = "dumpsys fingerprint";
 /// The user enrolled for: the one `locksettings` and the shell act on.
 pub const USER: u64 = 0;
-/// Screen reads at most: an emulator enrollment takes about a dozen sensor touches.
-pub const MAX_STEPS: u32 = 60;
-/// Unrecognized screens in a row tolerated while Settings animates between pages.
+/// Screen reads at most: an emulator enrollment takes about a dozen sensor touches. Reads of about
+/// 0.3 s reach [`DEFAULT_TIMEOUT`] before this.
+pub const MAX_STEPS: u32 = 200;
+/// Unrecognized screens in a row tolerated while Settings animates between pages, once they
+/// have lasted [`UNKNOWN_FOR`].
 pub const MAX_UNKNOWN_STREAK: u32 = 5;
+/// How long unrecognized screens are tolerated at least: a fast reader sees five in 4 s, which a
+/// loaded device can take to change pages.
+pub const UNKNOWN_FOR: Duration = Duration::from_secs(10);
+/// How long the confirm screen may stay after a PIN before the PIN is entered again: a read right
+/// after it can still see the screen the PIN is about to close.
+pub const CREDENTIAL_WAIT: Duration = Duration::from_secs(3);
 /// PIN entries tolerated before the confirm screen is taken as refusing the PIN.
 pub const MAX_PIN_ENTRIES: u32 = 2;
 /// The pause after each step, for Settings to move on.
@@ -354,7 +362,8 @@ pub fn run(e: &mut impl Enroll, plan: &Plan) -> Result<Outcome, String> {
 /// The screen-by-screen walk of [`run`], once Settings' enroll screen is open.
 fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, String> {
     let before = out.before;
-    let (mut unknown, mut last) = (0u32, None::<String>);
+    let (mut unknown, mut unknown_since, mut last) = (0u32, Duration::ZERO, None::<String>);
+    let mut entered = None::<Duration>;
     for _ in 0..MAX_STEPS {
         out.after = count(e)?;
         if out.after > before {
@@ -365,7 +374,11 @@ fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, S
         }
         let screen = classify(&e.screen()?);
         unknown = if matches!(screen, Screen::Unknown { .. }) { unknown + 1 } else { 0 };
+        if unknown == 1 {
+            unknown_since = e.elapsed();
+        }
         match screen {
+            Screen::Credential if entered.is_some_and(|at| e.elapsed().saturating_sub(at) < CREDENTIAL_WAIT) => {}
             Screen::Credential => {
                 if out.pin_entries >= MAX_PIN_ENTRIES {
                     return Err("Settings kept asking for the screen lock after the PIN was entered twice: is it the right PIN? \
@@ -374,6 +387,7 @@ fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, S
                 }
                 e.enter(&plan.pin).map_err(|err| plan.pin.redact(&err))?;
                 out.pin_entries += 1;
+                entered = Some(e.elapsed());
             }
             Screen::TouchSensor => {
                 e.touch(plan.finger)?;
@@ -406,7 +420,7 @@ fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, S
                 return Err(format!("Settings gave up on the enrollment before the sensor was touched (\"{title}\")"));
             }
             Screen::Unknown { summary } => {
-                if unknown >= MAX_UNKNOWN_STREAK {
+                if unknown >= MAX_UNKNOWN_STREAK && e.elapsed().saturating_sub(unknown_since) >= UNKNOWN_FOR {
                     let (front, locale) = (e.foreground(), e.locale());
                     return Err(unknown_screen(&summary, front.as_deref(), locale.as_deref()));
                 }
