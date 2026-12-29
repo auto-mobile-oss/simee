@@ -33,6 +33,7 @@ unsafe extern "C" {
     pub fn pthread_getspecific(key: Key) -> *mut c_void;
     pub fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
     pub fn pthread_self() -> *mut c_void;
+    pub fn pthread_atfork(before: AtFork, parent: AtFork, child: AtFork) -> c_int;
     pub fn getrandom(to: *mut c_void, size: usize, flags: c_uint) -> isize;
     pub fn fcntl(file: c_int, command: c_int, ...) -> c_int;
     pub fn write(file: c_int, from: *const c_void, size: usize) -> isize;
@@ -50,11 +51,31 @@ pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 /// Takes no pointer that it follows.
 pub unsafe fn sys_icache_invalidate(_at: *mut c_void, _size: usize) {}
 
-/// New pages, zero, at an address of the system's choice.
+/// The alignment of what [`map`] answers: the loader's pages are 16 KB, as a Mac's are (`emu-elfmath`'s `PAGE`), and each
+/// boundary of an image is a multiple of it from the image's start. A Linux page is 4 KB, so every such boundary is a
+/// page's, and the image itself starts on one of the 16 KB so that what a library asks of its own alignment holds.
+const ALIGN: usize = 16384;
+
+/// New pages, zero, 16 KB aligned, at an address of the system's choice.
 pub fn map(size: usize, protection: c_int) -> Option<*mut u8> {
+    let room = size.checked_add(ALIGN)?;
     // SAFETY: an anonymous mapping where the kernel likes touches nothing that exists.
-    let at = unsafe { mmap(std::ptr::null_mut(), size, protection, PRIVATE_ANONYMOUS, -1, 0) };
-    (at as isize != -1).then_some(at.cast())
+    let all = unsafe { mmap(std::ptr::null_mut(), room, protection, PRIVATE_ANONYMOUS, -1, 0) };
+    if all as isize == -1 {
+        return None;
+    }
+    let start = (all as usize).next_multiple_of(ALIGN);
+    let (head, tail) = (start - all as usize, all as usize + room - (start + size));
+    // SAFETY: the parts of the pages just made that are before and after what is kept, which nobody has.
+    unsafe {
+        if head > 0 {
+            munmap(all, head);
+        }
+        if tail > 0 {
+            munmap((start + size) as *mut c_void, tail);
+        }
+    }
+    Some(start as *mut u8)
 }
 
 /// Ends the process, and says why first.

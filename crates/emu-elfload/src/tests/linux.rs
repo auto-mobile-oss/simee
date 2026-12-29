@@ -4,6 +4,7 @@ use std::arch::x86_64::{__m128i, _mm_set_epi64x};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
 use crate::bionic::{self, loaded};
+use crate::sys;
 use crate::thread::{self, Index, Variables};
 
 /// Whoever takes the next block of thread-local variables holds this until it has published them: one at a time does, as
@@ -444,4 +445,28 @@ fn the_fixtures_are_what_build_sh_makes() {
         );
     }
     std::fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
+fn what_the_loader_maps_is_aligned_to_its_pages() {
+    for size in [4096usize, 16384, 3 * 16384 + 4096] {
+        let at = sys::map(size, sys::READ | sys::WRITE).unwrap();
+        assert_eq!(at as usize % 16384, 0, "{size}");
+        // SAFETY: the first and last bytes of what was mapped, which is written; and then given back.
+        unsafe {
+            at.write(1);
+            at.add(size - 1).write(2);
+            assert_eq!(sys::munmap(at.cast(), size), 0);
+        }
+    }
+}
+
+/// What `link` found that the host has no function for, by library: not an error until it is called.
+#[test]
+#[ignore = "prints"]
+fn print_what_is_missing() {
+    for (path, bytes) in [(c"/libfixture.so", FIXTURE), (c"/libtls.so", TLS), (c"/libcpp.so", CPP)] {
+        let l = load(path, bytes).unwrap();
+        eprintln!("{path:?}: {:?}", l.missing().collect::<Vec<_>>());
+    }
 }

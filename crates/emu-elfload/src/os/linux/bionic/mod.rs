@@ -103,7 +103,7 @@ fn written(name: &[u8]) -> Option<u64> {
     }
     Some(names! {
         b"__assert2" => assert2, b"__cxa_atexit" => cxa_atexit, b"__cxa_finalize" => cxa_finalize,
-        b"__stack_chk_fail" => stack_chk_fail, b"__tls_get_addr" => crate::os::host::thread::tls_get_addr,
+        b"__register_atfork" => register_atfork, b"__stack_chk_fail" => stack_chk_fail, b"__tls_get_addr" => crate::os::host::thread::tls_get_addr,
         b"abort" => abort, b"android_set_abort_message" => set_abort_message, b"dl_iterate_phdr" => loaded::iterate,
         b"asprintf" => f::asprintf, b"fprintf" => f::fprintf, b"printf" => f::printf, b"snprintf" => f::snprintf, b"sprintf" => f::sprintf,
         b"vasprintf" => f::vasprintf, b"vfprintf" => f::vfprintf, b"vsnprintf" => f::vsnprintf, b"vsprintf" => f::vsprintf,
@@ -131,6 +131,12 @@ extern "C" fn cxa_atexit(_f: *const c_void, _argument: *const c_void, _library: 
 }
 
 extern "C" fn cxa_finalize(_library: *const c_void) {}
+
+/// `__register_atfork(prepare, parent, child, library)`: the library stays loaded, and so its functions do.
+unsafe extern "C" fn register_atfork(prepare: sys::AtFork, parent: sys::AtFork, child: sys::AtFork, _library: *const c_void) -> c_int {
+    // SAFETY: functions of the library that take nothing, or none.
+    unsafe { sys::pthread_atfork(prepare, parent, child) }
+}
 
 extern "C" fn stack_chk_fail() -> ! {
     say!("a library's stack guard was overwritten");

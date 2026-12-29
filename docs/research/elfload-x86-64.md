@@ -1,0 +1,63 @@
+# The loader on x86-64 Linux (#5573)
+
+`emu-elfload` loads an Android library into the process it runs in. On a Mac that is arm64 code; this is the x86-64 half
+for an x86-64 Linux host, with the same design: the loader maps, relocates and calls, and the library's C functions are
+the host's own where they mean the same (`abi/names.tsv`, [elfload-abi.md](elfload-abi.md)). What it covers so far is
+the library itself: `File::read`, `map`, `link`, constructors, `JNI_OnLoad`, exported functions. `loads`, `jni`, `dl`,
+assets, the looper and bitmaps (the ART side) are not built on Linux yet.
+
+## Choices, and why
+
+- **Pages.** The loader's model of a page stays 16 KB (`emu-elfmath`'s `PAGE`, which the proofs use). Every 16 KB boundary is a
+  4 KB one, so `mprotect` takes them, and `sys::map` aligns an image to 16 KB so a library's own alignment holds. Libraries
+  built for 4 KB pages (NDK r27 and earlier) are shifted into it as on a Mac (#5867).
+- **Thread pointer.** It stays glibc's; no thread is changed. A library's `%fs` reads must mean the same on both sides:
+  `%fs:0` (the block's own address) and `%fs:0x28` (the stack protector's guard, which code only reads). Bionic's other
+  slots are glibc's thread descriptor, its dynamic vectors and its pointer guard here, so `arch/x86_64/thread_pointer.rs`
+  decodes each section of code (`emu-x86dec`) and refuses a library with any other `%fs` operand, naming the instruction.
+  It is not a guard against hostile code (an instruction that starts inside another is not seen); the sandbox confines that.
+  Bionic's slot numbers (`SELF` 0, `THREAD_ID` 8, `APP` 0x10, `OPENGL`, `OPENGL_API`, `STACK_GUARD` 0x28, `SANITIZER`,
+  `ART_THREAD_SELF`, `DTV`, `BIONIC_TLS`, `NATIVE_BRIDGE_GUEST_STATE`) are from `bionic/tls.h` as read earlier, not
+  re-checked against a source here; the refusal is by offset, the name only helps whoever reads it.
+- **Thread-local variables.** Below Android 10 (minSdk < 29) the NDK emulates them with pthread keys (`__emutls_get_address`
+  inside the library): nothing is needed. From 29 they are the ELF's own: `DTPMOD64`/`DTPOFF64` write an index and the code
+  calls `__tls_get_addr`, which `os/linux/thread.rs` answers from a block per thread under one pthread key. The module number
+  is the library's block plus one. `TPOFF64` (initial-exec) needs a fixed place below every thread's pointer and is refused by
+  number; `TLSDESC` is refused too, as bionic has it for arm64 and riscv64 only
+  ([bionic's elf-tls.md](https://android.googlesource.com/platform/bionic/+/refs/heads/main/docs/elf-tls.md)). `IRELATIVE` and
+  `STT_GNU_IFUNC` symbols are refused: calling a resolver needs the code to run while the library is still being written.
+  The thread's block is freed on the second call of its key's destructor, so thread-local objects that libraries made later,
+  whose destructors run in the first round, still find their variables.
+- **`...` and `long double`.** The System V `va_list` is one structure on both sides, so `printf`'s arguments are handed to glibc
+  as they are. Android's `long double` is IEEE binary128, which this convention passes in one vector register; glibc's is the
+  x87's 80 bits. A `%Lf` is written by `quad`; what is before it in the format goes to glibc with the same list.
+- **C functions.** `names.tsv` decides. `same`: glibc's, found by `dlsym` on the name. `struct`, `shim`, `ours`: a function
+  in `os/linux/bionic/`, or none, and then the name is missing and the call ends the run naming it. Weak imports are 0, as on
+  Android. The process must already have the math library (`sys.rs` keeps the linker from dropping it): no library is
+  mapped from a file at run time.
+- **`__sF`.** The NDK's static C++ runtime is built for API 21 and asks for it. Three places stand for standard input,
+  output and error and every stream function turns them into glibc's.
+- **Mutexes.** Bionic's static recursive and error-checking initializers put the type in the object's first word, where
+  glibc keeps its lock; the first use converts the object. Semaphores (16 against 32 bytes) are not written.
+
+## What the sandbox (#5825) must allow
+
+The loader itself: `mmap` of anonymous private memory read and write, `mprotect` of it to read, read and write, or read and
+execute (never write and execute together, `emu-elfmath`'s `Layout` proves it), `munmap`; `write` and `fcntl(F_DUPFD_CLOEXEC)`
+for what it says; `_exit`. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
+library's own calls are glibc's, so whatever a library calls needs the system calls glibc makes for it. The kernel here has no
+Landlock, so none of this ran inside it.
+
+## Tests
+
+`cargo test -p simee-emu-elfload` runs on x86-64 Linux: the entries (`tests/x86_64.rs`), the C library (`tests/linux.rs`),
+and three libraries the NDK built (`tests/x86_64/`: `fixture.c` for API 21, `tls.c` for 29, `cpp.cpp` with the C++ runtime
+inside). `build.sh` builds them (NDK r27c, 27.2.12479018); with `NDK` set a test builds them again and compares.
+Reading the headers and relocations of an x86-64 file, and refusing one of the other machine, run on every host.
+
+## Not done
+
+The ART side on Linux; `IRELATIVE` and IFUNC; semaphores and other names `names.tsv` calls `struct` or `shim` that nothing
+writes yet (a call ends the run with the name); stdio's `__sF` for the wide and scanf families; `strtold_l` and the
+wide `printf` family; fonts' paths (`/system/fonts`, which a Java environment answers on a Mac); libraries built with 16 KB
+alignment have not been tried; Landlock has not been run.
