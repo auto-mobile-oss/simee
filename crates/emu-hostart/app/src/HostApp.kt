@@ -200,6 +200,8 @@ object HostApp {
       check(Natives.streamedAssets(android.content.res.AssetManager::class.java)) { "AssetManager's descriptors were not replaced" }
     }
     SystemProperties.set("debug.choreographer.vsync", "false")
+    // Below what checks each call, which compares with the same numbers.
+    if (libcore.io.Libcore.os.uname().sysname != "Linux") libcore.io.Libcore.os.let { it.set("os", Numbers(it.get("os") as libcore.io.Os)) }
     libcore.io.Libcore.os = Offline(libcore.io.Libcore.os, work.path)
     // What java.lang.System read of the kernel before: libraries tell Android from others by it.
     val kernel = libcore.io.Libcore.os.uname()
