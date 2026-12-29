@@ -415,6 +415,17 @@ pub(crate) fn android_links_of(s: &mut Session, avds: Vec<sim_android::Device>, 
     }))
 }
 
+/// The links a call on devices of `platform` alone needs (`info`'s device, `boot_many`'s): for
+/// Android, [`android_links_of`], so the call doesn't open the simulator service (about 100 ms the
+/// first time in a process) for watch pairs that can't be among them. `None` reads every device's.
+pub(crate) fn links_beside(s: &mut Session, platform: Option<Platform>) -> link::DeviceLinks {
+    if platform == Some(Platform::Android) {
+        let avds = s.android.backend().listed_devices();
+        return android_links_of(s, avds, true).unwrap_or_default();
+    }
+    device_links_of(s, None)
+}
+
 /// `p` with `link_hints`: the links of the device `p` names as an export records them
 /// (docs/design/device-links.md, "Snapshots, export and import"), each peer as it is now (its
 /// name, form factor and system image or runtime). Whatever the caller passed as `link_hints` is
