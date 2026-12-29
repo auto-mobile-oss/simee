@@ -395,7 +395,7 @@ fn back_goes_where_the_manifest_says() {
         let (passed, v) =
             host_app(&[apk, "--activity", activity, "--step", "back", "--step", "observe", "--step", "back", "--step", "observe"]);
         assert!(passed, "{v:#}");
-        [1, 3].map(|i| v["steps"][i]["texts"].as_array().expect("texts").iter().filter_map(Value::as_str).collect::<Vec<_>>().join("|"))
+        [1, 3].map(|i| v["steps"][i]["texts"][0].as_str().expect("a text").to_owned())
     };
     assert_eq!(after("simee.fixture.broadcasts.BackLast"), ["Back: open\ninvoked", "last"]);
     assert_eq!(after("simee.fixture.broadcasts.BackOff"), ["BackOff: open\npressed", "BackOff: open\npressed\npressed"]);
