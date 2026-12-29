@@ -422,8 +422,9 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         match setup::reconcile(&reviewed, &fresh) {
             Ok(s) => (s, setup::already_done(&reviewed, &fresh)),
             Err(new) => {
+                let new: Vec<&str> = fresh.steps.iter().filter(|s| new.contains(&s.command())).map(|s| s.what.as_str()).collect();
                 return replanned(format!(
-                    "the host changed since that plan and it would now run commands it didn't list ({}): nothing was run. Review this plan, then repeat with its `plan_token`",
+                    "the host changed since that plan and it would now take steps it didn't list ({}): nothing was run. Review this plan, then repeat with its `plan_token`",
                     new.join("; ")
                 ));
             }

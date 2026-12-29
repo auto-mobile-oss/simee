@@ -184,15 +184,19 @@ if [ "$(/usr/bin/id -u)" -eq 0 ]; then
         acl="$(/bin/ls -lde "$parent")"
         case "$acl" in *" allow "*) refuse "an access list lets others change the folder $(show "$parent")" ;; esac
     done
-    # On a volume mounted there, owners may say nothing.
-    mounts="$(/sbin/mount)"
-    case "$mounts" in *" on $APPS"*) refuse "a volume is mounted in $APPS" ;; esac
-    # 2. Everything in the app.
+    # 2. Each folder of the app, its volume and owner read together: that of /Applications, a trusted owner.
+    volume="$(/usr/bin/stat -f %d "$APPS")" || refuse "the volume of $APPS couldn't be read"
+    folders="$(/usr/bin/find "$XCODE" -type d -exec /usr/bin/stat -f '%d %u' {} +)" ||
+        refuse "the folders of the app couldn't all be read"
+    printf '%s\n' "$folders" | /usr/bin/awk -v volume="$volume" -v admin="$admin" '
+        NF != 2 || $1 != volume || ($2 != 0 && $2 != admin) { bad = 1 }
+        END { exit bad }' || refuse "a folder of the app is on another volume than $APPS, or has another owner"
+    # 3. Everything in the app.
     found="$(untrusted "$XCODE")"
     [ -z "$found" ] || refuse "others can change $(show "$found")"
     found="$(/usr/bin/find "$XCODE" -acl -print -quit)"
     [ -z "$found" ] || refuse "there is an access list on $(show "$found")"
-    # 3. Its links, which may only lead to a place in the app: none absolute, ".." only at the start...
+    # 4. Its links, which may only lead to a place in the app: none absolute, ".." only at the start...
     found="$(/usr/bin/find "$XCODE" -type l \( -lname '/*' -o -lname '*[!./]*/..*' -o -lname '*...*' \) -print -quit)"
     [ -z "$found" ] || refuse "a link may lead out of the app: $(show "$found")"
     # ...and no more ".." than the link has folders of the app above it.
@@ -333,8 +337,17 @@ mod tests {
                 tool(&root.join("bin/id"), &format!("case $1 in -u) cat '{d}/uid' ;; -G) cat '{d}/groups' ;; esac"));
                 tool(&root.join("bin/ls"), "echo 'drwxr-xr-x@ 3 root wheel 96 a folder'");
                 fs::write(root.join("groups"), "20 12 80 702\n").expect("groups");
-                tool(&root.join("bin/mount"), &format!("echo '/dev/disk3s1 on / (apfs)'; cat '{d}/mounts'"));
-                fs::write(root.join("mounts"), "").expect("mounts");
+                // The host's own answers, but volume 99 for the path in `volume`, and a failure for the one in `unread`.
+                let flag = if cfg!(target_os = "macos") { "-f" } else { "-c" };
+                tool(
+                    &root.join("bin/stat"),
+                    &format!(
+                        "format=$2\nshift 2\nfor p; do\n[ \"$p\" != \"$(cat '{d}/unread')\" ] || exit 1\n\
+                         if [ \"$p\" = \"$(cat '{d}/volume')\" ]; then echo '99 0'; else stat {flag} \"$format\" \"$p\"; fi\ndone"
+                    ),
+                );
+                fs::write(root.join("volume"), "").expect("volume");
+                fs::write(root.join("unread"), "").expect("unread");
                 tool(&root.join("bin/plutil"), &format!("cat '{d}/license_id'"));
                 tool(
                     &root.join("bin/xcode-select"),
@@ -389,7 +402,7 @@ mod tests {
                 text = text.replace(all, &format!("[ \"$parent\" != '{}' ]", self.root.display()));
                 let (applications, ours) = self.apps();
                 assert!(text.contains(applications), "{text}");
-                text = text.replace(applications, &ours).replace("/sbin/mount", &format!("'{bin}/mount'"));
+                text = text.replace(applications, &ours).replace("/usr/bin/stat", &format!("'{bin}/stat'"));
                 for t in ["id", "plutil", "xcode-select"] {
                     text = text.replace(&format!("/usr/bin/{t}"), &format!("'{bin}/{t}'"));
                 }
@@ -522,10 +535,19 @@ mod tests {
                 .replace(&ours, &format!("\nAPPS='{}/'\n", folder.display()));
             assert!(linked.contains("/in/X.app"), "{linked}");
             refused(&linked, "isn't in ");
-            // A volume mounted in the folder.
-            fs::write(mac.root.join("mounts"), format!("/dev/disk9s1 on {app} (apfs, noowners)\n")).expect("mounts");
-            refused(&text, "a volume is mounted in");
-            fs::write(mac.root.join("mounts"), "/dev/disk9s1 on /Volumes/V (apfs)\n").expect("mounts");
+            // The app, or one folder in it, on another volume, though root owns it there; and one that can't be read.
+            for at in [app.clone(), format!("{app}/Contents/Developer")] {
+                fs::write(mac.root.join("volume"), &at).expect("volume");
+                refused(&text, "on another volume");
+                fs::write(mac.root.join("volume"), "").expect("volume");
+                fs::write(mac.root.join("unread"), &at).expect("unread");
+                refused(&text, "couldn't all be read");
+                fs::write(mac.root.join("unread"), "").expect("unread");
+            }
+            fs::write(mac.root.join("unread"), format!("{}/", mac.root.display())).expect("unread");
+            refused(&text, "the volume of");
+            fs::write(mac.root.join("unread"), "").expect("unread");
+            // The ordinary case: all of it on the folder's own volume.
             assert_eq!(mac.run_text(&text, owner, &["--accept-license"]).0, Some(0));
         }
 

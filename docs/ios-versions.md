@@ -84,7 +84,7 @@ never needs it. `simee tooling xcode prepare --print` (`tooling_xcode {prepare: 
 script at any time; `--xcode 26.4` for another installed release, `--select` for `xcode-select` too.
 The script:
 
-- takes, as root, only an Xcode in `/Applications`, where no volume is mounted. For one elsewhere simee
+- takes, as root, only an Xcode in `/Applications` and on its volume. For one elsewhere simee
   makes no script and says so (`script` is null).
 - runs nothing of an Xcode that someone other than root or the administrator running it could change:
   every file of the app, and each folder above it, belongs to one of the two (the second only when in

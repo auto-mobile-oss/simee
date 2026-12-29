@@ -171,6 +171,21 @@ fn a_step_the_consent_didnt_cover_runs_nothing() {
 }
 
 #[test]
+fn a_step_new_since_the_plan_is_described() {
+    let h = service_user("new-since");
+    h.probe.borrow_mut().installed[0].license_accepted = Some(true);
+    let ask = json!({"runtimes": []});
+    let token = h.call("plan", ask.clone()).expect("plan")["plan_token"].clone();
+    h.probe.borrow_mut().installed[0].license_accepted = Some(false);
+    let r = h.call("run", with_token(ask, &token)).expect("run");
+    assert_eq!(r["status"], "replanned", "{r}");
+    let note = r["note"].as_str().expect("note");
+    assert!(note.contains("(accept the Xcode and Apple SDKs Agreement for ") && !note.contains("first launch"), "{note}");
+    assert!(!r.to_string().contains("sudo "), "no command of root's: {r}");
+    assert!(h.ran.borrow().is_empty());
+}
+
+#[test]
 fn options_parse() {
     assert_eq!(options(&json!({})).expect("defaults").request.runtimes, [AppleOs::Ios]);
     assert!(options(&json!({"platform": "android"})).is_err());
