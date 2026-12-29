@@ -1119,6 +1119,39 @@ fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));
 }
 
+/// A notification banner over the home screen (#5989), whose window SpringBoard lists after the home screen's: it
+/// is above it, and takes the press. The window without a banner covers nothing.
+#[test]
+fn a_notification_banner_is_above_the_home_screen() {
+    let home = |banner: &str| {
+        let mut o = with_springboard(app(vec![], false));
+        o.windows.retain(|w| w.kind != WindowKind::Application);
+        let any = o.windows.last().expect("a window").clone();
+        let window = |class: &str, children| Window {
+            class: Some(class.into()),
+            root: boxed(Role::Group, "", &format!("com.apple.springboard/{class}[0]"), (0, 0, 1206, 2622), children),
+            ..any.clone()
+        };
+        let icons = boxed(Role::Group, "", "home/icons", (60, 200, 1086, 1900), vec![]);
+        let fitness = boxed(Role::Button, "Fitness", "home/fitness", (90, 270, 190, 190), vec![]);
+        let short_look = boxed(Role::Button, banner, "banner/look", (24, 176, 1158, 198), vec![]);
+        let shown = if banner.is_empty() { vec![] } else { vec![short_look] };
+        o.windows = vec![window("SBHomeScreenWindow", vec![icons, fitness]), window("SBBannerWindow", shown)];
+        o
+    };
+    let ids = crate::ios_wire::window_ids;
+    let press =
+        |o: &Observation, i: usize, n: &A11yNode| press_point(o, ids(o).into_iter().find(|w| w.0 == i).expect("listed").1, n, IPHONE_17, 0);
+    let mut o = home("now, Later title");
+    assert_eq!(ids(&o)[0].0, 1, "topmost");
+    assert_eq!(press(&o, 1, &o.windows[1].root.children[0]), Ok((603, 275)));
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0), "the home screen keeps the focus");
+
+    let o = home("");
+    assert_eq!(ids(&o)[0].0, 0);
+    assert_eq!(press(&o, 0, &o.windows[0].root.children[1]), Ok((185, 365)));
+}
+
 /// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.
 #[test]
 fn a_menus_glass_covers_none_of_its_entries() {
