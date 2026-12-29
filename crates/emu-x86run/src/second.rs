@@ -173,7 +173,7 @@ impl Second {
 
     /// What `space` turns the set of a lower half address by: another set for each of as many spaces in a row as there are sets.
     pub fn turn_of(&self, space: u16) -> usize {
-        usize::from(space) * 613 & (self.sets - 1)
+        (usize::from(space) * 613) & (self.sets - 1)
     }
 
     /// Where the page of `va` is cached for `space`. The miss stub does the same.
