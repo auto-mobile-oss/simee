@@ -100,6 +100,14 @@ if [[ -n $ours && $ours == "$theirs" ]]; then echo "ok   mek's ondevice-android 
   diff <(echo "$theirs") <(echo "$ours")
   fails=$((fails + 1))
 fi
+# mek's Mac job tests the crates of .config/macos-tests.txt but simee-whep-tests (its browser tests are a step of lint-test).
+ours=$(sed -n '/^const MAC_CRATES = \[/,/^\];/s/^ *"\(simee[^"]*\)",$/\1/p' "$root/mek/pull-request.js" | sort)
+theirs=$(sed 's/#.*//; s/[[:space:]]//g' "$root/.config/macos-tests.txt" | grep -v '^$' | grep -vx simee-whep-tests | sort)
+if [[ -n $ours && $ours == "$theirs" ]]; then echo "ok   mek's Mac job has macos-tests.txt's crates"; else
+  echo "FAIL mek/pull-request.js's MAC_CRATES differ from .config/macos-tests.txt (but simee-whep-tests):"
+  diff <(echo "$theirs") <(echo "$ours")
+  fails=$((fails + 1))
+fi
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1

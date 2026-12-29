@@ -414,4 +414,66 @@
                 .clipShape(shape)
         }
     }
+
+    // MARK: Snackbar, floating surface
+
+    /// Behind a menu, a popover or a snackbar: Material's surface, or the system's glass (a blur before
+    /// iOS 26) for a theme without colors.
+    @MainActor
+    struct PrototypeFloatingSurface: ViewModifier {
+        @Environment(\.prototypePalette) private var palette
+        let model: PrototypeModel
+        let radius: CGFloat
+        let platformRadius: CGFloat
+
+        func body(content: Content) -> some View {
+            let platform = model.spec?.theme?.drawsPlatformInputs == true
+            let shape = RoundedRectangle(
+                cornerRadius: platform ? platformRadius : radius, style: platform ? .continuous : .circular
+            )
+            if !platform || model.spec?.theme?.colors != nil {
+                content.background(ComponentColors(palette: palette).surfaceHigh)
+                    .clipShape(shape)
+                    .shadow(color: .black.opacity(0.2), radius: platform ? 12 : 3)
+            } else if #available(iOS 26, *) {
+                content.clipShape(shape).glassEffect(.regular, in: shape)
+            } else {
+                content.background(.regularMaterial).clipShape(shape).shadow(color: .black.opacity(0.2), radius: 12)
+            }
+        }
+    }
+
+    /// iOS has no snackbar: a floating panel, as the system puts its short notices in.
+    @MainActor
+    struct PrototypePlatformSnackbarView: View {
+        @Environment(\.prototypePalette) private var palette
+        let node: PrototypeNode
+        let model: PrototypeModel
+        let text: String
+
+        var body: some View {
+            let colors = ComponentColors(palette: palette)
+            HStack(spacing: 12) {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundColor(colors.content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let action = node.action {
+                    Button { model.activate(.modalButton(node, action)) } label: {
+                        Text(action.label).font(.subheadline.weight(.semibold))
+                            .foregroundColor(colors.primary)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .prototypeIdentifier(node.partIdentifier("action"))
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 4)
+            .frame(minHeight: 52)
+            .modifier(PrototypeFloatingSurface(model: model, radius: 4, platformRadius: 26))
+            .padding(16)
+        }
+    }
 #endif
