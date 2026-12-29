@@ -1356,7 +1356,7 @@ fn finish(
     };
     // The apps the open put there: a reset without a baseline, or one whose baseline is later than
     // them, leaves them behind.
-    let apps_left = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
+    let (apps_gone, apps_left) = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
     // `reset` ran and says what it couldn't put back.
     let reason = if record.remote.is_some() { Some(Reason::Remote) } else { Reason::of(&reset, !apps_left.is_empty()) };
     let unclean = reset.as_ref().ok().filter(|r| r["clean"] == false).map(|r| json!({"missing": r["missing"], "failed": r["failed"]}));
@@ -1405,6 +1405,9 @@ fn finish(
     if let Some(reason) = reason {
         end["reset_reason"] = json!(reason.as_str());
     }
+    if record.remote.is_none() {
+        took_away(&mut end, reset.as_ref().unwrap_or(&Value::Null), apps_gone);
+    }
     if let Some(unclean) = unclean {
         end["reset_left"] = unclean;
     }
@@ -1424,6 +1427,20 @@ fn finish(
     })?;
     store.live.remove(session);
     closed.as_ref().map(record_json).ok_or_else(|| format!("session `{session}` vanished from the store"))
+}
+
+/// What the close took off the device, so its caller needn't ask a device that is no longer its own (#5587): the
+/// reset's lists, with the apps the open installed that went after it.
+fn took_away(end: &mut Value, reset: &Value, apps_gone: Vec<String>) {
+    let mut uninstalled: Vec<Value> = reset["uninstalled"].as_array().cloned().unwrap_or_default();
+    uninstalled.extend(apps_gone.into_iter().map(Value::from));
+    end["uninstalled"] = json!(uninstalled);
+    // `files_removed: null`: nothing to compare with (no names in the baseline, or no listing now), so files may be left.
+    for list in ["cleared", "failed", "files_removed"] {
+        if let Some(value) = reset.get(list) {
+            end[list] = value.clone();
+        }
+    }
 }
 
 fn no_session(session: &str) -> String {

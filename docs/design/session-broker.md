@@ -573,7 +573,8 @@ created deleted. The lease is taken for the deadline and then kept by the sessio
 - **Created**: when no device matches at all, or when others hold every match and the host has room for one
   more (#5918), under the host's verdict, the farm's ceiling and its caps. Every match held stays `device_cap` on a host
   that doesn't admit another, for a client that may not make one, for a requirement that names an app by id or a
-  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Two opens at the same moment don't pass a limit
+  snapshot (a new device wouldn't have it), and with `create: never`. The refusal says which. Of two opens for the last place, the refused one says
+  `host_hold` when it looked before the other's device was made and `device_cap` afterwards. Two opens at the same moment don't pass a limit
   together: each takes a ticket in `<state dir>/broker/places` before it reads `farm_status`, and leaves room for the
   devices of earlier tickets that don't run yet, for each limit in what it counts (an AVD that is off counts as 4 vCPUs, as in
   `farm_status`). Boots outside a session (`boot`, `boot_many`, a pool's pass) take none and can still race an open. With `admission: wait`, the first of

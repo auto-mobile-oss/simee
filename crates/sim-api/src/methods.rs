@@ -890,25 +890,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
-         provider's system, secure and global rows; iOS: its installed apps, and its appearance, text size, Increase \
-         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows and capture_ms. \
+         provider's system, secure and global rows, and the names of the files under /sdcard's DCIM, Pictures, Movies, Download and Documents; iOS: its installed apps, and its appearance, text size, Increase \
+         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows, files (how many; null with files_error when shared storage can't be read) and capture_ms. \
          `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else \
          adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service \
-         that acts on them; iOS: through the setter each has). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         that acts on them; iOS: through the setter each has), and on Android removes each file those folders gained since, with its media store row (#5585): whoever added it, so also one put there by hand after the capture. The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
          never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
          entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
          default_input_method naming one now, and the rows that go with those: accessibility_enabled, \
          selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails \
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
-         cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
+         cleared, files_removed (paths; null when none were compared: the baseline holds no file names, as one captured by simee 0.7 or older, or the files can't be listed now), missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
          `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
-         as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
+         as a kept app's), failed and read_ms, apps_ms, settings_ms, files_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
          `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
-         scoped to the session's own changes is the mutation journal's (`journal_revert`). App group containers, the keychain and files outside the apps aren't \
+         scoped to the session's own changes is the mutation journal's (`journal_revert`). A file there at the capture stays as the session left it (changed, or gone); renamed or moved it counts as a new one and is removed, except into or out of the trash. Empty folders stay. App group containers, the keychain and other files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
     // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
@@ -1662,7 +1662,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "session_close",
         "session",
         "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's \
-         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), \
+         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason, and what the close took away (#5587): uninstalled (the reset's and the open's own apps), and the reset's cleared, failed and files_removed (null: none were compared, so files the session added are still there; the receipt's `reset_baseline` or `failed` says why). `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), \
          `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. \
          Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. \
          It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first",
@@ -1967,7 +1967,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
         "One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. \
          Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, \
-         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime in UTC, or as the device prints them where its `date` can't convert), the base APK's \
+         min_sdk, target_sdk, DEBUGGABLE, hidden and suspended for the current user (either: installed, but it can't be launched; null where the release doesn't print it), firstInstallTime and lastUpdateTime in UTC, or as the device prints them where its `date` can't convert), the base APK's \
          v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
          activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
          `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through \
@@ -2491,7 +2491,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "add_media",
-        "device, paths, album?; iOS: backend?(auto|native|stock), set?",
+        "device, paths, album?; Android: replace?; iOS: backend?(auto|native|stock), set?",
         "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
          device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): \
@@ -2501,17 +2501,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
-         case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
+         case, as /sdcard is; replace: true overwrites a file of the same name instead (replaced: true on its entry; two files of one name in one call still get two); HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: any_type?, set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); Android: replace?; iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
          every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
          ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
-         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case; replace: true overwrites, as `add_media`'s), the media scan, \
          then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
          (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
