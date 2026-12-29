@@ -918,6 +918,10 @@ pub fn view(s: &State, t: Theme, clock: Option<f32>) -> El {
         let rows: Rc<[Row]> = rows(s).into();
         let highlighted = highlighted_in(s, &rows);
         let keyed = Rc::clone(&rows);
+        let list = match crate::empty_state::waiting_line(s, t) {
+            Some(line) => list.child(line),
+            None => list,
+        };
         list.child(col().key("device-rows").w_full().gap(2.0).growth(GrowthSpec::default()).virtual_rows(
             rows.len(),
             ROW_H,
