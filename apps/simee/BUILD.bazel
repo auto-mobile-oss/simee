@@ -43,7 +43,6 @@ simee_binary(
         "transport": "tests/transport.rs",
     },
     integration_data = [
-        "//:simee_integration_files",
         "//crates/sim-api:testdata",
         "//crates/sim-camera:testdata",
     ],

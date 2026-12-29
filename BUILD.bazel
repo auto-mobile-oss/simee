@@ -136,13 +136,6 @@ filegroup(
     visibility = ["//crates/sim-host:__pkg__"],
 )
 
-# Files above crates/ that apps/simee's tests read.
-filegroup(
-    name = "simee_integration_files",
-    srcs = glob(["ondevice/ios/Playground/test-plans/**"]),
-    visibility = ["//apps/simee:__pkg__"],
-)
-
 # Files above crates/ that crates/sim-mcp's tests read.
 filegroup(
     name = "simee_mcp_repo_files",
