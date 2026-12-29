@@ -6,6 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-x86soft",
     crate_name = "emu_x86soft",
+    optimized = True,
     deps = [
         "//crates/emu-hvf:simee-emu-hvf",
         "//crates/emu-lapic:simee-emu-lapic",

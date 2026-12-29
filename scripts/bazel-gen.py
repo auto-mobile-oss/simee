@@ -94,7 +94,18 @@ EXTRA = {
 }
 # Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
 # grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
-OPTIMIZED = {"simee-emu-x86dec", "simee-emu-x86gen"}
+# The translator's others run guests against a time limit, which three of simee-emu-x86soft's ran into there.
+OPTIMIZED = {
+    "simee-emu-x86cache",
+    "simee-emu-x86cpu",
+    "simee-emu-x86dec",
+    "simee-emu-x86gen",
+    "simee-emu-x86interp",
+    "simee-emu-x86math",
+    "simee-emu-x86run",
+    "simee-emu-x86soft",
+    "simee-emu-x86walk",
+}
 # What a crate's build script does on x86_64 Linux: set these cfgs. Bazel doesn't run the script.
 CFGS = {
     "simee-emu": ["soft", "boots"],

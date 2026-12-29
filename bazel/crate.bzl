@@ -114,7 +114,8 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
             srcs = native.glob(["tests/**/*.rs"]),
             compile_data = files + src_files + test_data + integration_data,
             data = files + test_data + integration_data + native.glob(["src/**/*.rs"]),
-            env = test_env,
+            # The runfiles can't be written, so what goes in Cargo's target/ goes here.
+            env = test_env | {"CARGO_TARGET_DIR": "/tmp/simee-target"},
             # Cargo's folder for a crate's integration tests, where theirs can make files.
             rustc_env = env | {"CARGO_TARGET_TMPDIR": "/tmp"},
             rustc_flags = rustc_flags,
