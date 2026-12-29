@@ -135,7 +135,7 @@ for turn in [arms] * calls + [idle] * int(idle_calls):
             minute += 1
             # 9:01 to 9:59 in turn: simctl refuses 9:00 ("Invalid, non-ISO date/time string", Xcode 27.2).
             clock = f'9:{1 + (int(rnd) * 2 * calls + minute) % 59:02}'
-            subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'override', '--time', clock], check=True)
+            subprocess.run(['xcrun', 'simctl', 'status_bar', udid, 'override', '--time', clock], check=True, timeout=60)
             busy(0.5)  # for the picture to change
         if picture and os.path.exists(picture):
             os.unlink(picture)
@@ -144,7 +144,7 @@ for turn in [arms] * calls + [idle] * int(idle_calls):
         else:
             busy(0.05)
         t = time.perf_counter()
-        r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
         ms = (time.perf_counter() - t) * 1000
         value = f'{ms:.1f}' if r.returncode == 0 else 'failed'
         if r.returncode:

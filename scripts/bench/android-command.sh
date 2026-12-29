@@ -174,9 +174,9 @@ def run(env, argv, written, idle=False):
     t = time.perf_counter()
     if written is None:
         with open(out, 'wb') as f:
-            r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.PIPE)
+            r = subprocess.run(argv, env=env, stdout=f, stderr=subprocess.PIPE, timeout=60)
     else:
-        r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
     ms = (time.perf_counter() - t) * 1000
     size = os.path.getsize(out) if os.path.exists(out) else 0
     ok = r.returncode == 0 and size > 1000
