@@ -62,6 +62,10 @@ impl Mark {
     }
 }
 
+/// Throwaway: nanoseconds a vCPU spent on large pages, and a helper.
+pub static COLLAPSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How [`CodeMemory::serialize`] reaches the threads that run code.
 #[derive(Debug)]
 enum Barrier {
@@ -156,9 +160,33 @@ impl CodeMemory {
             && !asked.load(Ordering::Relaxed)
             && !asked.swap(true, Ordering::Relaxed)
         {
+            let how = std::env::var("COLLAPSE").unwrap_or_default();
             let at = page * LARGE_PAGE;
-            // The first call makes the page, the second has the other mapping use it whole.
-            let _ = self.writable.collapse(at) && self.runnable.collapse(at);
+            if how == "off" {
+                return;
+            }
+            let begun = std::time::Instant::now();
+            if how == "ahead" {
+                if page == 0 {
+                    let _ = self.writable.collapse(at) && self.runnable.collapse(at);
+                }
+                if at + 2 * LARGE_PAGE <= self.writable.len() {
+                    let next = at + LARGE_PAGE;
+                    let (w, r) = (self.writable.ptr() as usize + next, self.runnable.ptr() as usize + next);
+                    std::thread::spawn(move || {
+                        // SAFETY: throwaway: a byte of the cache that nothing has used yet, and advice on the pages around it.
+                        unsafe {
+                            std::ptr::write_volatile(w as *mut u8, 0);
+                            let _ = libc::madvise(w as *mut _, LARGE_PAGE, libc::MADV_COLLAPSE) == 0
+                                && libc::madvise(r as *mut _, LARGE_PAGE, libc::MADV_COLLAPSE) == 0;
+                        }
+                        AHEAD.fetch_add(begun.elapsed().as_nanos() as u64, Ordering::SeqCst);
+                    });
+                }
+            } else {
+                let _ = self.writable.collapse(at) && self.runnable.collapse(at);
+            }
+            COLLAPSED.fetch_add(begun.elapsed().as_nanos() as u64, Ordering::SeqCst);
         }
     }
 

@@ -190,6 +190,7 @@ fn delays(engine: Engine, arm: &Arm, rounds: u32) -> Vec<Duration> {
         }
         let begun = Instant::now();
         let mut x = 0x7654_3211;
+        let mut before = spent();
         for i in 0..u64::from(rounds) {
             let sent = Instant::now();
             // The first went out above. A guest that hangs is stopped by the watchdog; this must end too.
@@ -203,7 +204,13 @@ fn delays(engine: Engine, arm: &Arm, rounds: u32) -> Vec<Duration> {
                 std::hint::spin_loop();
             }
             if i > 0 {
-                took.push(sent.elapsed());
+                let waited = sent.elapsed();
+                took.push(waited);
+                let now = spent();
+                if waited > Duration::from_micros(300) {
+                    println!("LONG {i} waited {:.0} us, collapse {:.0} us", waited.as_secs_f64() * 1e6, (now - before) as f64 / 1e3);
+                }
+                before = now;
             }
             // Long enough for the handler to be over, and never the same place of the page.
             let rest = Duration::from_nanos(5_000 + random(&mut x) % 45_000);
@@ -261,4 +268,22 @@ fn an_interrupt_waits_a_millisecond_at_most() {
         most > LIMIT || longest > LIMIT + longest_pause || (what == ARMS[0].what && median > USUAL)
     });
     assert!(late.is_empty(), "over the limit: {late:.2?}");
+}
+
+fn spent() -> u64 {
+    emu_x86run::COLLAPSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+#[ignore = "throwaway"]
+fn collapses() {
+    let arm = ARMS.iter().find(|a| a.what == "a page of nop, written each time").expect("an arm");
+    let (own, ahead) = (spent(), emu_x86run::AHEAD.load(std::sync::atomic::Ordering::SeqCst));
+    let all = delays(Engine::Translate, arm, 20_000);
+    let over = |us| all.iter().filter(|d| **d > Duration::from_micros(us)).count();
+    println!(
+        "ROUND over 300 us {}, 1 ms {}, longest {:.0} us, median {:.2} us; collapses {:.0} us by the vCPU, {:.0} us ahead",
+        over(300), over(1000), all[all.len() - 1].as_secs_f64() * 1e6, all[all.len() / 2].as_secs_f64() * 1e6,
+        (spent() - own) as f64 / 1e3, (emu_x86run::AHEAD.load(std::sync::atomic::Ordering::SeqCst) - ahead) as f64 / 1e3
+    );
 }

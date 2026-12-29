@@ -49,7 +49,7 @@ mod vector;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use area::{Area, Remote};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use code::CodeMemory;
+pub use code::{AHEAD, COLLAPSED, CodeMemory};
 pub use counter::Counter;
 pub use doorbell::Doorbell;
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]

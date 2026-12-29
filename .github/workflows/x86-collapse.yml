@@ -1,0 +1,28 @@
+name: x86 collapse
+# Throwaway (#4837): are the interrupt waits over 1 ms on a rewritten page of code the kernel making large pages of the code cache?
+# Rule, before the run. Yes, when both hold: of the waits over 1 ms of `on`, 9 in 10 have a collapse that took at least half of the wait;
+# `off` has at most a tenth as many waits over 300 us as `on`. `ahead` is worth building when it has at most a tenth as many over 300 us too
+# and its rounds' median isn't over 1.02 of `on`'s.
+on:
+  push:
+    branches: [x86-scaling/collapse]
+permissions:
+  contents: read
+jobs:
+  collapse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: |
+          lscpu | grep 'Model name'; uname -r; nproc
+          cat /sys/kernel/mm/transparent_hugepage/shmem_enabled
+          cargo test --locked --release -p simee-emu-x86soft --test delay --no-run
+          for n in $(seq 40); do
+            for how in on off ahead; do
+              COLLAPSE=$how cargo test -q --locked --release -p simee-emu-x86soft --test delay collapses -- --ignored --exact --nocapture | grep -E "LONG|ROUND|FAILED|panicked" | sed "s/^/ARM $how $n: /"
+            done
+          done
