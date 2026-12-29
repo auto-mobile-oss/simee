@@ -585,6 +585,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | --- | --- |
 | `cargo t` | pure logic: selection, gestures, key maps, pixel conversion |
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
+| `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e real_replies --no-capture`; `SIMEE_E2E_AVD=<avd> … --test e2e_android real_replies …` | what every read-only method answers on that device fits its `output_schema` (#5971), so a generated client can decode it |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh [--gate \| --gate-record] [--gestures] <udid>` | auto-mobile acquires a simee-booted device and runs its tool list, a result per tool (private daemon; touches no other daemon); `--gate` takes adb and simctl away from it, `--gate-record` logs each such call by tool ([the score](automobile-tool-matrix.md#harness-score)); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
 | `scripts/automobile-direct.py [--gate deny\|record\|off] [--only REGEX] [--markdown] <udid or emulator-5554>` | the same tool list made of simee alone, with no AutoMobile and none of the stock tools: each call's effect read back from the device by something else ([the score](automobile-tool-matrix.md#simee-called-directly)); give it a device of its own |

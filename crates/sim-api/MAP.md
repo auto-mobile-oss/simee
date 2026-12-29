@@ -166,6 +166,7 @@ the JSON-lines unix socket API:
 - `system_alert_ios.rs` (`system_alert` on iOS, #4560: the alert read from the accessibility helper's frame and its button pressed as `act click` presses it; `act_around.rs` reads and presses through it)
 - `system_alert_policy.rs` (`system_alert_policy`, #4471: a device's opt-in alert policy kept in the serving process, read, set and cleared; `act_around.rs` applies it)
 - `system_alert_tests.rs` (`system_alert.rs`' tests: both paths on a fake reader, on the recorded location prompt and a system ANR)
+- `table_hash.rs` (`identity`'s `table_hash`, #5971: a hash per method over what it takes and answers, and their order-free sum, which the generated clients carry and compare)
 - `tasks.rs` (`tasks` and `window_mode` on Android, #2483: stock only; the dump read, the plan run candidate by candidate with the dump read back after each, and the freeform settings turned on and reported)
 - `tear_seams.rs` (the `tear` feature's seams for the Tear models in `tear/`: the Android park functions at a records directory, the guest's skew reading, and the lease table's `device_lease` actions; never built in a release)
 - `thumbnail.rs` (`thumbnail` (#1351): a device's last frame kept as a small PNG on disk (beside the AVD for Android, in the state directory for iOS) so a shut-down device still shows it)

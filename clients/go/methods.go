@@ -68,7 +68,7 @@ type IdentityParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Identity calls `identity`: This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when they all match its own Platforms: Android, iOS.
+// Identity calls `identity`: This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table with its help), table_hash (what the methods take and answer, without the help: a generated client warns when it is another than its own), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when they all match its own Platforms: Android, iOS.
 func (c *Client) Identity(ctx context.Context, params IdentityParams) (result IdentityResult, err error) {
 	err = c.do(ctx, "identity", params, params.Extra, false, &result)
 	return result, err
@@ -621,8 +621,9 @@ type DeleteParams struct {
 }
 
 // Delete calls `delete`: Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; an unlink that fails leaves the device in place Platforms: Android, iOS.
-func (c *Client) Delete(ctx context.Context, params DeleteParams) error {
-	return c.do(ctx, "delete", params, params.Extra, true, nil)
+func (c *Client) Delete(ctx context.Context, params DeleteParams) (result *DeleteResult, err error) {
+	err = c.do(ctx, "delete", params, params.Extra, true, &result)
+	return result, err
 }
 
 // BootParams is what Client.Boot takes.
@@ -3180,7 +3181,7 @@ type SwipeParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Swipe calls `swipe`: Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error Platforms: Android, iOS.
+// Swipe calls `swipe`: Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error Platforms: Android, iOS.
 func (c *Client) Swipe(ctx context.Context, params SwipeParams) (result *SwipeResult, err error) {
 	err = c.do(ctx, "swipe", params, params.Extra, true, &result)
 	return result, err
@@ -4654,8 +4655,9 @@ type ClipboardSetParams struct {
 }
 
 // ClipboardSet calls `clipboard_set`: Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm it: iOS reads it back (native in process, through CoreSimulator; stock `simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's `clipboard set-hex` and `clipboard status`; not under the stock emulator) Platforms: Android, iOS.
-func (c *Client) ClipboardSet(ctx context.Context, params ClipboardSetParams) error {
-	return c.do(ctx, "clipboard_set", params, params.Extra, true, nil)
+func (c *Client) ClipboardSet(ctx context.Context, params ClipboardSetParams) (result *ClipboardSetResult, err error) {
+	err = c.do(ctx, "clipboard_set", params, params.Extra, true, &result)
+	return result, err
 }
 
 // LocaleParams is what Client.Locale takes.
@@ -5111,7 +5113,7 @@ type LogsParams struct {
 	Extra map[string]any `json:"-"`
 }
 
-// Logs calls `logs`: Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl Platforms: Android, iOS.
+// Logs calls `logs`: Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl Platforms: Android, iOS.
 func (c *Client) Logs(ctx context.Context, params LogsParams) (result json.RawMessage, err error) {
 	err = c.do(ctx, "logs", params, params.Extra, true, &result)
 	return result, err

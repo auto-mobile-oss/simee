@@ -30,7 +30,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "identity",
         "",
-        "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment \
+        "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table with its help), table_hash (what the \
+         methods take and answer, without the help: a generated client warns when it is another than its own), executable and environment \
          (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path \
          (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when \
          they all match its own",
@@ -1785,7 +1786,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "swipe",
         "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the \
+        "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that edge, across 70% of the \
          screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher \
          and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms \
          at the turn (0-3000, default 100) and at return_speed times the speed (default 1). \
@@ -2730,7 +2731,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
-        "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), \
+        "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (comma-separated), \
          min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
          (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), \
@@ -7361,7 +7362,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
         "help" => Ok(help_table().clone()),
-        "identity" => Ok(crate::identity().clone()),
+        "identity" => Ok(crate::table_hash::identity()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
         m if crate::devtools::is_method(m) => crate::devtools::call(p),
@@ -9346,6 +9347,24 @@ pub(crate) mod tests {
         assert_eq!(ok["unparked"], true, "{ok}");
         assert_eq!(records.read(AVD), Ok(None));
         assert!(!fake.clock.lock().expect("clock").0, "resumed");
+        // Nor does one with nothing to report answer null then: what checks replies takes that one too (#5971).
+        for (method, p) in [
+            ("touch", json!({"device": AVD, "x": 5, "y": 6, "phase": "down"})),
+            ("location", json!({"device": AVD, "latitude": 37.5, "longitude": -122.25})),
+        ] {
+            let fits = |schema: Value, reply: &Value| crate::outputs::mismatch(&schema, reply);
+            let plain = || crate::output_schema(method).expect(method);
+            let running = call(&mut s, method, &p).expect(method);
+            assert_eq!((&running, fits(plain(), &running)), (&Value::Null, None), "{method}");
+            call(&mut s, "park", &json!({"device": AVD, "force": true})).expect("park once more");
+            let woken = call(&mut s, method, &p).expect(method);
+            assert_eq!(woken["unparked"], true, "{method}: {woken}");
+            assert!(fits(plain(), &woken).is_some(), "{method}");
+            for reply in [&running, &woken] {
+                assert_eq!(fits(crate::outputs::with_unparked(method, plain()), reply), None, "{method}");
+            }
+            assert!(fits(crate::outputs::with_unparked(method, plain()), &json!({"other": 1})).is_some(), "{method}");
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -11266,46 +11285,9 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// Whether `v` fits `schema`, as far as [`crate::output_schema`] writes them (type, enum,
-    /// properties, required, items, additionalProperties, anyOf): the path to the first misfit.
+    /// Where `v` doesn't fit `schema`, after `at`.
     pub(crate) fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
-        if let Some(alts) = schema["anyOf"].as_array() {
-            return if alts.iter().any(|a| misfit(a, v, at).is_none()) { None } else { Some(format!("{at}: none of anyOf fits {v}")) };
-        }
-        let kind = match v {
-            Value::Null => "null",
-            Value::Bool(_) => "boolean",
-            Value::Number(_) => "number",
-            Value::String(_) => "string",
-            Value::Array(_) => "array",
-            Value::Object(_) => "object",
-        };
-        let types: Vec<&str> = match &schema["type"] {
-            Value::String(t) => vec![t.as_str()],
-            Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
-            _ => vec![],
-        };
-        if !types.is_empty() && !types.contains(&kind) {
-            return Some(format!("{at}: {kind} isn't {types:?}"));
-        }
-        if schema["enum"].as_array().is_some_and(|e| !e.contains(v)) {
-            return Some(format!("{at}: {v} isn't one of {}", schema["enum"]));
-        }
-        match v {
-            Value::Array(items) => items.iter().enumerate().find_map(|(i, item)| misfit(&schema["items"], item, &format!("{at}[{i}]"))),
-            Value::Object(fields) => {
-                let missing =
-                    schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|k| !fields.contains_key(*k));
-                if let Some(k) = missing {
-                    return Some(format!("{at}: no `{k}`"));
-                }
-                fields.iter().find_map(|(k, field)| {
-                    let sub = schema["properties"].get(k).or_else(|| schema.get("additionalProperties"))?;
-                    misfit(sub, field, &format!("{at}.{k}"))
-                })
-            }
-            _ => None,
-        }
+        crate::outputs::mismatch(schema, v).map(|why| format!("{at}: {why}"))
     }
 
     /// What the methods return fits what their output schemas say, on fake Android devices and for
