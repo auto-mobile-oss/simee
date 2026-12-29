@@ -1814,7 +1814,8 @@ impl BootPlan {
         if !emu_avd::log_port::wanted(var)? || self.unmodified.is_some() || !takes_bootconfig(avd) {
             return Ok(false);
         }
-        let patch = emu_avd::log_port::patch(&self.patch_source).unwrap_or_else(|why| {
+        let production = avd.build_props().get("ro.build.type").is_some_and(|t| t == "user");
+        let patch = emu_avd::log_port::patch(&self.patch_source, production).unwrap_or_else(|why| {
             eprintln!("emu: Android's log goes through its terminal on this boot: {why}");
             Default::default()
         });

@@ -225,6 +225,28 @@ pub fn system_img_props(dir: &Path, vendor: &str, product: &str) -> PathBuf {
     img
 }
 
+/// [`vendor_image`] with an EROFS `vendor` of 1 MiB, as Play Store images have it.
+pub fn vendor_image_erofs(dir: &Path, path: &str, data: &[u8]) -> PathBuf {
+    use emu_ext4::erofs::fixture::{Node, image};
+    let ctx = "u:object_r:vendor_configs_file:s0";
+    let mut node = Node::File(ctx, data.to_vec());
+    for name in path.split('/').rev().filter(|n| !n.is_empty()) {
+        node = Node::Dir(ctx, vec![(name.to_owned(), node)]);
+    }
+    let (fs, _) = image(node, 1 << 20);
+    let (super_lba, at) = (2048u64, 2048u64);
+    let sectors = super_lba + at + fs.len() as u64 / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    let meta = lp(&[("vendor", &[(at, fs.len() as u64 / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let o = s + (at * 512) as usize;
+    disk[o..o + fs.len()].copy_from_slice(&fs);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    img
+}
+
 /// A ramdisk as the SDK ships one (the legacy LZ4 frame) whose first stage loads `load`'s modules
 /// with `dep`'s dependencies.
 pub fn ramdisk(load: &str, dep: &str) -> Vec<u8> {
