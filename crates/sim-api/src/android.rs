@@ -3574,6 +3574,9 @@ mod tests {
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
                 || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" | "wait_for" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet")
+                // The same reader: `each_accessibility_backend_says_which_reader_answered` runs the choice,
+                // `sim_android::a11y`'s tests the reads, and `parity_backend.rs` both on a device.
+                || matches!(*method, "a11y_tree" | "a11y_element" | "a11y_audit")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)
@@ -6995,7 +6998,7 @@ mod tests {
 
     /// `auto` starts no reader, so its answer says which one it found, and how to get the other.
     #[test]
-    fn an_auto_accessibility_read_says_which_reader_answered() {
+    fn each_accessibility_backend_says_which_reader_answered() {
         use super::{Requested, a11y_by, a11y_report};
         let dumped = a11y_report(json!({"source": "uiautomator"}));
         assert_eq!(dumped["backend_used"], "stock");
@@ -7007,8 +7010,11 @@ mod tests {
             Ok(json!({}))
         };
         for (backend, want) in [("native", Requested::Native), ("stock", Requested::Stock), ("auto", Requested::Auto)] {
-            a11y_by("a11y_tree", &json!({"backend": backend}), read).expect(backend);
-            assert_eq!(asked.take(), Some(want));
+            for method in ["a11y_tree", "a11y_element", "a11y_audit"] {
+                let out = a11y_by(method, &json!({"backend": backend}), read).expect(backend);
+                assert_eq!(asked.take(), Some(want), "{method}");
+                assert!(backend == "auto" || out["backend_used"] == backend, "{method} backend {backend}: {out}");
+            }
         }
         assert!(a11y_by("a11y_tree", &json!({"backend": "adb"}), read).is_err() && asked.take().is_none());
     }
