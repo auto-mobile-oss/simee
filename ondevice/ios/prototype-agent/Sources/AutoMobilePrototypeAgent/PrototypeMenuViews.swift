@@ -128,6 +128,9 @@
     struct PrototypeMenuView: View {
         let node: PrototypeNode
         let model: PrototypeModel
+        /// Between the node's tag and an entry's index: `menu.` for a split button's entries.
+        var part = ""
+        var picked: () -> Void = {}
         @Environment(\.prototypePalette) private var palette
 
         var body: some View {
@@ -136,7 +139,10 @@
                 case .divider:
                     Divider().accessibilityHidden(true)
                 case let .item(entry):
-                    Button { model.activate(.menuItem(node, entry)) } label: {
+                    Button {
+                        picked()
+                        model.activate(.menuItem(node, entry))
+                    } label: {
                         HStack(spacing: 12) {
                             if let symbol = prototypeSymbol(entry.icon) {
                                 PrototypeGlyph(symbol: symbol).accessibilityHidden(true)
@@ -154,7 +160,7 @@
                     .disabled(entry.enabled == false)
                     .opacity(entry.enabled == false ? 0.38 : 1)
                     .accessibilityLabel(entry.label)
-                    .prototypeIdentifier(node.partIdentifier(String(index)))
+                    .prototypeIdentifier(node.partIdentifier(part + String(index)))
                 }
             }
         }

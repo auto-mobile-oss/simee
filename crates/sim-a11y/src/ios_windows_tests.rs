@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::super::ios_act::press_point;
-use super::super::ios_ax::{AppOrder, Observation, Panel, Reply, Screen, WindowKind, parse};
+use super::super::ios_ax::{AppOrder, Observation, Panel, ProcessError, Reply, Screen, WindowKind, parse};
 use super::super::{A11yNode, Bounds, ios_wire};
 
 const SCREEN: Screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
@@ -205,6 +205,47 @@ fn a_window_of_two_as_large_is_left_out_and_said() {
     AppOrder::default().apply(&mut o, 0);
     assert!(app_pids(&o).is_empty());
     assert_eq!(o.errors.iter().map(|e| (e.pid, e.error.contains("left out"))).collect::<Vec<_>>(), [(11, true)]);
+}
+
+/// Home with Settings floating, as an iPad Air 11-inch (M4) on iOS 27.2 gave it (#5929): the window parked
+/// at the right edge as a smaller card of another shape, the app still answering, the menu bar naming it.
+fn parked() -> Observation {
+    read("Settings", vec![card(SETTINGS.1, "Settings", [778.0, 341.5, 279.0, 378.0], false)], vec![settings()])
+}
+
+#[test]
+fn an_app_home_parked_at_the_edge_is_not_in_front() {
+    let mut o = parked();
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).is_empty() && o.errors.is_empty(), "{:?}", o.errors);
+    let front = o.focus.as_ref().map(|f| o.windows[f.window].bundle_id.as_deref());
+    assert_eq!(front, Some(Some("com.apple.springboard")));
+    assert!(find(&o, "Settings").is_some(), "its card is still there to tap");
+
+    // Nor is one whose tree couldn't be read.
+    let mut o = parked();
+    o.windows.retain(|w| w.pid != SETTINGS.0);
+    o.errors.push(ProcessError { pid: SETTINGS.0, bundle_id: Some(SETTINGS.1.into()), error: "AX 5".into() });
+    AppOrder::default().apply(&mut o, 0);
+    assert!(o.errors.is_empty());
+}
+
+#[test]
+fn a_parked_app_leaves_the_one_that_floats_in_front() {
+    let cards =
+        vec![card(SETTINGS.1, "Settings", [778.0, 341.5, 279.0, 378.0], false), card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true)];
+    let mut o = read("Clip", cards, vec![settings(), clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(!app_pids(&o).contains(&SETTINGS.0) && app_pids(&o).contains(&CLIP.0));
+    // Pushed mostly off the screen but live: it is still the one in front.
+    let mut o = read("Clip", vec![card(CLIP.1, "Clip", [700.0, 640.0, 375.0, 486.0], true)], vec![clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).contains(&CLIP.0));
+    // One window parked, another of the app's on screen: the app stays.
+    let two = vec![card(CLIP.1, "Clip", [778.0, 341.5, 279.0, 378.0], false), card(CLIP.1, "Clip", [388.0, 640.0, 375.0, 486.0], true)];
+    let mut o = read("Clip", two, vec![clip()]);
+    AppOrder::default().apply(&mut o, 0);
+    assert!(app_pids(&o).contains(&CLIP.0));
 }
 
 /// Clip's two windows of one size, as Safari's came on an iPad Air 11-inch (M3), iOS 27.2: each with

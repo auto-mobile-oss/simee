@@ -39,7 +39,6 @@ const STEP_MS: u64 = 3_000;
 /// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
 const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
-const HOLD_MS: u64 = 900;
 /// How long iOS may list a notification before Notification Center draws it; over 20 s were seen on a busy Mac.
 const DRAWN_LATE_S: i64 = 60;
 /// How long an iOS row has to open or go: a swipe or a tap that did nothing is made again every [`STEP_MS`].
@@ -1137,12 +1136,7 @@ impl<'a> Tray<'a> {
     /// takes text.
     fn button_ios(&mut self, row: &TrayRow, label: &str, replying: bool) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
-        if self.act(row.window, &row.key, "long_click", json!({})).is_err() {
-            // iOS 26.5: a frame puts the app in front above Notification Center, and the row counts as
-            // covered. It was just seen to stand still in the open list, so it is held where it is.
-            let (x, y) = (row.bounds.x + row.bounds.width / 2, row.bounds.y + row.bounds.height / 2);
-            self.by_backend("swipe", json!({"x1": x, "y1": y, "x2": x, "y2": y, "duration_ms": HOLD_MS}))?;
-        }
+        self.act(row.window, &row.key, "long_click", json!({}))?;
         let mut hit = self.opened_ios(row, label, replying, &mut shown)?;
         // iOS 27 takes a hold in Notification Center for a tap, or for nothing: there a short swipe
         // draws out a View button, which opens the notification.
@@ -1181,24 +1175,11 @@ impl<'a> Tray<'a> {
         let (b, y) = (row.bounds, row.bounds.y + row.bounds.height / 2);
         for _ in 0..2 {
             self.drag((b.x + b.width * 8 / 10, y), (b.x + b.width / 2, y))?;
-            let mut last = None;
             let pressed = self.until(STEP_MS, |t| {
                 let frame = t.read()?;
-                let view = tray::drawn_out(&frame, row)
-                    .into_iter()
-                    .find(|(_, n)| tray::reads(n, "View"))
-                    .map(|(w, n)| (w, n.key.clone(), n.bounds));
-                let Some((w, key, at)) = view else { return Ok(None) };
-                if t.act(w, &key, "click", json!({})).is_ok() {
-                    return Ok(Some(()));
-                }
-                // Refused while the row still moves, and by iOS 26.5 with an app in front (as the hold
-                // is): touched once the next read finds it in the same place.
-                let Some(b) = at.filter(|_| at == last) else {
-                    last = at;
-                    return Ok(None);
-                };
-                t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2})).map(|_| Some(()))
+                let view = tray::drawn_out(&frame, row).into_iter().find(|(_, n)| tray::reads(n, "View")).map(|(w, n)| (w, n.key.clone()));
+                // Refused while the row still moves: pressed again on the next read.
+                Ok(view.and_then(|(w, key)| t.act(w, &key, "click", json!({})).ok()).map(|_| ()))
             })?;
             if pressed.is_some() {
                 return Ok(true);

@@ -1,0 +1,529 @@
+//! Opens, boots and a pool's pass for the farm's last place (#5922), through the real `boot` and
+//! `farm_status`: only the backends' boots are fakes.
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::methods::tests::{android_session_at, fake_adb, fake_host};
+use crate::methods::{FakeBoots, Session, TEST_ADMISSION_POLL};
+
+const IMAGE: &str = "system-images;android-36;google_apis;arm64-v8a";
+/// Longer than any step of a test takes.
+const LONG: Duration = Duration::from_secs(30);
+
+/// How a device's boot goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goes {
+    /// It runs at once.
+    Up,
+    /// It runs once the test lets it.
+    Held,
+    Fails,
+}
+
+#[derive(Default)]
+struct Boots {
+    /// How the boots of the devices named go; any other's is `rest`.
+    of: BTreeMap<String, Goes>,
+    rest: Option<Goes>,
+    begun: Vec<String>,
+    booting: usize,
+    /// The most devices that ran or booted at once.
+    most: usize,
+}
+
+/// One host: its AVDs, its state directory, the devices that run and the leases.
+struct Host {
+    state: sim_core::scratch::Scratch,
+    root: sim_core::scratch::Scratch,
+    boots: Arc<FakeBoots>,
+    how: Arc<(Mutex<Boots>, Condvar)>,
+    leases: Arc<Mutex<BTreeMap<String, String>>>,
+}
+
+fn phone(id: &str) -> Value {
+    json!({"id": id, "name": id, "platform": "android", "form_factor": "phone"})
+}
+
+impl Host {
+    /// `running` run and `off` are off, every one held by someone, under `limits`.
+    fn new(tag: &str, running: &[&str], off: &[&str], limits: &Value) -> Host {
+        let root = sim_core::scratch::Scratch::short(&format!("sim-api-places-{tag}"));
+        fake_adb(&root);
+        let how: Arc<(Mutex<Boots>, Condvar)> = Arc::default();
+        let boots = Arc::new_cyclic(|this: &std::sync::Weak<FakeBoots>| {
+            let (this, how) = (this.clone(), how.clone());
+            FakeBoots {
+                running: Mutex::new(running.iter().map(|id| phone(id)).collect()),
+                boot: Box::new(move |id| {
+                    let run = this.upgrade().expect("the host").running().len();
+                    let mut b = how.0.lock().expect("boots");
+                    b.begun.push(id.to_owned());
+                    b.booting += 1;
+                    b.most = b.most.max(run + b.booting);
+                    how.1.notify_all();
+                    let goes = |b: &Boots| b.of.get(id).copied().or(b.rest).unwrap_or(Goes::Up);
+                    let (mut b, late) = how.1.wait_timeout_while(b, LONG, |b| goes(b) == Goes::Held).expect("boots");
+                    b.booting -= 1;
+                    assert!(!late.timed_out(), "{id} was never let go");
+                    if goes(&b) == Goes::Fails { Err("the emulator exited".into()) } else { Ok(()) }
+                }),
+            }
+        });
+        let leases = running.iter().chain(off).map(|id| ((*id).to_owned(), "someone".to_owned())).collect();
+        let host = Host { state: state_dir(&format!("places-{tag}")), root, boots, how, leases: Arc::new(Mutex::new(leases)) };
+        let mut s = host.session();
+        for id in off {
+            crate::methods::call(&mut s, "create", &json!({"platform": "android", "name": id, "system_image": IMAGE, "cores": 4}))
+                .expect("an AVD");
+        }
+        host.limit(limits);
+        host
+    }
+
+    /// A caller of its own, as another process is.
+    fn session(&self) -> Session {
+        let mut s = android_session_at(&self.root);
+        s.fake_host = Some(fake_host(512, None));
+        s.fake_farm_dir = Some(self.state.join("farm"));
+        s.fake_state_dir = Some(self.state.to_path_buf());
+        s.fake_boots = Some(self.boots.clone());
+        s
+    }
+
+    fn table(&self) -> Table<'_> {
+        Table { host: self, s: self.session(), booted: Vec::new() }
+    }
+
+    fn limit(&self, limits: &Value) {
+        crate::methods::call(&mut self.session(), "farm_ceiling", limits).expect("limits");
+    }
+
+    fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+        crate::methods::call(&mut self.session(), method, &p)
+    }
+
+    /// `boot` of `id`, refused where it isn't admitted.
+    fn boot(&self, id: &str) -> Result<Value, String> {
+        self.call("boot", json!({"device": id, "admission": "refuse"}))
+    }
+
+    fn open(&self) -> Result<Value, String> {
+        self.open_as(&want())
+    }
+
+    fn open_as(&self, p: &Value) -> Result<Value, String> {
+        let start = Instant::now();
+        open_clocked(&mut self.table(), &self.state, &mut FakeProviders(None), p, &|| 1_000 + start.elapsed().as_millis() as u64)
+    }
+
+    fn pass(&self) -> Value {
+        crate::pool_runner::run(&mut self.table(), &self.state, Some("p"), 0).expect("a pass")["passes"][0].clone()
+    }
+
+    fn running(&self) -> usize {
+        self.boots.running().len()
+    }
+
+    fn stop(&self, id: &str) {
+        self.boots.running.lock().expect("running").retain(|r| r["id"] != id);
+    }
+
+    /// The boots of `id` (every one not named, when `None`) go like this from now on.
+    fn set(&self, id: Option<&str>, goes: Goes) {
+        let mut b = self.how.0.lock().expect("boots");
+        if let Some(id) = id {
+            b.of.insert(id.to_owned(), goes);
+        } else {
+            b.rest = Some(goes);
+        }
+        self.how.1.notify_all();
+    }
+
+    /// Waits until `n` boots have begun.
+    fn begun(&self, n: usize) {
+        let b = self.how.0.lock().expect("boots");
+        let (b, late) = self.how.1.wait_timeout_while(b, LONG, |b| b.begun.len() < n).expect("boots");
+        assert!(!late.timed_out(), "{:?} began", b.begun);
+    }
+
+    /// The devices of the places taken now, one list for each.
+    fn places(&self) -> Vec<Vec<String>> {
+        crate::places::book(&self.state).queue().expect("the book").into_iter().map(|q| q.devices).collect()
+    }
+}
+
+/// The method table one caller sees: the real one, but for what needs a device.
+struct Table<'a> {
+    host: &'a Host,
+    s: Session,
+    /// What each `boot` answered.
+    booted: Vec<Value>,
+}
+
+impl Methods for Table<'_> {
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        let id = params["device"].as_str().unwrap_or_default().to_owned();
+        let row = |id: &str, on: bool| {
+            json!({"udid": id, "name": id, "state": if on { "Booted" } else { "Shutdown" }, "platform": "android",
+            "form_factor": "phone", "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
+            "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
+        };
+        match method {
+            "farm_status" | "boot_many" => {
+                let mut p = params.clone();
+                p.as_object_mut().expect("parameters").remove("owner");
+                crate::methods::call(&mut self.s, method, &p)
+            }
+            "boot" => {
+                let booted = crate::methods::call(&mut self.s, "boot", &json!({"device": id}))?;
+                self.booted.push(booted.clone());
+                Ok(booted)
+            }
+            "create" => {
+                let name = params["name"].as_str().expect("name");
+                crate::methods::call(&mut self.s, "create", &json!({"platform": "android", "name": name, "system_image": IMAGE}))?;
+                self.host.leases.lock().expect("leases").entry(name.to_owned()).or_default().clear();
+                Ok(row(name, false))
+            }
+            "devices" => {
+                let on: Vec<String> = self.host.boots.running().iter().filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
+                let leases = self.host.leases.lock().expect("leases");
+                let ids: BTreeSet<&String> = on.iter().chain(leases.keys()).collect();
+                Ok(ids.into_iter().map(|id| row(id, on.contains(id))).collect())
+            }
+            "runtimes" | "device_types" => Fake::new(&[]).call(method, params),
+            "golden_list" | "apps" => Ok(json!([])),
+            "reset" => Ok(json!({"clean": true})),
+            "shutdown" | "delete" => {
+                self.host.stop(&id);
+                Ok(Value::Null)
+            }
+            "device_lease" => {
+                let owner = params["owner"].as_str().unwrap_or_default().to_owned();
+                let mut leases = self.host.leases.lock().expect("leases");
+                // An empty owner: a device nobody holds.
+                let holder = leases.get(&id).cloned().filter(|o| !o.is_empty());
+                match params["action"].as_str() {
+                    Some("status") => Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))})),
+                    Some("release") => {
+                        leases.insert(id, String::new());
+                        Ok(json!({"released": true}))
+                    }
+                    _ if holder.is_some_and(|h| h != owner) => Err("device_owned_by_other".into()),
+                    _ => {
+                        leases.insert(id, owner);
+                        Ok(json!({"held": true}))
+                    }
+                }
+            }
+            other => Err(format!("unexpected method {other}")),
+        }
+    }
+
+    fn resolve(&mut self, p: &Value) -> Result<(DevicePlatform, String), String> {
+        Ok((DevicePlatform::Android, p["device"].as_str().unwrap_or_default().to_owned()))
+    }
+}
+
+/// Every limit that leaves room for one more device beside a running phone.
+fn one_more() -> Vec<Value> {
+    vec![
+        json!({"ceiling": 2}),
+        json!({"android": 2}),
+        json!({"by_form_factor": {"phone": 2}}),
+        json!({"android_vcpus": 8}),
+        json!({"android_boots": 1}),
+    ]
+}
+
+#[test]
+fn an_open_is_held_while_a_boot_takes_the_last_place() {
+    for (i, limits) in one_more().iter().enumerate() {
+        let host = Host::new(&format!("boot-first-{i}"), &["a"], &["x"], limits);
+        host.set(None, Goes::Held);
+        std::thread::scope(|scope| {
+            let boot = scope.spawn(|| host.boot("x"));
+            host.begun(1);
+            let refused = host.open().expect_err("no place");
+            host.set(None, Goes::Up);
+            assert!(refused.starts_with("device_cap: every matching device is held"), "{limits}: {refused}");
+            assert!(refused.contains("no other is made: the host verdict is Hold"), "{limits}: {refused}");
+            boot.join().expect("no panic").expect("boots");
+        });
+        assert_eq!((host.running(), host.places().len()), (2, 0), "{limits}");
+    }
+}
+
+#[test]
+fn a_boot_is_held_while_an_open_takes_the_last_place() {
+    for (i, limits) in one_more().iter().enumerate() {
+        let host = Host::new(&format!("open-first-{i}"), &["a"], &["x"], limits);
+        host.set(None, Goes::Held);
+        std::thread::scope(|scope| {
+            let open = scope.spawn(|| host.open());
+            host.begun(1);
+            let answers = [
+                host.boot("x"),
+                host.call("boot_many", json!({"devices": ["x"], "admission": "refuse"})),
+                host.call("boot", json!({"device": "x", "admission": "wait", "admission_timeout_s": 0})),
+            ];
+            let waited = host.call("boot_many", json!({"devices": ["x"], "admission": "wait", "admission_timeout_s": 0}));
+            let check = host.call("admission_check", json!({"platform": "android", "count": 1})).expect("a verdict");
+            host.set(None, Goes::Up);
+            for answer in &answers {
+                assert!(answer.as_ref().is_err_and(|e| e.contains("hold: c")), "{limits}: {answer:?}");
+            }
+            let waited = waited.expect("paced");
+            assert!(waited["devices"][0]["error"].as_str().is_some_and(|e| e.starts_with("not started: ")), "{limits}: {waited}");
+            assert_eq!(check["verdict"], "hold", "{limits}: {check}");
+            assert_eq!(open.join().expect("no panic").expect("opens")["created"], true);
+        });
+        assert_eq!((host.running(), host.places().len()), (2, 0), "{limits}");
+    }
+}
+
+/// `ignore` boots past the limit, and the callers after it see its device.
+#[test]
+fn a_boot_that_ignores_admission_boots_and_counts() {
+    let host = Host::new("ignore", &["a"], &["x", "y"], &json!({"ceiling": 2}));
+    host.set(None, Goes::Held);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| host.call("boot", json!({"device": "x"})));
+        host.begun(1);
+        let refused = host.open();
+        let second = scope.spawn(|| host.call("boot_many", json!({"devices": ["y"]})));
+        host.begun(2);
+        host.set(None, Goes::Up);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(first.join().expect("no panic").expect("boots")["admission"]["verdict"], "admit");
+        let second = second.join().expect("no panic").expect("boots");
+        assert_eq!((&second["admission"]["verdict"], &second["failed"]), (&json!("hold"), &json!(0)), "{second}");
+        assert!(second["admission"]["reasons"][0].as_str().is_some_and(|r| r.contains("; 1 counted don't run yet")), "{second}");
+    });
+    assert_eq!(host.running(), 3);
+}
+
+/// Two callers at the same moment: whichever comes first, one device starts and the other caller is held.
+#[test]
+fn of_two_callers_at_once_one_gets_the_last_place() {
+    type Caller = fn(&Host) -> Result<Value, String>;
+    let open: Caller = |h| h.open();
+    let x: Caller = |h| h.boot("x");
+    let y: Caller = |h| h.call("boot_many", json!({"devices": ["y"], "admission": "refuse"}));
+    for (tag, pair) in [("open-boot", [open, x]), ("open-many", [open, y]), ("boots", [x, y])] {
+        for round in 0..3 {
+            let host = Host::new(&format!("at-once-{tag}-{round}"), &["a"], &["x", "y"], &json!({"ceiling": 2}));
+            let start = std::sync::Barrier::new(2);
+            let answers: Vec<_> = std::thread::scope(|scope| {
+                let (host, start) = (&host, &start);
+                let callers = pair.map(|caller| {
+                    scope.spawn(move || {
+                        start.wait();
+                        caller(host)
+                    })
+                });
+                callers.into_iter().map(|c| c.join().expect("no panic")).collect()
+            });
+            let most = host.how.0.lock().expect("boots").most;
+            assert_eq!((answers.iter().filter(|a| a.is_ok()).count(), host.running(), most), (1, 2, 2), "{tag}: {answers:?}");
+        }
+    }
+}
+
+#[test]
+fn a_pools_pass_and_an_open_share_the_last_place() {
+    let pool = |host: &Host| {
+        host.leases.lock().expect("leases").insert("x".into(), "pool:p".into());
+        crate::pool_runner::set(&host.state, "p", &json!({"platform": "android", "warm_min": 1, "max": 1, "candidates": ["x"]}))
+            .expect("a pool");
+    };
+    // The open is first: the pass boots nothing, and does once the place is free.
+    let host = Host::new("pool-second", &["a"], &["x"], &json!({"ceiling": 2}));
+    pool(&host);
+    host.set(None, Goes::Held);
+    let opened = std::thread::scope(|scope| {
+        let open = scope.spawn(|| host.open());
+        host.begun(1);
+        let pass = host.pass();
+        host.set(None, Goes::Up);
+        assert_eq!(pass["booted"], json!([]), "{pass}");
+        assert!(pass["errors"].to_string().contains("boot_many: device_cap: admission hold: ceiling: "), "{pass}");
+        open.join().expect("no panic").expect("opens")
+    });
+    assert_eq!(host.running(), 2);
+    host.stop(opened["device"].as_str().expect("a device"));
+    assert_eq!(host.pass()["booted"], json!(["x"]));
+    // The pass is first.
+    let host = Host::new("pool-first", &["a"], &["x"], &json!({"ceiling": 2}));
+    pool(&host);
+    host.set(None, Goes::Held);
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(|| host.pass());
+        host.begun(1);
+        let refused = host.open();
+        host.set(None, Goes::Up);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(pass.join().expect("no panic")["booted"], json!(["x"]));
+    });
+    assert_eq!(host.running(), 2);
+}
+
+/// The session holds a place for the device it boots: neither it nor its boot is in the boot's way.
+#[test]
+fn a_session_boots_its_own_device_in_the_last_place() {
+    for (tag, limits) in [("ceiling", json!({"ceiling": 1})), ("boots", json!({"android_boots": 1})), ("cap", json!({"android": 1}))] {
+        // One that is off and free, then one it makes.
+        for off in [&["x"][..], &[]] {
+            let host = Host::new(&format!("own-{tag}-{}", off.len()), &[], off, &limits);
+            host.leases.lock().expect("leases").values_mut().for_each(String::clear);
+            let mut t = host.table();
+            let out = open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000).expect("opens");
+            assert_eq!(out["created"] == true, off.is_empty(), "{out}");
+            assert_eq!((t.booted.len(), &t.booted[0]["admission"]["verdict"]), (1, &json!("admit")), "{tag}: {:?}", t.booted);
+            assert_eq!((host.running(), host.places().len()), (1, 0));
+        }
+    }
+}
+
+/// A cap on boots at once counts a boot once, though its place and its count both name it.
+#[test]
+fn a_boot_in_progress_takes_one_of_the_boots_at_once() {
+    let host = Host::new("boots-room", &["a"], &["x", "y"], &json!({"android_boots": 2}));
+    host.set(None, Goes::Held);
+    std::thread::scope(|scope| {
+        let boot = scope.spawn(|| host.boot("x"));
+        host.begun(1);
+        let open = scope.spawn(|| host.open());
+        host.begun(2);
+        let third = host.boot("y");
+        host.set(None, Goes::Up);
+        assert!(third.as_ref().is_err_and(|e| e.contains("cap android_boots: 2 Android boots are in progress")), "{third:?}");
+        boot.join().expect("no panic").expect("boots");
+        open.join().expect("no panic").expect("opens");
+    });
+    assert_eq!(host.running(), 3);
+}
+
+#[test]
+fn a_failed_boot_gives_its_place_back() {
+    let host = Host::new("fails", &["a"], &["x", "y"], &json!({"ceiling": 2}));
+    host.set(Some("x"), Goes::Fails);
+    assert!(host.boot("x").expect_err("fails").contains("the emulator exited"));
+    assert_eq!(host.places(), Vec::<Vec<String>>::new());
+    host.boot("y").expect("the place is free");
+    // In a `boot_many`, as each device fails: the others still boot.
+    let host = Host::new("fails-many", &["a"], &["x", "y", "z"], &json!({"ceiling": 3}));
+    host.set(None, Goes::Held);
+    std::thread::scope(|scope| {
+        let many = scope.spawn(|| host.call("boot_many", json!({"devices": ["x", "y"], "concurrency": 2, "admission": "refuse"})));
+        host.begun(2);
+        let full = host.boot("z");
+        host.set(Some("x"), Goes::Fails);
+        host.set(Some("z"), Goes::Up);
+        let deadline = Instant::now() + LONG;
+        while host.places() != [["y"]] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (places, freed) = (host.places(), host.boot("z"));
+        host.set(None, Goes::Up);
+        assert!(full.is_err(), "{full:?}");
+        assert_eq!(places, [["y"]]);
+        freed.expect("x's place");
+        assert_eq!(many.join().expect("no panic").expect("answers")["failed"], 1);
+    });
+    assert_eq!(host.running(), 3);
+}
+
+#[test]
+fn without_a_limit_or_a_writable_book_a_boot_goes_on_without_a_place() {
+    let host = Host::new("no-limit", &["a"], &["x"], &json!({}));
+    host.boot("x").expect("boots");
+    assert!(!host.state.join("broker").exists(), "no limit, no place");
+    // A file where the book's directory belongs.
+    let host = Host::new("no-book", &["a"], &["x", "y"], &json!({"ceiling": 3}));
+    std::fs::create_dir_all(host.state.join("broker")).expect("broker");
+    std::fs::write(host.state.join("broker/places"), "").expect("a file");
+    host.boot("x").expect("boots");
+    let waited = host.call("boot", json!({"device": "y", "admission": "wait", "admission_timeout_s": 0}));
+    waited.expect("boots");
+}
+
+/// A boot that only waits takes nobody's place, and boots when one is free.
+#[test]
+fn a_waiting_boot_holds_no_place() {
+    let host = Host::new("waits", &["a", "b"], &["x", "y"], &json!({"ceiling": 2}));
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            TEST_ADMISSION_POLL.set(Some(Duration::from_millis(5)));
+            host.call("boot", json!({"device": "x", "admission": "wait", "admission_timeout_s": 60}))
+        });
+        let farm = sim_host::farm::Farm::at(host.state.join("farm"));
+        let deadline = Instant::now() + LONG;
+        while farm.queue().expect("queue").is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seen: Vec<_> = (0..10)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                host.places()
+            })
+            .collect();
+        host.stop("b");
+        waiter.join().expect("no panic").expect("boots");
+        assert!(seen.iter().all(Vec::is_empty), "{seen:?}");
+    });
+    assert_eq!(host.running(), 2);
+}
+
+/// An open and a boot that both wait for one place each get it in turn, in any order.
+#[test]
+fn a_waiting_boot_and_a_waiting_open_both_get_their_turn() {
+    for round in 0..3 {
+        let host = Host::new(&format!("both-wait-{round}"), &["a"], &["x"], &json!({"ceiling": 1}));
+        std::thread::scope(|scope| {
+            let boot = scope.spawn(|| {
+                TEST_ADMISSION_POLL.set(Some(Duration::from_millis(5)));
+                host.call("boot", json!({"device": "x", "admission": "wait", "admission_timeout_s": 60})).map(|_| host.stop("x"))
+            });
+            let open = scope.spawn(|| host.open_as(&waiting(60)).map(|out| host.stop(out["device"].as_str().expect("a device"))));
+            host.stop("a");
+            boot.join().expect("no panic").expect("boots");
+            open.join().expect("no panic").expect("opens");
+        });
+        let most = host.how.0.lock().expect("boots").most;
+        assert_eq!((host.running(), host.places().len(), most), (0, 0, 1));
+    }
+}
+
+/// Room that comes free goes to the session that waited first, and to the boot behind it only once the
+/// session has looked and left it. A session that would have no other made holds back no boot.
+#[test]
+fn a_queued_boot_lets_the_waiting_session_ahead_look_first() {
+    let req = sim_core::broker::requirement::Requirement::new(DevicePlatform::Android);
+    for makes in [true, false] {
+        let host = Host::new(&format!("looks-first-{makes}"), &["a", "b"], &["x"], &json!({"ceiling": 2}));
+        let mut session = super::super::queue::Turn::join(&host.state, &waiting(60), &req).expect("joins");
+        session.waiting(Code::DeviceCap, vec!["a".into()], makes.then_some(1));
+        std::thread::scope(|scope| {
+            let boot = scope.spawn(|| {
+                TEST_ADMISSION_POLL.set(Some(Duration::from_millis(5)));
+                host.call("boot", json!({"device": "x", "admission": "wait", "admission_timeout_s": 60}))
+            });
+            host.stop("b");
+            if makes {
+                std::thread::sleep(Duration::from_millis(200));
+                let begun = host.how.0.lock().expect("boots").begun.clone();
+                // It has looked, and doesn't take the room.
+                session.waiting(Code::DeviceCap, vec!["a".into()], Some(sim_host::farm::now_ms()));
+                assert_eq!(begun, Vec::<String>::new());
+            }
+            // Well before the boot would stop letting it look.
+            let since = Instant::now();
+            boot.join().expect("no panic").expect("boots");
+            assert!(since.elapsed() < Duration::from_secs(8), "{:?}", since.elapsed());
+        });
+        assert_eq!(host.running(), 2);
+    }
+}

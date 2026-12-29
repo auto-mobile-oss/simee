@@ -800,14 +800,34 @@ pub fn app_depth(bundle_id: &str) -> u8 {
 }
 
 /// Whether SpringBoard shows `w` over the apps, taking every touch: Control Center, whose window is
-/// there only while it is open (iOS 27.2, #4856). Notification Center needs no rule: under it the
-/// app is off the screen.
+/// there only while it is open (iOS 27.2, #4856), or the cover sheet (`cover_sheet`).
 pub fn covers_apps(w: &Window) -> bool {
+    control_center(w) || cover_sheet(w)
+}
+
+/// Control Center, which is over the keyboard too.
+pub(crate) fn control_center(w: &Window) -> bool {
     w.kind == WindowKind::System && w.class.as_deref() == Some("SBControlCenterWindow")
 }
 
-/// The focus: Control Center over the apps, with no alert up; an element being edited (and its
-/// window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
+/// SpringBoard's window for Notification Center and the lock screen.
+pub const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
+/// What an open cover sheet holds: the tray's clock (what an empty tray shows), its list, or one of
+/// the list's cells (iOS 26.5 gives the list no name, and drops the clock once it is scrolled).
+pub const COVER_SHEET_MARKERS: [&str; 3] = ["combined-list-view", "lockscreen-date-view", "ListCell"];
+
+/// The open cover sheet: Notification Center or the lock screen. iOS 27.2 takes the app under it off
+/// the screen; iOS 26.5 still lists that app (#5850). The keyboard is above it: a notification is
+/// replied to there.
+pub(crate) fn cover_sheet(w: &Window) -> bool {
+    fn marked(n: &A11yNode) -> bool {
+        n.identifier.as_deref().is_some_and(|i| COVER_SHEET_MARKERS.contains(&i)) || n.children.iter().any(marked)
+    }
+    w.kind == WindowKind::System && w.class.as_deref() == Some(COVER_SHEET_WINDOW) && marked(&w.root)
+}
+
+/// The focus: Control Center or the cover sheet over the apps, with no alert up and nothing edited in
+/// it; an element being edited (and its window); else an alert window (it takes the touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
@@ -818,8 +838,14 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
             .position(|w| w.kind == WindowKind::Application && w.bundle_id.as_deref().map_or(0, app_depth) == depth)
             .map(|i| (i, None))
     };
-    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) { None } else { windows.iter().position(covers_apps) };
+    let covering = if windows.iter().any(|w| w.kind == WindowKind::Alert) {
+        None
+    } else {
+        windows.iter().position(control_center).or_else(|| windows.iter().position(cover_sheet))
+    };
     let found = covering
+        // A reply to a notification is edited in the cover sheet itself.
+        .filter(|i| edited.as_ref().is_none_or(|(e, _)| e != i))
         .map(|i| (i, None))
         .or(edited)
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
