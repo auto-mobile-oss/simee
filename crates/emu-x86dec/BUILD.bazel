@@ -8,4 +8,10 @@ simee_library(
     crate_name = "emu_x86dec",
     crate_features = ["source"],
     optimized = True,
+    integration = {
+        "agree": "tests/agree.rs",
+    },
+    integration_data = [
+        "//:simee_emu_x86dec_integration_files",
+    ],
 )

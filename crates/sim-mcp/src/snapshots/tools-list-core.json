@@ -95,7 +95,7 @@
             "golden": {
               "properties": {
                 "created_unix": {
-                  "type": "number"
+                  "type": "integer"
                 },
                 "runtime": {
                   "type": "string"
@@ -121,7 +121,7 @@
             "lease": {
               "properties": {
                 "expires_in_s": {
-                  "type": "number"
+                  "type": "integer"
                 },
                 "owner": {
                   "type": "string"
@@ -367,13 +367,13 @@
               "predicted": {
                 "properties": {
                   "admissible": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "boot_cpu_pct": {
                     "type": "number"
                   },
                   "boot_memory_bytes": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "costs": {
                     "items": {
@@ -388,13 +388,13 @@
                     ]
                   },
                   "devices": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "idle_cpu_pct": {
                     "type": "number"
                   },
                   "idle_memory_bytes": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "load": {
                     "type": [
@@ -493,7 +493,7 @@
             "type": "object"
           },
           "procs": {
-            "type": "number"
+            "type": "integer"
           },
           "profile": {
             "type": "object"
@@ -579,10 +579,10 @@
             "type": "string"
           },
           "killed": {
-            "type": "number"
+            "type": "integer"
           },
           "swept": {
-            "type": "number"
+            "type": "integer"
           },
           "sync_error": {
             "type": "string"
@@ -903,7 +903,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "at": {
@@ -1041,7 +1041,7 @@
             "type": "string"
           },
           "elapsed_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "element": {
             "type": "object"
@@ -1053,13 +1053,13 @@
             "type": "boolean"
           },
           "moved_swipes": {
-            "type": "number"
+            "type": "integer"
           },
           "reached_end": {
             "type": "boolean"
           },
           "swipes": {
-            "type": "number"
+            "type": "integer"
           },
           "target": {
             "type": "object"
@@ -1289,7 +1289,7 @@
             "type": "string"
           },
           "settle_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "warning": {
             "type": "string"
@@ -1388,11 +1388,11 @@
             "type": "string"
           },
           "hold_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "keycodes": {
             "items": {
-              "type": "number"
+              "type": "integer"
             },
             "type": "array"
           },
@@ -1777,7 +1777,7 @@
           },
           "pid": {
             "type": [
-              "number",
+              "integer",
               "null"
             ]
           }
@@ -1936,7 +1936,7 @@
                 "type": "string"
               },
               "installed": {
-                "type": "number"
+                "type": "integer"
               }
             },
             "required": [
@@ -2093,7 +2093,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -2396,10 +2396,10 @@
                   "type": "string"
                 },
                 "seconds": {
-                  "type": "number"
+                  "type": "integer"
                 },
                 "writes": {
-                  "type": "number"
+                  "type": "integer"
                 }
               },
               "required": [

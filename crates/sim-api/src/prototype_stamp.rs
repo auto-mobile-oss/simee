@@ -50,20 +50,59 @@ fn template(p: &Value, kind: &Kind) -> Result<(PathBuf, Vec<u8>), String> {
         return Err("`template` must be absolute".into());
     }
     let explicit = given.or_else(|| std::env::var_os(prototype_template::TEMPLATE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from));
+    let (path, looked) = newest(kind, explicit);
+    let path = path.ok_or_else(|| prototype_template::not_built(kind, &looked))?;
+    let bytes = read(&path)?;
+    Ok((path, bytes))
+}
+
+/// The newest of `kind`'s templates, and where it was looked for.
+fn newest(kind: &Kind, explicit: Option<PathBuf>) -> (Option<PathBuf>, Vec<PathBuf>) {
     let looked = prototype_template::candidates(kind, explicit, std::env::current_exe().ok().as_deref());
     let found: Vec<_> = looked
         .iter()
         .filter_map(|c| std::fs::metadata(c).ok().filter(std::fs::Metadata::is_file).map(|m| (c, m)))
         .map(|(c, m)| (c.clone(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
         .collect();
-    let path = sim_core::prototype_agent::newest(&found).ok_or_else(|| prototype_template::not_built(kind, &looked))?.to_owned();
+    (sim_core::prototype_agent::newest(&found).map(ToOwned::to_owned), looked)
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let size = std::fs::metadata(&path).map_err(failed)?.len();
+    let size = std::fs::metadata(path).map_err(failed)?.len();
     if size > MAX_APK as u64 {
         return Err(format!("{} is {size} bytes; a template is at most {MAX_APK}", path.display()));
     }
-    let bytes = std::fs::read(&path).map_err(failed)?;
-    Ok((path, bytes))
+    std::fs::read(path).map_err(failed)
+}
+
+/// The templates apps are stamped from when a call names none.
+#[cfg(unix)]
+pub(crate) fn templates() -> Vec<PathBuf> {
+    let set = std::env::var_os(prototype_template::TEMPLATE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    prototype_template::TEMPLATES.iter().filter_map(|kind| newest(kind, set.clone()).0).collect()
+}
+
+/// `spec` as an app of the template at `path`, not signed: for a run of simee's own on host ART, not for a device.
+#[cfg(unix)]
+pub(crate) fn unsigned(spec: &str, path: &Path) -> Result<Vec<u8>, String> {
+    let not_one = |e: String| format!("{} can't be stamped: {e}", path.display());
+    let spec: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
+    let apk = read(path)?;
+    let template = Template::read(&apk).map_err(not_one)?;
+    let app = plan::plan(&spec, &template.capabilities, Options { label: None, icon_background: None })?;
+    let stamp = Stamp {
+        package: &app.package,
+        label: &app.label,
+        link_scheme: &app.link_scheme,
+        permissions: &app.permissions,
+        icon_background: None,
+        splash: None,
+        icon: None,
+        spec: &spec.to_string(),
+        assets: &[],
+    };
+    template.stamp(&stamp).map_err(not_one)
 }
 
 /// Refuses a spec that needs the template `wanted` when `path`, which the call or the environment named, is another.
