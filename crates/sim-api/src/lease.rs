@@ -491,24 +491,24 @@ fn undo_owner() -> String {
 }
 
 /// Gives the device `key` to the undo of the call on this thread ([`acting`]), in one step with the look at
-/// its lease: `Err` says who else holds that. It ends with [`end_undo`], or with this process.
-pub(crate) fn begin_undo(key: &str) -> Result<(), String> {
+/// its lease: `Err` says who else holds that. It ends with [`end_undo`], after `limit`, or with this process.
+pub(crate) fn begin_undo(key: &str, limit: std::time::Duration) -> Result<(), String> {
     let (conn, owner) = acting_now();
     let caller = Caller { conn, owner: owner.as_deref() };
-    // A process that can't say it lives keeps it for two minutes only.
-    let (process, ttl) = if store().is_none_or(|s| s.register().is_ok()) {
-        (Some(sim_core::device_lease_store::connection(0)), device_lease::MAX_TTL_MS)
-    } else {
-        (None, 120_000)
-    };
+    // A process that can't say it lives has the limit alone.
+    let process = store().is_none_or(|s| s.register().is_ok()).then(|| sim_core::device_lease_store::connection(0));
+    let ttl = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
     with_table(|t| t.begin_undo(key, &undo_owner(), process, caller, ttl, now_ms()))
         .map_err(|e| format!("who holds its lease can't be told ({e})"))?
         .map_err(|theirs| format!("`{theirs}` holds its lease"))
 }
 
-/// This process's undo is done with the device `key`.
-pub(crate) fn end_undo(key: &str) {
-    let _ = with_table(|t| t.end_undo(key, &undo_owner()));
+/// This process's undo is done with the device `key`; whether every table says so now.
+pub(crate) fn end_undo(key: &str) -> bool {
+    let end = |t: &mut Leases| t.end_undo(key, &undo_owner());
+    // Begun here where the shared table couldn't be read then.
+    end(&mut LOCAL.lock().unwrap_or_else(|e| e.into_inner()));
+    store().is_none_or(|s| s.update(end).is_ok())
 }
 
 /// The refusal of a call on the device `key` while an undo has it.
@@ -558,7 +558,7 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
     let check = |key: &str| {
         let now = now_ms();
-        let undo = crate::undo::is_on_this_thread(key);
+        let undo = crate::undo::is_on_this_thread(key)?;
         with_table(|t| if undo { t.check_lease(key, caller, true, now) } else { t.check(key, caller, true, now) })?
             .map_err(|r| r.message(key))
     };

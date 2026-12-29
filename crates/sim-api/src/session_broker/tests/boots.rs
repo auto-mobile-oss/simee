@@ -472,7 +472,7 @@ fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
     struct Log(Arc<Mutex<Vec<String>>>);
     impl Methods for Log {
         fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
-            assert!(crate::undo::is_on_this_thread("give-slow"), "{method} is the undo's");
+            assert_eq!(crate::undo::is_on_this_thread("give-slow"), Ok(true), "{method} is the undo's");
             assert_eq!(p["owner"], "session:1", "{method}");
             self.0.lock().expect("log").push(p["action"].as_str().unwrap_or(method).to_owned());
             Ok(Value::Null)
@@ -499,7 +499,7 @@ fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
             held.recv().expect("let go");
         });
         begins.recv().expect("it runs");
-        assert!(boot.map_err(drop).expect("free").wait(Some(crate::undo::until())).is_none());
+        assert!(boot.map_err(drop).expect("free").wait(crate::undo::until()).is_none());
         let target = Target {
             id: "give-slow",
             platform: android,

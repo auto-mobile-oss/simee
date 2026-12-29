@@ -107,7 +107,8 @@ pub struct Status {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     holder: Option<Holder>,
-    /// The undo of a canceled call that has the device, beside its lease ([`Leases::begin_undo`]).
+    /// The undo of a canceled call that has the device, beside its lease ([`Leases::begin_undo`]). An older
+    /// simee that writes the table drops it, and then the device is free for others before the undo is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undo: Option<Holder>,
     observers: BTreeSet<ConnId>,

@@ -15,11 +15,17 @@
 //!   goes on, holding the device, until it is done. So no step may be done by the call itself.
 //! - The lease table refuses everyone else: `lease::admit` for a call that names the device, and [`refuse`],
 //!   which the backends ask as a boot starts and again just before it launches the device, for the boots
-//!   that reach it another way (`boot_many`, companions, goldens, jobs).
+//!   that reach it another way (`boot_many`, companions, goldens, jobs, the desktop). `shutdown_all` with
+//!   `force` is let through: it only shuts the device down as well.
+//!
+//! An undo that hangs (a simulator service that never answers) doesn't keep the device for good: after
+//! [`hold_limit`] the lease table lets others have it, and nothing more of that undo touches it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -32,17 +38,35 @@ use crate::lease;
 /// server that shuts down gives its calls ([`crate::DRAIN`]).
 pub(crate) const LIMIT: Duration = Duration::from_secs(7);
 
+/// How long an undo may have a device: a simulator's shutdown (120 s) and deletion, an emulator that writes
+/// its disks out (600 s).
+fn hold_limit(platform: Platform) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_HOLD.get() {
+        return limit;
+    }
+    Duration::from_secs(if platform == Platform::Ios { 180 } else { 720 })
+}
+
+/// How often the end of an undo that the lease table didn't take is told it again.
+const END_AGAIN: Duration = Duration::from_millis(500);
+
 /// A device this process undoes something on: the lease table's row goes with it.
 struct Mark {
     /// The table ([`lease::table_id`]) and its key.
     at: (usize, String),
     id: u64,
+    /// When others may have it, whatever still runs ([`hold_limit`]).
+    ends: Instant,
     /// Held by the step under way.
     turn: Mutex<()>,
 }
 
-/// The [`Mark`]s of this process, by [`Mark::at`].
-static MARKS: Mutex<BTreeMap<(usize, String), (u64, Weak<Mark>)>> = Mutex::new(BTreeMap::new());
+/// [`Mark`]s and their ids, by [`Mark::at`].
+type Marks = BTreeMap<(usize, String), (u64, Weak<Mark>)>;
+
+/// The marks of this process.
+static MARKS: Mutex<Marks> = Mutex::new(BTreeMap::new());
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -54,8 +78,43 @@ impl Drop for Mark {
         // Unless it was taken again meanwhile.
         if marks.get(&self.at).is_some_and(|(id, _)| *id == self.id) {
             marks.remove(&self.at);
-            lease::end_undo(&self.at.1);
+            if !lease::end_undo(&self.at.1) {
+                end_later(self.at.clone(), self.ends);
+            }
         }
+    }
+}
+
+/// Ends the undo of the device `at` once the lease table can be written, unless another has it by then or
+/// its time is up.
+fn end_later(at: (usize, String), ends: Instant) {
+    #[cfg(test)]
+    let table = lease::test_table();
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        lease::use_table_in_test(table);
+        while Instant::now() < ends {
+            std::thread::sleep(END_AGAIN);
+            let marks = lock(&MARKS);
+            if marks.contains_key(&at) || lease::end_undo(&at.1) {
+                return;
+            }
+        }
+        warn(&format!("simee: {}: the lease table couldn't be told that its undo is over", at.1));
+    });
+}
+
+fn warn(message: &str) {
+    sim_core::serve_log::warn("sim_api", message);
+}
+
+impl Held {
+    /// Whether it is still the undo's to touch.
+    fn ours(&self) -> Result<(), String> {
+        if Instant::now() < self.0.ends {
+            return Ok(());
+        }
+        Err(format!("{} took too long to undo and was given up: it may still be shutting down", self.0.at.1))
     }
 }
 
@@ -73,13 +132,15 @@ struct Call {
 thread_local! {
     static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
     /// The devices whose undo this thread is a step of.
-    static STEPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static STEPS: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
 thread_local! {
     /// Tests: this thread's [`LIMIT`].
     pub(crate) static TEST_LIMIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// Tests: this thread's [`hold_limit`].
+    pub(crate) static TEST_HOLD: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 /// Marks the call on this thread while it lives: what its undo holds goes when the outermost ends.
@@ -120,10 +181,10 @@ pub(crate) fn until() -> Instant {
     CALL.with(|c| c.borrow_mut().as_mut().map_or(new, |call| *call.until.get_or_insert(new)))
 }
 
-/// [`until`], if the call on this thread was canceled and has begun to undo something.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-pub(crate) fn deadline() -> Option<Instant> {
-    CALL.with(|c| c.borrow().as_ref().and_then(|call| call.until))
+/// When the call on this thread stops waiting for a step on a device of `platform`: at [`until`] once it is
+/// canceled, else when the step is given up.
+pub(crate) fn answer_by(platform: Platform) -> Instant {
+    if crate::progress::call_canceled() { until() } else { Instant::now() + hold_limit(platform) }
 }
 
 /// Takes the device `id` of `platform` for the undo of the call on this thread. `Err` says who holds its
@@ -131,14 +192,18 @@ pub(crate) fn deadline() -> Option<Instant> {
 pub(crate) fn hold(platform: Platform, id: &str) -> Result<Held, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = (lease::table_id(), lease::key(platform, id));
+    // Outlives the lock: the last of a mark takes it as it goes.
+    let marked;
     let held = {
         let mut marks = lock(&MARKS);
-        if let Some(mark) = marks.get(&at).and_then(|(_, m)| m.upgrade()) {
-            Held(mark)
+        marked = marks.get(&at).and_then(|(_, m)| m.upgrade());
+        if let Some(mark) = marked.as_ref().filter(|m| Instant::now() < m.ends) {
+            Held(mark.clone())
         } else {
-            lease::begin_undo(&at.1)?;
+            let limit = hold_limit(platform);
+            lease::begin_undo(&at.1, limit)?;
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let mark = Arc::new(Mark { at: at.clone(), id, turn: Mutex::new(()) });
+            let mark = Arc::new(Mark { at: at.clone(), id, ends: Instant::now() + limit, turn: Mutex::new(()) });
             marks.insert(at, (id, Arc::downgrade(&mark)));
             Held(mark)
         }
@@ -161,10 +226,20 @@ pub(crate) struct Step<T>(Receiver<T>);
 
 impl<T> Step<T> {
     /// What it answered; `None` when it isn't done at `until`, and then it goes on without the caller.
-    pub(crate) fn wait(self, until: Option<Instant>) -> Option<T> {
-        match until {
-            None => self.0.recv().ok(),
-            Some(until) => self.0.recv_timeout(until.saturating_duration_since(Instant::now())).ok(),
+    pub(crate) fn wait(self, until: Instant) -> Option<T> {
+        self.0.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+    }
+
+    /// [`Step::wait`], also ended by a cancel of the call.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wait_unless_canceled(self, until: Instant) -> Option<T> {
+        const LOOK: Duration = Duration::from_millis(50);
+        loop {
+            match self.0.recv_timeout(until.saturating_duration_since(Instant::now()).min(LOOK)) {
+                Ok(done) => return Some(done),
+                Err(RecvTimeoutError::Timeout) if Instant::now() < until && !crate::progress::call_canceled() => {}
+                Err(_) => return None,
+            }
         }
     }
 }
@@ -189,7 +264,11 @@ pub(crate) fn start<T: Send + 'static>(platform: Platform, id: &str, step: impl 
         let _acting = lease::acting(conn, owner.as_deref());
         let done = {
             let _turn = lock(&held.0.turn);
-            STEPS.with(|s| s.borrow_mut().push(held.0.at.1.clone()));
+            if let Err(e) = held.ours() {
+                // The step before it hung, and the device may be somebody else's by now.
+                return warn(&format!("simee: {e}"));
+            }
+            STEPS.with(|s| s.borrow_mut().push(held.clone()));
             let _here = OnThisThread;
             crate::progress::undoing(step)
         };
@@ -200,15 +279,20 @@ pub(crate) fn start<T: Send + 'static>(platform: Platform, id: &str, step: impl 
     Ok(Step(rx))
 }
 
-/// Whether this thread is a step of the undo of the device `key` (the lease table's).
-pub(crate) fn is_on_this_thread(key: &str) -> bool {
-    STEPS.with(|s| s.borrow().iter().any(|k| k == key))
+/// Whether this thread is a step of the undo of the device `key` (the lease table's); `Err` when it was given up.
+pub(crate) fn is_on_this_thread(key: &str) -> Result<bool, String> {
+    STEPS.with(|s| s.borrow().iter().find(|h| h.0.at.1 == key).map_or(Ok(false), |h| h.ours().map(|()| true)))
+}
+
+/// Whether the step of an undo on this thread may still touch its device: asked between two things it does.
+pub(crate) fn still_ours() -> Result<(), String> {
+    STEPS.with(|s| s.borrow().last().map_or(Ok(()), Held::ours))
 }
 
 /// Why the device `id` of `platform` can't be booted now, whoever asks: an undo has it.
-pub(crate) fn refuse(platform: Platform, id: &str) -> Result<(), String> {
+pub fn refuse(platform: Platform, id: &str) -> Result<(), String> {
     let key = lease::key(platform, id);
-    if is_on_this_thread(&key) {
+    if is_on_this_thread(&key)? {
         return Ok(());
     }
     lease::undoing(&key).map_or(Ok(()), Err)
@@ -222,6 +306,57 @@ mod tests {
     use crate::lease::{act_in_test, acting, holder, table_test_acquire};
 
     // Ids of their own: the lease table is the process's.
+
+    const LATE: fn() -> Instant = || Instant::now() + Duration::from_secs(30);
+
+    #[test]
+    fn an_undo_that_hangs_gives_the_device_up_and_touches_it_no_more() {
+        TEST_HOLD.set(Some(Duration::from_millis(300)));
+        let (go_on, held) = channel::<()>();
+        let (begun, begins) = channel::<()>();
+        let hung = start(Android, "undo-hung", move || {
+            begun.send(()).expect("the test listens");
+            held.recv().expect("let go");
+            (still_ours(), refuse(Android, "undo-hung"))
+        });
+        begins.recv().expect("it runs");
+        let ran = Arc::new(Mutex::new(false));
+        let theirs = ran.clone();
+        let next = start(Android, "undo-hung", move || *lock(&theirs) = true).map_err(drop).expect("its own");
+        assert!(refuse(Android, "undo-hung").is_err());
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!((refuse(Android, "undo-hung"), table_test_acquire(Android, "undo-hung")), (Ok(()), Ok(())), "its time is up");
+        // Another undo of it doesn't wait for the one that hangs, nor ends with it.
+        TEST_HOLD.set(None);
+        let again = hold(Android, "undo-hung").map_err(drop).expect("free");
+        go_on.send(()).expect("it waits");
+        let (ours, mine) = hung.map_err(drop).expect("free").wait(LATE()).expect("done");
+        assert!(ours.is_err_and(|e| e.contains("may still be shutting down")) && mine.is_err());
+        assert_eq!((next.wait(LATE()), *lock(&ran)), (None, false), "a step after it doesn't run");
+        assert!(refuse(Android, "undo-hung").is_err());
+        drop(again);
+        assert_eq!(refuse(Android, "undo-hung"), Ok(()));
+    }
+
+    #[test]
+    fn an_undos_end_that_cannot_be_written_is_written_later() {
+        let dir = sim_core::scratch::Scratch::new("simee-undo-end");
+        lease::use_table_in_test(Some(Box::leak(Box::new(sim_core::device_lease_store::Store::new(dir.to_path_buf())))));
+        let undo = hold(Android, "undo-end").map_err(drop).expect("free");
+        let (table, aside) = (dir.join("leases.json"), dir.join("aside"));
+        // Nothing can read or write the table for a moment.
+        std::fs::rename(&table, &aside).expect("aside");
+        std::fs::create_dir(&table).expect("in its place");
+        drop(undo);
+        std::fs::remove_dir(&table).expect("gone");
+        std::fs::rename(&aside, &table).expect("back");
+        assert!(refuse(Android, "undo-end").is_err(), "it still says so");
+        let late = LATE();
+        while refuse(Android, "undo-end").is_err() {
+            assert!(Instant::now() < late, "never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 
     #[test]
     fn a_device_being_undone_is_the_undos_alone() {
@@ -254,7 +389,7 @@ mod tests {
         let busy = || refuse(Android, "undo-steps").is_err();
         let call = in_call();
         let quick = start(Android, "undo-steps", || refuse(Android, "undo-steps")).map_err(drop).expect("free");
-        assert_eq!(quick.wait(None), Some(Ok(())), "its own thread may");
+        assert_eq!(quick.wait(LATE()), Some(Ok(())), "its own thread may");
         assert!(busy(), "the call may have more to undo");
         let first = log.clone();
         let slow = start(Android, "undo-steps", move || {
@@ -262,14 +397,14 @@ mod tests {
             held.recv().expect("let go");
             lock(&first).push("first");
         });
-        assert!(slow.map_err(drop).expect("its own").wait(Some(Instant::now() + Duration::from_millis(50))).is_none());
+        assert!(slow.map_err(drop).expect("its own").wait(Instant::now() + Duration::from_millis(50)).is_none());
         begins.recv().expect("it runs");
         let second = log.clone();
         let last = start(Android, "undo-steps", move || lock(&second).push("second")).map_err(drop).expect("its own");
         drop(call);
         assert!(busy() && lock(&log).is_empty(), "the call has answered, and its undo goes on");
         go_on.send(()).expect("it waits");
-        last.wait(None).expect("done");
+        last.wait(LATE()).expect("done");
         assert_eq!(*lock(&log), ["first", "second"]);
         assert!(!busy());
     }
@@ -277,11 +412,10 @@ mod tests {
     #[test]
     fn the_steps_of_a_call_share_its_time() {
         let _call = in_call();
-        assert_eq!(deadline(), None);
         let first = until();
         std::thread::sleep(Duration::from_millis(5));
         let _nested = in_call();
-        assert_eq!((until(), deadline()), (first, Some(first)));
+        assert_eq!(until(), first);
         assert!(LIMIT + Duration::from_secs(2) <= crate::DRAIN, "a server that shuts down waits for it");
     }
 

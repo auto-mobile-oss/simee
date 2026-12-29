@@ -544,6 +544,7 @@ pub use table_hash::{method_hashes, table_hash};
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
+pub use undo::refuse as refuse_undone;
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
 /// and `xcode-select` asked for, and from the plan saved under its token the step count and every

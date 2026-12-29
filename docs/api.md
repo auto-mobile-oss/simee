@@ -278,8 +278,10 @@ over a device belongs to the undo alone, `simee-undo-<pid>` in the lists: a call
 down, delete or lease it is refused with `device_owned_by_other` and told to try again in a few seconds,
 also when it names the owner of the device's own lease (`force` included). The call answers within about
 7 s of the cancel. What isn't done by then (a shutdown, a clone's deletion, a session's device going back to
-its pool) is named in the error and goes on, and the device stays the undo's until it is over. Every other
-method runs to its end.
+its pool) is named in the error and goes on, and the device stays the undo's until it is over, or for 3
+minutes at most (12 on Android, whose emulator may have disks to write out): a shutdown that hangs keeps
+nobody out for longer. `shutdown_all` with `force` shuts such a device down too. Every other method runs to
+its end.
 
 A `session_open` with a `request_id` may be asked again on a new connection: it waits for the
 canceled one to undo itself, then opens the session. On Windows a pipe doesn't say that its client has

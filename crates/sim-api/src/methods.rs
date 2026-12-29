@@ -6230,7 +6230,7 @@ impl SetHost for LiveSet<'_> {
 
     fn shut_down(&mut self, c: &crate::links::Companion) -> Result<(), String> {
         let (fleet, platform, id) = (Fleet::of(self.s), c.platform, c.id.clone());
-        let until = call_canceled().then(crate::undo::until);
+        let until = crate::undo::answer_by(platform);
         let stopping = crate::undo::start(platform, &c.id, move || {
             dispatch(&mut fleet.session(), "shutdown", &json!({"device": id, "platform": platform.as_str()})).map(drop)
         });
@@ -6700,7 +6700,7 @@ fn undo_boots(
             })
         })
         .collect();
-    begun.into_iter().map(|step| step.map_or_else(|theirs| theirs, |step| step.wait(Some(until)).unwrap_or(Undone::Slow))).collect()
+    begun.into_iter().map(|step| step.map_or_else(|theirs| theirs, |step| step.wait(until).unwrap_or(Undone::Slow))).collect()
 }
 
 /// [`undo_boots`] for one device.
@@ -6720,6 +6720,9 @@ fn undo_boot(fleet: &impl Booter, platform: Platform, id: &str, boots: &impl Boo
     }
     let mut tried = std::time::Instant::now();
     loop {
+        if let Err(given_up) = crate::undo::still_ours() {
+            return Undone::Failed(given_up);
+        }
         match boots.ended(id) {
             None => {}
             Some(Ended::CameUp) => return said(stop()),

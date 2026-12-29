@@ -178,13 +178,29 @@ trait Devices {
     fn delete(&self, udid: &str) -> Result<(), String>;
     /// Why it can't be touched now ([`kept_mid_boot`]).
     fn stuck(&self, udid: &str) -> Option<String>;
+    /// The same devices for another thread.
+    fn apart(&self) -> Apart;
 }
 
-struct Service<'a>(&'a Context);
+/// Runs what it is given on [`Devices`] made on the thread it is called on; `Err` when they can't be reached.
+type Apart = Box<dyn FnOnce(&mut dyn FnMut(&dyn Devices)) -> Result<(), String> + Send>;
+
+struct Service<'a> {
+    ctx: &'a Context,
+    set: Result<Option<String>, String>,
+    open: super::Opener,
+}
+
+impl Service<'_> {
+    fn of(s: &mut Session) -> Result<Service<'_>, String> {
+        let (set, open) = (s.set(), s.opener());
+        Ok(Service { ctx: s.ctx()?, set, open })
+    }
+}
 
 impl Devices for Service<'_> {
     fn create(&self, name: &str, device_type: &str, runtime: &str) -> Result<String, String> {
-        self.0.create(name, device_type, runtime).map(|d| d.info().udid).map_err(err)
+        self.ctx.create(name, device_type, runtime).map(|d| d.info().udid).map_err(err)
     }
 
     fn boot(&self, udid: &str, p: &Value, launched: &Cell<bool>) -> Result<Value, String> {
@@ -195,21 +211,19 @@ impl Devices for Service<'_> {
             }
             crate::progress::launching().inspect(|()| launched.set(true))
         };
-        boot_device(&self.0.device(udid).map_err(err)?, &plan, &launching, &crate::progress::call_canceled)
+        boot_device(&self.ctx.device(udid).map_err(err)?, &plan, &launching, &crate::progress::call_canceled)
     }
 
     fn is_off(&self, udid: &str) -> Option<bool> {
-        self.0.device(udid).ok().map(|d| d.state() == DeviceState::Shutdown)
+        self.ctx.device(udid).ok().map(|d| d.state() == DeviceState::Shutdown)
     }
 
     fn shut_down(&self, udid: &str) -> Result<(), String> {
-        let d = self.0.device(udid).map_err(err)?;
+        let d = self.ctx.device(udid).map_err(err)?;
         shutdown_device(&d)?;
         let since = Instant::now();
-        // A canceled call answers in time.
-        let deadline = crate::undo::deadline().map_or(since + SHUTDOWN, |d| d.min(since + SHUTDOWN));
         while d.state() != DeviceState::Shutdown {
-            if Instant::now() >= deadline {
+            if since.elapsed() >= SHUTDOWN {
                 return Err(format!("it didn't shut down within {} s", since.elapsed().as_secs()));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -218,17 +232,27 @@ impl Devices for Service<'_> {
     }
 
     fn delete(&self, udid: &str) -> Result<(), String> {
-        self.0.delete(&self.0.device(udid).map_err(err)?).map_err(err)
+        self.ctx.delete(&self.ctx.device(udid).map_err(err)?).map_err(err)
     }
 
     fn stuck(&self, udid: &str) -> Option<String> {
         kept_mid_boot(udid, &boot_watch::WATCHDOG)
     }
+
+    fn apart(&self) -> Apart {
+        // The service's objects stay on the thread that made them.
+        let (set, open) = (self.set.clone(), self.open.clone());
+        Box::new(move |f| {
+            let mut s = Session::with_opener(open);
+            s.use_set(set);
+            f(&Service::of(&mut s)?);
+            Ok(())
+        })
+    }
 }
 
 /// Shuts down a device this call `launched`, if it is on. `Err` is why it was left as it is: its
-/// boot call is still outstanding, or another call booted it. The caller holds it for its undo
-/// ([`hold`]).
+/// boot call is still outstanding, or another call booted it. A step of its undo ([`step`]).
 fn stop_ours(devices: &dyn Devices, udid: &str, launched: bool) -> Result<(), String> {
     if let Some(kept) = devices.stuck(udid) {
         return Err(kept);
@@ -242,9 +266,35 @@ fn stop_ours(devices: &dyn Devices, udid: &str, launched: bool) -> Result<(), St
     crate::progress::undoing(|| devices.shut_down(udid)).map_err(|e| format!("{KEPT}: shutting {udid} down failed ({e})"))
 }
 
-/// `udid` held while this call undoes it, or why it is left as it is: another owner has leased it.
-fn hold(udid: &str) -> Result<crate::undo::Held, String> {
-    crate::undo::hold(Platform::Ios, udid).map_err(|theirs| left_to(udid, &theirs))
+/// Begins `what` on `udid` as a step of its undo ([`crate::undo::start`]), on a thread of its own: the call
+/// waits for it no longer than it may. `Err` says why the device is left as it is: another owner has leased it.
+fn step<T: Send + 'static>(
+    devices: &dyn Devices,
+    udid: &str,
+    what: impl FnOnce(&dyn Devices) -> Result<T, String> + Send + 'static,
+) -> Result<crate::undo::Step<Result<T, String>>, String> {
+    let apart = devices.apart();
+    let run = move || {
+        let (mut what, mut done) = (Some(what), None);
+        apart(&mut |devices| done = what.take().map(|what| what(devices)))?;
+        done.unwrap_or_else(|| Err("the device couldn't be reached".to_owned()))
+    };
+    crate::undo::start(Platform::Ios, udid, run).map_err(|theirs| left_to(udid, &theirs))
+}
+
+/// [`step`], and what came of it by the time the call answers.
+fn undone<T: Send + 'static>(
+    devices: &dyn Devices,
+    udid: &str,
+    what: impl FnOnce(&dyn Devices) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let begun = step(devices, udid, what)?;
+    begun.wait(crate::undo::answer_by(Platform::Ios)).unwrap_or_else(|| Err(goes_on(udid)))
+}
+
+/// What is said of a device whose undo goes on after the call.
+fn goes_on(udid: &str) -> String {
+    format!("{KEPT} for now: {udid} is still being shut down or deleted, so it may be left behind")
 }
 
 fn left_to(udid: &str, theirs: &str) -> String {
@@ -254,11 +304,16 @@ fn left_to(udid: &str, theirs: &str) -> String {
 /// Deletes a device a build or a farm made and couldn't finish, shutting it down first
 /// ([`stop_ours`]). One that won't shut down is still tried: the service may delete it.
 fn discard(devices: &dyn Devices, udid: &str, launched: bool) -> String {
-    let _held = match hold(udid) {
-        Ok(held) => held,
-        Err(kept) => return kept,
-    };
+    let id = udid.to_owned();
+    undone(devices, udid, move |devices| Ok(discard_here(devices, &id, launched))).unwrap_or_else(|why| why)
+}
+
+/// [`discard`] on this thread, a step of the device's undo.
+fn discard_here(devices: &dyn Devices, udid: &str, launched: bool) -> String {
     let stopped = stop_ours(devices, udid, launched);
+    if let Err(given_up) = crate::undo::still_ours() {
+        return format!("{KEPT}: {given_up}");
+    }
     if let Err(kept) = stopped
         && (devices.stuck(udid).is_some() || !launched)
     {
@@ -314,7 +369,7 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         rebuild,
         keep,
     };
-    ensure_in(&Service(ctx), &state, &want, p)
+    ensure_in(&Service::of(s)?, &state, &want, p)
 }
 
 /// The golden a `golden_ensure` asks for, its names resolved.
@@ -382,7 +437,16 @@ fn boot_once(devices: &dyn Devices, udid: &str, p: &Value, keep: bool) -> Result
         if crate::progress::call_canceled() {
             return Err(format!("{} after the boot", crate::settle::CANCELED));
         }
-        devices.shut_down(udid)?;
+        // A step too: a cancel doesn't wait for it, and what undoes the golden then comes after it.
+        let id = udid.to_owned();
+        let down = step(devices, udid, move |devices| devices.shut_down(&id))?;
+        down.wait_unless_canceled(crate::undo::answer_by(Platform::Ios)).unwrap_or_else(|| {
+            Err(if crate::progress::call_canceled() {
+                format!("{} while it was shut down", crate::settle::CANCELED)
+            } else {
+                "it didn't shut down in time".to_owned()
+            })
+        })?;
         Ok(timed)
     };
     run().map_err(|why| Failed { why, launched: launched.get() })
@@ -412,7 +476,8 @@ fn settle_again(devices: &dyn Devices, state: &Path, want: &Want, p: &Value, mut
     let what = format!("settling the kept golden {} ({}) again", g.name, g.udid);
     let start = Instant::now();
     let boot = boot_once(devices, &g.udid, p, true).map_err(|failed| {
-        let left = match hold(&g.udid).and_then(|_held| stop_ours(devices, &g.udid, failed.launched)) {
+        let (id, launched) = (g.udid.clone(), failed.launched);
+        let left = match undone(devices, &g.udid, move |devices| stop_ours(devices, &id, launched)) {
             Ok(()) => "it is shut down and still kept, unsettled".to_owned(),
             Err(why) => why,
         };
@@ -665,17 +730,10 @@ fn unsettled_warning(g: &Golden) -> Option<String> {
 /// whole or was canceled. What it did; `None` when there were none, but for a boot that keeps none.
 pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan, keep: &[String]) -> Option<String> {
     let made = made_but(plan, keep)?;
-    let (set, open) = (s.set(), s.opener());
-    let discard_one = move |udid: &str| {
-        // On this thread: the service's objects stay on the one that made them.
-        let mut s = Session::with_opener(open.clone());
-        s.use_set(set.clone());
-        match s.ctx() {
-            Ok(ctx) => discard_if_there(&Service(ctx), udid),
-            Err(e) => Some(format!("{KEPT}: {udid} couldn't be reached to delete it ({e})")),
-        }
-    };
-    Some(discard_made(&made, crate::progress::call_canceled().then(crate::undo::until), discard_one))
+    Some(match Service::of(s) {
+        Ok(devices) => discard_made(&devices, &made),
+        Err(e) => format!("the clones it made couldn't be reached to delete them ({e})"),
+    })
 }
 
 /// The clones `plan` made but those in `keep`; `None` when all of them are kept.
@@ -684,28 +742,24 @@ fn made_but(plan: &ClonePlan, keep: &[String]) -> Option<Vec<String>> {
     (!made.is_empty() || keep.is_empty()).then_some(made)
 }
 
-/// [`discard`]s a clone; `None` when it is gone already.
-fn discard_if_there(devices: &dyn Devices, udid: &str) -> Option<String> {
-    devices.is_off(udid).map(|_| discard(devices, udid, true))
-}
-
-/// Shuts down and deletes the clones `made` with `discard_one`, all at once, each as a step of its undo
-/// ([`crate::undo::start`]); what became of them by `until`.
-fn discard_made(made: &[String], until: Option<Instant>, discard_one: impl Fn(&str) -> Option<String> + Clone + Send + 'static) -> String {
+/// Shuts down and deletes the clones `made`, but those that are gone already, all at once, each as a [`step`]
+/// of its undo; what became of them by the time the call answers.
+fn discard_made(devices: &dyn Devices, made: &[String]) -> String {
+    let until = crate::undo::answer_by(Platform::Ios);
     let begun: Vec<_> = made
         .iter()
         .map(|udid| {
-            let (one, id) = (discard_one.clone(), udid.clone());
-            (udid, crate::undo::start(Platform::Ios, udid, move || one(&id)))
+            let id = udid.clone();
+            (udid, step(devices, udid, move |devices| Ok(devices.is_off(&id).map(|_| discard_here(devices, &id, true)))))
         })
         .collect();
     let outcomes: Vec<String> = begun
         .into_iter()
-        .filter_map(|(udid, step)| match step {
-            Ok(step) => {
-                step.wait(until).unwrap_or_else(|| Some(format!("{KEPT} for now: {udid} is still being deleted, so it may be left")))
-            }
-            Err(theirs) => Some(left_to(udid, &theirs)),
+        .filter_map(|(udid, step)| match step.map(|step| step.wait(until)) {
+            Ok(Some(Ok(outcome))) => outcome,
+            Ok(Some(Err(why))) => Some(format!("{KEPT}: {udid}: {why}")),
+            Ok(None) => Some(goes_on(udid)),
+            Err(theirs) => Some(theirs),
         })
         .collect();
     clones_discarded(&outcomes, made.len())
@@ -786,11 +840,14 @@ mod tests {
 
     /// Simulators by UDID, on or off, whose boots come up at once and settle or never do. The
     /// settle wait is the real one, on [`never_quiet`](crate::settle::tests::never_quiet)'s tree.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Fake {
-        on: Mutex<BTreeMap<String, bool>>,
-        log: Mutex<Vec<String>>,
-        settles: AtomicBool,
+        on: Arc<Mutex<BTreeMap<String, bool>>>,
+        log: Arc<Mutex<Vec<String>>>,
+        settles: Arc<AtomicBool>,
+        /// A shutdown takes until this ends, and `go_on` tells it.
+        slow: Arc<Mutex<bool>>,
+        go_on: Arc<std::sync::Condvar>,
         /// Another call boots the device just before this one would.
         taken: bool,
     }
@@ -844,6 +901,11 @@ mod tests {
 
         fn shut_down(&self, udid: &str) -> Result<(), String> {
             assert!(!crate::progress::call_canceled(), "a canceled call's shutdown must run");
+            let slow = self.slow.lock().expect("slow");
+            if *slow {
+                self.did("shutting down", udid);
+                drop(self.go_on.wait_while(slow, |slow| *slow).expect("slow"));
+            }
             self.on.lock().expect("on").insert(udid.to_owned(), false);
             self.did("shutdown", udid);
             Ok(())
@@ -857,6 +919,14 @@ mod tests {
 
         fn stuck(&self, _: &str) -> Option<String> {
             None
+        }
+
+        fn apart(&self) -> Apart {
+            let devices = self.clone();
+            Box::new(move |f| {
+                f(&devices);
+                Ok(())
+            })
         }
     }
 
@@ -874,7 +944,11 @@ mod tests {
     }
 
     fn state_dir(tag: &str) -> sim_core::scratch::Scratch {
-        sim_core::scratch::Scratch::new(&format!("simee-golden-{tag}"))
+        let dir = sim_core::scratch::Scratch::new(&format!("simee-golden-{tag}"));
+        // A lease table of its own too: other tests' devices have the same UDIDs.
+        let table = sim_core::device_lease_store::Store::new(dir.join("leases"));
+        crate::lease::use_table_in_test(Some(Box::leak(Box::new(table))));
+        dir
     }
 
     /// Nobody holds the build lock in `state`.
@@ -953,7 +1027,7 @@ mod tests {
 
     #[test]
     fn a_device_another_call_booted_is_left_running() {
-        let (state, fake) = (state_dir("taken"), Fake { taken: true, settles: true.into(), ..Fake::default() });
+        let (state, fake) = (state_dir("taken"), Fake { taken: true, settles: Arc::new(true.into()), ..Fake::default() });
         let e = ensure_in(&fake, &state, &want(true), &json!({})).expect_err("not ours");
         assert!(e.contains("another call booted the device") && e.ends_with("so it was left as it is"), "{e}");
         assert_eq!(fake.log(), ["create U-1", "boot U-1"]);
@@ -1001,7 +1075,7 @@ mod tests {
 
     #[test]
     fn an_unsettled_rebuild_never_replaces_a_settled_golden() {
-        let (state, fake) = (state_dir("rebuild"), Fake { settles: true.into(), ..Fake::default() });
+        let (state, fake) = (state_dir("rebuild"), Fake { settles: Arc::new(true.into()), ..Fake::default() });
         ensure_in(&fake, &state, &want(false), &json!({})).expect("built");
         fake.settles.store(false, Ordering::SeqCst);
         fake.log();
@@ -1027,7 +1101,7 @@ mod tests {
             slots: Mutex::new(Slots::new(names.to_vec())),
             locks: Mutex::new(None),
         };
-        let fake = Arc::new(Fake::default());
+        let fake = Fake::default();
         // The first runs and is kept, the second runs, the third was made as the call was canceled.
         for (n, on) in [(1, true), (2, true), (3, false)] {
             plan.record(&names[n - 1], Outcome::Made { udid: format!("clone-{n}"), clone_s: 1.0 });
@@ -1037,9 +1111,7 @@ mod tests {
         assert_eq!(plan.udid_of("c 2").as_deref(), Some("clone-2"));
         let keep = ["clone-1".to_owned()];
         let made = made_but(&plan, &keep).expect("two to delete");
-        let theirs = fake.clone();
-        let one = move |udid: &str| discard_if_there(&*theirs, udid);
-        assert_eq!(discard_made(&made, None, one), "2 of the 2 clones it made were deleted");
+        assert_eq!(discard_made(&fake, &made), "2 of the 2 clones it made were deleted");
         let mut log = fake.log();
         log.sort();
         assert_eq!(log, ["delete clone-2", "delete clone-3", "shutdown clone-2"]);
@@ -1047,41 +1119,67 @@ mod tests {
         assert_eq!(made_but(&plan, &[1, 2, 3].map(|n| format!("clone-{n}"))), None, "nothing to say");
     }
 
-    #[test]
-    fn clones_that_take_long_to_delete_are_named_in_time_and_deleted_after() {
-        let made = ["late-1", "late-2"].map(str::to_owned);
-        let (go_on, held) = std::sync::mpsc::channel::<()>();
-        let (held, log) = (Arc::new(Mutex::new(held)), Arc::new(Mutex::new(Vec::new())));
-        let theirs = log.clone();
-        let one = move |udid: &str| {
-            if udid == "late-1" {
-                held.lock().expect("held").recv().expect("let go");
-            }
-            theirs.lock().expect("log").push(udid.to_owned());
-            Some("the device was deleted".to_owned())
-        };
+    /// Runs `call`, canceled once `fake` began a shutdown that takes until the call has answered: its answer,
+    /// which comes in time, and what `fake` did after it.
+    fn slow_to_go(fake: &Fake, udid: &str, call: impl FnOnce() -> String) -> (String, Vec<String>) {
+        *fake.slow.lock().expect("slow") = true;
+        crate::undo::TEST_LIMIT.set(Some(Duration::from_millis(300)));
+        let theirs = fake.clone();
+        let begun = move || theirs.log.lock().expect("log").iter().any(|l| l.starts_with("shutting down"));
         let since = Instant::now();
-        let said = discard_made(&made, Some(since + Duration::from_secs(1)), one);
-        assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
-        assert!(said.starts_with("1 of the 2 clones it made were deleted; ") && said.contains("late-1 is still being deleted"), "{said}");
-        assert!(crate::undo::refuse(Platform::Ios, "late-1").is_err(), "nobody boots it meanwhile");
-        go_on.send(()).expect("it waits");
-        while crate::undo::refuse(Platform::Ios, "late-1").is_err() {
+        let said = {
+            let _call = crate::undo::in_call();
+            crate::with_call_hooks(crate::CallHooks { canceled: Box::new(begun), progress: Box::new(|_| {}) }, call)
+        };
+        assert!(since.elapsed() < Duration::from_secs(8), "{:?}", since.elapsed());
+        assert!(crate::undo::refuse(Platform::Ios, udid).is_err(), "nobody boots it meanwhile: {said}");
+        fake.log();
+        *fake.slow.lock().expect("slow") = false;
+        fake.go_on.notify_all();
+        while crate::undo::refuse(Platform::Ios, udid).is_err() {
             assert!(since.elapsed() < Duration::from_secs(30), "never given up");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(*log.lock().expect("log"), ["late-2", "late-1"]);
+        (said, fake.log())
+    }
+
+    #[test]
+    fn clones_that_take_long_to_delete_are_named_in_time_and_deleted_after() {
+        let (_state, fake) = (state_dir("late"), Fake::default());
+        fake.on.lock().expect("on").extend([("late-1".to_owned(), true), ("late-2".to_owned(), false)]);
+        let (said, after) = slow_to_go(&fake, "late-1", || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // Canceled from the start, as its boot was.
+            fake.did("shutting down", "the boot's");
+            while !crate::progress::call_canceled() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            discard_made(&fake, &["late-1", "late-2"].map(str::to_owned))
+        });
+        assert!(said.starts_with("1 of the 2 clones it made were deleted; ") && said.contains("late-1 is still being"), "{said}");
+        assert_eq!(after, ["shutdown late-1", "delete late-1"]);
+    }
+
+    #[test]
+    fn a_golden_canceled_while_it_shuts_down_answers_in_time_and_is_deleted_after() {
+        let (state, fake) = (state_dir("slow"), Fake { settles: Arc::new(true.into()), ..Fake::default() });
+        let (said, after) = slow_to_go(&fake, "U-1", || ensure_in(&fake, &state, &want(false), &json!({})).expect_err("canceled"));
+        assert!(said.starts_with("canceled while it was shut down") && said.contains("U-1 is still being shut down"), "{said}");
+        assert_eq!(after, ["shutdown U-1", "delete U-1"]);
+        assert!(reg::read(&state).expect("registry").goldens.is_empty());
+        assert_lock_free(&state);
     }
 
     #[test]
     fn a_golden_another_owner_leased_meanwhile_is_kept_when_canceled() {
         let (state, fake) = (state_dir("leased"), Fake::default());
-        // A UDID of its own: the lease table is the process's.
+        let table = crate::lease::test_table();
         fake.on.lock().expect("on").extend((1..=6).map(|n| (format!("gone-{n}"), false)));
         let hooks = crate::CallHooks { canceled: Box::new(|| crate::lease::holder("u-7").is_some()), progress: Box::new(|_| {}) };
         let e = std::thread::scope(|scope| {
             scope.spawn(|| {
                 settling(&fake);
+                crate::lease::use_table_in_test(table);
                 crate::lease::act_in_test("acquire", "u-7", "someone-else");
             });
             crate::with_call_hooks(hooks, || ensure_in(&fake, &state, &want(false), &json!({}))).expect_err("canceled")

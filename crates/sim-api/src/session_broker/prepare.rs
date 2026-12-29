@@ -338,7 +338,7 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
     let _acting = crate::lease::acting(None, Some(target.owner));
     match crate::undo::start(platform, target.id, step) {
         Ok(step) => step
-            .wait(Some(crate::undo::until()))
+            .wait(crate::undo::until())
             .unwrap_or_else(|| vec![format!("{} is still being given back, so it may be left running", target.id)]),
         Err(theirs) => vec![format!("{theirs}, so {} was left as it is", target.id)],
     }
