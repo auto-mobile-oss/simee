@@ -106,8 +106,45 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
     throw android.system.GaiException("android_getaddrinfo", android.system.OsConstants.EAI_NODATA)
   }
 
+  /**
+   * What an app has for a datagram socket where the sandbox allows none (Linux; a Mac's allows one that reaches nobody): an
+   * end of a pair whose other end says nothing, and the options it was given.
+   */
+  private class Deaf(val other: java.io.FileDescriptor) {
+    val options = HashMap<Pair<Int, Int>, Int>()
+  }
+
+  private val deaf = HashMap<Int, Deaf>()
+
+  private fun deaf(fd: java.io.FileDescriptor?) = synchronized(deaf) { deaf[number(fd)] }
+
+  override fun socket(domain: Int, type: Int, protocol: Int): java.io.FileDescriptor {
+    try {
+      return super.socket(domain, type, protocol)
+    } catch (e: android.system.ErrnoException) {
+      val inet = domain == android.system.OsConstants.AF_INET || domain == android.system.OsConstants.AF_INET6
+      val kind = type and (android.system.OsConstants.SOCK_CLOEXEC or field(android.system.OsConstants::class.java, "SOCK_NONBLOCK").getInt(null)).inv()
+      if (e.errno != android.system.OsConstants.EPERM || !inet || kind != android.system.OsConstants.SOCK_DGRAM) throw e
+      val (own, other) = java.io.FileDescriptor() to java.io.FileDescriptor()
+      super.socketpair(android.system.OsConstants.AF_UNIX, android.system.OsConstants.SOCK_STREAM or (type and kind.inv()), 0, own, other)
+      synchronized(deaf) { deaf[number(own)] = Deaf(other) }
+      return own
+    }
+  }
+
+  override fun getsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int): Int {
+    val d = deaf(fd) ?: return super.getsockoptInt(fd, level, option)
+    if (level == android.system.OsConstants.SOL_SOCKET && option == android.system.OsConstants.SO_TYPE) return android.system.OsConstants.SOCK_DGRAM
+    return synchronized(d) { d.options[level to option] } ?: if (level == android.system.OsConstants.SOL_SOCKET) super.getsockoptInt(fd, level, option) else 0
+  }
+
+  override fun setsockoptGroupReq(fd: java.io.FileDescriptor?, level: Int, option: Int, value: android.system.StructGroupReq?) {
+    if (deaf(fd) == null) super.setsockoptGroupReq(fd, level, option, value)
+  }
+
   /** Each datagram socket asks to get what is sent to its own groups only. A Mac has no such option, and here nothing is sent. */
   override fun setsockoptInt(fd: java.io.FileDescriptor?, level: Int, option: Int, value: Int) {
+    deaf(fd)?.let { d -> return synchronized(d) { d.options[level to option] = value } }
     val own = field(android.system.OsConstants::class.java, "IP_MULTICAST_ALL").getInt(null)
     if (level == android.system.OsConstants.IPPROTO_IP && option == own && value == 0 && super.uname().sysname != "Linux") return
     super.setsockoptInt(fd, level, option, value)
@@ -121,7 +158,7 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
   private fun number(fd: java.io.FileDescriptor?) = if (fd == null) -1 else descriptor.getInt(fd)
 
   override fun bind(fd: java.io.FileDescriptor?, address: java.net.InetAddress?, port: Int) {
-    if (super.getsockoptInt(fd, android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_TYPE) != android.system.OsConstants.SOCK_DGRAM) return super.bind(fd, address, port)
+    if (getsockoptInt(fd, android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_TYPE) != android.system.OsConstants.SOCK_DGRAM) return super.bind(fd, address, port)
     StoodIn.add(StoodIn.OUTSIDE, "the network: a port to receive on")
     synchronized(bound) {
       val taken = bound.values.map { it.port }
@@ -134,6 +171,7 @@ class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
 
   override fun close(fd: java.io.FileDescriptor?) {
     synchronized(bound) { bound.remove(number(fd)) }
+    synchronized(deaf) { deaf.remove(number(fd)) }?.let { super.close(it.other) }
     super.close(fd)
   }
 

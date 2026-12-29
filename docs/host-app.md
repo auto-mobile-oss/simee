@@ -53,7 +53,8 @@ shell's environment and none of your open files. The answer has `sandboxed: true
   `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
   `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
   Another process's `/proc/PID`, with its memory and environment, is not there to read.
-- What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
+- What the filter refuses (with `EPERM`) besides all of `socket` (Java code that opens a datagram socket gets one that
+  nothing reaches, made of a pair of the process's own; sending fails as without a network): connecting, binding and accepting on an inherited
   socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
   names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
   `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
