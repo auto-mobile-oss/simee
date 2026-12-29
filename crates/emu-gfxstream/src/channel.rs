@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Error, Renderer, Result, macho};
+use super::{ChannelRead, ChannelWrite, Error, Renderer, Result, macho};
 
 /// `gfxstream::SmallFixedVector<char, 512>`, the channel's `Buffer`: begin, end and capacity,
 /// then 512 bytes in place. Heap storage (`malloc`, freed with `free`) when larger. `begin`
@@ -199,28 +199,6 @@ fn first_found(names: &[&'static str], lookup: impl Fn(&'static str) -> *mut c_v
         .map(|name| lookup(name))
         .find(|p| !p.is_null())
         .ok_or_else(|| Error::Symbol(names.first().map_or("", |n| n.trim_end_matches('\0'))))
-}
-
-/// What [`RenderChannel::read`] got.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ChannelRead {
-    /// This many bytes were appended.
-    Data(usize),
-    /// Nothing within the timeout.
-    Timeout,
-    /// The channel is stopped and drained.
-    Closed,
-}
-
-/// What [`RenderChannel::try_write`] did.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ChannelWrite {
-    /// The render thread has the bytes.
-    Done,
-    /// Its queue is full; nothing was taken.
-    Full,
-    /// The channel is stopped (or the bytes couldn't be copied).
-    Stopped,
 }
 
 /// One guest GLES connection and its render thread on the host. Calls may come from any

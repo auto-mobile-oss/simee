@@ -144,8 +144,10 @@ class ActResult(_ActResult, total=False):
     ax_error: int
     backend_used: str
     custom_actions: List[str]
+    gesture: str
     link: Optional[str]  # None or absent: no value
     no_tap: str
+    note: str
     secure: bool
     settle: Dict[str, Any]
     system_alerts: Dict[str, Any]
@@ -918,6 +920,7 @@ class BootManyResult(_BootManyResult, total=False):
     concurrency_why: str
     pacing: Pacing
     parked: int
+    warning: str
 
 
 class BootManyResultClonedItem(TypedDict):
@@ -932,6 +935,7 @@ class _BootManyResultDevicesItem(TypedDict):
 
 class BootManyResultDevicesItem(_BootManyResultDevicesItem, total=False):
     boot_s: float
+    busiest: List[Busy]
     console_port: int
     done_s: float
     error: str
@@ -949,6 +953,7 @@ class BootResult(TypedDict, total=False):
     background_cpu_pct: Optional[float]  # None or absent: no value
     background_cpu_s: float
     boot_s: float
+    busiest: List[Dict[str, Any]]
     cpu_pct: Optional[float]  # None or absent: no value
     cpu_s: float
     device: str
@@ -986,6 +991,12 @@ class BuildAppResult(_BuildAppResult, total=False):
     artifacts: List[str]
     errors: List[str]
     exit_code: int
+
+
+class Busy(TypedDict):
+    cpu_pct: float
+    name: Optional[str]
+    pid: int
 
 
 class _ButtonResult(TypedDict):
@@ -2742,6 +2753,7 @@ class _Golden(TypedDict):
     runtime: str
     runtime_build: str
     set: Optional[str]
+    settled: bool
     stale_reason: Optional[str]
     udid: str
     valid: bool
@@ -2750,6 +2762,7 @@ class _Golden(TypedDict):
 
 class Golden(_Golden, total=False):
     profile: Optional[str]  # None or absent: no value
+    unsettled: GoldenUnsettled
 
 
 class _GoldenEnsureResult(TypedDict):
@@ -2761,12 +2774,20 @@ class GoldenEnsureResult(_GoldenEnsureResult, total=False):
     boot: Dict[str, Any]
     build_s: float
     replaced: GoldenEnsureResultReplaced
+    settled_again: bool
 
 
 class GoldenEnsureResultReplaced(TypedDict):
     runtime_build: str
     udid: str
     why: str
+
+
+class GoldenUnsettled(TypedDict):
+    busiest: List[Busy]
+    cpu_pct: Optional[float]
+    foreground_cpu_pct: Optional[float]
+    settle_error: str
 
 
 _GymCheckResult = TypedDict("_GymCheckResult", {

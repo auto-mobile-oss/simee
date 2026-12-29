@@ -73,4 +73,4 @@ hash of the running init. The images don't set `ro.boot.verifiedbootstate`, eith
 
 `getprop` differed only in what changes while Android runs: services starting or stopping, a few values that a slow boot sets late (two
 untouched boots differ in those too), and on API 31 and 34 counters of service restarts. Those two were compared without graphics, once
-zygote ran. They don't finish booting on Linux yet (#2239), and their services keep restarting.
+zygote ran. They didn't finish booting on Linux then (they do since #6013), and their services kept restarting.

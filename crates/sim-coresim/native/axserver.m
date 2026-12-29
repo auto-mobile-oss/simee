@@ -13,7 +13,8 @@
 //   {"op":"screen"} -> {"t":"screen","screen":{"px":[w,h],"pt":[w,h],"scale":n}|null} (mainScreen; not
 //                      behind the request in hand)
 //   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below;
-//                     "screen" is the main display as it is now: mainScreen)
+//                     "screen" is the main display as it is now: mainScreen; "voiceover" is whether VoiceOver
+//                     is switched on, null when this runtime can't say)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
@@ -194,6 +195,7 @@ static CFTypeRef (*ValueCreate)(int, const void *);
 static NSMutableDictionary<NSString *, id> *gElements;
 static Boolean (*AutomationEnabled)(void);
 static void (*SetAutomationEnabled)(Boolean);
+static Boolean (*VoiceOverEnabled)(void);
 // The processes behind a remote element that gave no answer within a whole read's wait (an iPad's
 // menu bar service, idle while SpringBoard keeps its view): asked once per read until they answer,
 // or every read would take the whole wait. Under the request lock, as gElements.
@@ -278,6 +280,7 @@ static NSString *load(void) {
     ValueCreate = dlsym(RTLD_DEFAULT, "AXValueCreate");
     AutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSAutomationEnabled");
     SetAutomationEnabled = dlsym(RTLD_DEFAULT, "_AXSSetAutomationEnabled");
+    VoiceOverEnabled = dlsym(RTLD_DEFAULT, "_AXSVoiceOverTouchEnabled");
     if (!CreateAppElement) return @"_AXUIElementCreateAppElementWithPid";
     if (!PidOf) return @"AXUIElementGetPid";
     if (!AppAxEnabled || !SetAppAxEnabled) return @"_AXSApplicationAccessibilitySetEnabled";
@@ -770,7 +773,7 @@ static NSDictionary *observe(NSDictionary *req) {
     if (home) [processes addObject:home];
     [processes addObjectsFromArray:apps];
     return @{@"t": @"observe", @"v": @1, @"screen": mainScreen() ?: NSNull.null, @"processes": processes, @"card_hits": cardHits(home), @"enabled_app_accessibility": @(enabledNow),
-             @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
+             @"automation": @(automationOn()), @"voiceover": VoiceOverEnabled ? @((BOOL)VoiceOverEnabled()) : (id)NSNull.null, @"ms": @(now_ms() - t0)};
 }
 
 // ---- Acting --------------------------------------------------------------------------------

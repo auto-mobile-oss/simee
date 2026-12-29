@@ -71,7 +71,7 @@ pub struct Symbols<'a> {
 pub struct Symbol {
     /// Where its name starts in the strings.
     pub name: u32,
-    /// STT_: 1 data, 2 a function, 6 a thread-local variable, 10 chosen when it is bound.
+    /// STT_: 1 data, 2 a function, 6 a thread-local variable, 10 a function chosen when it is bound (STT_GNU_IFUNC).
     pub kind: u8,
     pub weak: bool,
     /// Nobody else's, and never another's of that name.
@@ -114,6 +114,8 @@ pub enum Target {
     /// The symbol's place in its module's block of thread-local variables, with the addend (R_X86_64_DTPOFF64); 0 is the
     /// library's own module.
     Offset(u32),
+    /// What the function at the addend answers, called once the library can run (R_X86_64_IRELATIVE).
+    Chosen,
     Unknown(u32),
 }
 
@@ -365,7 +367,8 @@ fn relocation(at: u64, info: u64, addend: u64, x86: bool) -> Relocation {
             Some(RelocKind::Abs64 | RelocKind::GlobDat | RelocKind::JumpSlot) => Target::Symbol(symbol),
             Some(RelocKind::DtpMod64) => Target::Module(symbol),
             Some(RelocKind::DtpOff64) => Target::Offset(symbol),
-            // By its number: `R_X86_64_NONE`, `PC32`, `TPOFF64` and `IRELATIVE` among them, and any that bionic has no use for.
+            Some(RelocKind::Irelative) => Target::Chosen,
+            // By its number: `R_X86_64_NONE`, `PC32` and `TPOFF64` among them, and any that bionic has no use for.
             _ => Target::Unknown(info_type(info)),
         }
     } else {
@@ -389,7 +392,6 @@ pub fn refused(n: u32, x86: bool) -> String {
             "R_X86_64_TPOFF64: a thread-local variable at a fixed distance below the thread pointer, which glibc's threads have no room for"
         }
         (true, 36) => "R_X86_64_TLSDESC, which bionic has for arm64 and riscv64 only",
-        (true, 37) => "R_X86_64_IRELATIVE, whose function has to be called while the library is relocated",
         _ => "",
     };
     if name.is_empty() { format!("relocation type {n}") } else { format!("relocation type {n} ({name})") }

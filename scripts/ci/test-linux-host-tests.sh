@@ -35,6 +35,22 @@ if grep -qx 'chrome=1 node=1' "$work/args" && grep -qxF -- "$(bash "$here/linux-
   echo "FAIL cargo got: $(cat "$work/args")"
   fails=$((fails + 1))
 fi
+# A package that isn't built has its tests left out without a word.
+selected=" $(bash "$here/linux-host-tests.sh" --select) "
+wanted=$({
+  bash "$here/linux-host-tests.sh" --filter
+  cat "$here/../check-volumes.sh"
+} | grep -oE 'package\(=[a-z0-9-]+|binary_id\(=[a-z0-9-]+' | sed 's/.*=//' | sort -u)
+[[ $(wc -l <<<"$wanted") -ge 10 ]] || {
+  echo "FAIL found too few packages in the filters: $wanted"
+  fails=$((fails + 1))
+}
+for package in $wanted; do
+  if [[ $selected == *" -p $package "* ]]; then echo "ok   $package is built"; else
+    echo "FAIL $package has tests in the filters and isn't in --select"
+    fails=$((fails + 1))
+  fi
+done
 [[ $fails == 0 ]] || {
   echo "$fails failed"
   exit 1

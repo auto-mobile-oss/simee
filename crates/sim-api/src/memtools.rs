@@ -124,7 +124,12 @@ pub fn run(program: &str, args: &[String], deadline: Duration) -> Result<Output,
 
 /// [`run`] for a command already built (its environment set: `xcrun` with `DEVELOPER_DIR`);
 /// `program` names it in errors.
-pub fn run_command(mut command: Command, program: &str, deadline: Duration) -> Result<Output, String> {
+pub fn run_command(command: Command, program: &str, deadline: Duration) -> Result<Output, String> {
+    run_command_unless(command, program, deadline, &|| false)
+}
+
+/// [`run_command`], stopped as at its deadline once `canceled` says so.
+pub fn run_command_unless(mut command: Command, program: &str, deadline: Duration, canceled: &dyn Fn() -> bool) -> Result<Output, String> {
     let mut child = command
         .process_group(0)
         .stdin(Stdio::null())
@@ -138,7 +143,7 @@ pub fn run_command(mut command: Command, program: &str, deadline: Duration) -> R
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < deadline => pace.rest(),
+            Ok(None) if start.elapsed() < deadline && !canceled() => pace.rest(),
             waited => {
                 // The child is not yet reaped, so its pid is still the pgid this created; a negative
                 // pid signals the whole group (kill(2)).
@@ -149,6 +154,7 @@ pub fn run_command(mut command: Command, program: &str, deadline: Duration) -> R
                 let _ = (out.join(), err.join());
                 return Err(match waited {
                     Err(e) => format!("{program}: {e}"),
+                    _ if start.elapsed() < deadline => format!("{program} was canceled"),
                     _ => format!("{program} didn't finish within {} s and was stopped (give a longer timeout_s)", deadline.as_secs_f64()),
                 });
             }

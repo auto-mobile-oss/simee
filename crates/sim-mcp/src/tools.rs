@@ -966,7 +966,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
         let schema = json!({"type": "object", "properties": {"device": {"type": "string",
             "description": "A device's UDID, name or `booted` (the default)"}}});
         let doc = "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button \
-            controls (an MCP App; a client without app support gets the screen size)";
+            controls (an MCP App; without app support: the screen size)";
         let mut view = json!({
             "name": VIEW_TOOL,
             "title": "Device view",

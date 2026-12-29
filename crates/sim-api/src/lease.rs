@@ -55,6 +55,29 @@ fn store() -> Option<&'static Store> {
     TEST_STORE.with(std::cell::Cell::get)
 }
 
+/// The table this thread's tests use, for the threads that work for it.
+#[cfg(test)]
+pub(crate) fn test_table() -> Option<&'static Store> {
+    store()
+}
+
+/// Puts this thread on `table` (none: the process's own).
+#[cfg(test)]
+pub(crate) fn use_table_in_test(table: Option<&'static Store>) {
+    TEST_STORE.set(table);
+}
+
+/// Which table this thread uses: one, but for tests.
+#[cfg(test)]
+pub(crate) fn table_id() -> usize {
+    store().map_or(0, |s| std::ptr::from_ref(s).addr())
+}
+
+#[cfg(not(test))]
+pub(crate) fn table_id() -> usize {
+    0
+}
+
 /// Runs `f` on the lease table: the shared one, or this process's own when that can't be read.
 /// When `f` ran but the shared table couldn't take its result, that is an error: another process
 /// wouldn't see the change, so it is never reported as made.
@@ -282,6 +305,16 @@ pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
     with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
 
+/// Whether somebody could lease the device now: tried, and given up again.
+#[cfg(all(test, unix))]
+pub(crate) fn table_test_acquire(platform: sim_core::platform::Platform, id: &str) -> Result<(), String> {
+    let key = key(platform, id);
+    with_table(|t| {
+        t.acquire(&key, "an-intruder", None, 60_000, now_ms()).map_err(|r| r.message(&key))?;
+        t.release(&key, "an-intruder", now_ms()).map(drop).map_err(|r| r.message(&key))
+    })?
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn table_action<'o>(
     table: &mut Leases,
@@ -297,10 +330,9 @@ pub(crate) fn table_action<'o>(
     match action {
         "status" => {
             let st = table.status(device, now);
-            Ok(
-                json!({"device": device, "action": action, "held": st.holder.is_some(), "holder": st.holder.as_ref().map(|h| holder_json(h, now)),
-                "observers": st.observers, "observing": false}),
-            )
+            let holder = table.undo(device, now).or(st.holder);
+            Ok(json!({"device": device, "action": action, "held": holder.is_some(), "holder": holder.as_ref().map(|h| holder_json(h, now)),
+                "observers": st.observers, "observing": false}))
         }
         "acquire" => {
             let h = table.acquire(device, need_owner()?, bound, ttl()?, now).map_err(refused)?;
@@ -315,7 +347,7 @@ pub(crate) fn table_action<'o>(
             Ok(json!({"device": device, "action": action, "held": false, "released": released}))
         }
         "force" => {
-            let (h, previous) = table.force(device, need_owner()?, bound, ttl()?, now);
+            let (h, previous) = table.force(device, need_owner()?, bound, ttl()?, now).map_err(refused)?;
             Ok(json!({"device": device, "action": action, "held": true, "holder": holder_json(&h, now),
                 "previous": previous.map(|p| holder_json(&p, now))}))
         }
@@ -417,13 +449,84 @@ pub(crate) fn trusted<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Who the call on this thread acts as: the connection it came on and the `owner` it names.
+pub(crate) type Acting = (Option<ConnId>, Option<String>);
+
+thread_local! {
+    static ACTING: std::cell::RefCell<Acting> = const { std::cell::RefCell::new((None, None)) };
+}
+
+/// Puts the caller before the call it is inside of back when dropped.
+pub(crate) struct ActingAs(Acting);
+
+impl Drop for ActingAs {
+    fn drop(&mut self) {
+        ACTING.with(|a| *a.borrow_mut() = std::mem::take(&mut self.0));
+    }
+}
+
+/// The call on this thread is `conn`'s and names `owner` until the guard goes: what [`begin_undo`]
+/// tells the caller's own lease by. A call inside another that names no owner acts as the outer one.
+pub(crate) fn acting(conn: Option<ConnId>, owner: Option<&str>) -> ActingAs {
+    ACTING.with(|a| {
+        let mut a = a.borrow_mut();
+        let now = (conn.or(a.0), owner.map(str::to_owned).or_else(|| a.1.clone()));
+        ActingAs(std::mem::replace(&mut a, now))
+    })
+}
+
+/// Who the call on this thread acts as, for the thread that does its work ([`acting`]).
+pub(crate) fn acting_now() -> Acting {
+    ACTING.with(|a| a.borrow().clone())
+}
+
+/// How the table keys the device `id` of `platform`.
+pub(crate) fn key(platform: sim_core::platform::Platform, id: &str) -> String {
+    if platform == sim_core::platform::Platform::Ios { id.to_ascii_lowercase() } else { id.to_owned() }
+}
+
+/// The owner of this process's undos ([`crate::undo`]).
+fn undo_owner() -> String {
+    format!("simee-undo-{}", std::process::id())
+}
+
+/// Gives the device `key` to the undo of the call on this thread ([`acting`]), in one step with the look at
+/// its lease: `Err` says who else holds that. It ends with [`end_undo`], after `limit`, or with this process.
+pub(crate) fn begin_undo(key: &str, limit: std::time::Duration) -> Result<(), String> {
+    let (conn, owner) = acting_now();
+    let caller = Caller { conn, owner: owner.as_deref() };
+    // A process that can't say it lives has the limit alone.
+    let process = store().is_none_or(|s| s.register().is_ok()).then(|| sim_core::device_lease_store::connection(0));
+    let ttl = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    with_table(|t| t.begin_undo(key, &undo_owner(), process, caller, ttl, now_ms()))
+        .map_err(|e| format!("who holds its lease can't be told ({e})"))?
+        .map_err(|theirs| format!("`{theirs}` holds its lease"))
+}
+
+/// This process's undo is done with the device `key`; whether every table says so now.
+pub(crate) fn end_undo(key: &str) -> bool {
+    let end = |t: &mut Leases| t.end_undo(key, &undo_owner());
+    // Begun here where the shared table couldn't be read then.
+    end(&mut LOCAL.lock().unwrap_or_else(|e| e.into_inner()));
+    store().is_none_or(|s| s.update(end).is_ok())
+}
+
+/// The refusal of a call on the device `key` while an undo has it.
+pub(crate) fn undoing(key: &str) -> Option<String> {
+    if vacant() {
+        return None;
+    }
+    let by = with_table(|t| t.undo(key, now_ms())).ok().flatten()?.owner;
+    Some(device_lease::Refusal::Undoing { by }.message(key))
+}
+
 /// What a mutating call holds while it runs: its place in its device's queue, if it has one.
 pub(crate) struct Admitted(#[allow(dead_code)] Option<Ticket<'static>>, #[allow(dead_code)] Option<Inside>);
 
 /// The gate before a call: a read passes at once; a mutating call on a device (by its effect in
 /// the catalog, an unclassified method counting as one) is refused when another owner holds the
-/// device's lease; an [`ORDERED`] one then waits its turn behind the earlier ones on that device.
-/// The returned value holds the turn until the call ends.
+/// device's lease or an undo has the device ([`crate::undo`]); an [`ORDERED`] one then waits its turn behind
+/// the earlier ones on that device. The returned value holds the turn until the call ends.
 pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted, String> {
     let pass = || Ok(Admitted(None, None));
     if INSIDE.with(Cell::get) > 0 {
@@ -453,7 +556,12 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
     let named = str_param(p, "device").unwrap_or("booted");
     let key = if leased { key_of(s, p).unwrap_or_else(|_| named.to_owned()) } else { named.to_owned() };
     let caller = Caller { conn: s.lease.id(), owner: str_param(p, "owner") };
-    let check = |key: &str| with_table(|t| t.check(key, caller, true, now_ms()))?.map_err(|r| r.message(key));
+    let check = |key: &str| {
+        let now = now_ms();
+        let undo = crate::undo::is_on_this_thread(key)?;
+        with_table(|t| if undo { t.check_lease(key, caller, true, now) } else { t.check(key, caller, true, now) })?
+            .map_err(|r| r.message(key))
+    };
     if leased {
         check(&key)?;
     }

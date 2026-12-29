@@ -191,17 +191,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     guest_devices::input(&cfg, &mut slots);
     let on_last_ref = cfg.gpu.is_some().then(graphics::release_on_last_ref);
     // The GLES encoder's pipes on API 29–32 images, each to a render channel of its own.
-    #[cfg(target_os = "macos")]
-    let gl_backend = cfg
-        .gpu
-        .as_ref()
-        .filter(|s| s.pipe_gles)
-        .and(gpu_renderer.clone())
-        .map(|r| Arc::new(graphics::GlPipes::new(r)) as Arc<dyn pipe::opengles::GlBackend>);
-    // Render channels are read out of the macOS renderer's image; `init_renderer` refuses a
-    // guest that needs one here.
-    #[cfg(not(target_os = "macos"))]
-    let gl_backend: Option<Arc<dyn pipe::opengles::GlBackend>> = None;
+    let gl_backend = graphics::gl_pipes(cfg.gpu.as_ref(), gpu_renderer.as_ref());
     if let Some(registry) = guest_devices::pipes(&cfg, release, &mut slots, as_area.as_ref(), on_last_ref, gl_backend) {
         // Graphics pipes never use vsock; they need the goldfish pipe device.
         if cfg.gpu.is_some() {

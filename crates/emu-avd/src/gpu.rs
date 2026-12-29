@@ -181,25 +181,25 @@ pub enum NoGl {
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
 /// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
 /// nothing here stops it. `no_gl`: the guest draws with the host's GL (its GLES isn't ANGLE) and the
-/// host's renderer runs without it, as on Linux (#2239). `sdk_root` is the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
+/// host's renderer runs without it, as on arm64 Linux (#2239). `sdk_root` is the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
 pub fn renderer_gap(has_renderer: bool, no_gl: Option<NoGl>, sdk_root: Option<&std::path::Path>) -> Option<String> {
     match no_gl {
         Some(NoGl::Image(fault)) => {
             return Some(format!(
-                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
-                 sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36); {BOOT_ANYWAY}"
+                "this image draws with the host's GL, which simee has none of on arm64 Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270): use a newer image, API 35 or later (emu -provision 36), or an x86-64 host; {BOOT_ANYWAY}"
             ));
         }
         Some(NoGl::Kind(fault)) => {
             return Some(format!(
-                "this image draws with the host's GL, which simee has none of on Linux (#2239), and {fault}. Android stops short of \
-                 sys.boot_completed without graphics (#2270), and no image of this kind draws here: use a Mac; {BOOT_ANYWAY}"
+                "this image draws with the host's GL, which simee has none of on arm64 Linux (#2239), and {fault}. Android stops short of \
+                 sys.boot_completed without graphics (#2270), and no image of this kind draws here: use a Mac or an x86-64 host; {BOOT_ANYWAY}"
             ));
         }
         Some(NoGl::Asked(setting)) => {
             return Some(format!(
-                "{setting} makes this image draw with the host's GL, which simee has none of on Linux (#2239). Android stops short of \
+                "{setting} makes this image draw with the host's GL, which simee has none of on arm64 Linux (#2239). Android stops short of \
                  sys.boot_completed without graphics (#2270): remove {setting} and the image draws on its own ANGLE; {BOOT_ANYWAY}"
             ));
         }

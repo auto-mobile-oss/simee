@@ -10,10 +10,10 @@ use sim_core::device::DeviceState;
 use sim_core::park::{self, Proc, Row, Signal, SignalError};
 use sim_core::platform::Platform;
 
-use super::{Session, Settled, wait_settled};
+use super::{Session, wait_settled};
 use crate::params::{err, opt_bool};
 use crate::park::{BOARD, Flight, NO_SWEEPER, PROBES, Prior, Store, Tree, ms};
-use crate::settle::{Rule, not_settled, round};
+use crate::settle::{Rule, round};
 
 /// The host's processes, read through libproc and signaled with `kill(2)`.
 struct Kernel;
@@ -105,12 +105,12 @@ pub(super) fn park(s: &mut Session, p: &Value) -> Result<Value, String> {
     let mut checked = None;
     if !force && !parked_already {
         let rule = Rule::default();
-        let Settled { at, settler } = wait_settled(&info.udid, rule, SETTLE_CHECK, false);
-        let Some(at) = at else {
+        let settled = wait_settled(&info.udid, rule, SETTLE_CHECK, false);
+        let Some(at) = settled.at else {
             return Err(format!(
                 "{} isn't settled, so parking it would freeze work it is doing: {} (park a settled spare, or pass force: true)",
                 info.name,
-                not_settled(&settler, rule, SETTLE_CHECK)
+                settled.error(rule, SETTLE_CHECK)
             ));
         };
         checked = Some(at);
@@ -164,8 +164,8 @@ fn ready(s: &mut Session, udid: &str, timeout: Duration) -> Result<(f64, f64), S
     let answer_ms = ms(start);
     let rule = Rule { cpu_pct: READY_CPU_PCT, window: READY_WINDOW, foreground: true };
     let left = timeout.saturating_sub(start.elapsed());
-    let Settled { at, settler } = wait_settled(udid, rule, left, false);
-    at.ok_or_else(|| format!("it answered in {answer_ms} ms but is still busy: {}", not_settled(&settler, rule, left)))?;
+    let settled = wait_settled(udid, rule, left, false);
+    settled.at.ok_or_else(|| format!("it answered in {answer_ms} ms but is still busy: {}", settled.error(rule, left)))?;
     left_stopped("once it answered")?;
     Ok((answer_ms, ms(start)))
 }

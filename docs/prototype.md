@@ -959,6 +959,15 @@ advertise `prototype_platform_media_v1` and refuses a spec that needs it.
   app of its own hides the system bars meanwhile, and CtrlProxy's overlay cannot. Turning the device stays with the
   person. `fullscreen` in the player's state and `media.fullscreenChanged {player, fullscreen}` tell the mode. A host
   needs `prototype_platform_media_fullscreen_v1`.
+- **Picture-in-picture.** `pictureInPicture: true` adds a button to the built-in controls (test tag
+  `<tag>/pictureInPicture`) that puts the picture in the system's small window over other apps, and leaving the app
+  while such a video plays does the same. `media.enterPictureInPicture` does it from an action; no call ends it,
+  since Android gives an app none: the person opens the app again or closes the window. The small window is the
+  picture alone, without the prototype's captions or controls. `pictureInPicture` in the player's state and
+  `media.pictureInPictureChanged {player, pictureInPicture}` tell the mode. A host needs
+  `prototype_platform_media_pip_v1`, which only a stamped Android app has: CtrlProxy's overlay is no window that
+  could shrink, and stamped iOS apps have no video player yet. A device without such windows, such as Android 7,
+  draws no button and answers the call with `unavailable`.
 - **Decoders.** At most three players hold a decoder at once; another one takes the place of the one unused
   longest, which keeps its position and loads again when it is played. A player gives up its decoder and its
   surface when its node leaves the screen (a declared one when the spec drops it), when the prototype is
