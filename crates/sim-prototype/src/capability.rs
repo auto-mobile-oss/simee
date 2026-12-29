@@ -6,6 +6,7 @@
 //! `platform_gates.rs`); `table` appends the platform module gates generated from the contract's
 //! `platformModules`, as AutoMobile's `PROTOTYPE_PLATFORM_MODULE_GATES` does.
 
+use crate::accessory::Placed;
 use crate::gates as g;
 use crate::platform_gates as p;
 use crate::tree::Tree;
@@ -210,7 +211,17 @@ pub struct TableGate {
 impl TableGate {
     /// The authored paths that need this capability, in tree order.
     pub fn fields(&self, spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
-        (self.fields)(&Tree::new(spec), renderer)
+        let placed = crate::accessory::placed(spec);
+        self.found(&Tree::new(placed.as_ref().map_or(spec, |p| &p.spec)), placed.as_ref(), renderer)
+    }
+
+    /// `fields` over a tree with its accessories placed, told as authored.
+    fn found(&self, tree: &Tree<'_>, placed: Option<&Placed>, renderer: Option<Renderer>) -> Vec<String> {
+        let fields = (self.fields)(tree, renderer);
+        match placed {
+            Some(placed) => fields.iter().map(|path| placed.authored(path)).collect(),
+            None => fields,
+        }
     }
 }
 
@@ -244,11 +255,12 @@ pub fn declared_capabilities(spec: &Value) -> Vec<String> {
 
 /// Every capability a spec needs: the gate table's, then the declared ones the table did not name.
 pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Required> {
-    let tree = Tree::new(spec);
+    let placed = crate::accessory::placed(spec);
+    let tree = Tree::new(placed.as_ref().map_or(spec, |p| &p.spec));
     let mut required: Vec<Required> = table()
         .iter()
         .filter_map(|gate| {
-            let fields = (gate.fields)(&tree, renderer);
+            let fields = gate.found(&tree, placed.as_ref(), renderer);
             (!fields.is_empty()).then(|| Required {
                 capability: gate.capability.clone(),
                 message: (gate.message)(&fields, renderer),
@@ -270,7 +282,8 @@ pub fn required_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<Re
 
 /// Capability names the gate table alone requires, sorted: the set the shared corpus records.
 pub fn gate_capabilities(spec: &Value, renderer: Option<Renderer>) -> Vec<String> {
-    let tree = Tree::new(spec);
+    let placed = crate::accessory::placed(spec);
+    let tree = Tree::new(placed.as_ref().map_or(spec, |p| &p.spec));
     let names: BTreeSet<String> =
         table().iter().filter(|gate| !(gate.fields)(&tree, renderer).is_empty()).map(|gate| gate.capability.clone()).collect();
     names.into_iter().collect()

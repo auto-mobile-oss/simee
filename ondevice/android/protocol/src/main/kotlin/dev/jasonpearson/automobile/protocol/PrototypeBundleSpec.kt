@@ -93,9 +93,15 @@ internal object PrototypeBundleSpec {
 
   // Reuse protocol's structural node traversal; opaque data/state/action bodies are not nodes.
   fun nodes(spec: JsonObject): Sequence<JsonObject> =
-    (spec["root"] as? JsonObject)
-      ?.let { PrototypePatchNodes.tree(it, emptyList(), "root").map { entry -> entry.node } }
-      .orEmpty()
+    (spec["root"] as? JsonObject)?.let(::tree).orEmpty()
+
+  // iOS draws a bar's accessory, so a bundle carries its files; Android only has to accept them.
+  private fun tree(root: JsonObject): Sequence<JsonObject> =
+    PrototypePatchNodes.tree(root, emptyList(), "root").flatMap { entry ->
+      val accessory = (entry.node["ios"] as? JsonObject)?.get("bottomAccessory") as? JsonObject
+      sequenceOf(entry.node) +
+        accessory?.takeIf { text(entry.node["type"]) in setOf("tabBar", "bottomNav") }?.let(::tree).orEmpty()
+    }
 
   private fun addUploadAssets(value: JsonElement?, images: MutableSet<String>) {
     val body = value as? JsonObject ?: return
