@@ -125,6 +125,7 @@ const IOS: &[(&str, Early)] = &[
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
     ("notification_post", |p| post_request(p).map(drop)),
+    ("notifications_watch", |p| crate::android_app_ops::watch_of(p, None).map(drop)),
     ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBar::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),

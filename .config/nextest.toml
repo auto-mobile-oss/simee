@@ -54,7 +54,7 @@ priority = 90
 
 # The notification cases open and close the shade a dozen times, with waits of up to 10 s: ten minutes for them.
 [[profile.default.overrides]]
-filter = 'package(simee) & (binary(e2e) | binary(e2e_android)) & test(/playground_(notifications|conversation)_/)'
+filter = 'package(simee) & (binary(e2e) | binary(e2e_android)) & test(/(playground|ios)_(notifications|conversation)_/)'
 test-group = 'device'
 slow-timeout = { period = "60s", terminate-after = 10 }
 

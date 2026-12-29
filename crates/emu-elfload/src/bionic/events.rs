@@ -12,6 +12,7 @@ use crate::sys::{self, TimeSpec};
 const READ: c_short = -1;
 const WRITE: c_short = -2;
 const TIMER: c_short = -7;
+const EXCEPT: c_short = -15;
 const USER: c_short = -10;
 const ADD: u16 = 1;
 const DELETE: u16 = 2;
@@ -34,6 +35,8 @@ pub struct Event {
 }
 
 const IN: u32 = 1;
+/// Data out of band, which only a socket has.
+const URGENT: u32 = 2;
 const OUT: u32 = 4;
 const ERROR: u32 = 8;
 const HANG_UP: u32 = 0x10;
@@ -41,7 +44,7 @@ const HALF_CLOSED: u32 = 0x2000;
 const ONE_SHOT: u32 = 1 << 30;
 const EDGE: u32 = 1 << 31;
 /// Those, and the names that are the same on a Mac: EPOLLRDNORM, EPOLLWRNORM, and EPOLLEXCLUSIVE and EPOLLWAKEUP, hints.
-const KNOWN: u32 = IN | OUT | ERROR | HANG_UP | HALF_CLOSED | ONE_SHOT | EDGE | 0x40 | 0x100 | 3 << 28;
+const KNOWN: u32 = IN | URGENT | OUT | ERROR | HANG_UP | HALF_CLOSED | ONE_SHOT | EDGE | 0x40 | 0x100 | 3 << 28;
 
 /// `struct epoll_event`, which is packed on x86 alone.
 #[repr(C)]
@@ -173,11 +176,15 @@ fn filters(file: c_int, asked: u32) -> Vec<Event> {
             all.push(Event { file: file as usize, kind, flags, ..Event::default() });
         }
     }
+    if asked & URGENT != 0 && is_socket(file) {
+        // NOTE_OOB
+        all.push(Event { file: file as usize, kind: EXCEPT, flags, more: 2, ..Event::default() });
+    }
     all
 }
 
 fn forget(queue: c_int, file: c_int) {
-    for kind in [READ, WRITE] {
+    for kind in [READ, WRITE, EXCEPT] {
         let gone = Event { file: file as usize, kind, flags: DELETE, ..Event::default() };
         // SAFETY: one change; that there is none to delete is no failure.
         unsafe { sys::kevent(queue, &gone, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
@@ -239,6 +246,12 @@ pub unsafe extern "C" fn epoll_ctl(queue: c_int, how: c_int, file: c_int, event:
     0
 }
 
+fn is_socket(file: c_int) -> bool {
+    let (mut kind, mut size) = (0 as c_int, 4u32);
+    // SAFETY: SO_TYPE, an `int`. Only a socket has one.
+    errno_kept(|| unsafe { sys::getsockopt(file, 0xffff, 0x1008, (&raw mut kind).cast(), &mut size) } == 0)
+}
+
 fn errno_kept<T>(f: impl FnOnce() -> T) -> T {
     let before = super::errno();
     let answer = f();
@@ -248,13 +261,13 @@ fn errno_kept<T>(f: impl FnOnce() -> T) -> T {
 
 /// What Linux says of a file for which the kqueue said this.
 fn seen(e: &Event, asked: u32) -> u32 {
+    if e.kind == EXCEPT {
+        return if e.more & 2 != 0 { URGENT } else { 0 };
+    }
     let (ready, normal) = if e.kind == READ { (IN, 0x40) } else { (OUT, 0x100) };
     let mut all = (ready | normal) & asked;
     if e.flags & END != 0 {
-        let (mut kind, mut size) = (0 as c_int, 4u32);
-        // SAFETY: SO_TYPE, an `int`. Only a socket has one.
-        let socket = unsafe { sys::getsockopt(e.file as c_int, 0xffff, 0x1008, (&raw mut kind).cast(), &mut size) } == 0;
-        all = match (e.kind, socket) {
+        all = match (e.kind, is_socket(e.file as c_int)) {
             (READ, true) => all | HALF_CLOSED & asked,
             // A pipe whose writers are gone, with or without something left to read.
             (READ, false) => HANG_UP | if e.data > 0 { all } else { 0 },

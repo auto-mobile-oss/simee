@@ -692,6 +692,12 @@ neighbor's. The kernel changes running code behind an `int3`, through a mapping 
 of the guest's can take 64 removals, a line at a time; a `rep stos` takes one. It is rare: a boot removes 30,000 blocks in 6,800
 stores, about 4.5 µs each with the block's next translation, so 30 ms.
 
+**An app whose hot code is compiled at each start** (API 36 `default`, 2 vCPUs, `EMU_TIMEOUT_MULTIPLIER=10`, a hosted runner with an EPYC 7763, 2026-12-28,
+run 52406303661): 100 of 100 cold starts gave the right checksum of 200 methods that two threads run hot, and nothing crashed. ART compiled at
+least 3,324 methods in each new process, and at most 1,279 in one of the same app that does nothing. Over the 25 minutes with the boot, both vCPUs
+together, stores removed 233 blocks a second in 10 stores, and 1,789 stores a second went beside code, of which translated code made all but 7 itself.
+The same test passed 100 of 100 on KVM.
+
 ## 5. vCPUs, time and idle
 
 - **One host thread for each vCPU.** An x86 host orders memory as an x86 guest expects, so generated loads and stores need no

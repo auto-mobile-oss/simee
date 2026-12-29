@@ -68,11 +68,31 @@ class Stack(private val app: App, private val config: Configuration, private val
     mapOf(
       "getActivityClientController" to { _ -> Fake(client).let { it.implement(android.app.IActivityClientController::class.java, client) } },
       "startActivity" to { a -> start(a[3] as Intent, a[4] as String?, a[5] as IBinder?, a[6] as String?, a[7] as Int) },
+      "getDeviceConfigurationInfo" to { _ ->
+        android.content.pm.ConfigurationInfo().apply {
+          reqTouchScreen = config.touchscreen
+          reqKeyboardType = config.keyboard
+          reqNavigation = config.navigation
+          if (config.keyboard != Configuration.KEYBOARD_UNDEFINED && config.keyboard != Configuration.KEYBOARD_NOKEYS) {
+            reqInputFeatures = android.content.pm.ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD
+          }
+          // There is no OpenGL here for an app's own renderer (#5841), so it is told so.
+          reqGlEsVersion = android.content.pm.ConfigurationInfo.GL_ES_VERSION_UNDEFINED
+        }
+      },
       "startActivities" to { a -> (a[3] as Array<*>).map { start(it as Intent, null, a[5] as IBinder?, null, -1) }.min() },
     )
 
+  /** Whether it is the token of an activity that is there. */
+  fun has(token: Any?) = of(token)?.finishing == false
+
+  /** A result for the activity of [token], if it is still there. */
+  fun result(token: Any?, who: String?, request: Int, code: Int, data: Intent?) {
+    main.post { of(token)?.let { deliver(it, who, request, code, data) } }
+  }
+
   /** From the app: resolved now, for its answer, and started once the app's own message is over. */
-  private fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
+  fun start(asked: Intent, type: String?, resultTo: IBinder?, who: String?, request: Int): Int {
     if (asked.action == "android.content.pm.action.REQUEST_PERMISSIONS") {
       StoodIn.add(StoodIn.OUTSIDE, "the permission dialog: granted")
       val names = asked.getStringArrayExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES").orEmpty()
@@ -84,6 +104,12 @@ class Stack(private val app: App, private val config: Configuration, private val
     if (asked.action == Intent.ACTION_CHOOSER) StoodIn.add(StoodIn.OUTSIDE, "the share sheet")
     @Suppress("DEPRECATION") val intent = if (asked.action == Intent.ACTION_CHOOSER) asked.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: asked else asked
     val info = app.resolve(intent, type).firstOrNull()
+    val phones = if (info == null) phones(asked) else null
+    if (phones != null) {
+      StoodIn.add(StoodIn.OUTSIDE, "$phones: opened, and closed at once")
+      if (request >= 0) main.post { of(resultTo)?.let { deliver(it, who, request, Activity.RESULT_CANCELED, null) } }
+      return ActivityManager.START_SUCCESS
+    }
     if (info == null) {
       StoodIn.add(StoodIn.OUTSIDE, "another app's activity: ${asked.component?.flattenToShortString() ?: asked.action}")
       return if (asked.component != null) ActivityManager.START_CLASS_NOT_FOUND else ActivityManager.START_INTENT_NOT_RESOLVED
@@ -97,6 +123,19 @@ class Stack(private val app: App, private val config: Configuration, private val
     }
     main.post { launch(info, own, resultTo, who, request) }
     return ActivityManager.START_SUCCESS
+  }
+
+  /** What every phone opens for an intent that names no app, or null. */
+  private fun phones(asked: Intent): String? {
+    if (asked.component != null || asked.`package` != null) return null
+    return when (val action = asked.action) {
+      Intent.ACTION_CHOOSER -> "the share sheet"
+      Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE, Intent.ACTION_CREATE_DOCUMENT, Intent.ACTION_GET_CONTENT -> "the choice of a file"
+      android.provider.MediaStore.ACTION_PICK_IMAGES -> "the choice of a photo"
+      Intent.ACTION_VIEW -> "the browser".takeIf { asked.scheme == "https" || asked.scheme == "http" }
+      Intent.ACTION_MAIN -> "the home screen".takeIf { asked.hasCategory(Intent.CATEGORY_HOME) }
+      else -> "the phone's settings".takeIf { action in SETTINGS }
+    }
   }
 
   private fun newIntent(e: Entry, intent: Intent) =
@@ -167,11 +206,16 @@ class Stack(private val app: App, private val config: Configuration, private val
   }
 }
 
+/** The actions Android's settings have a screen for. */
+private val SETTINGS: Set<Any?> by lazy {
+  android.provider.Settings::class.java.fields.filter { it.name.startsWith("ACTION_") && it.type == String::class.java }.mapNotNullTo(HashSet()) { it.get(null) }
+}
+
 /**
- * What system_server's bindApplication call does in the app's process. [made] gets the thread before anything of the app's
+ * What system_server's bindApplication call does in the app's process. [disabled] are the changes in behavior the app doesn't get, and [made] gets the thread before anything of the app's
  * runs: its Application and providers may send broadcasts and start services at once, from any thread.
  */
-fun bind(app: App, config: Configuration, made: (ActivityThread) -> Unit): ActivityThread {
+fun bind(app: App, config: Configuration, disabled: LongArray, made: (ActivityThread) -> Unit): ActivityThread {
   val make: Constructor<*> = ActivityThread::class.java.getDeclaredConstructor().apply { isAccessible = true }
   val thread = make.newInstance() as ActivityThread
   field(ActivityThread::class.java, "sMainThreadHandler").set(null, thread.handler)
@@ -186,7 +230,7 @@ fun bind(app: App, config: Configuration, made: (ActivityThread) -> Unit): Activ
   data.set("providers", app.providers.filter { it.enabled && it.applicationInfo.enabled && (it.multiprocess || it.processName == app.info.processName) })
   data.set("config", config)
   data.set("compatInfo", CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO)
-  data.set("disabledCompatChanges", LongArray(0))
+  data.set("disabledCompatChanges", disabled)
   data.set("mLoggableCompatChanges", LongArray(0))
   data.set("buildSerial", "unknown")
   method(ActivityThread::class.java, "handleBindApplication", 1).on(thread, data)

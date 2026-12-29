@@ -32,18 +32,60 @@ screen's 420 dpi. It unpacks them once and keeps the last few. Parts of differen
 ## The sandbox
 
 The app's code is confined before it starts. It can write only in its run's own folder, which is gone afterwards, and
-read that, the runtime, its APK and macOS's own system files. It has no network, can't start or signal another program,
-and gets none of your shell's environment. The answer has `sandboxed: true`.
+read that, the runtime, its APK and the system files its runtime needs. It has no network of any kind, can't start
+another program, can't signal, trace or read the memory of another process (yours included), and gets none of your
+shell's environment and none of your open files. The answer has `sandboxed: true`.
 
 - **When the sandbox can't be set up, the app isn't run.** `--no-sandbox` (`sandbox: false`) runs it as you, with your
   files and network. Use that only for an app of your own.
-- On a Mac it is `sandbox-exec`, tried before each run. Apple marks that program as deprecated and still ships it (seen in
-  macOS 27.3.1).
-- **`host_app` hasn't been tested on a Mac with System Integrity Protection on**, which is how macOS ships. The runs so far
-  were on Macs with it off.
-- **Linux has no sandbox yet** (#5814), so a run there needs `--no-sandbox`.
-- An app can still see whether a file exists anywhere on the Mac, and use as much processor time and memory as it likes until
-  `--timeout-s`.
+- **Each run tests the sandbox first.** It starts a process confined the same way and has it try to read, create and
+  truncate a file outside, open a socket of each kind, attach to and signal this process, set up io_uring and start a
+  program; the run is refused if one of them works.
+- **On a Mac it is `sandbox-exec`.** Apple marks that program as deprecated and still ships it (seen in macOS 27.3.1).
+- **On Linux (x86-64) it is the kernel's own, no helper program and no root:** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+  for files and a seccomp filter for system calls, both set in the app's process just before it starts. It needs
+  **Landlock version 3, Linux 6.2**: `landlock` in the list of `cat /sys/kernel/security/lsm`. Version 3 is the first that stops `truncate` on a file the app may only
+  read; before it the filter would have to forbid `truncate` altogether, and the run's own folder couldn't be shrunk.
+  A kernel with less, with Landlock off, or another CPU is refused with the feature it lacks and `--no-sandbox`; the app
+  never runs half confined. User namespaces aren't used, so nothing about them (a container, AppArmor's restriction of
+  them on Ubuntu) matters.
+- What it may read besides the run's folder, the runtime and its APK: the program's loader and libraries (the ones
+  `ld.so --list` names, glibc's), `/etc/ld.so.cache` for the loader, `/dev/urandom` for random numbers,
+  `/sys/devices/system/cpu` for the processors ART may use, and its own `/proc/PID` for its memory map and its threads.
+  Another process's `/proc/PID`, with its memory and environment, is not there to read.
+- What the filter refuses (with `EPERM`) besides all of `socket`: connecting, binding and accepting on an inherited
+  socket, and a pair of sockets that isn't of streams or sequenced packets (a datagram socket can send to any socket it
+  names); `ptrace`, `process_vm_readv`, `pidfd_open` and `kcmp`; a signal to anything but the process itself, and
+  `F_SETOWN`, `F_SETOWN_EX`, `FIOSETOWN` and `SIOCSPGRP`, which have the kernel send one; limits (`prlimit64`) of any
+  process but itself; io_uring, file handles (`open_by_handle_at`), `execveat`, `memfd_create`, `userfaultfd`, `bpf` and
+  `perf_event_open`; System V shared memory, semaphores and message queues, and POSIX message queues (`mq_*`);
+  `inotify`, `fanotify` and `F_NOTIFY`; `F_SETLEASE`; `setsid` and `setpgid`, so that a child stays in the group the
+  run's end stops; namespaces, mounts (`open_tree`, `open_tree_attr`, `fchroot`) and kernel modules; `quotactl` and
+  `quotactl_fd`; and a file's mode, owner, times, attributes, flags, write hint and extended attributes, by name
+  (`setxattrat`, `removexattrat` and `file_setattr` among them) or by a descriptor opened for reading (Landlock doesn't
+  cover them). `clone3` answers "not implemented", which glibc takes as a cue to use `clone`, whose namespace flags are
+  refused. Calls of another architecture, and x32's, end the process.
+- **An `ioctl` is allowed for six commands and answers `ENOTTY` ("not a terminal", what a descriptor that doesn't know
+  a command says) for every other one:** `TCGETS` and `TIOCGWINSZ` (is this a terminal, and how wide), `FIONREAD` (how
+  much there is to read), and `FIONBIO`, `FIOCLEX` and `FIONCLEX` (descriptor flags). A command that changes a file or a
+  folder through a descriptor opened for reading (fs-verity, a file's version, flags and attributes, an encryption
+  policy, a subvolume) is no check of Landlock's, so the filter names what is allowed and not what isn't. A run of the
+  Playground asked for `FIONREAD` only (seen with `strace -f -e trace=ioctl`, besides one probe of f2fs that is answered
+  the same way and one for `userfaultfd`, which the filter refuses); the other five are the start of the list.
+- **A call the kernel's table doesn't have answers "not implemented" (`ENOSYS`)**, as a kernel that is too old for it
+  would, and glibc and ART take that. `sandbox_syscalls_x86_64.tbl` is that table and `sandbox_allowed_x86_64.txt` names
+  every call of it that the filter lets through; a test compares them, so a call added to the table shows in review.
+- **On macOS `host_app` hasn't been tested with System Integrity Protection on**, which is how macOS ships. The runs so
+  far were on Macs with it off.
+- **What it doesn't stop.** An app can still see whether a file exists anywhere on the machine and read its size, times and
+  owner, and read its extended attributes (Landlock has no right for that); read its own `/proc/PID`, whose `net` lists the machine's connections and
+  sockets (a thread's `task/TID/net` is in the same folder, so no narrower rule is possible); use as much processor
+  time and memory as it likes until `--timeout-s`; start threads and child processes; start the program it runs in
+  again, and the dynamic loader with a file of its own as the argument, which runs confined the same way (no other
+  program starts); change the priority or processor of another process of yours (`setpriority`, `sched_setaffinity`:
+  the runtime sets its own threads' by thread number, which a filter can't tell from another process's); and run code of
+  its own that it writes into its own memory. Landlock before version 6 doesn't scope signals or abstract sockets;
+  the filter does the same on every version.
 
 ## Native libraries
 
@@ -124,7 +166,19 @@ on the network and a native library that doesn't load here always make a run ine
   and that alone doesn't make a run inexact.
 - A permission the user decides on is denied until the app asks for it, and then granted with no dialog shown (listed as
   `outside`). It is never refused.
-- Other apps don't exist: a share sheet or a browser is listed as `outside` and nothing opens.
+- Other apps don't exist. What every phone opens for an app that names no other (the browser, a share sheet, a screen of the
+  settings, the choice of a file or photo, the home screen) is listed as `outside`: it opens and closes at once, so the app stays
+  in front and hears that nothing was chosen. Starting any other app fails as it does where that app isn't installed.
+- A `PendingIntent` is kept and sent as on a phone (immutable, one shot, changed, canceled) as long as the app or a library in it
+  sends it. The ones it hands to an alarm, a notification or a widget are never sent, as nothing here sends them.
+- An app gets the behavior of the version of Android it is built for (`targetSdkVersion`), from the lists in the system image
+  that a phone goes by.
+- The phone says it has a touch screen, Wi-Fi (switched off) and a speaker. It has no camera, SIM, Bluetooth, sensors or fingerprint reader,
+  and says it has no OpenGL, which an app may need for its own renderer.
+- An app's files are in the run's folder. One that has `/data/data/PACKAGE` written into it, rather than asking Android, finds
+  nothing there.
+- An app that brings its own renderer (OpenGL, Vulkan) stops at the first function it asks for
+  ([#5841](https://github.com/auto-mobile-oss/simee/issues/5841)).
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked
   for a result, which another app might have changed. Of the system's own
@@ -150,8 +204,8 @@ Apple silicon (Android 16 runtime) the same day. An empty cell means there is no
 | Playground walked by hand, 15 screens, 33 steps | | passes; text, fonts and icons drew, but three tab labels break inside a word | #5816 |
 | `host_test` end to end (`e2e_host_test`, ten tests) | | passes after a filter fix; one needs Bazel | |
 | `emu-hostart`'s tests with `--run-ignored all` | pass | 55 pass | |
-| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | none: `--no-sandbox` | #5814 |
-| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | refused: no sandbox, and the test is compiled for a Mac only | #5814 |
+| Sandbox | `sandbox-exec`, on unless `--no-sandbox`; not tested with System Integrity Protection on | Landlock and seccomp, on unless `--no-sandbox`; refused on a kernel before Linux 6.2 | #5573 |
+| `prototype` with `device: host-art` (`e2e_prototype_host_art`) | passes | not run: the test is compiled for a Mac only | #5814 |
 | A stamped spec, layout and text, in `host_app --no-sandbox` | | runs, `observe` reads its texts | |
 | The APK's native libraries | load, with simee's own loader | listed as `library`, not loaded | #5573 |
 | Shaders, glass, video in a prototype | effects draw; video not checked | not tried | #5702 |

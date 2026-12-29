@@ -60,6 +60,12 @@ pub fn path(manager: Manager, command: Command) -> PathBuf {
     }
 }
 
+/// Where a LaunchDaemon's output goes. launchd opens it as the unit's user, who can't create a file in
+/// `/var/log`: without the file it never starts the process (exit code 78, `EX_CONFIG`), so installing makes it.
+pub fn launchd_log(command: Command) -> PathBuf {
+    PathBuf::from(format!("/var/log/{}.log", name(command)))
+}
+
 impl Unit {
     /// Checks the fields a unit file can't carry safely: absolute paths, a user name, no newline anywhere.
     pub fn check(&self) -> Result<(), String> {
@@ -107,7 +113,8 @@ impl Unit {
 
     fn plist(&self) -> String {
         let args: String = self.argv().iter().map(|a| format!("    <string>{}</string>\n", xml(a))).collect();
-        let log = format!("/var/log/{}.log", name(self.command));
+        let log = launchd_log(self.command);
+        let log = log.display();
         let home = self.home.as_deref().map_or_else(String::new, |h| {
             let h = xml(&h.to_string_lossy());
             format!("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>HOME</key>\n    <string>{h}</string>\n  </dict>\n")
@@ -154,6 +161,7 @@ impl Unit {
 /// `ExitTimeOut`, systemd's `TimeoutStopSec`) before it kills it. The server's own shutdown is the
 /// calls' drain (10 s) and then the wait for stops that are running (600 s, `SHUTDOWN_WAIT` in
 /// `sim-api`'s `record::stock`): this stays above their sum, which a test in `sim-api` checks.
+/// launchd keeps to 60 s for a system daemon all the same (`launchctl print`, macOS 26).
 pub const STOP_TIMEOUT_S: u64 = 660;
 
 fn xml(s: &str) -> String {

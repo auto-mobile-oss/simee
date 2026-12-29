@@ -10,15 +10,19 @@
 //!   can't act on another app's notification (`cmd notification` only posts and snoozes), so a tap,
 //!   a dismissal and a reply go through the shade: its rows by `observe`, then `act`. By the stock
 //!   path the shade opens with `cmd statusbar`, and a row is swiped away: a dump lists no `dismiss`.
-//! - iOS has no list but Notification Center itself, opened with simee's input and read by
-//!   `observe`. `simctl` has neither, so there is no stock path.
+//! - iOS lists by `notifications` too: the device's own store (#5632), read on the host with nothing
+//!   on the screen. Notification Center is opened to act, and [`ios_notifications::place`] says
+//!   which of its rows a listed one is. Without the store, what it draws is all there is
+//!   ([`list_drawn`], `ios_drawn`). `simctl` has neither, so there is no stock path.
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::{Node, ObserveFrame};
 use sim_core::ios_cover_sheet::{self, CoverSheet};
+use sim_core::ios_notifications::{self, Listed};
 use sim_core::notification_feed::Cursor;
 use sim_core::notification_tray::{self as tray, Item, TrayRow, Wanted};
 use sim_core::platform::Platform;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::by_selector::{Io, parsed};
 use crate::params::{app_param, opt_bool, opt_u64, str_param};
@@ -35,11 +39,21 @@ const STEP_MS: u64 = 3_000;
 /// How long the shade has to go by the reader's action before `cmd statusbar` closes it.
 const CLOSE_MS: u64 = 1_000;
 const POLL_MS: u64 = 150;
+/// How long iOS may list a notification before Notification Center draws it; over 20 s were seen on a busy Mac.
+const DRAWN_LATE_S: i64 = 60;
+/// How long an iOS row has to open or go: a swipe or a tap that did nothing is made again every [`STEP_MS`].
+const SETTLE_MS: u64 = 12_000;
 /// How many times a tray is scrolled, or a group in it opened, for one row.
-const MAX_MOVES: usize = 20;
+const MAX_MOVES: usize = 40;
+/// How many times an iOS row is swiped away before the call gives up.
+const SWIPES: usize = 4;
+/// How many times opening an iOS stack may be refused, as it is while the list still moves.
+const MAX_REFUSED: usize = 5;
 /// How many times iOS is asked for Notification Center: a banner, which stays about 5 s, takes the
 /// swipe for itself.
-const OPENS: usize = 4;
+const OPENS: usize = 6;
+/// How many banners are flicked away before one of those tries.
+const MAX_BANNERS: usize = 40;
 /// The most rows one iOS `clear_all` swipes away.
 const MAX_CLEARED: usize = 100;
 const REPLY: &str = "Reply";
@@ -73,7 +87,7 @@ impl Action {
 #[derive(Clone, Debug)]
 pub(crate) struct Request {
     action: Action,
-    /// `app` is the call's `bundle_id`: on iOS, its name once the device says it.
+    /// `app` is the call's `bundle_id`; for the rows iOS draws, its name once the device says it.
     wanted: Wanted,
     button: Option<String>,
     reply: Option<String>,
@@ -81,6 +95,8 @@ pub(crate) struct Request {
     cursor: Option<Cursor>,
     /// `wait` is for none to arrive.
     absent: bool,
+    /// A locked iOS device is unlocked first.
+    unlock: bool,
     timeout_ms: u64,
 }
 
@@ -112,35 +128,37 @@ impl Request {
         if action != Action::Wait && (cursor.is_some() || absent.is_some()) {
             return Err("`cursor` and `absent` are for wait".into());
         }
+        let unlock = opt_bool(p, "unlock")? == Some(true);
+        if unlock && matches!(action, Action::Find | Action::Wait) {
+            return Err("`unlock` is for tap, dismiss, reply and clear_all: find and wait read a locked device as it is".into());
+        }
         let timeout_ms = opt_u64(p, "timeout_ms").unwrap_or(TIMEOUT_MS);
         let most = if action == Action::Wait { MAX_WAIT_MS } else { MAX_TIMEOUT_MS };
         if timeout_ms > most {
             return Err(format!("`timeout_ms` is at most {most} for {}", action.name()));
         }
-        Ok(Request { action, wanted, button, reply, cursor, absent: absent == Some(true), timeout_ms })
+        Ok(Request { action, wanted, button, reply, cursor, absent: absent == Some(true), unlock, timeout_ms })
+    }
+}
+
+/// Whether `notifications`' `source` asks for the rows the screen draws.
+pub(crate) fn from_screen(platform: Platform, p: &Value) -> Result<bool, String> {
+    match (platform, str_param(p, "source")) {
+        (_, None) | (Platform::Ios, Some("store")) => Ok(false),
+        (Platform::Ios, Some("screen")) => Ok(true),
+        (Platform::Ios, Some(other)) => Err(format!("`source` is store or screen, not `{other}`")),
+        (Platform::Android, Some(_)) => Err("`source` is iOS's: Android's list is the notification service's".into()),
     }
 }
 
 /// Runs a `notification` call.
 pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request) -> Result<Value, String> {
-    let mut req = req.clone();
     let mut t = Tray::new(io, platform, p);
     let done = match platform {
-        Platform::Android => t.android(&req),
-        Platform::Ios => {
-            if req.action == Action::Wait {
-                return Err(
-                    "`wait` is Android's for now (#5630): iOS lists no notifications, and Notification Center covers the app while it is read; \
-                     `find` waits for one that is shown there"
-                        .into(),
-                );
-            }
-            if req.wanted.key.is_some() {
-                return Err("`key` is Android's: iOS names no notification; give `bundle_id`, `title`, `text` or `contains`".into());
-            }
-            t.app_name(&mut req.wanted)?;
-            t.ios(&req)
-        }
+        Platform::Android if req.unlock => return Err("`unlock` is iOS's: Android's shade opens over a lock screen".into()),
+        _ if req.action == Action::Wait => t.wait(req),
+        Platform::Android => t.android(req),
+        Platform::Ios => t.ios(req),
     };
     let mut out = done?;
     out["action"] = json!(req.action.name());
@@ -148,8 +166,9 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
     Ok(t.answer(out))
 }
 
-/// `notifications` on iOS: every row of Notification Center, top to bottom.
-pub(crate) fn list_ios(io: &mut dyn Io, p: &Value) -> Result<Value, String> {
+/// `notifications` on iOS from the screen, asked for or, for the reason `why`, for want of the
+/// store: the rows Notification Center draws, top to bottom, which have no key.
+pub(crate) fn list_drawn(io: &mut dyn Io, p: &Value, why: Option<&str>) -> Result<Value, String> {
     let mut wanted = Wanted { app: app_param(p).map(str::to_owned), ..Wanted::default() };
     let mut t = Tray::new(io, Platform::Ios, p);
     t.app_name(&mut wanted)?;
@@ -167,7 +186,11 @@ pub(crate) fn list_ios(io: &mut dyn Io, p: &Value) -> Result<Value, String> {
         Ok(all)
     })?;
     let rows: Vec<Value> = wanted.pick(&rows, TrayRow::item).into_iter().map(TrayRow::to_json).collect();
-    Ok(t.answer(json!({"count": rows.len(), "notifications": rows})))
+    let mut out = json!({"count": rows.len(), "notifications": rows, "source": "screen"});
+    if let Some(why) = why {
+        out["fallback_reason"] = json!(why);
+    }
+    Ok(t.answer(out))
 }
 
 fn text<'a>(n: &'a Value, field: &str) -> Option<&'a str> {
@@ -175,7 +198,7 @@ fn text<'a>(n: &'a Value, field: &str) -> Option<&'a str> {
 }
 
 fn item(n: &Value) -> Item<'_> {
-    let mut drawn: Vec<&str> = ["big_text", "conversation_title"].into_iter().filter_map(|k| text(n, k)).collect();
+    let mut drawn: Vec<&str> = ["big_text", "conversation_title", "subtitle"].into_iter().filter_map(|k| text(n, k)).collect();
     drawn.extend(list(n, "lines").filter_map(Value::as_str));
     drawn.extend(list(n, "entries").flat_map(|e| [text(e, "sender"), text(e, "text")]).flatten());
     Item { key: text(n, "key"), app: text(n, "bundle_id"), title: text(n, "title"), text: text(n, "text"), drawn }
@@ -201,6 +224,11 @@ fn drawn_as(n: &Value) -> Vec<(Option<&str>, Option<&str>)> {
 /// What tells two listed notifications apart to a person looking at the shade.
 fn reads_as(a: &Value, b: &Value) -> bool {
     ["title", "text", "big_text", "lines", "conversation_title", "entries"].iter().all(|k| a[k] == b[k])
+}
+
+/// Whether `row` is drawn where it was read.
+fn stands(frame: &ObserveFrame, row: &TrayRow) -> bool {
+    tray::laid_rows(frame).iter().any(|r| r.key == row.key && r.bounds == row.bounds && r.stacked == row.stacked && r.reads_as(row))
 }
 
 /// A notification in an error: its title, else its text.
@@ -343,7 +371,7 @@ impl<'a> Tray<'a> {
             Platform::Android => tray::shade_open(&frame),
             Platform::Ios => match ios_cover_sheet::detect(&frame) {
                 Some(CoverSheet::LockScreen) => {
-                    return Err("the device is locked, and a locked one has no Notification Center: wake_and_unlock first".into());
+                    return Err("the device is locked, and a locked one has no Notification Center: `unlock: true` unlocks it first".into());
                 }
                 sheet => sheet.is_some(),
             },
@@ -359,8 +387,20 @@ impl<'a> Tray<'a> {
         if self.open()? {
             return work(self);
         }
+        self.pull_down()?;
+        let done = work(self);
+        if let Err(e) = self.close() {
+            self.warning = Some(format!("the notifications are still open: {e}"));
+        }
+        done
+    }
+
+    fn pull_down(&mut self) -> Result<(), String> {
         let mut opened = None;
-        for _ in 0..if self.platform == Platform::Ios { OPENS } else { 1 } {
+        for tries in 0..if self.platform == Platform::Ios { OPENS } else { 1 } {
+            if tries > 1 {
+                self.flick_banners()?;
+            }
             if self.stock {
                 self.statusbar("expand-notifications")?;
             } else {
@@ -371,12 +411,27 @@ impl<'a> Tray<'a> {
                 break;
             }
         }
-        opened.ok_or("the notifications were asked for, but the screen doesn't show them")?;
-        let done = work(self);
-        if let Err(e) = self.close() {
-            self.warning = Some(format!("the notifications are still open: {e}"));
+        opened.ok_or_else(|| "the notifications were asked for, but the screen doesn't show them".to_owned())
+    }
+
+    /// Flicks away the banners that take the swipe Notification Center opens with, until none has
+    /// come for two reads: where many wait, the next is a moment behind. The list keeps them all.
+    fn flick_banners(&mut self) -> Result<(), String> {
+        let mut quiet = 0;
+        for _ in 0..MAX_BANNERS {
+            let banner = tray::tray_rows(&self.read()?).first().map(|r| r.bounds);
+            if let Some(b) = banner {
+                quiet = 0;
+                let x = b.x + b.width / 2;
+                self.drag((x, b.y + b.height / 2), (x, 1))?;
+            } else if quiet == 1 {
+                break;
+            } else {
+                quiet += 1;
+            }
+            self.io.sleep_ms(4 * POLL_MS);
         }
-        done
+        Ok(())
     }
 
     /// Puts the tray away, if it is still up: what was tapped may have closed it.
@@ -429,20 +484,20 @@ impl<'a> Tray<'a> {
         self.press(&frame, window, &n)
     }
 
-    // ---- Android -----------------------------------------------------------------------------
+    // ---- The list ----------------------------------------------------------------------------
 
     fn listed(&mut self) -> Result<Vec<Value>, String> {
-        let answer = self.by_backend("notifications", json!({}))?;
+        // iOS's store alone: the rows its tray draws have no keys.
+        let answer = match self.platform {
+            Platform::Android => self.by_backend("notifications", json!({}))?,
+            Platform::Ios => self.send("notifications", json!({"backend": "native"}))?,
+        };
         self.note_path(&answer);
         Ok(answer["notifications"].as_array().cloned().unwrap_or_default())
     }
 
-    fn android(&mut self, req: &Request) -> Result<Value, String> {
-        match req.action {
-            Action::ClearAll => return self.clear_android(&req.wanted),
-            Action::Wait => return self.wait_android(req),
-            _ => {}
-        }
+    /// The notification asked for, waited for in the list.
+    fn find(&mut self, req: &Request) -> Result<Value, String> {
         let mut seen = Vec::new();
         // A group's header repeats its notifications.
         let real = |n: &&Value| n["group_summary"] != json!(true) || req.wanted.key.is_some();
@@ -451,10 +506,19 @@ impl<'a> Tray<'a> {
             Ok(req.wanted.pick(&seen, item).into_iter().find(real).cloned())
         })?;
         self.waited_ms = self.io.now_ms().saturating_sub(self.start);
-        let hit = hit.ok_or_else(|| {
+        hit.ok_or_else(|| {
             let names: Vec<_> = seen.iter().take(crate::by_selector::SHOWN).map(name).collect();
             format!("no notification matches after {} ms; the device lists {}", req.timeout_ms, list_or_none(&names))
-        })?;
+        })
+    }
+
+    // ---- Android -----------------------------------------------------------------------------
+
+    fn android(&mut self, req: &Request) -> Result<Value, String> {
+        if req.action == Action::ClearAll {
+            return self.clear_android(&req.wanted);
+        }
+        let hit = self.find(req)?;
         let mut out = json!({"notification": hit});
         if req.action == Action::Find {
             return Ok(out);
@@ -489,7 +553,7 @@ impl<'a> Tray<'a> {
 
     /// `wait` (#5630): the first match posted after the cursor, or with `absent` that none is until
     /// the time is up. One posted again counts as an arrival: a chat's next message has its key.
-    fn wait_android(&mut self, req: &Request) -> Result<Value, String> {
+    fn wait(&mut self, req: &Request) -> Result<Value, String> {
         let mut then = req.cursor.clone();
         loop {
             let list = self.listed()?;
@@ -664,16 +728,283 @@ impl<'a> Tray<'a> {
 
     fn scroll_ios(&mut self) -> Result<(), String> {
         let frame = self.read()?;
+        self.scroll(&frame, false, i32::MAX)
+    }
+
+    /// Scrolls Notification Center on, or `back`, by a drag of at most `by` pixels; it runs on after.
+    fn scroll(&mut self, frame: &ObserveFrame, back: bool, by: i32) -> Result<(), String> {
         let screen = frame.displays.first().ok_or("the screen has no size")?;
-        let x = screen.width / 2;
-        self.drag((x, screen.height * 3 / 4), (x, screen.height * 2 / 5))?;
+        let (x, low) = (screen.width / 2, screen.height * 3 / 4);
+        let high = low - by.min(screen.height * 11 / 20);
+        if back {
+            self.drag((x, high), (x, low))?
+        } else {
+            self.drag((x, low), (x, high))?
+        }
         self.io.sleep_ms(2 * POLL_MS);
         Ok(())
     }
 
+    /// Unlocks a locked device if the call says so. While Notification Center is up the lock state
+    /// reads locked too, and a lit lock screen draws its rows as Notification Center does: neither
+    /// needs an unlock to be acted on.
+    fn unlocked(&mut self, req: &Request) -> Result<bool, String> {
+        if self.send("foreground", json!({}))?["locked"] != json!(true) {
+            return Ok(false);
+        }
+        if req.unlock {
+            self.send("wake_and_unlock", json!({}))?;
+            return Ok(true);
+        }
+        match ios_cover_sheet::detect(&self.read()?) {
+            Some(CoverSheet::NotificationCenter { .. }) => Ok(false),
+            _ => Err("the device is locked: `unlock: true` unlocks it first (`find` and `notifications` read it as it is)".into()),
+        }
+    }
+
     fn ios(&mut self, req: &Request) -> Result<Value, String> {
+        // A store that can't be read leaves what Notification Center draws, where nothing has a key.
+        if let Err(e) = self.listed() {
+            if req.wanted.key.is_some() {
+                return Err(e);
+            }
+            self.path.extend([("fallback_reason".to_owned(), json!(e)), ("source".to_owned(), json!("screen"))]);
+            return self.ios_drawn(req);
+        }
+        self.path.insert("source".into(), json!("store"));
+        if req.action == Action::Find {
+            return Ok(json!({"notification": self.find(req)?}));
+        }
+        let hit = if req.action == Action::ClearAll { None } else { Some(self.find(req)?) };
+        let was_locked = self.unlocked(req)?;
+        let mut out = self.inside(|t| {
+            let Some(hit) = hit else {
+                return Ok(json!({"cleared": t.clear_ios(&req.wanted)?, "kept": 0}));
+            };
+            let key = text(&hit, "key").unwrap_or_default().to_owned();
+            let mut out = json!({"notification": hit});
+            if req.action == Action::Dismiss {
+                t.dismiss_keys(&[key], false)?;
+                return Ok(out);
+            }
+            let (row, _) = t.aim(&[key], false)?;
+            let button = req.button.as_deref().or((req.action == Action::Reply).then_some(REPLY));
+            match button {
+                None => t.tap_ios(&row)?,
+                Some(b) => {
+                    if let Some(said) = t.button_ios(&row, b, req.reply.is_some())? {
+                        out["button"] = json!(said);
+                    }
+                    if let Some(reply) = &req.reply {
+                        t.answer_ios(reply)?;
+                    }
+                }
+            }
+            Ok(out)
+        })?;
+        if was_locked {
+            out["locked"] = json!(true);
+        }
+        Ok(out)
+    }
+
+    /// The row of one of `keys`, or with `whole` a stack that holds nothing else, on the screen: the
+    /// list scrolled to it and its stack opened. Answers the keys the row holds.
+    fn aim(&mut self, keys: &[String], whole: bool) -> Result<(TrayRow, Vec<String>), String> {
+        let (mut refused, mut unfolds) = (0, 0);
+        let (mut last, mut same, mut turns, mut unsure, mut back) = (Vec::new(), 0, 0, false, false);
+        for _ in 0..MAX_MOVES {
+            // Read before the screen: a row drawn since then only fits no notification.
+            let list = self.listed()?;
+            let frame = self.read()?;
+            let height = frame.displays.first().ok_or("the screen has no size")?.height;
+            let rows = tray::laid_rows(&frame);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            let shown: Vec<Listed<'_>> = list
+                .iter()
+                .map(|n| Listed {
+                    bundle_id: text(n, "bundle_id").unwrap_or_default(),
+                    thread: text(n, "thread").unwrap_or_default(),
+                    app: text(n, "app"),
+                    title: text(n, "title"),
+                    text: text(n, "text"),
+                    age: n["posted_ms"].as_i64().map(|at| (now - at) / 1000),
+                })
+                .collect();
+            // A busy device draws one long after it lists it.
+            let fresh = shown.iter().take_while(|n| n.age.is_some_and(|age| age < DRAWN_LATE_S)).count();
+            // Rows are laid out a little above the screen too, so with none there the first is the list's.
+            let top = rows.first().is_some_and(|r| r.bounds.y > height / 10);
+            // The next row would show above the pile at the bottom edge.
+            let end = rows.last().is_some_and(|r| r.bounds.y + r.bounds.height < height * 3 / 4);
+            let places = ios_notifications::place(&rows, &shown, (top, end), fresh);
+            // Newer than all that is drawn: above, where the list was open and scrolled.
+            let newest = places.iter().flatten().min();
+            if turns == 0
+                && newest.is_some_and(|top| !list[*top..].iter().any(|n| text(n, "key").is_some_and(|k| keys.iter().any(|w| w == k))))
+            {
+                back = true;
+            }
+            let holds: Vec<Vec<String>> =
+                places.into_iter().map(|can| can.into_iter().filter_map(|i| text(&list[i], "key").map(str::to_owned)).collect()).collect();
+            // Pulled to its top the list folds up into the newest row low on the screen. A tap there
+            // only unfolds it, and a whole scroll runs past the newest ones: a short one unfolds it.
+            let shows = holds.iter().flatten().collect::<std::collections::BTreeSet<_>>().len();
+            if unfolds < 4 && rows.first().is_some_and(|r| r.bounds.y > height * 3 / 5) && shows < list.len() {
+                unfolds += 1;
+                self.scroll(&frame, false, height / 5)?;
+                last.clear();
+                continue;
+            }
+            let wanted = |i: &usize| holds[*i].iter().any(|k| keys.contains(k));
+            let only = |i: &usize| wanted(i) && holds[*i].iter().all(|k| keys.contains(k)) && (whole || !rows[*i].stacked);
+            let hit = (0..rows.len()).find(only);
+            let next = hit.or_else(|| (0..rows.len()).find(|i| wanted(i) && rows[*i].stacked));
+            unsure |= hit.is_none() && (0..rows.len()).any(|i| wanted(&i) && !rows[i].stacked);
+            // Seen but out of reach: a shorter scroll, not to run past it.
+            let mut by = i32::MAX;
+            if let Some(i) = next {
+                if tray::in_reach(&rows, i, height) {
+                    // Only once the list stands still: a touch where the row was would hit another.
+                    if rows != last {
+                        last = rows;
+                        self.io.sleep_ms(POLL_MS);
+                        continue;
+                    }
+                    if hit.is_some() {
+                        return Ok((rows[i].clone(), holds[i].clone()));
+                    }
+                    // A tap opens a stack. One refused, as while the list still moves, is tried again.
+                    if let Err(e) = self.act(rows[i].window, &rows[i].key, "click", json!({})) {
+                        refused += 1;
+                        if refused == MAX_REFUSED {
+                            return Err(e);
+                        }
+                    }
+                    self.io.sleep_ms(2 * POLL_MS);
+                    last.clear();
+                    continue;
+                }
+                back = rows[i].bounds.y < height / 10;
+                by = if back { (height * 2 / 5 - rows[i].bounds.y) / 2 } else { height / 5 };
+            }
+            // Once can be a scroll that did nothing.
+            same = if !last.is_empty() && rows == last { same + 1 } else { 0 };
+            // Down from the clock to the first row there is nothing more, and pulling there opens Search.
+            let room = height / 4 - rows.first().map_or(height, |r| r.bounds.y);
+            if same == 2 || (back && room < height / 20) {
+                // One end reached: on to the other. One that came just before the list was opened may
+                // have no row until it is opened again.
+                if turns >= if unsure { 1 } else { 3 } {
+                    break;
+                }
+                if turns == 1 {
+                    self.close()?;
+                    self.pull_down()?;
+                    (turns, same, back) = (2, 0, false);
+                    last.clear();
+                    continue;
+                }
+                (turns, same, back) = (turns + 1, 0, !back);
+                last.clear();
+                continue;
+            }
+            self.scroll(&frame, back, if back { by.min(room) } else { by })?;
+            last = rows;
+        }
+        Err(if unsure {
+            "another notification reads the same, and Notification Center doesn't show which is which: clear them all, or dismiss one by hand".into()
+        } else {
+            "the device lists the notification, but Notification Center shows no row for it".into()
+        })
+    }
+
+    /// Dismisses the row that holds only `keys`, a stack too if `whole`, and answers when the device
+    /// lists one of them no more. A row that moved before the swipe reached it is found again.
+    fn dismiss_keys(&mut self, keys: &[String], whole: bool) -> Result<(), String> {
+        let mut name = String::new();
+        for _ in 0..SWIPES {
+            let (row, held) = self.aim(keys, whole)?;
+            if self.away(&row, &held)? {
+                return Ok(());
+            }
+            name = called(row.title.as_deref(), row.text.as_deref());
+        }
+        Err(format!("{name} was swiped away, but the device still lists it"))
+    }
+
+    /// Swipes the row that holds `keys` away; whether the device then lists one of them no more. A
+    /// long swipe clears it, a shorter one draws out its Clear button, the last on the right, which
+    /// slides shut again by itself. A row can hold fewer than `keys`: where a stack ends isn't always
+    /// on the screen.
+    fn away(&mut self, row: &TrayRow, keys: &[String]) -> Result<bool, String> {
+        // In the row's own text: iOS may ask something under it.
+        let (b, y) = (row.bounds, row.bounds.y + row.bounds.height / 3);
+        let before = self.listed()?;
+        self.drag((b.x + b.width * 9 / 10, y), (b.x + b.width / 10, y))?;
+        let gone = |t: &mut Self| {
+            let now = Cursor::of(&t.listed()?);
+            if keys.iter().any(|k| !now.has(k)) {
+                return Ok(true);
+            }
+            // Never a second swipe where the first may have hit another.
+            match before.iter().find(|n| text(n, "key").is_some_and(|k| !now.has(k))) {
+                Some(n) => {
+                    Err(format!("another notification, {}, went while this one was swiped", called(text(n, "title"), text(n, "text"))))
+                }
+                None => Ok(false),
+            }
+        };
+        let done = self.until(STEP_MS, |t| {
+            if gone(t)? {
+                return Ok(Some(()));
+            }
+            let frame = t.read()?;
+            let clear = tray::drawn_out(&frame, row).last().map(|(window, n)| (*window, n.key.clone()));
+            // Listed as before: the button is still this row's, no other that moved up.
+            if let Some((window, key)) = clear
+                && !gone(t)?
+            {
+                // Refused while the row still moves: pressed again on the next read.
+                let _ = t.act(window, &key, "click", json!({}));
+            }
+            Ok(None)
+        })?;
+        Ok(done.is_some())
+    }
+
+    /// Dismisses every one `wanted` names that is there now, whole stacks at once where it can.
+    fn clear_ios(&mut self, wanted: &Wanted) -> Result<Vec<Value>, String> {
+        let all: Vec<Value> = wanted.pick(&self.listed()?, item).into_iter().cloned().collect();
+        let mut left: Vec<String> = all.iter().filter_map(|n| text(n, "key").map(str::to_owned)).collect();
+        while !left.is_empty() {
+            let done = self.dismiss_keys(&left, true);
+            done.map_err(|e| partly(e, all.len() - left.len(), "notifications"))?;
+            // Its app may have taken others back meanwhile.
+            let now = Cursor::of(&self.listed()?);
+            left.retain(|k| now.has(k));
+            self.io.sleep_ms(2 * POLL_MS);
+        }
+        Ok(all)
+    }
+
+    // ---- iOS by what it draws ----------------------------------------------------------------
+
+    fn ios_drawn(&mut self, req: &Request) -> Result<Value, String> {
+        let mut req = req.clone();
+        self.app_name(&mut req.wanted)?;
+        let req = &req;
+        let was_locked = self.unlocked(req)?;
+        let mut out = self.ios_rows(req)?;
+        if was_locked {
+            out["locked"] = json!(true);
+        }
+        Ok(out)
+    }
+
+    fn ios_rows(&mut self, req: &Request) -> Result<Value, String> {
         if req.action == Action::ClearAll {
-            let cleared = self.inside(|t| t.clear_ios(&req.wanted))?;
+            let cleared = self.inside(|t| t.clear_drawn(&req.wanted))?;
             return Ok(json!({"cleared": cleared.iter().map(TrayRow::to_json).collect::<Vec<_>>(), "kept": 0}));
         }
         let mut out = json!({});
@@ -750,25 +1081,33 @@ impl<'a> Tray<'a> {
         single.ok_or_else(|| format!("the stack of {} didn't open", called(row.title.as_deref(), row.text.as_deref())))
     }
 
-    /// Opens the notification. iOS 27 answers the first tap with an Open button beside the row.
+    /// Opens the notification. iOS 27 answers a tap with an Open button beside the row, which slides
+    /// shut again by itself: then the row is tapped once more.
     fn tap_ios(&mut self, row: &TrayRow) -> Result<(), String> {
         self.act(row.window, &row.key, "click", json!({}))?;
-        for _ in 0..2 {
-            let next = self.until(STEP_MS, |t| {
-                let frame = t.read()?;
-                if ios_cover_sheet::detect(&frame).is_none() {
-                    return Ok(Some(None));
-                }
-                Ok(tray::drawn_out(&frame, row).first().map(|(w, n)| Some((*w, n.key.clone()))))
-            })?;
-            match next {
-                Some(None) => return Ok(()),
-                Some(Some((window, key))) => self.act(window, &key, "click", json!({}))?,
-                None => break,
+        let mut tapped = self.io.now_ms();
+        let done = self.until(SETTLE_MS, |t| {
+            let frame = t.read()?;
+            if ios_cover_sheet::detect(&frame).is_none() {
+                return Ok(Some(()));
             }
-            self.io.sleep_ms(2 * POLL_MS);
-        }
-        Err(format!("{} was tapped, but Notification Center is still up", called(row.title.as_deref(), row.text.as_deref())))
+            let open = tray::drawn_out(&frame, row).first().and_then(|(_, n)| n.bounds);
+            let due = t.io.now_ms().saturating_sub(tapped) >= STEP_MS;
+            if open.is_some() || (due && stands(&frame, row)) {
+                if let Some(b) = open {
+                    // By its place, which is quicker than by its key: it is there for a second or two,
+                    // and once it has slid shut the same row is under the touch.
+                    t.by_backend("tap", json!({"x": b.x + b.width / 2, "y": b.y + b.height / 2}))?;
+                } else {
+                    // Refused when it moved since the read.
+                    let _ = t.act(row.window, &row.key, "click", json!({}));
+                }
+                tapped = t.io.now_ms();
+                t.io.sleep_ms(2 * POLL_MS);
+            }
+            Ok(None)
+        })?;
+        done.ok_or_else(|| format!("{} was tapped, but Notification Center is still up", called(row.title.as_deref(), row.text.as_deref())))
     }
 
     /// Opens the row and presses the button that says `label`; answers its own label, or `None` where
@@ -872,7 +1211,7 @@ impl<'a> Tray<'a> {
         })
     }
 
-    fn clear_ios(&mut self, wanted: &Wanted) -> Result<Vec<TrayRow>, String> {
+    fn clear_drawn(&mut self, wanted: &Wanted) -> Result<Vec<TrayRow>, String> {
         let mut cleared: Vec<TrayRow> = Vec::new();
         let mut last = None;
         for _ in 0..MAX_CLEARED + MAX_MOVES {

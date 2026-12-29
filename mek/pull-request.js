@@ -153,7 +153,8 @@ await Promise.all([
     report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to
     when: ondevice,
     command: "test",
-    configs: ["android", "ci"],
+    // grotz-keys: the platform GitHub's job builds for on grotz, so its results are found in the cache (.bazelrc).
+    configs: ["android", "ci", "grotz-keys"],
     targets: [
       "//ondevice/android:apks",
       "//ondevice/android:dependency_boundaries",

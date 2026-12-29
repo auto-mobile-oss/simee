@@ -2,7 +2,8 @@
 # needs: curl, unzip, sha1sum, a C compiler, cargo, and an Android SDK whose folder can be written (ANDROID_HOME)
 # simee's own Playground app on host ART, end to end, on a hosted Linux runner (#4487).
 #
-# It doesn't test the sandbox: Linux has none yet, so the app runs as this user (`--no-sandbox`, docs/host-app.md).
+# The app runs confined (Landlock and seccomp, docs/host-app.md "The sandbox"): the job fails on a kernel that can't, since the
+# sandbox's own tests would otherwise say "skipped" and pass. `install` runs no app, so it needs none.
 # Only for an APK built from this repository, and only where no secret is left: `run` refuses to start beside one.
 #
 #   scripts/ci/host-app.sh start       `prepare` in the background, its output kept
@@ -139,7 +140,9 @@ run() {
   local name
   for name in GH_TOKEN GITHUB_TOKEN GROTZ_KEY; do [[ -z ${!name:-} ]] || die "$name is set"; done
   log=$(mktemp)
-  SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee "$log"
+  # The sandbox's own tests, on this kernel, then the Playground in it.
+  SIMEE_REQUIRE_SANDBOX=1 timed sandbox cargo test --locked --profile ci -p simee-emu-hostart --lib sandbox -- --nocapture 2>&1 | tee "$log"
+  SIMEE_REQUIRE_SANDBOX=1 SIMEE_E2E_HOST_APP=$(realpath "$apk") timed tests "${test[@]}" -- --include-ignored --nocapture 2>&1 | tee -a "$log"
   # A test that finds something missing says so and passes: here that is a failure.
   ! grep -q skipped: "$log" || die "a test skipped itself: $(grep -m 1 skipped: "$log")"
   grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log" || die "no test ran"

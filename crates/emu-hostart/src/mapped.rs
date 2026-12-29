@@ -315,20 +315,24 @@ const SIGNING: &str = "META-INF/simee.signing";
 /// who signed it, and nothing here is trusted for the answer.
 pub fn signers(app: &Path) -> Result<Vec<Vec<u8>>> {
     let base = apks(app)?.into_iter().next().ok_or_else(|| Error::Setup(format!("{}: no APK in it", app.display())))?;
-    let block = match open(&base)?.by_name(SIGNING) {
-        Ok(entry) => {
-            let mut block = Vec::new();
-            entry.take(sim_core::apk_sign::MAX_BLOCK).read_to_end(&mut block).map_err(Error::io(&base))?;
-            Some(block)
-        }
-        Err(_) => {
-            let mut file = std::fs::File::open(&base).map_err(Error::io(&base))?;
-            let size = file.metadata().map_err(Error::io(&base))?.len();
-            sim_core::apk_splits::signing_block(&mut file, size)
-        }
-    };
-    let found = block.as_deref().and_then(sim_core::apk_sign::signer_certificates);
-    Ok(found.map(|(_, all)| all.into_iter().map(<[u8]>::to_vec).collect()).unwrap_or_default())
+    if let Ok(entry) = open(&base)?.by_name(SIGNING) {
+        let mut block = Vec::new();
+        entry.take(sim_core::apk_sign::MAX_BLOCK).read_to_end(&mut block).map_err(Error::io(&base))?;
+        return Ok(certificates(&block));
+    }
+    signers_in(&base)
+}
+
+/// The same of an APK as it was signed, from its signing block alone.
+pub fn signers_in(apk: &Path) -> Result<Vec<Vec<u8>>> {
+    let mut file = std::fs::File::open(apk).map_err(Error::io(apk))?;
+    let size = file.metadata().map_err(Error::io(apk))?.len();
+    Ok(sim_core::apk_splits::signing_block(&mut file, size).map(|b| certificates(&b)).unwrap_or_default())
+}
+
+fn certificates(block: &[u8]) -> Vec<Vec<u8>> {
+    let found = sim_core::apk_sign::signer_certificates(block);
+    found.map(|(_, all)| all.into_iter().map(<[u8]>::to_vec).collect()).unwrap_or_default()
 }
 
 /// Writes the APK in `bytes` to `part` with its dex files as ART maps them; `apk` names it in errors.
