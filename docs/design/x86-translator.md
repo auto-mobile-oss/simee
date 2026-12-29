@@ -279,6 +279,11 @@ entry does now: the two are compared up to there, and it is no mismatch. An acce
 
 1. A hand-written stub probes a second table of 4,096 entries, 4 ways, tagged with the PCID. No Rust, no XMM saves.
    Estimated at 20 to 30 cycles.
+   The table grows to 16,384 entries for a guest that goes all over tens of MiB: when more than two in five of the accesses that the first
+   table lacked put an entry out of the second, asked once in 4,096 of those. Growing empties it, and a flush of everything makes it small
+   again. Random loads over 64 MiB took 116 ns in place of 208, over 32 MiB 80 in place of 149, over 16 MiB and less the same (medians of
+   3 alternated rounds, Xeon 6975P-C). First boots of API 36 with 4 vCPUs took as long: 1.001 of before, from 0.96 to 1.07 by round, four rounds each
+   on an EPYC 7763 and a Xeon 8573C (run 52555752370, 2026-12-29).
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
    The vCPU keeps what is behind 64 pieces of 2 MiB at hand, a table of the last level or a large page's entry, so most walks read
@@ -420,7 +425,8 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
   from its start. Not booted. `work/x86-links-fall-final`.
 - **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
-  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted.
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted. So it grows only for a
+  guest that needs it ("A miss", above).
   `work/x86-links-ways-final`.
 - **A jump cache index that mixes in higher address bits**, so that fewer addresses take each other's place: 1.2 to 1.5 cycles more for a hit
   (EPYC 7763), and in a count of a boot 0.9 million lookups that found another address instead of 7.0 million. API 36 with 4 vCPUs on a Xeon
