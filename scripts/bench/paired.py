@@ -16,6 +16,9 @@ differences. A row with fewer than MIN_PAIRS pairs or MIN_RUNNERS runners is lis
 Pairs from one runner are more alike than pairs from two, so the interval is taken twice: over the pairs, and
 over the runners (one value each, the mean of its pairs). The row has the lower of the two ends and the higher.
 
+A round where an app rendered no frame has no frame times: Android's 0% janky and 4950 ms are then a placeholder, and
+nothing scrolled. Its frame and scroll measures count as having no number.
+
 Rounds where one arm has no number are dropped pairs; failed values and dropped pairs are counted under the table.
 """
 import collections
@@ -23,9 +26,11 @@ import json
 import math
 import statistics
 import sys
+import tempfile
 
 MIN_PAIRS = 18
 MIN_RUNNERS = 6
+FRAMES = 'frames rendered'
 # Student's t, two-sided 95%, by degrees of freedom; past the table the next lower entry, which is wider.
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
        11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093,
@@ -54,13 +59,25 @@ def number(value):
     return v if math.isfinite(v) else None
 
 
+def frames_of(metric):
+    """The prefix of the "frames rendered" count that says whether `metric` was measured at all, if one does."""
+    scroll = 'Compose scroll: '
+    if metric.startswith(scroll) or 'over the Compose scroll' in metric:
+        return [scroll]
+    return [''] if metric == FRAMES or metric.startswith(('janky frames', 'frame time')) else []
+
+
 def load(paths):
     """{measure: {arm: {(runner, round): value or None}}}, in the order the results have them."""
     out = {}
     for path in paths:
         with open(path) as f:
             result = json.load(f)
+        still = {(s['arm'], s['round'], s['metric'].removesuffix(FRAMES)) for s in result['samples']
+                 if s['metric'].endswith(FRAMES) and number(s['value']) == 0}
         for s in result['samples']:
+            if any((s['arm'], s['round'], of) in still for of in frames_of(s['metric'])):
+                s['value'] = None
             out.setdefault(s['metric'], {}).setdefault(s['arm'], {})[(path, s['round'])] = number(s['value'])
     return out
 
@@ -172,6 +189,14 @@ def test():
     ones = dict.fromkeys(lone, 1.0)
     lines, _ = table({'lone': {'a': lone, 'b': ones}}, 'a')
     assert 'no clear change' in lines[2], lines[2]
+    # A round with no frame has no frame times, and the other measure keeps its own.
+    with tempfile.NamedTemporaryFile('w', suffix='.json') as f:
+        rows = {'frames rendered': 300, 'frame time p50, ms': 5, 'Compose scroll: frames rendered': 0, 'Compose scroll: janky frames, %': 0,
+                'Compose scroll: frame time p50, ms': 4950, 'KVM exits over the Compose scroll, all, per second': 9, 'memory: RSS, MB': 7}
+        json.dump({'samples': [{'round': 1, 'arm': 'a', 'metric': m, 'value': v} for m, v in rows.items()]}, f)
+        f.flush()
+        got = {m: next(iter(by['a'].values())) for m, by in load([f.name]).items()}
+    assert got == {m: None if 'Compose' in m else v for m, v in rows.items()}, got
     assert t95(17) == 2.110 and t95(21) == 2.086
     print('all passed')
 
