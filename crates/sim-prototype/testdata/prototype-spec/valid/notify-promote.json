@@ -1,0 +1,79 @@
+{
+  "id": "notify-promote",
+  "window": {
+    "placement": {
+      "type": "fullscreen"
+    }
+  },
+  "state": {
+    "postStatus": ""
+  },
+  "requires": {
+    "platform": [
+      "notifications"
+    ],
+    "permissions": [
+      {
+        "name": "notifications",
+        "purpose": "Tell you about new messages"
+      }
+    ]
+  },
+  "root": {
+    "type": "button",
+    "label": "Upload",
+    "onTap": [
+      {
+        "type": "platform",
+        "call": "notifications.post",
+        "args": {
+          "id": {
+            "value": "up"
+          },
+          "channel": {
+            "value": "messages"
+          },
+          "title": {
+            "value": "Upload"
+          },
+          "progress": {
+            "value": {
+              "value": 0.4,
+              "promote": true
+            }
+          }
+        }
+      },
+      {
+        "type": "platform",
+        "call": "notifications.post",
+        "args": {
+          "id": {
+            "value": "up"
+          },
+          "channel": {
+            "value": "messages"
+          },
+          "title": {
+            "value": "Upload"
+          },
+          "progress": {
+            "value": {
+              "indeterminate": true,
+              "promote": false
+            }
+          }
+        }
+      }
+    ]
+  },
+  "notifications": {
+    "channels": [
+      {
+        "id": "messages",
+        "name": "Messages",
+        "importance": "default"
+      }
+    ]
+  }
+}
