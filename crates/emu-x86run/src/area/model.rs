@@ -33,13 +33,15 @@ struct Tables {
     second: Vec<Option<Slot>>,
     /// Of each page with a number, by its table and slot.
     pages: HashMap<(Option<usize>, usize), (u64, u32)>,
+    /// The page that each slot had before that one, if it is kept for its jumps.
+    aside: HashMap<(Option<usize>, usize), (u64, u32)>,
     /// Each jump, by its table and entry.
     jumps: HashMap<(Option<usize>, usize), [u64; 2]>,
 }
 
 fn tables(area: &Area) -> Tables {
     let second = (0..SLOTS).map(|i| area.second.get(i)).collect();
-    let (mut pages, mut jumps) = (HashMap::new(), HashMap::new());
+    let (mut pages, mut aside, mut jumps) = (HashMap::new(), HashMap::new(), HashMap::new());
     for table in TABLES {
         let code = table.map_or(&area.kernel, |view| &area.views[view].code);
         let (view, _, from) = area.code_tables(table);
@@ -49,6 +51,10 @@ fn tables(area: &Area) -> Tables {
             if page != 0 {
                 pages.insert((table, i), (page, number));
             }
+            if let Some((it, number)) = code.aside(i) {
+                assert!(page != 0 && it.page != 0 && number != 0 && (it.page ^ page) & PAGE_MASK != 0, "another page beside one");
+                aside.insert((table, i), (it.page, number));
+            }
             // SAFETY: an entry of the area's tables, between two operations.
             let jump = unsafe { area.pages.view(view).add(from + 16 * i).cast::<[u64; 2]>().read() };
             if jump[0] != empty_jump(i) {
@@ -56,7 +62,7 @@ fn tables(area: &Area) -> Tables {
             }
         }
     }
-    Tables { second, pages, jumps }
+    Tables { second, pages, aside, jumps }
 }
 
 /// What a group's check left in a slot: for which page, whether it was one for writes, and the kinds of page it could reach.
@@ -124,15 +130,16 @@ fn check(area: &Area, now: &Tables, groups: &Groups) {
             copied(va, write, difference.wrapping_add(va), area.owners.0[area.view], kind);
         }
     }
-    for ((table, _), (page, _)) in &now.pages {
+    for ((table, _), (page, _)) in now.pages.iter().chain(&now.aside) {
         assert!(page & flag::GLOBAL != 0 || table.map_or(&area.kernel, |view| &area.views[view].code).local);
     }
     for ((table, i), [va, _]) in &now.jumps {
         // Anywhere in its line, but once.
         assert_eq!(area::jump_offset(*va) / 64, *i / 4);
         assert!((0..4).all(|way| i ^ way == *i || now.jumps.get(&(*table, i ^ way)).is_none_or(|[other, _]| other != va)));
-        let page = now.pages.get(&(*table, area::page_offset(*va) / 4));
-        assert!(page.is_some_and(|(page, _)| (page ^ va) & PAGE_MASK == 0), "a jump to {va:#x}, whose page has no number");
+        let slot = (*table, area::page_offset(*va) / 4);
+        let mut pages = [now.pages.get(&slot), now.aside.get(&slot)].into_iter().flatten();
+        assert!(pages.any(|(page, _)| (page ^ va) & PAGE_MASK == 0), "a jump to {va:#x}, whose page has no number");
     }
 }
 
@@ -236,8 +243,21 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 let entry = Entry { base: va & !offset_mask(page.size), pcid: current, page };
                 area.set_page(&key, entry, PageId(id));
                 let new = (va & PAGE_MASK | flags_of(entry), id);
-                let old = then.pages.insert((table, area::page_offset(va) / 4), new);
-                if let Some((page, _)) = old.filter(|old| *old != new) {
+                let slot = (table, area::page_offset(va) / 4);
+                let old = then.pages.insert(slot, new).filter(|old| *old != new);
+                // Another page goes aside with its jumps, and what was there comes back or goes.
+                let gone = match old {
+                    Some(old) if (old.0 ^ new.0) & PAGE_MASK != 0 => then.aside.insert(slot, old).filter(|it| *it != new),
+                    old => old,
+                };
+                if old.is_some_and(|old| (old.0 ^ new.0) & PAGE_MASK != 0) {
+                    let what = if gone.is_some() { "put out" } else { "aside" };
+                    *dropped.entry(("a page", what)).or_default() += 1;
+                    if before.aside.get(&slot) == Some(&new) {
+                        *dropped.entry(("a page", "back")).or_default() += 1;
+                    }
+                }
+                if let Some((page, _)) = gone {
                     then.jumps.retain(|(t, _), [va, _]| *t != table || (*va ^ page) & PAGE_MASK != 0);
                 }
                 // Now and then more than a line has room for.
@@ -335,12 +355,14 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 assert!(area.mark.wanted && area.get(own::RETURN_SP) == area.here.top as u64);
                 *dropped.entry(("forget", "jump")).or_default() += then.jumps.len() as u32;
                 then.jumps.clear();
+                then.aside.clear();
                 ("forget jumps", nothing())
             }
             29 if r.one_in(16) => {
                 area.forget_code();
                 *dropped.entry(("other code", "page")).or_default() += then.pages.len() as u32;
                 then.pages.clear();
+                then.aside.clear();
                 then.jumps.clear();
                 ("other code", nothing())
             }
@@ -386,8 +408,19 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
                 *dropped.entry((what, kind)).or_default() += 1;
             }
             then.second.iter_mut().for_each(|s| *s = s.filter(|s| !entry_goes(s)));
-            let gone: Vec<_> = then.pages.iter().filter(|((t, _), (page, _))| page_goes(*t, *page)).map(|(k, v)| (k.0, v.0)).collect();
+            let both = then.pages.iter().chain(&then.aside);
+            let gone: Vec<_> = both.filter(|((t, _), (page, _))| page_goes(*t, *page)).map(|(k, v)| (k.0, v.0)).collect();
             then.pages.retain(|(t, _), (page, _)| !page_goes(*t, *page));
+            then.aside.retain(|(t, _), (page, _)| !page_goes(*t, *page));
+            // What was aside is in the slot when the page there went.
+            then.aside.retain(|slot, it| {
+                let stays = then.pages.contains_key(slot);
+                if !stays {
+                    then.pages.insert(*slot, *it);
+                    *dropped.entry(("a page", "alone")).or_default() += 1;
+                }
+                stays
+            });
             for (_, page) in &gone {
                 let kind = match (crate::held::page_size(*page), page & flag::GLOBAL != 0) {
                     (Size::Small, false) => "small page",
@@ -402,6 +435,7 @@ fn run(seed: u64, times: u32, globals: bool, pcids: u64, dropped: &mut Dropped) 
             *dropped.entry((what, "jump")).or_default() += (jumps - then.jumps.len()) as u32;
             assert!(now.second == then.second, "step {step}, {what}: other entries than the model's");
             assert!(now.pages == then.pages, "step {step}, {what} {va:#x}: other pages than the model's");
+            assert!(now.aside == then.aside, "step {step}, {what} {va:#x}: other pages aside than the model's");
             assert!(now.jumps == then.jumps, "step {step}, {what} {va:#x}: other jumps than the model's");
         }
         check(&area, &now, &groups);
@@ -424,7 +458,8 @@ fn an_area_drops_what_a_plain_model_drops() {
     let kinds = kinds.into_iter().chain(["small page", "small global page", "large page", "huge page", "jump"]);
     let page = kinds.map(|kind| ("flush a page", kind));
     let others = [("flush a PCID", "small entry"), ("flush a PCID", "small page"), ("flush a PCID", "jump")];
-    let others = others.into_iter().chain([("a jump", "full line")]);
+    let aside = ["aside", "back", "put out", "alone"].map(|kind| ("a page", kind));
+    let others = others.into_iter().chain([("a jump", "full line")]).chain(aside);
     let orders = [("write tags", "entry"), ("forget", "jump"), ("other code", "page"), ("other memory", "entry")];
     // Whatever takes an entry takes the groups that used it, and most of the others go on.
     let groups =

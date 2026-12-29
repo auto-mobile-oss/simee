@@ -4,12 +4,12 @@ Found by: pressure with_too_little_memory_every_page_is_its_own
 
 --- a/crates/emu-x86run/src/area.rs
 +++ b/crates/emu-x86run/src/area.rs
-@@ -986,7 +986,7 @@ impl Area {
-         let mut from = 0;
-         while let Some(slot) = self.code_pages(table).next(from) {
-             for line in self.code_pages(table).without_jumps(slot).lines() {
--                self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
-+                self.zero(view, jumps + line, 16);
+@@ -1052,7 +1052,7 @@ impl Area {
+             let aside = self.code_pages(table).take_aside(slot).map(|(it, _)| it);
+             for it in [Some(self.code_pages(table).without_jumps(slot)), aside].into_iter().flatten() {
+                 for line in it.lines() {
+-                    self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
++                    self.zero(view, jumps + line, 16);
+                 }
              }
              from = slot + 1;
-         }
