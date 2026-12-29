@@ -44,6 +44,22 @@ fn a_path_cant_add_to_the_profile() {
     assert!(profile(Path::new("/bin/sh"), Path::new("/run"), &[dir.join("none")]).is_err(), "what isn't there can't be allowed");
 }
 
+/// #5911: two starts in one process at the same moment each get a folder.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn starts_at_the_same_moment_get_folders_of_their_own() {
+    let go = std::sync::Barrier::new(16);
+    std::thread::scope(|s| {
+        for _ in 0..16 {
+            s.spawn(|| {
+                go.wait();
+                let kept: Vec<Outside> = (0..200).map(|_| Outside::new().expect("a folder of its own")).collect();
+                assert!(kept.iter().all(|o| o.0.join("file").is_file()));
+            });
+        }
+    });
+}
+
 /// The host's own sandbox, on a shell that tries what an app might; every builtin, since it may start nothing.
 #[cfg(target_os = "macos")]
 #[test]

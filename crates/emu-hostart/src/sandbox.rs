@@ -204,8 +204,11 @@ struct Outside(PathBuf);
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl Outside {
     fn new() -> Result<Outside> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let dir = std::env::temp_dir().join(format!("simee-sandbox-test-{}-{nanos}", std::process::id()));
+        // Two threads can read the same time (#5911); the time tells this process from an ended one with its id.
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("simee-sandbox-test-{}-{nanos}-{nth}", std::process::id()));
         // Not `create_dir_all`: a folder that is already there isn't ours, and is an error.
         std::fs::create_dir(&dir).map_err(Error::io(&dir))?;
         let outside = Outside(dir);
