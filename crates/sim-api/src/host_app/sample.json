@@ -1,0 +1,677 @@
+{
+ "id": "sample",
+ "window": {
+  "placement": {
+   "type": "fullscreen"
+  }
+ },
+ "theme": {
+  "mode": "light",
+  "colors": {
+   "light": {
+    "primary": "#2F6B4F",
+    "background": "#FBFDF9"
+   }
+  }
+ },
+ "state": {
+  "name": "you",
+  "count": 1,
+  "query": "",
+  "pick": "a",
+  "on": true,
+  "level": 4,
+  "sheet": false,
+  "dialog": false,
+  "tab": 0
+ },
+ "data": {
+  "rows": [
+   {
+    "id": "0",
+    "title": "Row 0",
+    "text": "What it says"
+   },
+   {
+    "id": "1",
+    "title": "Row 1",
+    "text": "What it says"
+   },
+   {
+    "id": "2",
+    "title": "Row 2",
+    "text": "What it says"
+   },
+   {
+    "id": "3",
+    "title": "Row 3",
+    "text": "What it says"
+   },
+   {
+    "id": "4",
+    "title": "Row 4",
+    "text": "What it says"
+   },
+   {
+    "id": "5",
+    "title": "Row 5",
+    "text": "What it says"
+   },
+   {
+    "id": "6",
+    "title": "Row 6",
+    "text": "What it says"
+   },
+   {
+    "id": "7",
+    "title": "Row 7",
+    "text": "What it says"
+   },
+   {
+    "id": "8",
+    "title": "Row 8",
+    "text": "What it says"
+   },
+   {
+    "id": "9",
+    "title": "Row 9",
+    "text": "What it says"
+   },
+   {
+    "id": "10",
+    "title": "Row 10",
+    "text": "What it says"
+   },
+   {
+    "id": "11",
+    "title": "Row 11",
+    "text": "What it says"
+   }
+  ],
+  "points": [
+   {
+    "id": "0",
+    "x": 0,
+    "y": 1
+   },
+   {
+    "id": "1",
+    "x": 1,
+    "y": 3
+   },
+   {
+    "id": "2",
+    "x": 2,
+    "y": 2
+   },
+   {
+    "id": "3",
+    "x": 3,
+    "y": 4
+   }
+  ]
+ },
+ "root": {
+  "type": "stack",
+  "id": "main",
+  "start": "home",
+  "screens": {
+   "home": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Everything",
+      "actions": [
+       {
+        "icon": "search",
+        "label": "Find",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "count",
+          "value": 5
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "Everything {name}",
+         "style": {
+          "textStyle": "headlineMedium"
+         }
+        },
+        {
+         "type": "text",
+         "text": "A line of text long enough to need a second one on a phone, so that it wraps.",
+         "style": {
+          "textStyle": "bodyLarge",
+          "color": "onSurfaceVariant"
+         }
+        },
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 8,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "button",
+           "label": "Dialog",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "dialog",
+             "value": true
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "Sheet",
+           "variant": "tonal",
+           "icon": "add",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "sheet",
+             "value": true
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "More",
+           "variant": "outlined",
+           "onTap": [
+            {
+             "type": "increment",
+             "key": "count"
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "Plain",
+           "variant": "text",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "count",
+             "value": 0
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 8,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "icon",
+           "name": "home"
+          },
+          {
+           "type": "badge",
+           "text": "{count}"
+          },
+          {
+           "type": "chip",
+           "label": "Chip",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "count",
+             "value": 1
+            }
+           ]
+          },
+          {
+           "type": "iconButton",
+           "icon": "settings",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "count",
+             "value": 2
+            }
+           ]
+          },
+          {
+           "type": "image",
+           "style": {
+            "width": {
+             "dp": 48
+            },
+            "height": {
+             "dp": 48
+            },
+            "cornerRadius": 24
+           },
+           "asset": "picture"
+          },
+          {
+           "type": "fab",
+           "icon": "edit",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "count",
+             "value": 3
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "searchBar",
+         "stateKey": "query",
+         "placeholder": "Search"
+        },
+        {
+         "type": "textField",
+         "stateKey": "name",
+         "label": "Name"
+        },
+        {
+         "type": "segmentedButton",
+         "stateKey": "pick",
+         "options": [
+          {
+           "value": "a",
+           "label": "First"
+          },
+          {
+           "value": "b",
+           "label": "Second"
+          }
+         ]
+        },
+        {
+         "type": "radioGroup",
+         "stateKey": "pick",
+         "options": [
+          {
+           "value": "a",
+           "label": "First"
+          },
+          {
+           "value": "b",
+           "label": "Second"
+          }
+         ]
+        },
+        {
+         "type": "select",
+         "stateKey": "pick",
+         "options": [
+          {
+           "value": "a",
+           "label": "First"
+          },
+          {
+           "value": "b",
+           "label": "Second"
+          }
+         ]
+        },
+        {
+         "type": "switch",
+         "stateKey": "on",
+         "label": "Switch"
+        },
+        {
+         "type": "checkbox",
+         "stateKey": "on",
+         "label": "Checkbox"
+        },
+        {
+         "type": "slider",
+         "stateKey": "level",
+         "min": 0,
+         "max": 10
+        },
+        {
+         "type": "progress",
+         "stateKey": "level",
+         "max": 10,
+         "variant": "linear"
+        },
+        {
+         "type": "divider"
+        },
+        {
+         "type": "card",
+         "children": [
+          {
+           "type": "listItem",
+           "headline": "A list item",
+           "supporting": "With a second line",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "count",
+             "value": 4
+            }
+           ]
+          },
+          {
+           "type": "text",
+           "text": "In a card",
+           "style": {
+            "textStyle": "bodyMedium"
+           }
+          }
+         ]
+        },
+        {
+         "type": "box",
+         "style": {
+          "width": "fill",
+          "height": {
+           "dp": 80
+          },
+          "background": "primaryContainer",
+          "cornerRadius": 12
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "In a box"
+          }
+         ]
+        },
+        {
+         "type": "flow",
+         "children": [
+          {
+           "type": "chip",
+           "label": "One"
+          },
+          {
+           "type": "chip",
+           "label": "Two"
+          },
+          {
+           "type": "chip",
+           "label": "Three"
+          }
+         ]
+        },
+        {
+         "type": "grid",
+         "columns": 2,
+         "children": [
+          {
+           "type": "text",
+           "text": "Cell 1"
+          },
+          {
+           "type": "text",
+           "text": "Cell 2"
+          }
+         ]
+        },
+        {
+         "type": "carousel",
+         "itemWidth": 120,
+         "children": [
+          {
+           "type": "card",
+           "children": [
+            {
+             "type": "text",
+             "text": "Slide 1"
+            }
+           ]
+          },
+          {
+           "type": "card",
+           "children": [
+            {
+             "type": "text",
+             "text": "Slide 2"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "pager",
+         "id": "pages",
+         "style": {
+          "width": "fill",
+          "height": {
+           "dp": 80
+          }
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Page 1"
+          },
+          {
+           "type": "text",
+           "text": "Page 2"
+          }
+         ]
+        },
+        {
+         "type": "chart",
+         "variant": "line",
+         "style": {
+          "width": "fill",
+          "height": {
+           "dp": 80
+          }
+         },
+         "series": [
+          {
+           "path": "/points",
+           "x": "x",
+           "y": "y",
+           "label": "Line"
+          }
+         ]
+        },
+        {
+         "type": "column",
+         "visibleWhen": {
+          "key": "on",
+          "equals": true
+         },
+         "children": [
+          {
+           "type": "text",
+           "text": "Shown when on"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "type": "list",
+      "style": {
+       "width": "fill",
+       "height": {
+        "dp": 240
+       }
+      },
+      "repeat": {
+       "items": {
+        "path": "/rows"
+       },
+       "as": "row",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "row",
+        "style": {
+         "width": "fill",
+         "spacing": 8,
+         "padding": {
+          "start": 16,
+          "end": 16,
+          "top": 16,
+          "bottom": 16
+         }
+        },
+        "children": [
+         {
+          "type": "icon",
+          "name": "person"
+         },
+         {
+          "type": "column",
+          "children": [
+           {
+            "type": "text",
+            "text": "{row.title}",
+            "style": {
+             "textStyle": "titleMedium"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{row.text}",
+            "style": {
+             "textStyle": "bodySmall"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "tabBar",
+      "items": [
+       {
+        "label": "One"
+       },
+       {
+        "label": "Two"
+       }
+      ],
+      "stateKey": "tab"
+     },
+     {
+      "type": "bottomNav",
+      "items": [
+       {
+        "label": "Home",
+        "icon": "home"
+       },
+       {
+        "label": "You",
+        "icon": "person"
+       }
+      ],
+      "stateKey": "tab"
+     },
+     {
+      "type": "bottomSheet",
+      "openWhen": {
+       "key": "sheet",
+       "equals": true
+      },
+      "detents": [
+       "half",
+       "full"
+      ],
+      "dragHandle": true,
+      "dismissOnSwipe": true,
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "In the sheet"
+        },
+        {
+         "type": "button",
+         "label": "Close",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "sheet",
+           "value": false
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "type": "dialog",
+      "openWhen": {
+       "key": "dialog",
+       "equals": true
+      },
+      "title": "A question",
+      "text": "Yes or no?",
+      "confirm": {
+       "label": "Yes",
+       "onTap": [
+        {
+         "type": "setState",
+         "key": "dialog",
+         "value": false
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "next": {
+    "type": "text",
+    "text": "Next"
+   }
+  }
+ }
+}

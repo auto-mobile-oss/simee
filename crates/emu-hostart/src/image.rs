@@ -31,10 +31,11 @@ const TRIES: usize = 3;
 /// What has to be free on the disk, several times an image.
 const FREE: u64 = 256 << 20;
 
-/// Where this user's images are.
+/// Where this user's images are, or what else is compiled here and consists of `files`.
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
+    files: &'static [&'static str],
 }
 
 /// An image that is whole and unchanged.
@@ -86,12 +87,17 @@ fn is_name(s: &str) -> bool {
 impl Store {
     /// The store at `dir`, made if missing for this user alone. An error where others may write in it.
     pub fn at(dir: impl Into<PathBuf>) -> Result<Store> {
+        Store::of(dir, &FILES)
+    }
+
+    /// [`Store::at`], for what consists of `files`, each in `arm64/` ([`crate::app_code`]).
+    pub fn of(dir: impl Into<PathBuf>, files: &'static [&'static str]) -> Result<Store> {
         let dir = dir.into();
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(Error::io(&dir))?;
         if !own(&dir, true) {
-            return Err(Error::Setup(format!("{} isn't this user's alone, so no boot image is kept there", dir.display())));
+            return Err(Error::Setup(format!("{} isn't this user's alone, so no compiled code is kept there", dir.display())));
         }
-        Ok(Store { dir })
+        Ok(Store { dir, files })
     }
 
     /// The images of `key`, the newest first, whole or not.
@@ -113,7 +119,7 @@ impl Store {
 
     /// The newest image of `key` that is as it was made.
     pub fn find(&self, key: &str) -> Option<Image> {
-        self.all(Some(key)).iter().find_map(|dir| check(dir, key))
+        self.all(Some(key)).iter().find_map(|dir| check(dir, key, self.files))
     }
 
     /// Makes an image of `key` with `compile`, which writes [`FILES`] into the folder it is given. `session` is kept
@@ -176,7 +182,7 @@ impl Store {
         let image = made?;
         // Changed since they were made: no run uses them.
         self.each(&format!("{key}-"), |dir| {
-            if check(dir, key).is_none() {
+            if check(dir, key, self.files).is_none() {
                 let _ = std::fs::remove_dir_all(dir);
             }
         });
@@ -194,7 +200,7 @@ impl Store {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&inner).map_err(Error::io(&inner))?;
         compile(&part)?;
         let mut files = Vec::new();
-        for name in FILES {
+        for &name in self.files {
             let path = part.join(name);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).map_err(Error::io(&path))?;
             let (size, sha256) = sha256(&path).map_err(Error::io(&path))?;
@@ -206,7 +212,7 @@ impl Store {
         std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o400)).map_err(Error::io(&manifest))?;
         let out = self.dir.join(id);
         std::fs::rename(&part, &out).map_err(Error::io(&out))?;
-        check(&out, key).ok_or_else(|| Error::Setup("the boot image isn't as it was written".into()))
+        check(&out, key, self.files).ok_or_else(|| Error::Setup("the compiled code isn't as it was written".into()))
     }
 
     fn each(&self, prefix: &str, f: impl Fn(&Path)) {
@@ -219,7 +225,7 @@ impl Store {
 }
 
 /// The image in `dir`, when each of its files is this user's and what the manifest says.
-fn check(dir: &Path, key: &str) -> Option<Image> {
+fn check(dir: &Path, key: &str, parts: &[&str]) -> Option<Image> {
     let manifest = dir.join(MANIFEST);
     if !(own(dir, true) && own(&dir.join("arm64"), true) && own(&manifest, false)) {
         return None;
@@ -238,7 +244,7 @@ fn check(dir: &Path, key: &str) -> Option<Image> {
     };
     // Every start waits for this, so the files are read at once.
     let whole = std::thread::scope(|s| {
-        let each = FILES.map(|name| s.spawn(move || same(name)));
+        let each: Vec<_> = parts.iter().map(|&name| s.spawn(move || same(name))).collect();
         each.into_iter().all(|one| one.join().unwrap_or(false))
     });
     whole.then(|| Some(Image { location: dir.join(LOCATION), session: v["session"].as_str()?.to_owned() }))?
