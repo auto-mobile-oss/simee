@@ -42,6 +42,8 @@ struct Request {
     steps: Vec<Step>,
     /// Permissions the app starts with, as if the user had given them before.
     grant: Vec<String>,
+    /// Whether the app's animations take their time.
+    animations: bool,
     strict: bool,
     /// Whether the app's code is confined to the run's folder, with no network.
     sandbox: bool,
@@ -73,6 +75,7 @@ impl Request {
             steps,
             lines,
             grant,
+            animations: opt_bool(p, "animations")?.unwrap_or(true),
             strict: opt_bool(p, "strict")?.unwrap_or(false),
             sandbox: opt_bool(p, "sandbox")?.unwrap_or(true),
             timeout: timeout_of(p)?,
@@ -293,6 +296,7 @@ impl Staying {
             activity: None,
             steps: &[],
             grant: &[],
+            animations: true,
             strict: None,
             live: Some(live),
             limits: app::Limits { timeout: longest, output: OUTPUT_KEPT, on_start },
@@ -439,6 +443,7 @@ fn launch(host: &Host, req: &Request, build: &'static Build, libraries: Vec<Stoo
         activity: req.activity.as_deref(),
         steps: &req.steps,
         grant: &req.grant,
+        animations: req.animations,
         strict: req.strict.then(host_app::reviewed).as_deref(),
         live: None,
         limits: app::Limits { timeout: req.timeout, output: OUTPUT_KEPT, on_start: &|_| {} },

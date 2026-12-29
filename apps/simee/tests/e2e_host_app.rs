@@ -445,6 +445,27 @@ fn an_apps_own_library_loads_and_does_what_jni_lets_it() {
     assert!(!listed, "the library loaded: {:#}", v["stood_in"]);
 }
 
+/// With the phone's animations off, both an app's animator and the setting that Compose reads say so, and nothing waits.
+#[test]
+#[ignore = "needs host ART, a system image and the SDK's aapt2 and a platform"]
+fn animations_are_at_their_end_at_once_when_they_are_off() {
+    let dir = sim_core::scratch::Scratch::new("simee-e2e-host-app-moving");
+    let apk = dir.join("moving.apk");
+    if broadcasts(&apk).is_none() {
+        return eprintln!("skipped: no aapt2 or platform in the SDK");
+    }
+    let apk = apk.to_str().expect("a path");
+    for (flag, said) in
+        [(None, "setting 1.0, scale 1.0, ended in its time"), (Some("--no-animations"), "setting 0.0, scale 0.0, ended at once")]
+    {
+        let mut args = vec![apk, "--activity", "simee.fixture.broadcasts.Moving", "--step", "observe"];
+        args.extend(flag);
+        let (passed, v) = host_app(&args);
+        assert!(passed, "{v:#}");
+        assert_eq!(v["steps"][0]["texts"][0], said, "{v:#}");
+    }
+}
+
 /// Back in an app built for Android 16, as on its emulator: an `OnBackInvokedCallback` gets it, then the screen ends, and
 /// `onBackPressed` is only for a screen whose manifest entry says so. Android 15 has it the other way round.
 #[test]
