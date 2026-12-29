@@ -99,7 +99,7 @@ fn request_told(p: &Value, told: impl FnOnce(Orientation) -> Orientation) -> Res
 
 /// `fold` for an iPhone Duo ([`request`]). Answers with the angle SpringBoard left the hinge at
 /// (`angle`, and in `angle_source` what says so; the one asked for, `target`, when nothing does: [`duo::unmoved`]) and its posture (the one asked for, `laptop` or `tent`, when the hinge reached it; `springboard_posture` is SpringBoard's own name for the angle), whether the device
-/// shows its outer screen, the screen in use (`display`) with its size, the space tap, swipe and
+/// shows its outer screen, the screen in use (`display`, and in `display_source` what says so: [`settle`]) with its size, the space tap, swipe and
 /// touch then take, how the hinge moved, and how long the fold took (`seconds`).
 pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let fold = request(p)?;
@@ -159,7 +159,8 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
     let logged = duo::logged_angle(lines.iter().map(String::as_str));
     // At either end the angle says which screen; between, SpringBoard's lines do.
     let expected = duo::expected_screen(fold.target.angle).or_else(|| duo::logged_screen(before, lines.iter().map(String::as_str)));
-    let screen = settle(&outer, &inner, before, expected);
+    let moved_to = duo::moved_to(lines.iter().map(String::as_str));
+    let (screen, screen_source) = settle(|| (outer.lit(), inner.lit()), before, expected, moved_to, SETTLE);
     let (angle, source) = match logged {
         Some(angle) => (angle, "springboard"),
         // Nothing logged: the hinge was there already, or its lines were missed.
@@ -173,7 +174,7 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
                 let recent = since.map(|s| format!("{}s", s + KEPT_AFTER_POSE_S));
                 recent.into_iter().chain([duo::log_window(up_s)]).find_map(|window| {
                     let log = springboard_log(device, &window).ok()?;
-                    duo::resting_angle(log.lines(), sb.pid)
+                    duo::rested(log.lines(), sb.pid)
                 })
             });
             let swept = duo::swept(lines.iter().map(String::as_str));
@@ -203,6 +204,7 @@ pub fn fold(device: &Device, p: &Value) -> Result<Value, String> {
         "springboard_posture": duo::posture(angle),
         "folded": screen == Screen::Outer,
         "display": screen.as_str(),
+        "display_source": screen_source,
         "width": width,
         "height": height,
         "motion": fold.motion.as_str(),
@@ -760,16 +762,29 @@ fn gather(lines: &mut Vec<String>, incoming: &mpsc::Receiver<String>, tool_pid: 
 }
 
 /// The screen in use once the swap has landed ([`duo::settled`]: the screen in use `before` the
-/// swap stays lit until the content moves), else, after [`SETTLE`], what [`duo::active`] says.
-fn settle(outer: &Display, inner: &Display, before: Screen, expected: Option<Screen>) -> Screen {
-    let deadline = Instant::now() + SETTLE;
+/// swap stays lit until the content moves), and what says so (`fold`'s `display_source`, #5970):
+/// - `settled`: `lit` (the outer and the inner screen) showed it alone lit, where the fold was to end;
+/// - `springboard`: `within` passed with both screens lit or both dark, and SpringBoard logged that its
+///   transition ended on that screen (`moved_to`);
+/// - `fallback`: `within` passed and neither says so. The screen is what [`duo::active`] makes of them.
+fn settle(
+    lit: impl Fn() -> (bool, bool),
+    before: Screen,
+    expected: Option<Screen>,
+    moved_to: Option<Screen>,
+    within: Duration,
+) -> (Screen, &'static str) {
+    let deadline = Instant::now() + within;
     loop {
-        let (o, i) = (outer.lit(), inner.lit());
+        let (o, i) = lit();
         if let Some(screen) = duo::settled(before, expected, o, i) {
-            return screen;
+            return (screen, "settled");
         }
         if Instant::now() >= deadline {
-            return duo::active(o, i);
+            return match moved_to {
+                Some(screen) if o == i => (screen, "springboard"),
+                _ => (duo::active(o, i), "fallback"),
+            };
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1142,6 +1157,26 @@ mod tests {
         let got = gather(&mut seen, &rx, pid, Instant::now() + Duration::from_secs(3), quiet);
         drop(tx);
         (got, started.elapsed())
+    }
+
+    #[test]
+    fn a_fold_says_whether_its_screen_was_read() {
+        use Screen::{Inner, Outer};
+        let at = |lit: (bool, bool), expected, moved_to| super::settle(|| lit, Outer, expected, moved_to, Duration::ZERO);
+        assert_eq!(at((false, true), Some(Inner), None), (Inner, "settled"));
+        assert_eq!(at((false, true), None, None), (Inner, "settled"), "no screen expected, and it changed");
+        for lit in [(true, true), (false, false)] {
+            assert_eq!(at(lit, Some(Inner), None), (Outer, "fallback"), "{lit:?}");
+            assert_eq!(at(lit, Some(Inner), Some(Inner)), (Inner, "springboard"), "{lit:?}");
+        }
+        assert_eq!(at((true, false), Some(Inner), Some(Inner)), (Outer, "fallback"), "the outer screen is still the lit one");
+        // Both lit at first, then the inner one alone: the swap landed in time.
+        let reads = std::cell::Cell::new(0);
+        let lands = || {
+            reads.set(reads.get() + 1);
+            (reads.get() < 3, true)
+        };
+        assert_eq!(super::settle(lands, Outer, Some(Inner), None, Duration::from_secs(30)), (Inner, "settled"));
     }
 
     #[test]
