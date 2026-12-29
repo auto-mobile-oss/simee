@@ -8,4 +8,8 @@
 unmaintained = "all"
 # Each ignore carries a reason and what pulls the crate in. Drop an entry when the crate leaves the
 # lockfiles (cargo-deny only warns about an ignore nothing matches).
-ignore = []
+ignore = [
+  # Unmaintained, with no known vulnerability. From re_rav1d, the AV1 decoder behind sim-camera's
+  # optional `av1` feature; every release of it (0.1.3 is the newest) needs paste.
+  { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, no known vulnerability; via re_rav1d (sim-camera's av1), with no release that drops it" },
+]
