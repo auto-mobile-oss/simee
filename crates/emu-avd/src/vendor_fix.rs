@@ -13,7 +13,9 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use emu_ext4::erofs::{Editor, is_erofs};
 use emu_ext4::read::Reader;
+use sim_core::hostfs::FileExt as _;
 use sim_core::vendor_fix::{self, VendorFix};
 
 use crate::debug_boot::{NOT_GPT, PIECES, partition};
@@ -44,6 +46,20 @@ impl Patch {
                 self.writes.push((base + off, bytes[from..from + n].to_vec()));
                 from += n;
             }
+        }
+        Ok(())
+    }
+
+    /// Adds the bytes of `block`, meant for byte `at` of `image`, that differ from what is there. A block of an EROFS filesystem
+    /// holds many files' inodes and small contents, and another patch may change one of those.
+    fn add_changes(&mut self, image: &File, at: u64, block: &[u8]) -> std::io::Result<()> {
+        let mut old = vec![0u8; block.len()];
+        image.read_exact_at(&mut old, at)?;
+        let mut from = 0;
+        while let Some(start) = (from..block.len()).find(|&i| block[i] != old[i]) {
+            let end = (start..block.len()).find(|&i| block[i] == old[i]).unwrap_or(block.len());
+            self.writes.push((at + start as u64, block[start..end].to_vec()));
+            from = end;
         }
         Ok(())
     }
@@ -96,9 +112,11 @@ pub fn sleeping_waits(avd: &crate::Avd, system_img: &Path) -> Result<Patch, Stri
 /// vendor in pieces): nothing is written, and no error is reported.
 pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFix>) -> Result<Patch, String> {
     in_vendor(system_img, |base, fs| {
+        // Not an ext4 filesystem: no fix is written for it.
+        let Vendor::Ext4(fs) = fs else { return Ok(Patch::default()) };
         let mut out = Patch::default();
         for fix in fixes {
-            let Some(contents) = read(fs, fix.path)? else { continue };
+            let Some(contents) = found(fix.path, fs.read(fix.path))? else { continue };
             let Some(edits) = vendor_fix::edits(fix, &contents) else { continue };
             out.add(base, fs, fix.path, &edits)?;
             out.fixed.push(fix.what);
@@ -108,26 +126,61 @@ pub fn patch<'a>(system_img: &Path, fixes: impl IntoIterator<Item = &'a VendorFi
 }
 
 /// The writes that make the vendor file at `path` what `change` answers for its contents, which has to be as long as they
-/// are. Empty when the file isn't there, or `change` has none. `what` says what it is for.
+/// are. Empty when the file isn't there, or `change` has none. `what` says what it is for. On an ext4 vendor the file's own bytes
+/// are written; on an EROFS one (Play Store images), where it is compressed, a new file takes its place (`Editor::replace_file`).
 pub(crate) fn rewrite(
     system_img: &Path,
     path: &str,
     what: &'static str,
     change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Patch, String> {
+    let image = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
     in_vendor(system_img, |base, fs| {
         let mut out = Patch::default();
-        let Some(contents) = read(fs, path)? else { return Ok(out) };
+        let Some(contents) = found(path, fs.read(path))? else { return Ok(out) };
         let Some(new) = change(&contents).filter(|n| n.len() == contents.len()) else { return Ok(out) };
-        out.add(base, fs, path, &[(0, new)])?;
+        match fs {
+            Vendor::Ext4(fs) => out.add(base, &fs, path, &[(0, new)])?,
+            Vendor::Erofs(mut fs) => {
+                fs.replace_file(path, &new).map_err(|e| format!("{path}: {e}"))?;
+                for (off, block) in fs.writes() {
+                    out.add_changes(&image, base + off, &block).map_err(|e| format!("{path}: {e}"))?;
+                }
+            }
+        }
         out.fixed.push(what);
         Ok(out)
     })
 }
 
-/// The file at `path`, None when it isn't there.
-fn read(fs: &Reader<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
-    match fs.read(path) {
+/// The vendor partition's filesystem.
+enum Vendor<'a> {
+    Ext4(Reader<'a>),
+    Erofs(Editor<'a>),
+}
+
+impl<'a> Vendor<'a> {
+    /// The one of `len` bytes at `base`. Another kind is an `InvalidData` error.
+    fn open(file: &'a File, base: u64, len: u64) -> std::io::Result<Vendor<'a>> {
+        if !is_erofs(file, base)? {
+            return Reader::open(file, base, len).map(Vendor::Ext4);
+        }
+        let mut tail = [0u8; 64];
+        file.read_exact_at(&mut tail, base + len.saturating_sub(64))?;
+        Editor::open(file, base, len, crate::system_ca::erofs_free(&tail, len)).map(Vendor::Erofs)
+    }
+
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        match self {
+            Vendor::Ext4(fs) => fs.read(path),
+            Vendor::Erofs(fs) => fs.read(path),
+        }
+    }
+}
+
+/// What reading `path` gave, None when it isn't there.
+fn found(path: &str, read: std::io::Result<Vec<u8>>) -> Result<Option<Vec<u8>>, String> {
+    match read {
         Ok(c) => Ok(Some(c)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{path}: {e}")),
@@ -136,7 +189,7 @@ fn read(fs: &Reader<'_>, path: &str) -> Result<Option<Vec<u8>>, String> {
 
 /// `make`'s patch for the vendor partition of `system_img`, given where it starts and its filesystem. Empty when the disk or
 /// the partition isn't one this reads.
-fn in_vendor(system_img: &Path, make: impl FnOnce(u64, &Reader<'_>) -> Result<Patch, String>) -> Result<Patch, String> {
+fn in_vendor(system_img: &Path, make: impl FnOnce(u64, Vendor<'_>) -> Result<Patch, String>) -> Result<Patch, String> {
     let file = File::open(system_img).map_err(|e| format!("{}: {e}", system_img.display()))?;
     let (base, len) = match partition(&file, "vendor", false) {
         Ok(found) => found,
@@ -144,9 +197,9 @@ fn in_vendor(system_img: &Path, make: impl FnOnce(u64, &Reader<'_>) -> Result<Pa
         Err(e) if e.contains(NOT_GPT) || e.contains(PIECES) => return Ok(Patch::default()),
         Err(e) => return Err(e),
     };
-    match Reader::open(&file, base, len) {
-        Ok(fs) => make(base, &fs),
-        // Not an ext4 filesystem (EROFS, say): no fix is written for it.
+    match Vendor::open(&file, base, len) {
+        Ok(fs) => make(base, fs),
+        // Neither ext4 nor EROFS.
         Err(e) if e.kind() == ErrorKind::InvalidData => Ok(Patch::default()),
         Err(e) => Err(format!("the vendor partition: {e}")),
     }
@@ -157,7 +210,7 @@ fn in_vendor(system_img: &Path, make: impl FnOnce(u64, &Reader<'_>) -> Result<Pa
 pub fn vendor_text(system_img: &Path, path: &str) -> Option<String> {
     let file = File::open(system_img).ok()?;
     let (base, len) = partition(&file, "vendor", false).ok()?;
-    let bytes = Reader::open(&file, base, len).ok()?.read(path).ok()?;
+    let bytes = Vendor::open(&file, base, len).ok()?.read(path).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -165,7 +218,6 @@ pub fn vendor_text(system_img: &Path, path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::testing::{gpt, lp, vendor_image};
-    use sim_core::hostfs::FileExt as _;
     use sim_core::vendor_fix::Edit;
 
     const PATH: &str = "/bin/hw/allocator";
