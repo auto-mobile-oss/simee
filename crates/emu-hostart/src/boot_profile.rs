@@ -3,7 +3,7 @@
 //! methods it used. Nothing recorded elsewhere would fit, since it names the dex files of this very framework by their
 //! checksums, and nothing of an app's goes in.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -109,9 +109,10 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
         grant: &[],
         live: None,
         strict: None,
+        code: None,
         limits: Limits { timeout: TIMEOUT, output: 16 << 10, on_start: &|_| {} },
     };
-    let out = app::run_with(&request, &options)?;
+    let out = app::run_with(&request, &options, false)?;
     let size = std::fs::metadata(&profile).map_err(Error::io(&profile))?.len();
     if out.ending != Ending::Completed || size == 0 {
         let said = String::from_utf8_lossy(&out.output);
@@ -120,7 +121,7 @@ fn record(host: &Host<'_>, stubs: &Path, work: &Path) -> Result<PathBuf> {
     Ok(profile)
 }
 
-/// Runs the runtime's compiler, at low priority.
+/// Compiles the framework's code `profile` names.
 fn compile(host: &Host<'_>, profile: &Path, to: &Path, work: &Path) -> Result<()> {
     let data = work.join("compiler");
     std::fs::create_dir_all(&data).map_err(Error::io(&data))?;
@@ -134,10 +135,18 @@ fn compile(host: &Host<'_>, profile: &Path, to: &Path, work: &Path) -> Result<()
         to,
         address: host_art::image_address(image::random()?),
     });
+    let mut command = Command::new(launch.program);
+    command.args(&launch.args).envs(launch.env).current_dir(work);
+    run_compiler(&command, host.canceled)
+}
+
+/// Runs the runtime's compiler at low priority, with nothing of this process's environment.
+pub(crate) fn run_compiler(compiler: &Command, canceled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     let mut command = Command::new("/usr/bin/nice");
-    command.args([OsString::from("-n"), "15".into(), launch.program.into()]).args(&launch.args);
-    command.env_clear().envs(launch.env).current_dir(work);
-    let seen = launch::supervise(&mut command, Leftovers::Kill, TIMEOUT, 16 << 10, &|_| {}, host.canceled)?;
+    command.args([OsStr::new("-n"), OsStr::new("15"), compiler.get_program()]).args(compiler.get_args());
+    command.env_clear().envs(compiler.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    command.current_dir(compiler.get_current_dir().unwrap_or(Path::new("/")));
+    let seen = launch::supervise(&mut command, Leftovers::Kill, TIMEOUT, 16 << 10, &|_| {}, canceled)?;
     match seen.ending {
         Ending::Completed => return Ok(()),
         // SIGKILL and SIGTERM: someone, or the system when memory is short. It never sends itself one.

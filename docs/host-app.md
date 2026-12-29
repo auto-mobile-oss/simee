@@ -39,6 +39,20 @@ with an image of its own parts and gets none of these.
   new address, as macOS does with its own shared libraries.
 - One that fails isn't tried again until the runtime or the system image changes. Deleting the folder starts over.
 
+### The prototype template
+
+A prototype's app has the code of the template it was stamped from, so simee compiles that code once too and every
+prototype starts from it (#5729). It takes about 7 s, 10 MB on disk and 120 MB of memory while it is made. It is made when a
+boot image is there: by `--install` before the run, and by `simee serve` after the first prototype that ran without it. The
+answer's `compiled` says whether this run had it.
+
+- It is compiled from the template simee stamps from and from what a run of simee's own sample spec used, never from the app
+  that asked for it. A run uses it only if its APK's dex files have the template's names, checksums and sizes. Any other
+  app, and a prototype stamped from another template, starts as before.
+- The compiler is confined as an app is. What it makes is in `app-code` beside `boot-image`, kept and checked in the same way,
+  and belongs to one boot image: after a new one it is made again.
+- Only the code a start uses is compiled, because ART on a Mac copies compiled code into each app's memory.
+
 ## Bundles
 
 Many apps come as a base APK with splits. `host_app` takes an `.apkm`, an `.xapk`, an `.apks` or a directory with the

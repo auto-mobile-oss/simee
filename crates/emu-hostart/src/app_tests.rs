@@ -209,6 +209,7 @@ echo '{"event":"done"}' >> "$R"
             grant: &[],
             strict: Some("service a.B.c\n"),
             live: None,
+            code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
@@ -291,6 +292,7 @@ cat > /dev/null
             grant: &[],
             strict: None,
             live: Some(Live { socket: &theirs, token: "t0" }),
+            code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
