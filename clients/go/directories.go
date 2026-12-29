@@ -121,6 +121,10 @@ func (l *link) checkDirectories(ctx context.Context) error {
 	if len(differ.Directories) > 0 {
 		return differ
 	}
+	if !l.tableChecked {
+		l.tableChecked = true
+		l.compareTable(reply.Result)
+	}
 	return nil
 }
 

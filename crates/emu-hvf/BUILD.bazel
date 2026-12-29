@@ -9,4 +9,8 @@ simee_library(
     deps = [
         "//crates/emu-rammap:simee-emu-rammap",
     ],
+    integration = {
+        "discard_probe": "tests/discard_probe.rs",
+        "farm_profile": "tests/farm_profile.rs",
+    },
 )

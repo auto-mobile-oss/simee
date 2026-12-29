@@ -37,6 +37,9 @@ pub struct HostAppArgs {
     /// Android: a permission the app starts with (repeat), as if you had given it before, such as android.permission.MANAGE_EXTERNAL_STORAGE.
     #[arg(long)]
     pub grant: Vec<String>,
+    /// Android: turn the phone's animations off, as its developer options do, so that a step doesn't wait for them.
+    #[arg(long)]
+    pub no_animations: bool,
     /// Android: end the run at the first stand-in that isn't on the reviewed list.
     #[arg(long)]
     pub strict: bool,
@@ -106,6 +109,9 @@ pub fn params(a: &HostAppArgs) -> Result<Value> {
             p[k] = json!(true);
         }
     }
+    if a.no_animations {
+        p["animations"] = json!(false);
+    }
     if a.no_sandbox {
         p["sandbox"] = json!(false);
     }
@@ -174,6 +180,7 @@ mod tests {
             steps: vec![],
             steps_file: None,
             grant: vec![],
+            no_animations: false,
             strict: false,
             no_sandbox: false,
             timeout_s: None,
@@ -195,6 +202,7 @@ mod tests {
             steps_file: Some(file.to_string_lossy().into_owned()),
             steps: vec!["screenshot a.png".into(), "screenshot".into(), "text  x ".into()],
             grant: vec!["android.permission.CAMERA".into()],
+            no_animations: true,
             strict: true,
             no_sandbox: true,
             timeout_s: Some(9),
@@ -204,6 +212,7 @@ mod tests {
         let shot = format!("screenshot {}", cwd.join("a.png").display());
         assert_eq!(p["steps"], json!(["tap Skip", "back", shot, "screenshot", "text  x "]));
         assert_eq!(p["grant"], json!(["android.permission.CAMERA"]));
+        assert_eq!(p["animations"], json!(false));
         assert_eq!((p["strict"].as_bool(), p["sandbox"].as_bool(), p["timeout_s"].as_u64()), (Some(true), Some(false), Some(9)));
         assert!(params(&HostAppArgs { steps_file: Some("/no/such/steps".into()), ..args() }).is_err());
     }

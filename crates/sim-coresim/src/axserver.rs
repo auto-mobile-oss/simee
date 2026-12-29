@@ -42,6 +42,7 @@ use sim_core::a11y::ios_act;
 pub use sim_core::a11y::ios_automation::Mode as AutomationMode;
 use sim_core::a11y::ios_automation::{self, Found, Marker, Switches};
 use sim_core::a11y::ios_ax::{self, Defaults, Observation, Reply, Screen};
+use sim_core::a11y::screen_reader;
 use sim_core::a11y::watch::{self, IosWatchMessage, Settled, pokes::Event};
 
 use crate::{Device, Error, Result};
@@ -56,6 +57,9 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 /// How long an `act` waits for the app's answer (plus [`ANSWER_SLACK`]).
 const ACT_WITHIN: Duration = Duration::from_secs(5);
+/// How long the helper asks the elements of a read which one has the screen reader's focus. It stops
+/// asking then; the answer gets [`ANSWER_SLACK`] more, for a call it was in.
+const FOCUS_WITHIN: Duration = Duration::from_secs(5);
 /// How long an answer may take beyond the helper's own retry wait: a first read after an app
 /// launched took a few hundred milliseconds in the spikes, a web page's one more call each.
 const ANSWER_SLACK: Duration = Duration::from_secs(30);
@@ -357,7 +361,8 @@ impl AxServer {
         self.pid
     }
 
-    /// The screen the helper's frames are converted for (pixels per point, size in pixels).
+    /// The screen the helper's frames are converted for: its size in pixels, and its pixels per
+    /// point as of the last read (the device type's before one).
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -405,6 +410,7 @@ impl AxServer {
                 if o.automation.is_some() {
                     self.automation.last = o.automation;
                 }
+                self.screen.scale = o.scale.unwrap_or(self.screen.scale);
                 Ok(o)
             }
             Reply::Pong => Err(service("the helper answered pong to observe".into())),
@@ -432,6 +438,13 @@ impl AxServer {
     pub fn activation_point(&mut self, ax_id: &str) -> Option<(f64, f64)> {
         let answer = self.request_raw(ios_act::point_request(ax_id).to_string().as_bytes(), ACT_WITHIN).ok()?;
         ios_act::parse_point(&answer)
+    }
+
+    /// The element of the last read that has the screen reader's focus
+    /// ([`screen_reader::parse_focus`]), and how each process answered.
+    pub fn reader_focus(&mut self) -> Result<screen_reader::IosFocus> {
+        let answer = self.request_raw(&screen_reader::focus_request(FOCUS_WITHIN), FOCUS_WITHIN)?;
+        screen_reader::parse_focus(&answer).map_err(|message| Error::Service { op: "reader_focus", message })
     }
 
     /// Breaks the connection to the helper, as a request that timed out does: the drop then sends
@@ -591,6 +604,22 @@ impl Prefs {
             PrefsError::Unanswered(service(read_error(&e, within)))
         })?;
         ios_ax::parse_defaults(&body).map_err(untouched)
+    }
+
+    /// The main display as it is now, `None` where the device doesn't say. After an error the
+    /// connection is done.
+    pub fn screen(&mut self, within: Duration) -> Result<Option<ios_ax::LiveScreen>> {
+        if self.closed() {
+            return Err(service("the helper closed its end of the connection".into()));
+        }
+        let frame = ios_ax::encode_frame(&ios_ax::screen_request()).map_err(Error::Invalid)?;
+        self.stream.write_all(&frame).map_err(|e| service(format!("sending to the helper: {e}")))?;
+        self.stream.set_read_timeout(Some(within.max(Duration::from_millis(1)))).ok();
+        let body = read_frame(&mut self.stream).map_err(|e| {
+            self.stream.shutdown(std::net::Shutdown::Both).ok();
+            service(read_error(&e, within))
+        })?;
+        ios_ax::parse_screen(&body).map_err(service)
     }
 
     /// Whether the connection can't carry a request: the helper closed its end (it exited), or

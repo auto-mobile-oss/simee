@@ -137,7 +137,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} }, &[])?;
+    let out = start(host, work, &args, &Extra::default(), &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -225,10 +225,14 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Permissions the app starts with. One its manifest doesn't ask for ends the run.
     pub grant: &'a [String],
+    /// Whether the app's animations take their time; else each is at its end at once.
+    pub animations: bool,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
     pub live: Option<Live<'a>>,
+    /// The app's own compiled code ([`crate::app_code`]), a directory with `arm64/base.odex` in it.
+    pub code: Option<&'a Path>,
     pub limits: Limits<'a>,
 }
 
@@ -268,12 +272,11 @@ pub const OPENGL: [&str; 3] = ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftsh
 /// The most of a picture read: its pixels, uncompressed, are under it.
 const MAX_SCREENSHOT: u64 = 32 << 20;
 
-/// What a run reads outside its folder: the runtime, the framework, layoutlib, the program's native half and the app.
-fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
+/// What a run reads outside its folder: the runtime, the framework, layoutlib, and the program's native half. The app
+/// comes on top.
+pub(crate) fn reads(host: &Host<'_>) -> Vec<PathBuf> {
     let f = host.framework;
     let mut paths = vec![host.runtime.root().to_owned(), host.native.dir.clone()];
-    paths.extend(apk.map(Path::to_owned));
-    paths.extend(apk.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
     paths.extend(host.runtime.boot_dir().map(Path::to_owned));
     paths.extend(host.image.and_then(Path::parent).map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
@@ -299,11 +302,36 @@ fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
-    run_with(req, &[])
+    run_with(req, &[], false)
 }
 
-/// [`run`], with more of the runtime's own options.
-pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch::Outcome> {
+/// The app's APK in its run's folder, where ART finds `code` beside it: compiled code goes by the name of its APK, and the
+/// copy of an APK is named for its hash.
+fn beside_code(work: &Path, apk: &Path, code: &Path) -> Result<PathBuf> {
+    let dir = work.join("app");
+    std::fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
+    let base = dir.join(BASE);
+    link(apk, &base)?;
+    link(code, &dir.join("oat"))?;
+    Ok(base)
+}
+
+/// What an installed app's APK is called on a device.
+pub(crate) const BASE: &str = "base.apk";
+
+#[cfg(unix)]
+fn link(to: &Path, at: &Path) -> Result<()> {
+    std::os::unix::fs::symlink(to, at).map_err(Error::io(at))
+}
+
+#[cfg(not(unix))]
+fn link(_: &Path, at: &Path) -> Result<()> {
+    Err(Error::io(at)(std::io::ErrorKind::Unsupported.into()))
+}
+
+/// [`run`], with more of the runtime's own options. With `record_app`, the app's APK is also on the runtime's class path,
+/// whose code is what ART records ([`sim_core::host_art::record_app_profile`]).
+pub(crate) fn run_with(req: &Request<'_>, options: &[OsString], record_app: bool) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
@@ -325,12 +353,16 @@ pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch
     if !req.grant.is_empty() {
         put("grants.txt", req.grant.join("\n").as_bytes())?;
     }
+    if !req.animations {
+        put("no-animations", b"")?;
+    }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
     if let Some(folder) = req.host.opengl {
         put("opengl.txt", text(folder).as_bytes())?;
     }
-    let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(req.apk)];
+    let shown = req.code.map(|code| beside_code(req.work, req.apk, code)).transpose()?;
+    let mut args = vec![text(&req.host.native.library), text(req.host.resources), text(shown.as_deref().unwrap_or(req.apk))];
     args.extend([req.activity.unwrap_or_default().to_owned(), text(req.work), text(&steps), text(req.stubs)]);
     if let Some(reviewed) = req.strict {
         args.push(text(&put("reviewed.txt", reviewed.as_bytes())?));
@@ -346,7 +378,8 @@ pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch
     }
     let runtime = req.host.runtime.build().release;
     let copies = mapped::only_true_notes(req.apk, runtime)?;
-    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits, options)?;
+    let with = Extra { app: Some(req.apk), code: req.code, stdin: req.live.map(|l| l.socket), options, record_app };
+    let out = start(&req.host, req.work, &args, &with, &req.limits)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
     }
@@ -371,35 +404,44 @@ const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
 const OPENED: &str = "opened.txt";
 const MAX_OPENED: u64 = 1 << 20;
 
+/// What a start may have besides its arguments.
+#[derive(Default)]
+struct Extra<'a> {
+    app: Option<&'a Path>,
+    code: Option<&'a Path>,
+    stdin: Option<&'a std::fs::File>,
+    options: &'a [OsString],
+    record_app: bool,
+}
+
 /// Starts the program in `work`, over the runner.
-fn start(
-    host: &Host<'_>,
-    work: &Path,
-    args: &[String],
-    apk: Option<&Path>,
-    stdin: Option<&std::fs::File>,
-    limits: &Limits<'_>,
-    options: &[OsString],
-) -> Result<launch::Outcome> {
+fn start(host: &Host<'_>, work: &Path, args: &[String], with: &Extra<'_>, limits: &Limits<'_>) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
     let args = [&["--main".to_owned(), MAIN.to_owned()], args].concat();
+    let mut classpath = vec![dex];
+    classpath.extend(with.app.filter(|_| with.record_app).map(Path::to_owned));
     let confine = |command: &Command| match host.sandbox {
-        Some(sandbox) => sandbox.confine(command, work, &reads(host, apk), host.canceled),
+        Some(sandbox) => {
+            let mut paths = reads(host);
+            paths.extend(with.app.into_iter().chain(with.code).map(Path::to_owned));
+            paths.extend(with.app.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
+            sandbox.confine(command, work, &paths, host.canceled)
+        }
         None => Err(Error::Setup("no sandbox".into())),
     };
     launch::run(&launch::Request {
         runtime: host.runtime,
         work,
-        classpath: &[dex],
+        classpath: &classpath,
         framework: Some(host.framework),
         runner_args: &args,
         libraries: Some(&host.native.dir),
         image: host.image,
-        options,
+        options: with.options,
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
-        stdin,
+        stdin: with.stdin,
         timeout: limits.timeout,
         output_limit: limits.output,
         on_start: limits.on_start,

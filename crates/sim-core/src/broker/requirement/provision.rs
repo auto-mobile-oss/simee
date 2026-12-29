@@ -2,7 +2,7 @@
 //! and the runtime (or system image) for a [`Requirement`], picked from what the host lists as
 //! installed. There is no defaults source yet, so an omitted field takes what `create` itself
 //! picks: a phone, the first listed device type of the form factor the runtime runs, and the
-//! newest installed release that satisfies `os`. A family is its newest type an installed runtime
+//! newest installed release that satisfies `os` and has the `capabilities` asked for. A family is its newest type an installed runtime
 //! runs, and `api_level_min` the lowest image that satisfies it. A field the requirement names is
 //! never swapped for another.
 
@@ -101,16 +101,29 @@ fn preferred(platform: Platform, a: &RuntimeInfo, b: &RuntimeInfo, host_abi: &st
 /// whatever `req.os` says (#5919): newest first, an Android image of another ABI than `host_abi`
 /// after the host's own. With an `os` nothing installed satisfies, the hardware is what it would
 /// pick for any release. Empty when it picks none.
-pub fn runtimes_for<'a>(req: &Requirement, runtimes: &'a [RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Vec<&'a RuntimeInfo> {
+pub fn runtimes_for<'a>(
+    req: &Requirement,
+    runtimes: &'a [RuntimeInfo],
+    types: &[DeviceTypeInfo],
+    host_abi: &str,
+    ios_push: bool,
+) -> Vec<&'a RuntimeInfo> {
     let any = Requirement { os: None, ..req.clone() };
-    let Ok(plan) = provision(req, runtimes, types, host_abi).or_else(|_| provision(&any, runtimes, types, host_abi)) else {
+    let Ok(plan) = provision(req, runtimes, types, host_abi, ios_push).or_else(|_| provision(&any, runtimes, types, host_abi, ios_push))
+    else {
         return Vec::new();
     };
     let platform = req.platform;
     let runs = |r: &RuntimeInfo| platform == Platform::Android || runtime_runs(r, plan.hardware.as_deref());
     let mut found: Vec<&RuntimeInfo> = runtimes
         .iter()
-        .filter(|r| r.available && r.platform == platform && runtime_fits(platform, plan.form_factor, &r.identifier) && runs(r))
+        .filter(|r| {
+            r.available
+                && r.platform == platform
+                && runtime_fits(platform, plan.form_factor, &r.identifier)
+                && req.capable(&r.identifier, ios_push)
+                && runs(r)
+        })
         .collect();
     found.sort_by(|a, b| preferred(platform, b, a, host_abi));
     found
@@ -118,7 +131,13 @@ pub fn runtimes_for<'a>(req: &Requirement, runtimes: &'a [RuntimeInfo], types: &
 
 /// The device to create for `req` from the installed `runtimes` and the host's `types`;
 /// `host_abi` breaks a tie between two images of one release.
-pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTypeInfo], host_abi: &str) -> Result<Provision, Refusal> {
+pub fn provision(
+    req: &Requirement,
+    runtimes: &[RuntimeInfo],
+    types: &[DeviceTypeInfo],
+    host_abi: &str,
+    ios_push: bool,
+) -> Result<Provision, Refusal> {
     let platform = req.platform;
     req.os.as_ref().map_or(Ok(()), |os| os.check(platform))?;
     // What the requirement names, best first.
@@ -172,6 +191,7 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
         .iter()
         .filter(|r| r.available && r.platform == platform && runtime_fits(platform, form_factor, &r.identifier))
         .filter(|r| req.os.as_ref().is_none_or(|os| runtime_satisfies(os, r)))
+        .filter(|r| req.capable(&r.identifier, ios_push))
         .filter_map(|r| runs(r).map(|hardware| (r, hardware)))
         .max_by(|(a, (i, _)), (b, (j, _))| {
             j.cmp(i).then_with(|| match platform {
@@ -185,16 +205,17 @@ pub fn provision(req: &Requirement, runtimes: &[RuntimeInfo], types: &[DeviceTyp
             let have: Vec<&str> = runtimes.iter().filter(|r| r.platform == platform && r.available).map(|r| r.name.as_str()).collect();
             Refusal::missing_runtime(
                 format!(
-                    "no installed {} runtime fits a {} with {}; installed: {}",
+                    "no installed {} runtime fits a {} with {}{}; installed: {}",
                     platform.label(),
                     match &req.hardware {
                         Some(Hardware::Family(name)) => name,
                         _ => best.map_or(form_factor.as_str(), |t| t.name.as_str()),
                     },
                     req.os.as_ref().map_or_else(|| "any release".to_owned(), describe),
+                    req.capabilities.iter().map(|c| format!(" and {}", c.needs(platform))).collect::<String>(),
                     if have.is_empty() { "none".to_owned() } else { have.join(", ") }
                 ),
-                Some("os"),
+                Some(if req.capabilities.is_empty() { "os" } else { "capabilities" }),
             )
         })?;
     Ok(Provision { form_factor, hardware, runtime: runtime.identifier.clone() })
@@ -213,7 +234,7 @@ fn describe(os: &OsSpec) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::super::{Archetype, Code};
+    use super::super::{Archetype, Capability, Code};
     use super::*;
 
     fn runtime(platform: Platform, identifier: &str, version: &str, types: &[&str]) -> RuntimeInfo {
@@ -273,7 +294,7 @@ mod tests {
 
     fn pick(req: &Requirement) -> Result<Provision, Refusal> {
         let (runtimes, types) = host();
-        provision(req, &runtimes, &types, "arm64-v8a")
+        provision(req, &runtimes, &types, "arm64-v8a", true)
     }
 
     fn ios() -> Requirement {
@@ -330,7 +351,7 @@ mod tests {
         let mini = |os| Requirement { hardware: Some(Hardware::Family("ipad MINI".into())), os, ..ios() };
         runtimes[0].supported_device_types.push(MINI.into());
         runtimes[2].supported_device_types.push(MINI.into());
-        let pick = |req: &Requirement, runtimes: &[RuntimeInfo]| provision(req, runtimes, &types, "arm64-v8a");
+        let pick = |req: &Requirement, runtimes: &[RuntimeInfo]| provision(req, runtimes, &types, "arm64-v8a", true);
         let p = pick(&mini(None), &runtimes).unwrap();
         assert_eq!(
             (p.form_factor, p.hardware.as_deref(), p.runtime.ends_with("iOS-27-2")),
@@ -361,11 +382,34 @@ mod tests {
     }
 
     #[test]
+    fn real_push_skips_a_runtime_that_cannot_and_changes_nothing_unasked() {
+        let (mut runtimes, types) = host();
+        let bare = "system-images;android-37;default;arm64-v8a";
+        runtimes.push(runtime(Platform::Android, bare, "37", &[]));
+        let pick = |req: &Requirement, runtimes: &[RuntimeInfo], ios_push| provision(req, runtimes, &types, "arm64-v8a", ios_push);
+        let push = |platform| Requirement { capabilities: vec![Capability::RealPush], ..Requirement::new(platform) };
+        assert_eq!(pick(&Requirement::new(Platform::Android), &runtimes, true).unwrap().runtime, bare, "the newest, as before");
+        let p = pick(&push(Platform::Android), &runtimes, true).unwrap();
+        assert_eq!(p.runtime, "system-images;android-36;google_apis;arm64-v8a");
+        let listed = runtimes_for(&push(Platform::Android), &runtimes, &types, "arm64-v8a", true);
+        assert!(listed.iter().all(|r| r.identifier != bare), "{listed:?}");
+        let e = pick(&Requirement { os: Some(OsSpec::ApiLevel(37)), ..push(Platform::Android) }, &runtimes, true).unwrap_err();
+        assert_eq!((e.code, e.field.as_deref()), (Code::MissingRuntime, Some("capabilities")), "{e}");
+        assert!(e.message.contains("API level 37 and real_push (a google_apis"), "{e}");
+        assert!(pick(&push(Platform::Ios), &runtimes, true).unwrap().runtime.ends_with("iOS-27-2"));
+        assert_eq!(
+            pick(&push(Platform::Ios), &runtimes, false).unwrap_err().code,
+            Code::MissingRuntime,
+            "a host whose simulators get none"
+        );
+    }
+
+    #[test]
     fn every_runtime_of_the_picked_hardware_is_listed_newest_first() {
         let (mut runtimes, types) = host();
         let ids = |req: &Requirement, runtimes: &[RuntimeInfo]| -> Vec<String> {
             let of = |r: &RuntimeInfo| r.identifier.rsplit(['.', ';']).next().unwrap().to_owned();
-            let found = runtimes_for(req, runtimes, &types, "arm64-v8a");
+            let found = runtimes_for(req, runtimes, &types, "arm64-v8a", true);
             found.into_iter().map(|r| if req.platform == Platform::Ios { of(r) } else { r.identifier.clone() }).collect()
         };
         let exact = |n: &str| Requirement { hardware: Some(Hardware::Exact(n.into())), ..ios() };

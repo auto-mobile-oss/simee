@@ -22,7 +22,7 @@ Changelog = "https://github.com/auto-mobile-oss/simee/blob/main/CHANGELOG.md"
 where = ["src"]
 
 [tool.setuptools.package-data]
-simee = ["py.typed"]
+simee = ["py.typed", "schemas.json"]
 
 # What checks the client; never a dependency of it. `uv sync --only-group dev` installs these into
 # `.venv` by the hashes in uv.lock.

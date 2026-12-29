@@ -140,7 +140,7 @@ fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, platf
 /// The installed runtimes that run what [`plan`] would create for `req`, whatever its `os` (#5919).
 pub(super) fn runtimes_for(t: &mut dyn Methods, req: &Requirement) -> Result<Value, String> {
     let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
-    let found = requirement::runtimes_for(req, &runtimes, &types, sim_core::form_factor::host_abi());
+    let found = requirement::runtimes_for(req, &runtimes, &types, sim_core::form_factor::host_abi(), super::ios_push());
     let row = |r: &RuntimeInfo| {
         let mut row = json!({"runtime": r.identifier});
         if let Some((release, _)) = requirement::release(r) {
@@ -157,7 +157,7 @@ pub(super) fn runtimes_for(t: &mut dyn Methods, req: &Requirement) -> Result<Val
 /// What to create for `req` when no device matches it.
 pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, String> {
     let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
-    requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi())
+    requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi(), super::ios_push())
         .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))
 }
 

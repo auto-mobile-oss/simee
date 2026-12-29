@@ -1211,7 +1211,7 @@ fn await_event(state: &mut State, device: &str, plan: Plan, connect: impl FnOnce
     )
 }
 
-fn event_json(event: &PrototypeEvent) -> Value {
+pub(crate) fn event_json(event: &PrototypeEvent) -> Value {
     json!({"sequence": event.sequence, "kind": event.kind, "name": event.name, "payload": event.payload})
 }
 

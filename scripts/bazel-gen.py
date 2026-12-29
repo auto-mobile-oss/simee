@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the Bazel pilot's BUILD files from Cargo's metadata (docs/bazel.md).
 
-For `simee`, `simee-api` and `simee-whep-tests` and every workspace crate they build on (on x86_64 Linux), it writes the
+For the crates in ROOTS and every workspace crate they build on (on x86_64 Linux), it writes the
 crate's BUILD.bazel: its library (or the `simee` binary) and unit tests through `bazel/crate.bzl`,
 with the features Cargo resolves for the workspace, the workspace crates it depends on, and the
 files outside the crate that its tests read, found by scanning its sources for path literals. The
@@ -15,8 +15,35 @@ import difflib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
-# `simee-whep-tests` is a root of its own: nothing here builds on it.
-ROOTS = ["simee", "simee-api", "simee-whep-tests"]
+# The first two are what ships; nothing they build on needs the rest, each a root of its own.
+ROOTS = [
+    "simee",
+    "simee-api",
+    "simee-whep-tests",
+    "simee-emu",
+    "simee-aap",
+    "simee-aapframe",
+    "simee-emu-container",
+    "simee-emu-diskmath",
+    "simee-emu-fdt",
+    "simee-emu-gpumath",
+    "simee-emu-ioapic",
+    "simee-emu-lapic",
+    "simee-emu-netpkt",
+    "simee-emu-pciaddr",
+    "simee-emu-peermem",
+    "simee-emu-pipeframe",
+    "simee-emu-ticks",
+    "simee-emu-virtq",
+    "simee-emu-vsockcredit",
+    "simee-emu-x86cache",
+    "simee-emu-x86cpu",
+    "simee-emu-x86diff",
+    "simee-emu-x86gen",
+    "simee-emu-x86interp",
+    "simee-emu-x86math",
+    "simee-emu-x86walk",
+]
 # Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
 # doesn't have.
 CURL = {
@@ -44,6 +71,12 @@ SKIP = {
         # Checks a closed port stays closed, which another test thread of the same process can bind.
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
     ],
+    "simee-emu": [
+        # Reads Cargo.toml relative to the working directory.
+        "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
+        # Walks crates/ and apps/ for every `emu <flags>` an error names.
+        "args::tests::every_emu_command_in_an_error_parses",
+    ],
     "simee": [
         # Walks crates/, apps/ and desktop/src for every `simee <cmd>` an error names.
         "tests::every_simee_command_in_an_error_parses",
@@ -58,6 +91,55 @@ LOCAL = {
 # Files above `crates/` that the scan can't see, by crate: named in files a crate includes from another.
 EXTRA = {
     "simee-whep-tests": ["tests/mediamtx/mediamtx.yml"],
+}
+# Crates whose tests sweep so much that they need optimized code: unoptimized, simee-emu-x86gen's ran past Bazel's 300 s on
+# grotz, where one action runs them all. MODULE.bazel does the same for the decoder they call, iced-x86.
+# The translator's others run guests against a time limit, which three of simee-emu-x86soft's ran into there.
+OPTIMIZED = {
+    "simee-emu-x86cache",
+    "simee-emu-x86cpu",
+    "simee-emu-x86dec",
+    "simee-emu-x86gen",
+    "simee-emu-x86interp",
+    "simee-emu-x86math",
+    "simee-emu-x86run",
+    "simee-emu-x86soft",
+    "simee-emu-x86walk",
+}
+# What a crate's build script does on x86_64 Linux: set these cfgs. Bazel doesn't run the script.
+CFGS = {
+    "simee-emu": ["soft", "boots"],
+    "simee-emu-vmm": ["hv_x86", "hv_kvm_x86", "boots"],
+}
+# Crates whose integration tests (`tests/`) Bazel runs, one target per file. The others' need a program Cargo builds first
+# (`CARGO_BIN_EXE_*`: simee, simee-emu, simee-emu-container), Chromium (simee-whep-tests) or a Mac (simee-coresim).
+INTEGRATION = {
+    "simee-aap",
+    "simee-api",
+    "simee-audio",
+    "simee-camera",
+    "simee-core",
+    "simee-emu-elfload",
+    "simee-emu-ext4",
+    "simee-emu-gfxstream",
+    "simee-emu-hvf",
+    "simee-emu-proto",
+    "simee-emu-vmm",
+    "simee-emu-x86dec",
+    "simee-emu-x86diff",
+    "simee-emu-x86interp",
+    "simee-emu-x86run",
+    "simee-emu-x86soft",
+    "simee-encode",
+    "simee-mcp",
+    "simee-netshape",
+    "simee-plan",
+    "simee-prototype",
+    "simee-rtc",
+}
+# Integration test files Bazel leaves to Cargo, by crate, each with why.
+INTEGRATION_SKIP = {
+    "simee-emu-vmm": {"device_stacks"},  # Runs `cargo tree` on the workspace.
 }
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
@@ -95,6 +177,9 @@ def literals(path):
         # `format!("{}/../../x", env!("CARGO_MANIFEST_DIR"))`: the hole is the crate's directory.
         if lit.startswith("{}/"):
             lit = lit[3:]
+        # `concat!(env!("CARGO_MANIFEST_DIR"), "/../../x")`: the same, joined.
+        elif lit.startswith("/../"):
+            lit = lit[1:]
         if "{" in lit:
             head = lit[: lit.index("{")]
             if "/" in head:
@@ -104,11 +189,11 @@ def literals(path):
     return out
 
 
-def outside_files(pkg_dir):
-    """Files outside `pkg_dir` that its sources name by a path that exists (relative to the source
+def outside_files(pkg_dir, sub="src"):
+    """Files outside `pkg_dir` that its sources (or, with "tests", its integration tests) name by a path that exists (relative to the source
     file, the crate or the repository root)."""
     found = set()
-    src = os.path.join(ROOT, pkg_dir, "src")
+    src = os.path.join(ROOT, pkg_dir, sub)
     for base, _, files in os.walk(src):
         for f in files:
             if not f.endswith(".rs"):
@@ -184,14 +269,11 @@ def main():
 
     builds = {}
     root_groups = {}
-    for n in order:
-        p = by_name[n]
+    def data_labels(n, found, suffix):
+        """The labels a target of crate `n` needs for the files in `found`, with a root filegroup for those above crates/."""
         d = pkg_dir[n]
-        features = sorted(f for f in nodes[p["id"]]["features"] if f != "default")
-        deps = sorted(label(x) for x in ws_deps(n, None))
-        dev = sorted(label(x) for x in ws_deps(n, "dev") - ws_deps(n, None))
         data, top = set(), set()
-        for f in sorted(outside_files(d) | set(EXTRA.get(n, []))):
+        for f in sorted(found):
             owner = next((x for x in by_name if f.startswith(pkg_dir[x] + "/")), None)
             if owner:
                 inner = f[len(pkg_dir[owner]) + 1:]
@@ -222,10 +304,19 @@ def main():
             return any(p.startswith(x + "/") for x in deep) or os.path.dirname(p) in flat
 
         top = {t for t in top if not covered(t)}
-        group = n.replace("-", "_") + "_repo_files"
+        group = n.replace("-", "_") + suffix
         if top:
             root_groups[group] = (sorted(top), d)
             data.add(f"//:{group}")
+        return data
+
+    for n in order:
+        p = by_name[n]
+        d = pkg_dir[n]
+        features = sorted(f for f in nodes[p["id"]]["features"] if f != "default")
+        deps = sorted(label(x) for x in ws_deps(n, None))
+        dev = sorted(label(x) for x in ws_deps(n, "dev") - ws_deps(n, None))
+        data = data_labels(n, outside_files(d) | set(EXTRA.get(n, [])), "_repo_files")
         lib = any("lib" in t["kind"] for t in p["targets"])
         args = [
             f'    name = "{n}",',
@@ -233,6 +324,10 @@ def main():
         ]
         if features:
             args.append(f"    crate_features = {json.dumps(features)},")
+        if n in CFGS:
+            args.append(f"    cfgs = {json.dumps(CFGS[n])},")
+        if n in OPTIMIZED:
+            args.append("    optimized = True,")
         if deps:
             args.append("    deps = [\n" + "".join(f'        "{x}",\n' for x in deps) + "    ],")
         if dev:
@@ -244,6 +339,12 @@ def main():
         skip = SKIP.get(n, []) + CURL.get(n, [])
         if skip:
             args.append("    test_skip = [\n" + "".join(f'        "{x}",\n' for x in skip) + "    ],")
+        tests = sorted((t for t in p["targets"] if t["kind"] == ["test"] and t["name"] not in INTEGRATION_SKIP.get(n, ())), key=lambda t: t["name"]) if n in INTEGRATION else []
+        if tests:
+            root = os.path.join(ROOT, d)
+            args.append("    integration = {\n" + "".join(f'        "{t["name"]}": "{os.path.relpath(t["src_path"], root)}",\n' for t in tests) + "    },")
+            if more := data_labels(n, outside_files(d, "tests"), "_integration_files") - data:
+                args.append("    integration_data = [\n" + "".join(f'        "{x}",\n' for x in sorted(more)) + "    ],")
         macro = "simee_library" if lib else "simee_binary"
         builds[os.path.join(d, "BUILD.bazel")] = (
             HEADER + f'load("//bazel:crate.bzl", "{macro}")\n\nexports_files(["Cargo.toml"])\n\n'

@@ -1,0 +1,13 @@
+Found by: x86run area::model::an_area_drops_what_a_plain_model_drops
+
+--- a/crates/emu-x86run/src/area.rs
++++ b/crates/emu-x86run/src/area.rs
+@@ -969,7 +969,7 @@ impl Area {
+             return *at;
+         }
+         // Most pages have none there, and another cache line isn't read for them.
+-        if self.code_pages(table).may_be_in_other_line(va) {
++        if self.code_pages(table).may_be_in_other_line(va) && false {
+             let other = self.jump_line(view, jumps, area::jump_offset(va) ^ area::jump_other(va));
+             if let Some((_, at)) = other.iter().find(|(tag, _)| *tag == va) {
+                 return *at;

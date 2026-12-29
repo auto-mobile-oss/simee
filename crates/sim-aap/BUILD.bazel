@@ -1,0 +1,16 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-aap",
+    crate_name = "simee_aap",
+    crate_features = ["tls"],
+    deps = [
+        "//crates/sim-aapframe:simee-aapframe",
+    ],
+    integration = {
+        "head_unit": "tests/head_unit.rs",
+    },
+)

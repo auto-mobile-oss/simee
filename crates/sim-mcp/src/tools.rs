@@ -109,6 +109,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "ime_action",
     // Up to 100 presses, each followed by a read and `settle_ms` (#2522).
     "focus_navigate",
+    // Up to 50 moves, each waited for up to 2 s; iOS: a cold first call starts observe's helper (#673).
+    "screen_reader_nav",
     // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",

@@ -1,0 +1,45 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-emu-vmm",
+    crate_name = "emu_vmm",
+    cfgs = ["hv_x86", "hv_kvm_x86", "boots"],
+    deps = [
+        "//crates/emu-diskmath:simee-emu-diskmath",
+        "//crates/emu-fdt:simee-emu-fdt",
+        "//crates/emu-gfxstream:simee-emu-gfxstream",
+        "//crates/emu-gpumath:simee-emu-gpumath",
+        "//crates/emu-hvf:simee-emu-hvf",
+        "//crates/emu-ioapic:simee-emu-ioapic",
+        "//crates/emu-kvm:simee-emu-kvm",
+        "//crates/emu-netpkt:simee-emu-netpkt",
+        "//crates/emu-pciaddr:simee-emu-pciaddr",
+        "//crates/emu-peermem:simee-emu-peermem",
+        "//crates/emu-pipeframe:simee-emu-pipeframe",
+        "//crates/emu-proto:simee-emu-proto",
+        "//crates/emu-rammap:simee-emu-rammap",
+        "//crates/emu-sparse:simee-emu-sparse",
+        "//crates/emu-ticks:simee-emu-ticks",
+        "//crates/emu-virtq:simee-emu-virtq",
+        "//crates/emu-vsockcredit:simee-emu-vsockcredit",
+        "//crates/emu-x86cpu:simee-emu-x86cpu",
+        "//crates/emu-x86run:simee-emu-x86run",
+        "//crates/emu-x86soft:simee-emu-x86soft",
+        "//crates/emu-x86walk:simee-emu-x86walk",
+        "//crates/sim-camera:simee-camera",
+        "//crates/sim-core:simee-core",
+        "//crates/sim-hostclock:simee-hostclock",
+        "//crates/sim-trace:simee-trace",
+    ],
+    integration = {
+        "camera_e2e": "tests/camera_e2e.rs",
+        "frame_trace": "tests/frame_trace.rs",
+    },
+    integration_data = [
+        "//apps/emu:testdata",
+        "//crates/sim-camera:testdata",
+    ],
+)

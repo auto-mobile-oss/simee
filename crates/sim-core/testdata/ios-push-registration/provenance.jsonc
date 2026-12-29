@@ -1,0 +1,18 @@
+{
+  "provenance": "captured",
+  "summary": "PushRegistration.plist, which usernotificationsd keeps for an app that called registerForRemoteNotifications: *-token once it has a device token, *-asked while it waits for one. The token's bytes are all zero here and its TokenIdentifier is the zero UUID",
+  "source": "copied from the simulator's data directory (Library/UserNotifications/<app's folder>), after a test app with the aps-environment entitlement registered (#5631)",
+  "capturedOn": [
+    {
+      "device": "iPhone 17 simulator",
+      "os": "iOS 26.5",
+      "formFactor": "phone",
+    },
+    {
+      "device": "iPhone 17 simulator",
+      "os": "iOS 27.2",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-29",
+}

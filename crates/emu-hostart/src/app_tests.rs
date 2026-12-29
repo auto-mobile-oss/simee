@@ -44,6 +44,7 @@ const SOURCES: &[&str] = &[
     include_str!("../app/fixture/JavaGl.kt"),
     include_str!("../app/fixture/Keeping.kt"),
     include_str!("../app/fixture/Loading.kt"),
+    include_str!("../app/fixture/Moving.kt"),
     include_str!("../app/fixture/Native.kt"),
     include_str!("../app/fixture/OpenGl.kt"),
     include_str!("../app/fixture/Playing.kt"),
@@ -209,8 +210,10 @@ echo '{"event":"done"}' >> "$R"
             activity: None,
             steps: &[Step::Screenshot(Some("/elsewhere.png".into()))],
             grant: &[],
+            animations: true,
             strict: Some("service a.B.c\n"),
             live: None,
+            code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");
@@ -291,8 +294,10 @@ cat > /dev/null
             activity: None,
             steps: &[],
             grant: &[],
+            animations: true,
             strict: None,
             live: Some(Live { socket: &theirs, token: "t0" }),
+            code: None,
             limits: Limits { timeout: Duration::from_secs(20), output: 1024, on_start: &|_| {} },
         })
         .expect("runs");

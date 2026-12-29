@@ -123,10 +123,21 @@ fn push_once(list: &mut Vec<String>, value: &str) {
     }
 }
 
-/// The Activity Resolver Table's filters of `package`'s components, each once (a filter is listed
-/// under every action, scheme and type it has).
-fn activity_filters(text: &str, package: &str) -> Vec<IntentFilter> {
-    let mut lines = text.lines().skip_while(|l| l.trim_end() != "Activity Resolver Table:").skip(1);
+/// The receivers of `package` that take `action`, by its `dumpsys package`.
+pub fn receivers_of(text: &str, package: &str, action: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for f in resolver_filters(text, "Receiver Resolver Table:", package) {
+        if f.actions.iter().any(|a| a == action) {
+            push_once(&mut found, &f.activity);
+        }
+    }
+    found
+}
+
+/// The filters of `package`'s components in one resolver table (`Activity Resolver Table:`), each
+/// once (a filter is listed under every action, scheme and type it has).
+fn resolver_filters(text: &str, table: &str, package: &str) -> Vec<IntentFilter> {
+    let mut lines = text.lines().skip_while(|l| l.trim_end() != table).skip(1);
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut out: Vec<IntentFilter> = Vec::new();
     let mut current: Option<(usize, IntentFilter)> = None;
@@ -190,7 +201,11 @@ pub fn parse_dumpsys_package(text: &str, package: &str) -> Option<AndroidPackage
     let head = format!("Package [{package}]");
     let mut lines = text.lines().skip_while(|l| !l.trim_start().starts_with(&head));
     let at = indent(lines.next()?);
-    let mut pkg = AndroidPackage { package: package.to_owned(), filters: activity_filters(text, package), ..AndroidPackage::default() };
+    let mut pkg = AndroidPackage {
+        package: package.to_owned(),
+        filters: resolver_filters(text, "Activity Resolver Table:", package),
+        ..AndroidPackage::default()
+    };
     for line in lines {
         if !line.trim().is_empty() && indent(line) <= at {
             break;

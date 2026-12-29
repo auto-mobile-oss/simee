@@ -161,6 +161,7 @@ fn answer(root: &Path, script: &str, p: Value) -> Value {
             stubs: root.join("missing.so"),
             opengl: None,
             image: None,
+            code: None,
             apk: app.into(),
         },
     )

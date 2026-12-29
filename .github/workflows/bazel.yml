@@ -92,7 +92,7 @@ jobs:
           start=$(date +%s)
           failed=0
           # shellcheck disable=SC2086 # CONFIG is one flag or none
-          bazel test --repository_cache="$HOME/.cache/bazel-repos" $CONFIG --noshow_progress //crates/... //apps/... || failed=1
+          bazel test --repository_cache="$HOME/.cache/bazel-repos" $CONFIG --noshow_progress --keep_going //crates/... //apps/... || failed=1
           echo "bazel=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
           wait "$gen" || { failed=1; echo "::error::The BUILD files don't match Cargo's metadata (scripts/bazel-gen.py --check):"; }
           cat "$RUNNER_TEMP/gen"
