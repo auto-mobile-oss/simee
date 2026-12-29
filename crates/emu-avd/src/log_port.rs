@@ -8,7 +8,7 @@
 //! `qemu-props` publish the paths of the ports it knows and of no other, so the service here starts from the modem's, port 1:
 //! with a `1` after it, it is the path of [`PORT`]. Where there is no such property the same `1` ends `/dev/hvc1`, the terminal.
 //!
-//! On a production image (Play Store, TV) init may not run `logcat`, so such an image gives the stock emulator no log (#5860). Its
+//! On a production image (Play Store, TV, Wear OS 36) init may not run `logcat`, so such an image gives the stock emulator no log (#5860). Its
 //! policy does let init start a shell in the `shell` domain, and lets that run `logcat`, read the log and write to a port: what
 //! `adb logcat` uses. The service there is that shell, with the user and groups the image gives the service. The policy stays as it is.
 //!
