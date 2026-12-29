@@ -87,6 +87,28 @@ class AutoMobilePrototypeVideoTest {
   }
 
   @Test
+  fun `the captions button goes through the tracks and off, and the caption is drawn`() {
+    val track =
+      """{"id":"en","language":"en","label":"English","source":{"data":"/data/cues"}}"""
+    val root = video(""","captions":[$track]""")
+    show(
+      embeddedSpec(
+        root,
+        """"requires":{"platform":["media"]},
+          "data":{"cues":[{"startMs":0,"endMs":1500,"text":"Hello"}]},""",
+      ),
+    )
+    compose.runOnIdle { engine.live.single().ready() }
+    compose.onNodeWithTag("clip/caption").assertDoesNotExist()
+    compose.onNodeWithContentDescription("Captions: off").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/caption").assertTextEquals("Hello")
+    compose.onNodeWithContentDescription("Captions: English").performClick()
+    compose.waitForIdle()
+    compose.onNodeWithTag("clip/caption").assertDoesNotExist()
+  }
+
+  @Test
   fun `no controls are drawn when the spec draws its own`() {
     show(spec(video(""","controls":"none","autoplay":true""")))
     compose.onNodeWithTag("clip/play").assertDoesNotExist()

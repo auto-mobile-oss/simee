@@ -10,7 +10,8 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
-//   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below)
+//   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below;
+//                     "screen" is the main display as it is now: mainScreen)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
@@ -678,6 +679,35 @@ static NSArray<NSDictionary *> *cardHits(NSDictionary *home) {
     return hits;
 }
 
+// The main display as it is now, {"px":[w,h],"pt":[w,h],"scale":s}, or nil where FrontBoardServices
+// doesn't say. Under Display Zoom the device type's scale is wrong: a zoomed iPhone 17 is 320x693
+// points at 3x, drawn over 1206x2622 pixels, 3.77 pixels per point (iOS 27.2). Asked at each read:
+// a zoom restarts SpringBoard, not this helper.
+static NSDictionary *mainScreen(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW); });
+    Class cls = NSClassFromString(@"FBSDisplayMonitor");
+    if (![cls instancesRespondToSelector:@selector(mainConfiguration)]) return nil;
+    id monitor = [cls new];
+    NSDictionary *out = nil;
+    @try {
+        id c = [monitor valueForKey:@"mainConfiguration"];
+        CGSize px;
+        CGRect pt;
+        NSValue *size = [c valueForKey:@"pixelSize"], *bounds = [c valueForKey:@"bounds"];
+        NSNumber *scale = number([c valueForKey:@"scale"]);
+        if (scale && strcmp(size.objCType ?: "", @encode(CGSize)) == 0 && strcmp(bounds.objCType ?: "", @encode(CGRect)) == 0) {
+            [size getValue:&px size:sizeof px];
+            [bounds getValue:&pt size:sizeof pt];
+            out = @{@"px": @[@(px.width), @(px.height)], @"pt": @[@(pt.size.width), @(pt.size.height)], @"scale": scale};
+        }
+    } @catch (NSException *e) {
+        out = nil;
+    }
+    if ([monitor respondsToSelector:@selector(invalidate)]) ((void (*)(id, SEL))objc_msgSend)(monitor, @selector(invalidate));
+    return out;
+}
+
 static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
@@ -726,7 +756,7 @@ static NSDictionary *observe(NSDictionary *req) {
     NSMutableArray *processes = [NSMutableArray array];
     if (home) [processes addObject:home];
     [processes addObjectsFromArray:apps];
-    return @{@"t": @"observe", @"v": @1, @"processes": processes, @"card_hits": cardHits(home), @"enabled_app_accessibility": @(enabledNow),
+    return @{@"t": @"observe", @"v": @1, @"screen": mainScreen() ?: NSNull.null, @"processes": processes, @"card_hits": cardHits(home), @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
 }
 

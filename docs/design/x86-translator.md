@@ -279,6 +279,11 @@ entry does now: the two are compared up to there, and it is no mismatch. An acce
 
 1. A hand-written stub probes a second table of 4,096 entries, 4 ways, tagged with the PCID. No Rust, no XMM saves.
    Estimated at 20 to 30 cycles.
+   The table grows to 16,384 entries for a guest that goes all over tens of MiB: when more than two in five of the accesses that the first
+   table lacked put an entry out of the second, asked once in 4,096 of those. Growing empties it, and a flush of everything makes it small
+   again. Random loads over 64 MiB took 116 ns in place of 208, over 32 MiB 80 in place of 149, over 16 MiB and less the same (medians of
+   3 alternated rounds, Xeon 6975P-C). First boots of API 36 with 4 vCPUs took as long: 1.001 of before, from 0.96 to 1.07 by round, four rounds each
+   on an EPYC 7763 and a Xeon 8573C (run 52555752370, 2026-12-29).
 2. Then Rust walks with `emu_x86walk::walk`, which sets the accessed and dirty bits and names the fault. At least 6 to 9
    ns for the walk and 7 to 11 for the call (measured, tables in cache).
    The vCPU keeps what is behind 64 pieces of 2 MiB at hand, a table of the last level or a large page's entry, so most walks read
@@ -377,9 +382,13 @@ Such a block is never copied (section 4): at another address of its page another
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.
   With 1,024, finding blocks took 8% of the vCPU's time in a boot to zygote, with 4,096 it takes 6% (EPYC 7763, one job).
   The entry for an address follows from its bits 15:4, with bits 27:16 mixed in. If that place is another address's, it has another of the
-  four in the same 64 bytes, and never two. The first place is looked at first. A page keeps note of its lines, not of its entries, so what
-  drops a page's jumps looks at all four. In a full line the new address gets its first place, and one of the four that were there goes, by
-  chance: four addresses that run then all find places in the end, whatever was there before.
+  four in the same 64 bytes, or of the four in its other line, which follows from its bits 5:0, and never two. The first place is looked at
+  first, and the other line last. A new address goes in its first line. When that is full it gets its first place, and one of the four that
+  were there goes to the other of its own two lines, by chance: the addresses that run then all find places in the end, whatever was there before. A page
+  keeps note of the lines that have had entries of it, not of the entries, so what drops a page's jumps looks at all of those lines.
+  A bytecode interpreter's operations are why: a call to 8 addresses in one line in turn took 123 ns with one line for each, and takes 17,
+  to 5 addresses 71 and 16. Up to 4 addresses in a line took 0.97 to 1.03 of the time before, and an address that has no place at all 164 ns in
+  place of 158 (medians of 7 alternated rounds, EPYC 9V74, run 52565164486, 2026-12-29).
 - **What the four places gained.** Two functions in the same 16 bytes, called in turns through a register: 13.3 ns a call in place of 115. A hit in
   any place and a miss cost what they did. Five addresses or more in one line still put each other out, about as often as before (Xeon 6973P-C,
   `speed_of_calls_into_one_line`, run 51898288344). API 36 with 4 vCPUs, four alternated rounds, 2026-12-26: a first boot looked for 31.5
@@ -420,7 +429,8 @@ rounds, `EMU_TIMEOUT_MULTIPLIER=10` everywhere (run 51845725312, 2026-12-25). Me
   6975P-C and EPYC 9V45), and 4 to 9 bytes more a block. The cache's records, and copies of blocks, would have to tell a block's first byte
   from its start. Not booted. `work/x86-links-fall-final`.
 - **A second table twice as large** (2,048 sets of 4): about 20% fewer misses in a model of a boot's accesses. But loads scattered over 2,048
-  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted.
+  pages went from 72 to 83 cycles (EPYC 9V74), and a flush of everything from 10,400 to 18,700 (EPYC 7763). Not booted. So it grows only for a
+  guest that needs it ("A miss", above).
   `work/x86-links-ways-final`.
 - **A jump cache index that mixes in higher address bits**, so that fewer addresses take each other's place: 1.2 to 1.5 cycles more for a hit
   (EPYC 7763), and in a count of a boot 0.9 million lookups that found another address instead of 7.0 million. API 36 with 4 vCPUs on a Xeon

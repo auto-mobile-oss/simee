@@ -357,7 +357,8 @@ impl AxServer {
         self.pid
     }
 
-    /// The screen the helper's frames are converted for (pixels per point, size in pixels).
+    /// The screen the helper's frames are converted for: its size in pixels, and its pixels per
+    /// point as of the last read (the device type's before one).
     pub fn screen(&self) -> Screen {
         self.screen
     }
@@ -405,6 +406,7 @@ impl AxServer {
                 if o.automation.is_some() {
                     self.automation.last = o.automation;
                 }
+                self.screen.scale = o.scale.unwrap_or(self.screen.scale);
                 Ok(o)
             }
             Reply::Pong => Err(service("the helper answered pong to observe".into())),
