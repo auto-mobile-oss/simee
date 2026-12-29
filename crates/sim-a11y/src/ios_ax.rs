@@ -705,21 +705,27 @@ pub fn upright_on(o: &mut Observation, panel: Panel) {
     }
 }
 
-/// Puts SpringBoard's windows on the screen not in use behind all others. An unfolded iPhone Duo's
-/// SpringBoard keeps a window of most classes on each screen, and Notification Center left open on
-/// the outer one stays the topmost of all (iOS 27.2, #3055). A window is the dark screen's when
-/// another of its class fills the screen in use, `shown`, and it has another size at the same corner.
-fn dark_screen_last(o: &mut Observation, shown: (i32, i32)) {
-    let class = |w: &Window| w.root.native.get("class").and_then(Value::as_str).map(str::to_owned);
-    let fills = |w: &Window| w.bounds.is_some_and(|b| (b.x, b.y, b.width, b.height) == (0, 0, shown.0, shown.1));
-    let system = |w: &Window| w.kind == WindowKind::System;
-    let lit: Vec<Option<String>> = o.windows.iter().filter(|w| system(w) && fills(w)).map(class).collect();
-    let dark = |w: &Window| {
-        let class = class(w);
-        system(w) && !fills(w) && w.bounds.is_some_and(|b| (b.x, b.y) == (0, 0)) && class.is_some() && lit.contains(&class)
+/// Takes a Notification Center or Control Center open on the screen not in use out of `o`: an
+/// unfolded iPhone Duo keeps the one left open on its outer screen, which would cover the app on the
+/// inner one and have the focus (iOS 27.2, #3055). SpringBoard keeps a window of most classes on each
+/// screen: the twins of those that fill the screen in use, `shown`, say how large the dark one is.
+fn drop_dark_covers(o: &mut Observation, shown: (i32, i32)) {
+    // The size of SpringBoard's windows that start at the screen's corner.
+    let size = |w: &Window| {
+        let b = w.bounds.filter(|b| w.kind == WindowKind::System && (b.x, b.y) == (0, 0))?;
+        Some((b.width, b.height))
     };
-    // Stable: the rest keep their order, front first.
-    o.windows.sort_by_key(dark);
+    let lit: Vec<Option<String>> = o.windows.iter().filter(|w| size(w) == Some(shown)).map(|w| w.class.clone()).collect();
+    let twins = o.windows.iter().filter(|w| w.class.is_some() && lit.contains(&w.class));
+    let dark: Vec<(i32, i32)> = twins.filter_map(size).filter(|&s| s != shown).collect();
+    let read = o.windows.len();
+    o.windows.retain(|w| !(covers_apps(w) && size(w).is_some_and(|s| dark.contains(&s))));
+    if o.windows.len() != read {
+        for w in &mut o.windows {
+            w.focused = false;
+        }
+        o.focus = focus(&mut o.windows);
+    }
 }
 
 /// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
@@ -999,10 +1005,10 @@ impl AppOrder {
                 upright_on(o, panel);
                 let (w, h) = if panel.turn % 2 == 1 { (panel.raw.1, panel.raw.0) } else { panel.raw };
                 let shown = i32::try_from(w).ok().zip(i32::try_from(h).ok());
-                self.apply_in(o, 0, shown);
                 if let Some(shown) = shown {
-                    dark_screen_last(o, shown);
+                    drop_dark_covers(o, shown);
                 }
+                self.apply_in(o, 0, shown);
             }
             None => self.apply(o, rotation),
         }

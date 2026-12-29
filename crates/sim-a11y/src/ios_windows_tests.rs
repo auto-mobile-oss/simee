@@ -570,20 +570,24 @@ fn two_windows_side_by_side_on_an_unfolded_duo_go_to_their_cards_or_are_left_out
     assert!(o.errors.iter().any(|e| e.pid == SETTINGS.0 && e.error.contains("left out")), "{:?}", o.errors);
 }
 
-/// Notification Center left open on the outer screen stayed the topmost window of the unfolded
-/// iPhone Duo, over the app (iOS 27.2, #3055).
+/// Notification Center left open on the outer screen covered the app on the unfolded iPhone Duo's
+/// inner one, and had the focus (iOS 27.2, #3055).
 #[test]
-fn a_window_of_the_duos_dark_screen_is_behind_all_others() {
-    let sizes = |o: &Observation| -> Vec<(i32, i32)> { o.windows.iter().filter_map(|w| w.bounds).map(|b| (b.width, b.height)).collect() };
-    let mut o = duo(INNER, &full, &[("UIWindow", [0.0, 0.0, 951.0, 669.0])]);
-    let springboard: Vec<_> = o.windows.iter().filter(|w| w.kind == WindowKind::System).filter_map(|w| w.bounds).collect();
-    assert_eq!((springboard[0].width, springboard.len()), (1398, 2), "the outer screen's is in front as read");
-    AppOrder::default().apply_on(&mut o, 1, inner(1));
-    assert_eq!(sizes(&o).last(), Some(&(1398, 2034)));
-    assert_eq!(sizes(&o).iter().filter(|s| **s == (2853, 2007)).count(), 2, "the app's and SpringBoard's own");
-    // Folded, both are left as read.
-    let mut o = duo(INNER, &full, &[("UIWindow", [0.0, 0.0, 466.0, 678.0])]);
-    let read = sizes(&o);
-    AppOrder::default().apply_on(&mut o, 0, None);
-    assert_eq!(sizes(&o), read);
+fn a_cover_left_open_on_the_duos_dark_screen_does_not_cover_the_app() {
+    let read = |size: (i32, i32)| {
+        let mut o = duo(INNER, &full, &[("UIWindow", [0.0, 0.0, 951.0, 669.0])]);
+        let springboard = |w: &&super::super::ios_ax::Window| w.kind == WindowKind::System;
+        let mut center = o.windows.iter().find(springboard).expect("SpringBoard's").clone();
+        center.class = Some("SBCoverSheetWindow".into());
+        center.root.identifier = Some("combined-list-view".into());
+        center.bounds = Some(px(0, 0, size.0, size.1));
+        o.windows.insert(0, center);
+        AppOrder::default().apply_on(&mut o, 1, inner(1));
+        let covers = o.windows.iter().filter(|w| w.class.as_deref() == Some("SBCoverSheetWindow")).count();
+        let focused = o.focus.as_ref().map(|f| o.windows[f.window].kind);
+        (o.windows.len(), covers, focused)
+    };
+    assert_eq!(read((1398, 2034)), (3, 0, Some(WindowKind::Application)));
+    let (windows, covers, _) = read((2853, 2007));
+    assert_eq!((windows, covers), (4, 1), "one on the screen in use stays");
 }
