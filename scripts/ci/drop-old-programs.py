@@ -3,8 +3,8 @@
 
     python3 -I scripts/ci/drop-old-programs.py <dir>...
 
-Cargo names a program `<name>-<16 hex digits>`, with no extension on macOS and Linux. The newest of each name stays. Cargo links a
-program again when it is missing, so a wrong guess costs a link, never a wrong build. Libraries stay: several versions of
+Cargo names a program `<name>-<16 hex digits>`, with no extension on macOS and Linux. The newest of each name stays. Cargo builds a
+program again when it is missing, so a wrong guess costs that crate's compile, never a wrong build. Libraries stay: several versions of
 one name are in use at once. A directory that is a link is left alone. self-hosted-mac.sh runs it, when no build does.
 """
 
