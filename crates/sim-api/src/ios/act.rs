@@ -5,7 +5,8 @@
 //! HID input: `long_click` and `press_and_hold` are a press held on the node, and a `click` or
 //! `focus` the app refuses (an element whose `accessibilityActivate` answers no) is a tap on it, so
 //! `via: hid` means a second attempt. With VoiceOver on, where one tap only selects, that is
-//! VoiceOver's double tap (`screen_reader_nav::press_ios`, #6046), or nothing.
+//! VoiceOver's double tap (`screen_reader_nav::press_ios`, #6046), or nothing; a held press is its double tap
+//! with the second tap held (#6066).
 //!
 //! A press lands only where the node is on top in a fresh read (`sim_a11y::ios_act::press_point`: no
 //! keyboard, alert, tab bar or other element over it); the tap after a refusal also needs the node
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_a11y::ios_act::{self, Global, IosAct, Plan};
 use sim_a11y::ios_ax::Observation;
+use sim_a11y::screen_reader::Gesture;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
@@ -80,49 +82,60 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     };
     let mut no_tap = None;
     let mut pressed = None;
-    let mut double_tap = false;
+    let mut gesture = None;
+    let ask = |s: &mut Session| {
+        let p = json!({"device": udid});
+        let runs = super::voiceover_runs(s, &p)?;
+        Ok((runs, if runs { super::voiceover_ignores_touches(s, &p)? } else { None }))
+    };
+    // VoiceOver's own press of the node, in place of a tap or a held one at `at`.
+    let mut double_tap = |s: &mut Session, at: (i32, i32), with: Gesture| {
+        let node = (act.window, act.press_key(acted.owner.as_ref()));
+        let done = press_ios(s, &mut *reader, udid, node, acted.refused_in.as_ref(), at, with)
+            .map_err(|e| coded(code::AMBIGUOUS, format!("VoiceOver's double tap on the element may or may not have pressed: {e}")))?;
+        Ok::<_, String>(match done {
+            Pressed::Nothing(why) => Pressed::Nothing(format!("{NOT_SENT}: {why}")),
+            sent => {
+                gesture = Some(with);
+                sent
+            }
+        })
+    };
     let (accepted, via) = match (&act.plan, &acted.press) {
         (Plan::Hold(ms), Some(Ok(at))) => {
-            tap(s, *at, Some(*ms))?;
-            pressed = Some(*at);
-            (true, "hid")
+            let sent = match touch(acted.voiceover, || ask(s)) {
+                Touch::Tap => tap(s, *at, Some(*ms)).map(|()| Pressed::Sent(*at))?,
+                Touch::DoubleTap => double_tap(s, *at, Gesture::DoubleTapHold { ms: VOICEOVER_HOLD_MS + *ms })?,
+                Touch::Nothing(why) => Pressed::Nothing(why),
+            };
+            match sent {
+                Pressed::Sent(at) => {
+                    pressed = Some(at);
+                    (true, "hid")
+                }
+                Pressed::Nothing(why) => {
+                    no_tap = Some(why);
+                    (false, "hid")
+                }
+            }
         }
         (Plan::Hold(_), Some(Err(why))) => return Err(why.clone()),
         (Plan::Hold(_), None) => return Err("the node has no point on the screen to press".into()),
         // The app refused the activation (or the focus): tap where a finger would, as XCUITest's
         // tap does, once a read after the refusal showed the node unchanged and on top there.
         (_, Some(Ok(at))) if act.taps_when_refused() && !acted.accepted => {
-            let how = touch(acted.voiceover, || {
-                let p = json!({"device": udid});
-                let runs = super::voiceover_runs(s, &p)?;
-                Ok((runs, if runs { super::voiceover_ignores_touches(s, &p)? } else { None }))
-            });
-            let sent = match how {
-                Touch::Tap => tap(s, *at, None).map(|()| None)?,
-                Touch::DoubleTap => {
-                    let node = (act.window, act.press_key(acted.owner.as_ref()));
-                    let done = press_ios(s, reader, udid, node, acted.refused_in.as_ref(), *at).map_err(|e| {
-                        coded(code::AMBIGUOUS, format!("VoiceOver's double tap on the element may or may not have pressed: {e}"))
-                    })?;
-                    Some(match done {
-                        Pressed::Nothing(why) => Pressed::Nothing(format!("{NOT_SENT}: {why}")),
-                        sent => sent,
-                    })
-                }
-                Touch::Nothing(why) => Some(Pressed::Nothing(why)),
+            let sent = match touch(acted.voiceover, || ask(s)) {
+                Touch::Tap => tap(s, *at, None).map(|()| Pressed::Sent(*at))?,
+                Touch::DoubleTap => double_tap(s, *at, Gesture::DoubleTap)?,
+                Touch::Nothing(why) => Pressed::Nothing(why),
             };
             match sent {
-                Some(Pressed::Nothing(why)) => {
+                Pressed::Nothing(why) => {
                     no_tap = Some(why);
                     (false, "ax")
                 }
-                Some(Pressed::Sent(at)) => {
+                Pressed::Sent(at) => {
                     pressed = Some(at);
-                    double_tap = true;
-                    (true, "hid")
-                }
-                None => {
-                    pressed = Some(*at);
                     (true, "hid")
                 }
             }
@@ -142,8 +155,8 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     if let Some((x, y)) = pressed {
         out["at"] = json!({"x": x, "y": y});
     }
-    if double_tap {
-        out["gesture"] = json!("double_tap");
+    if let Some(gesture) = gesture {
+        out["gesture"] = json!(gesture.name());
         out["note"] = json!("VoiceOver is on, so a tap put its focus on the element unless it was there, and its double tap was sent");
     }
     Ok(out)
@@ -151,7 +164,11 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
 
 const NOT_SENT: &str = "VoiceOver is on, where one tap only selects, and its double tap wasn't sent";
 
-/// How a refused `click` or `focus` is pressed instead.
+/// How long VoiceOver keeps the second tap of a double tap to itself before the app sees it held. On iOS 27.2 a second tap of
+/// 0.8 s never reached the app, 1 s reached a button as a short press and 1.5 s as a long one (0.5 s).
+const VOICEOVER_HOLD_MS: u64 = 1000;
+
+/// How a held press, or a refused `click` or `focus`, is made.
 #[derive(Debug, PartialEq)]
 enum Touch {
     Tap,

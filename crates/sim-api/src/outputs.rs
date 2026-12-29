@@ -804,7 +804,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "a11y_audit",
         r#"{source: string, passed: boolean, level: "aa"|"aaa", region?: {x: number, y: number, width: number, height: number}, fail_on: "error"|"warning"|"never", findings: [@audit_finding], summary: {*: integer}, truncated?: {total: integer, omitted: integer, omitted_by_rule: {*: integer}}, not_evaluated: [{rule: string, reason: string}], scale?: number, baseline?: {name: string, mode: "record"|"compare"}, baseline_diff?: {new: [object], fixed: [object], unchanged: integer}, backend_used?: string, fallback_reason?: string}"#,
     ),
-    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
+    ("tap", r#"null|{backend_used?: string, fallback_reason?: string, screen_reader?: {reader: string, via: "action"|"gesture", gesture?: string}, target?: object, checked?: boolean, skipped?: "already-checked", after_launch?: object}"#),
     ("swipe", r#"null|{backend_used?: string, fallback_reason?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"#),
     ("scroll", "{strokes?: integer, via?: string, target?: object, found?: boolean, swipes?: integer, moved_swipes?: integer, reached_end?: boolean, elapsed_ms?: integer, element?: object}"),
     ("pinch", "{distance_start: number, distance_end: number, scale: number, rotation_degrees: number, system_alerts?: object}"),
@@ -1336,8 +1336,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "screen_reader_nav",
         r#"{reader: "talkback"|"voiceover", action: string, via: "gesture"|"action", gesture: string|null, count: integer, sent: integer,
-            moves: integer, moved: boolean|null, changed?: boolean, focused: object|null, visited?: [object], note?: string,
-            focus_error?: string}"#,
+            moves: integer|null, moved: boolean|null, changed?: boolean|null, focused: object|null, visited?: [object], note?: string,
+            focus_error?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "ime_action",

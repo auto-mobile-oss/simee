@@ -189,6 +189,10 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `uiautomator dump` and `input keyevent`; Apple TV has none (simctl neither reads the screen nor sends input).
     ("focus_navigate", Platform::Android, Support::All, Support::All),
     ("focus_navigate", Platform::Ios, Support::All, Support::Missing),
+    // `screen_reader_nav` (#5993). Native: simee's touches and the observe reader. Stock, Android: the guest's `uinput`
+    // command, with no readback of the focus; iOS: simctl has no touch input.
+    ("screen_reader_nav", Platform::Android, Support::All, Support::All),
+    ("screen_reader_nav", Platform::Ios, Support::All, Support::Missing),
     // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
     // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
     ("system_alert", Platform::Android, Support::All, Support::All),
@@ -550,6 +554,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "ime_action" => &["via"],
         // A dump names windows and nodes its own way, and its text fields carry no description of their own.
         "focus_navigate" => &["path", "focused_element"],
+        // No stock command says where TalkBack's focus is.
+        "screen_reader_nav" => &["moves", "moved", "changed", "focused", "visited", "note", "focus_error"],
         // Each path's window is timed on the host around its own stream, and kept as its own
         // performance record (#741).
         "ui_updates" => &["duration_ms", "record"],
@@ -640,6 +646,7 @@ mod tests {
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
+                        include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("system_alert_ios.rs"),
                         include_str!("ios/resources.rs"),
@@ -652,6 +659,7 @@ mod tests {
                     concat!(
                         include_str!("observe.rs"),
                         include_str!("focus_navigate.rs"),
+                        include_str!("screen_reader_nav.rs"),
                         include_str!("sdk_events.rs"),
                         include_str!("android.rs"),
                         include_str!("android_connectivity.rs"),

@@ -1781,7 +1781,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). \
          selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; \
          no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. \
-         ensure_checked taps a toggle not in that state and checks that it flipped",
+         ensure_checked taps a toggle not in that state and checks that it flipped. With TalkBack or VoiceOver on, x and y only select; \
+         selector presses the reader's way (screen_reader), or errors",
     ),
     (
         "swipe",
@@ -3121,7 +3122,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. With VoiceOver on, where one tap only \
-         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap); one that can't be sent \
+         selects, it is VoiceOver's double tap with its focus put on the node first (gesture: double_tap; double_tap_hold for a long press); one that can't be sent \
          answers accepted: false and no_tap (#6046). The answer adds via (ax or hid) \
          and ax_error. \
          Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
@@ -3304,7 +3305,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The screen reader's own navigation (#673).
     (
         "screen_reader_nav",
-        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action), backend?(auto|native|stock); iOS: set?",
         "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
          element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
          as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
@@ -3316,8 +3317,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
          the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
          in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
-         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
-         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. backend stock \
+         (Android) makes the gesture with the device's `uinput` command; no stock command reads the focus back, so moved and focused are null and \
+         focus_error says so, and first and via: action are unsupported. iOS has no stock path: simctl has no touch input",
     ),
     (
         "ime_action",
@@ -7841,7 +7843,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     crate::by_selector::check_points(method, p)?;
     if !crate::act_around::wanted(method, p) {
-        return routed(s, method, p);
+        return crate::reader_press::send(s, method, p, routed);
     }
     let (platform, udid) = resolve(s, p)?;
     // The policy is kept under the UDID, whichever name set it or this call gives.
@@ -7849,7 +7851,9 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if platform == Platform::Ios {
         s.observe.ios.use_set(s.ios.set()?);
     }
-    crate::act_around::run(s, crate::act_around::Target { platform, udid: &udid }, method, p, &|s, p| routed(s, method, p))
+    crate::act_around::run(s, crate::act_around::Target { platform, udid: &udid }, method, p, &|s, p| {
+        crate::reader_press::send(s, method, p, routed)
+    })
 }
 
 /// A shown software keyboard's top on the iOS device `p` names (resolved), for an iOS `scroll` on

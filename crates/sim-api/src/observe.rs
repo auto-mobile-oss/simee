@@ -633,10 +633,12 @@ impl Reader for AndroidReader {
         // A server that went away under the read (the framework restarted: it ends itself, #4524)
         // is started on the new system_server and asked once more.
         let read = |this: &mut Self| ANDROID_CONNS.with(device, || this.connect(device), |c| c.observe_value().map_err(reader_error));
-        match read(self) {
+        let mut frame = match read(self) {
             Err(e) if sim_android::ui::server_gone(&e) => read(self),
             other => other,
-        }
+        }?;
+        crate::reader_press::note_android(&mut frame);
+        Ok(frame)
     }
 
     fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {

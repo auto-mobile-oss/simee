@@ -167,12 +167,14 @@ mod prototype;
 mod prototype_export;
 mod prototype_run;
 mod prototype_stamp;
+mod reader_press;
 mod ready;
 mod record_calls;
 mod record_touches;
 mod sdk_request;
 mod session_broker;
 mod share_sheet;
+mod talkback_stock;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 mod ios_failures;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

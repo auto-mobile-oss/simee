@@ -1376,11 +1376,24 @@ struct Shots {
     fail_taps: usize,
     /// What each tap was handed as the screen its target was found in (#4649).
     found: Vec<Option<crate::act_around::Found>>,
+    /// Whether the reads say a screen reader takes the touches, and whether each tap had an element for it (#6066).
+    reader: bool,
+    aimed: Vec<bool>,
 }
 
 impl Shots {
     fn new(frames: Vec<Value>) -> Shots {
-        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0, found: vec![] }
+        Shots {
+            frames,
+            observes: 0,
+            calls: vec![],
+            cancel_at: None,
+            platform: PlanPlatform::Android,
+            fail_taps: 0,
+            found: vec![],
+            reader: false,
+            aimed: vec![],
+        }
     }
 
     fn sent(&self, method: &str) -> Vec<&Value> {
@@ -1394,6 +1407,9 @@ impl Dispatch for Shots {
         match method {
             "observe" => {
                 self.observes += 1;
+                if self.reader {
+                    reader_press::note(Takes::Yes);
+                }
                 if let Some((run, n)) = &self.cancel_at
                     && self.observes == *n
                 {
@@ -1403,6 +1419,7 @@ impl Dispatch for Shots {
             }
             "tap" => {
                 self.found.push(crate::act_around::take_found());
+                self.aimed.push(reader_press::take_aim().is_some());
                 if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps {
                     Err("tap refused".into())
                 } else {
@@ -2265,5 +2282,21 @@ fn an_expected_text_is_the_one_shown_in_its_case() {
             &yaml,
         );
         assert_eq!(rec["status"] == "passed", passes, "{kind} {text}: {rec}");
+    }
+}
+
+/// #6066: the runner finds a tap's element itself, so it hands it over for a screen reader's press; a double tap's two taps
+/// stay taps, since pressed one by one they would press twice.
+#[test]
+fn a_taps_element_goes_with_it_for_a_screen_readers_press() {
+    let double = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n";
+    for (name, yaml, want) in [("plain", PLAIN, vec![true]), ("stable", STABLE, vec![true]), ("double", double, vec![false, false])] {
+        for reader in [true, false] {
+            let mut f = Shots { reader, ..Shots::new(vec![save_at(200, false)]) };
+            let rec = holding(&mut f, &format!("reader_{name}_{reader}"), yaml);
+            assert_eq!(rec["status"], "passed", "{name}: {rec}");
+            let want: Vec<bool> = want.iter().map(|w| *w && reader).collect();
+            assert_eq!(f.aimed, want, "{name}, reader {reader}");
+        }
     }
 }

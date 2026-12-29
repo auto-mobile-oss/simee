@@ -117,6 +117,10 @@ pub enum Gesture {
         toward: Toward,
     },
     DoubleTap,
+    /// A double tap whose second tap stays down for `ms`: VoiceOver's way to a long press.
+    DoubleTapHold {
+        ms: u64,
+    },
     /// VoiceOver's "first item": four fingers tapped once in the screen's upper half.
     TopTap {
         fingers: u32,
@@ -130,6 +134,7 @@ impl Gesture {
             Gesture::Swipe { fingers: 1, toward } => format!("swipe_{}", toward.as_str()),
             Gesture::Swipe { fingers, toward } => format!("{fingers}_finger_swipe_{}", toward.as_str()),
             Gesture::DoubleTap => "double_tap".into(),
+            Gesture::DoubleTapHold { .. } => "double_tap_hold".into(),
             Gesture::TopTap { fingers } => format!("{fingers}_finger_tap_top"),
         }
     }
