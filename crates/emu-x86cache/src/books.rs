@@ -14,12 +14,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use emu_x86cpu::CodeMode;
-use emu_x86gen::{ExitKind, Key};
+use emu_x86gen::{ExitKind, Key, Spot, move_to};
 use emu_x86math::{REGIONS, Regions, line_mask};
 
 use crate::index::{self, Index};
-use crate::table::{Packed, Table, Writer};
-use crate::{BlockId, Host, Link, Linked, PageId, Patch};
+use crate::siblings::Siblings;
+use crate::table::{Packed, Placed, Table, Writer};
+use crate::{BlockId, CacheId, Host, Link, Linked, PageId, Patch};
 
 /// A block or an exit: its region in the top 4 bits, its index there below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,19 @@ impl At {
     fn get(self) -> Option<At> {
         (self != NONE).then_some(self)
     }
+
+    /// The block's record, if it can be seen by now.
+    pub fn found(self, index: &Index) -> Option<index::Found<'_>> {
+        index.get(self.region(), self.index())
+    }
+
+    pub fn from_bits(bits: u32) -> At {
+        At(bits)
+    }
+
+    pub fn to_bits(self) -> u32 {
+        self.0
+    }
 }
 
 /// What the index doesn't have of a block, dead or alive.
@@ -55,6 +69,9 @@ struct Record {
     outer: Option<u32>,
     /// Its first exit in the region's array.
     exits_at: u32,
+    /// Its first field that depends on its address, and whether those are all: then it can be copied to another.
+    spots_at: u32,
+    movable: bool,
     /// The first exit that goes to it.
     incoming: At,
     /// Its neighbors in the list of its page of RAM.
@@ -108,12 +125,35 @@ pub struct New<'a> {
     pub source_len: u16,
     /// As [`emu_x86math::encode_point`] writes them.
     pub points: &'a [u8],
+    /// The fields that depend on its address, as [`emu_x86gen::Spot::pack`] writes them, if it can be copied to another.
+    pub spots: Option<&'a [u32]>,
+}
+
+/// A block that a copy is made of, as it was found without the lock.
+#[derive(Debug)]
+pub struct Sibling {
+    pub at: At,
+    /// Its exits may lead anywhere: they were linked, or are just now.
+    pub code: Vec<u8>,
+    pub points: Vec<u8>,
+}
+
+/// What else goes with a copy's code.
+#[derive(Debug, Default)]
+pub struct Copy {
+    /// Offsets are from the block's start, as in a [`emu_x86gen::Unit`].
+    pub outer: u32,
+    pub exits: Vec<Exit>,
+    pub source_len: u16,
+    pub spots: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
 struct Region {
     blocks: Vec<Record>,
     exits: Vec<Exit>,
+    /// Every block's fields that depend on its address.
+    spots: Vec<u32>,
 }
 
 /// How many blocks' places in the table [`Books::clear_out`] has fetched together.
@@ -142,10 +182,15 @@ const PAGES: usize = 1 << 16;
 
 #[derive(Debug)]
 pub struct Books {
+    /// The cache's.
+    id: CacheId,
     pub regions: Regions,
     region: Vec<Region>,
     pub index: Arc<Index>,
     writer: Writer,
+    pub siblings: Arc<Siblings>,
+    /// Kept for its memory: each copy is made in it.
+    pub copy: Copy,
     pub frames: HashMap<u64, Frame, BuildHasherDefault<Mix>>,
     pages: HashMap<(u64, u64), Page, BuildHasherDefault<Mix>>,
     /// How many there may be before the next sweep: twice as many as the last one left, so that a sweep costs little for each
@@ -208,20 +253,30 @@ impl Packed {
         self.place >> 24 << 12
     }
 
+    /// What a block without groups has beside its state's mode ([`CodeMode::ALONE`]).
+    fn is_alone(self) -> bool {
+        self.place & u64::from(CodeMode::ALONE) != 0
+    }
+
+    /// The state's.
     fn mode(self) -> u64 {
-        self.place & 0xff_ffff
+        unpack(self).mode.own().0.into()
     }
 
     /// The virtual page, the physical page and the mode.
     fn page(self) -> (u64, u64) {
-        (self.pc >> 12, self.place)
+        (self.pc >> 12, self.place & !u64::from(CodeMode::ALONE))
     }
 }
 
 impl Books {
-    pub fn new(regions: Regions) -> Books {
+    pub fn new(id: CacheId, regions: Regions) -> Books {
         Books {
+            id,
             index: Arc::new(Index::new(&regions)),
+            // About a block for each.
+            siblings: Arc::new(Siblings::new((REGIONS * regions.region_size() / 256) as usize)),
+            copy: Copy::default(),
             regions,
             region: (0..REGIONS).map(|_| Region::default()).collect(),
             writer: Writer::default(),
@@ -260,7 +315,7 @@ impl Books {
     }
 
     fn indexed(&self, at: At) -> index::Found<'_> {
-        self.index.get(at.region(), at.index()).expect("every block is in the index")
+        at.found(&self.index).expect("every block is in the index")
     }
 
     /// The number of the key's page, a new one if it has none. `None` when there are none left.
@@ -305,13 +360,13 @@ impl Books {
 
     /// Whether every region's arrays can take another block with `exits` exits. They always can, unless exits overlap.
     pub fn has_numbers(&self, exits: usize) -> bool {
-        self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST)
+        self.region.iter().all(|r| r.blocks.len() < MOST && r.exits.len() + exits < MOST && r.spots.len() < MOST)
     }
 
     /// Adds a block and returns its number. Nobody finds it before [`Books::publish`]. If it has an outer entry, its page has the
     /// number that is compared there ([`Books::keep_number`]).
     pub fn add(&mut self, new: &New<'_>) -> BlockId {
-        let &New { key, entry, len, outer, page, beyond, exits, source_len, points } = new;
+        let &New { key, entry, len, outer, page, beyond, exits, source_len, points, spots } = new;
         let id = BlockId(self.next_block);
         self.next_block = self.next_block.wrapping_add(1);
         let r = self.regions.region_of(entry) as usize;
@@ -320,9 +375,22 @@ impl Books {
         self.index.add(&index::New { id, key, entry, len, page: outer.and(page), points });
         let next = std::mem::replace(&mut self.frame(key.frame()).first, at);
         let region = &mut self.region[r];
-        let exits_at = region.exits.len() as u32;
-        region.blocks.push(Record { outer, exits_at, incoming: NONE, next, prev: NONE, exits: exits.len() as u16, source_len });
+        region.blocks.push(Record {
+            outer,
+            exits_at: region.exits.len() as u32,
+            spots_at: region.spots.len() as u32,
+            movable: spots.is_some(),
+            incoming: NONE,
+            next,
+            prev: NONE,
+            exits: exits.len() as u16,
+            source_len,
+        });
         region.exits.extend_from_slice(exits);
+        region.spots.extend_from_slice(spots.unwrap_or_default());
+        if spots.is_some() {
+            self.siblings.add(key, at);
+        }
         if let Some(n) = next.get() {
             self.block(n).prev = at;
         }
@@ -334,6 +402,41 @@ impl Books {
             self.beyond.insert(id.0.into(), next);
         }
         id
+    }
+
+    /// Whether the block is still up to date: the lines it was made from are marked as long as it lives, so every store to them goes
+    /// through [`Books::remove_lines`] first.
+    pub fn lives(&self, from: &Sibling) -> bool {
+        self.indexed(from.at).is_alive()
+    }
+
+    /// Puts in `copy` what `from` was published with, and makes its code that of `to`'s address, with `page` for its page's number.
+    ///
+    /// `None` when it can't be copied, false when its code there would have another form. It is to be alive: [`Books::lives`].
+    pub fn copy(&self, from: &mut Sibling, to: Packed, page: PageId, copy: &mut Copy) -> Option<bool> {
+        let Sibling { at, code, .. } = from;
+        let region = &self.region[at.region()];
+        let b = region.blocks.get(at.index()).filter(|b| b.movable)?;
+        let from = self.indexed(*at);
+        // Without one it was made when the page had no number, or is a block without groups, which are few.
+        let Some(outer) = b.outer else { return Some(false) };
+        let (entry, pc) = (from.entry(), from.packed().pc);
+        let by = to.pc.wrapping_sub(pc);
+        copy.exits.clear();
+        for e in &region.exits[b.exits_at as usize..][..usize::from(b.exits)] {
+            let (at, stub) = (e.at - entry, e.stub - entry);
+            let Some(field) = code.get_mut(at as usize..).and_then(|f| f.first_chunk_mut()) else { return Some(false) };
+            *field = stub.wrapping_sub(at + 4).to_le_bytes();
+            // The other kinds have none.
+            let goes = matches!(e.kind, ExitKind::SamePage | ExitKind::OtherPage | ExitKind::Alone);
+            let target = if goes { e.target.wrapping_add(by) } else { e.target };
+            copy.exits.push(Exit::new(at, stub, e.kind, target));
+        }
+        let end = region.blocks.get(at.index() + 1).map_or(region.spots.len(), |n| n.spots_at as usize);
+        copy.spots.clear();
+        copy.spots.extend_from_slice(&region.spots[b.spots_at as usize..end]);
+        (copy.outer, copy.source_len) = (outer - entry, b.source_len);
+        Some(move_to(code, copy.spots.iter().map(|&s| Spot::unpack(s)), pc, to.pc, page.0).is_some())
     }
 
     /// The page of a block with an outer entry.
@@ -356,7 +459,7 @@ impl Books {
     }
 
     pub fn publish(&mut self, table: &Table, key: Packed, id: BlockId, entry: u32) {
-        table.insert(&mut self.writer, key, crate::Block { id, entry });
+        table.insert(&mut self.writer, key, Placed { id, entry });
     }
 
     /// Links an exit, if it can go to `to`.
@@ -372,7 +475,11 @@ impl Books {
         }
         let arrives = match was.kind {
             // The vCPU has this page, so it needs no check.
-            ExitKind::SamePage if from.key.page() == to.key.page() => Some(to.entry),
+            ExitKind::SamePage | ExitKind::Alone
+                if from.key.page() == to.key.page() && to.key.is_alone() == (was.kind == ExitKind::Alone) =>
+            {
+                Some(to.entry)
+            }
             // No exit changes the mode: the interpreter does that.
             ExitKind::OtherPage if from.key.mode() == to.key.mode() => to.outer,
             _ => None,
@@ -390,7 +497,7 @@ impl Books {
         let exit = self.exit(e);
         (exit.to, exit.next, exit.prev) = (t, to.incoming, NONE);
         self.block(t).incoming = e;
-        host.patch(Patch { at: was.at, to: arrives });
+        host.patch(Patch { of: self.id, at: was.at, to: arrives });
         Linked::Done
     }
 
@@ -407,8 +514,9 @@ impl Books {
         self.exit(e).to = NONE;
     }
 
-    /// Nobody finds the block or gets to it through a link any more. Links from region `going` aren't
-    /// patched: nobody runs them again.
+    /// Nobody finds the block or gets to it through a link any more, and its own links are taken back too. Else a block that is made again
+    /// and again would leave one each time in the list of the block it goes on to, and removing that one would patch them all.
+    /// Links from region `going` aren't patched: nobody runs them again.
     fn remove(&mut self, table: &Table, b: At, going: Option<usize>, host: &dyn Host) -> Range<u32> {
         let r = *self.block(b);
         let (key, id, gone) = {
@@ -418,10 +526,11 @@ impl Books {
         table.remove(&mut self.writer, key, id);
         let mut e = r.incoming;
         while let Some(at) = e.get() {
+            let of = self.id;
             let exit = self.exit(at);
             exit.to = NONE;
             e = exit.next;
-            let patch = Patch { at: exit.at, to: exit.stub };
+            let patch = Patch { of, at: exit.at, to: exit.stub };
             if going != Some(at.region()) {
                 host.patch(patch);
             }
@@ -441,6 +550,16 @@ impl Books {
             self.numbered(next).blocks -= 1;
         }
         self.block(b).incoming = NONE;
+        for i in 0..usize::from(r.exits) {
+            let e = At::new(b.region(), r.exits_at as usize + i);
+            let Exit { at, stub, to, .. } = *self.exit(e);
+            if to != NONE {
+                self.unlink(e);
+                if going != Some(b.region()) {
+                    host.patch(Patch { of: self.id, at, to: stub });
+                }
+            }
+        }
         self.index.bury(b.region(), b.index());
         gone
     }
@@ -525,7 +644,6 @@ impl Books {
                 let next = (i..to.min(i + TOGETHER)).map(|i| self.indexed(At::new(r, i)));
                 table.touch(next.filter(|b| b.is_alive()).map(|b| b.packed()));
             }
-            let Record { exits_at, exits, .. } = self.region[r].blocks[i];
             let b = self.indexed(At::new(r, i));
             let (key, alive) = (b.packed(), b.is_alive());
             if alive {
@@ -533,16 +651,6 @@ impl Books {
                     self.waiting.push(key.frame());
                 }
                 self.remove(table, At::new(r, i), going, host);
-            }
-            for e in 0..usize::from(exits) {
-                let e = At::new(r, exits_at as usize + e);
-                let Exit { at, stub, to, .. } = *self.exit(e);
-                if to != NONE {
-                    self.unlink(e);
-                    if !stopped {
-                        host.patch(Patch { at, to: stub });
-                    }
-                }
             }
             // One that made the host panic comes again.
             self.cleared = i + 1;
@@ -558,6 +666,7 @@ impl Books {
         debug_assert_eq!(self.cleared, region.blocks.len());
         region.blocks.clear();
         region.exits.clear();
+        region.spots.clear();
         self.index.clear(oldest as usize);
         self.cleared = 0;
         self.sweep_pages();
@@ -573,7 +682,7 @@ mod tests {
     /// The guest maps pages, jumps there, and nothing is ever translated.
     #[test]
     fn pages_without_blocks_cost_a_bounded_amount() {
-        let mut b = Books::new(Regions::new(1 << 16).expect("room"));
+        let mut b = Books::new(CacheId::new(), Regions::new(1 << 16).expect("room"));
         let key = |n: u64| Packed { pc: n << 12, place: (n % 7) << 24 | 0x4e };
         let new = |n| New {
             key: key(n),
@@ -585,6 +694,7 @@ mod tests {
             exits: &[],
             source_len: 1,
             points: &[],
+            spots: None,
         };
         let kept: Vec<_> = (0..100).map(|n| b.page(key(n)).expect("numbers left")).collect();
         for n in 0..100 {

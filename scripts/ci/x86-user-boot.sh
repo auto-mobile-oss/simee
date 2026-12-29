@@ -8,7 +8,7 @@
 # `emu` is the one beside <simee>. `simee tooling setup` installs platform-tools, the API 36 google_apis
 # image and the renderer into $ANDROID_HOME, `simee create` makes a device, `simee boot` starts it, adb
 # reads `sys.boot_completed`, and `simee shutdown` stops it. Fails unless emu's own process holds the
-# guest's KVM vCPUs (simee's own x86 board; QEMU's are in QEMU's process) or, with `soft`, holds no KVM file
+# guest's KVM vCPUs or, with `soft`, holds no KVM file
 # and emu's log names simee's own CPU, and if a QEMU was on the host, was fetched, or ran at any time.
 # Every wait is bounded.
 #
@@ -75,7 +75,7 @@ cat "$out/setup.json"
 [ "$rc" = 0 ] || fail "setup exited $rc (124: not done in 1200 s)"
 # It exits 0 for a run that stopped, too.
 [ "$(field "$out/setup.json" status)" = complete ] || fail "setup didn't complete"
-# The other documented way to the same packages, and the one that can fetch a QEMU.
+# The other documented way to the same packages.
 run provision.txt 600 "$emu" -provision 36 -tag google_apis -abi x86_64
 no_qemu "after setup"
 echo "::endgroup::"

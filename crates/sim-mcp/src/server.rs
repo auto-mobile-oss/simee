@@ -465,6 +465,7 @@ impl Call {
             duration_ms: self.started.elapsed().as_millis() as u64,
             detail,
             admission,
+            preauthorized: None,
         }
     }
 
@@ -499,7 +500,7 @@ impl Call {
         }
         if safety.audits() {
             let (status, detail, admission) = safety::outcome(&ran);
-            self.file(safety, status, detail, admission);
+            safety.record(&Entry { preauthorized: prepared.preauthorized.clone(), ..self.entry(status, detail, admission) });
         }
         let mut result = tools::result(&self.name, ran, era);
         // A client whose revision has no `resource_link` is sent everything, as is the device view.
@@ -772,7 +773,7 @@ impl Inner {
         let parsed = parsed.and_then(|(name, mut args)| {
             if policy.tools_disabled.contains(&name) {
                 return Err(RpcError::invalid_params(format!(
-                    "Tool `{name}` isn't available to this session-scoped token: it works on the session's device only, not on devices, pools or sessions (docs/mcp-safety.md)"
+                    "Tool `{name}` isn't available to a client of one session: it works on the session's device only, not on devices, pools or sessions (docs/mcp-safety.md)"
                 ))
                 .with_data(json!({"tool": name, "scoped": true})));
             }
@@ -792,7 +793,10 @@ impl Inner {
                 if let Some(owner) = &policy.owner
                     && let Some(fields) = args.as_object_mut()
                 {
-                    fields.entry("owner").or_insert_with(|| json!(owner));
+                    let named = fields.entry("owner").or_insert(Value::Null);
+                    if named.is_null() {
+                        *named = json!(owner);
+                    }
                 }
             }
             Ok((name, args))
@@ -809,6 +813,7 @@ impl Inner {
                     duration_ms: 0,
                     detail: Some(error.message.clone()),
                     admission: None,
+                    preauthorized: None,
                 };
                 self.safety.record(&entry);
                 return self.reply(&id, Err(error), Some(ctx));

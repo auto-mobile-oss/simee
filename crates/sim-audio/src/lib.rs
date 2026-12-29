@@ -45,8 +45,7 @@ fn fnv1a(text: &str) -> u64 {
 
 /// Builds (or reuses) the helper and returns its path.
 pub fn helper() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    let dir = home.join("Library/Caches/simee/audio");
+    let dir = sim_core::dirs::cache_subdir("audio");
     let out = dir.join(format!("simaudio-{:016x}", fnv1a(HELPER_SOURCE)));
     if out.is_file() {
         return Ok(out);

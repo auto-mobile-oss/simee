@@ -3,14 +3,31 @@
 use super::*;
 
 fn unit(manager: Manager, command: Command) -> Unit {
-    Unit { command, manager, exe: "/usr/local/bin/simee".into(), config: "/etc/simee/host.toml".into(), user: "simee".into(), args: vec![] }
+    Unit {
+        command,
+        manager,
+        exe: "/usr/local/bin/simee".into(),
+        config: "/etc/simee/host.toml".into(),
+        user: "simee".into(),
+        home: None,
+        args: vec![],
+    }
 }
 
 #[test]
 fn systemd_unit_restarts_on_failure_and_stops_with_sigterm() {
     let t = unit(Manager::Systemd, Command::Serve).render().unwrap();
     assert!(t.contains("ExecStart=/usr/local/bin/simee serve --config /etc/simee/host.toml\n"), "{t}");
-    for line in ["User=simee", "Restart=on-failure", "KillSignal=SIGTERM", "SuccessExitStatus=143", "WantedBy=multi-user.target"] {
+    for line in [
+        "User=simee",
+        "Restart=on-failure",
+        "KillSignal=SIGTERM",
+        "KillMode=process",
+        "ExecReload=/bin/kill -HUP $MAINPID",
+        "RestartForceExitStatus=143",
+        "SuccessExitStatus=143",
+        "WantedBy=multi-user.target",
+    ] {
         assert!(t.lines().any(|l| l == line), "missing {line}: {t}");
     }
 }
@@ -19,9 +36,12 @@ fn systemd_unit_restarts_on_failure_and_stops_with_sigterm() {
 fn launchd_plist_keeps_alive_unless_it_exits_cleanly() {
     let mut u = unit(Manager::Launchd, Command::Mcp);
     u.args = vec!["--http".into(), "127.0.0.1:8931".into()];
+    u.home = Some("/Users/simee".into());
     let t = u.render().unwrap();
     assert!(t.contains("<string>dev.simee.mcp</string>"));
     assert!(t.contains("<key>UserName</key>\n  <string>simee</string>"));
+    assert!(t.contains("<key>HOME</key>\n    <string>/Users/simee</string>\n  </dict>\n  <key>ProgramArguments</key>"), "{t}");
+    assert!(t.contains("  <key>AbandonProcessGroup</key>\n  <true/>"));
     assert!(t.contains("<string>mcp</string>\n    <string>--config</string>"));
     assert!(t.contains("<string>127.0.0.1:8931</string>"));
     assert!(t.contains("<key>SuccessfulExit</key>\n    <false/>"));

@@ -22,7 +22,8 @@ method table (#2121).
 - `observe {device, automation?, backend?, view?, display?, supplement?, stock_timeout_ms?}`: one read of every window,
   answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
   `display` (an id, `active` or `all`) cuts the frame to [one display's windows](#one-display-android),
-  `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of one display instead
+  `view: automobile` answers AutoMobile's view ([Android](#automobiles-view-android), of one display;
+  [iOS](#automobiles-view-ios), which takes no `display`) instead
   of every window as read, and `supplement: true` merges a `uiautomator dump`'s nodes into a window the reader
   couldn't read ([Supplementing from uiautomator](#supplementing-from-uiautomator)). `backend: native` is the resident reader and
   `auto` runs it first. Android's `backend: stock` is `uiautomator dump`, converted to the same
@@ -140,6 +141,19 @@ the main display, best first.
 The suggestions come from the whole frame, so a `scope` can cut the tree beside them:
 `simee observe <device> --suggest 5 --overview`. AutoMobile's predictions from its navigation graph have no counterpart here.
 
+## A picture of the frame
+
+`observe {screenshot: true}` adds `screenshot`: `{png, width, height, captured_ns, seq, skew_ms}`, the main
+display as `screenshot` gives it, taken as soon as the read has ended. No platform hands over the tree and
+the pixels in one capture, so the two are not the same instant: `captured_ns` is when simee had the pixels, on
+the clock of the frame's own `captured_ns`, `skew_ms` is the time between the two, rounded up, and `seq` is the frame's.
+A screen that changes within `skew_ms` can differ between the tree and the picture. `supplement` reads its
+dump first, so the picture is 1 to 2 s later. Over MCP the picture is an image block and a `uri`
+([mcp.md](mcp.md#large-results-and-host-files)).
+
+`watch {screenshot: true}` adds the same to each answer that has a frame, of its last one. A `display` other than 0
+is refused with `screenshot`: call `screenshot` for that display.
+
 ## Actions
 
 `act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection
@@ -253,7 +267,7 @@ the node's accessibility activation point when the app gives one other than its 
 window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
 no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
 node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
-a banner), and Control Center, while it is open, blocks the whole screen as an alert does. Elements whose box spans their whole window are UIKit's containers and
+a banner), and Control Center, Notification Center and the lock screen, while they are open, block the whole screen as an alert does. Elements whose box spans their whole window are UIKit's containers and
 cover nothing, except a sheet's or popover's dimming view (`UIDimmingView`, `_UIPopoverDimmingView`),
 where a touch dismisses the sheet. The same element read twice covers nothing either: with
 automation mode off, iOS 27.2's Settings lists each row both in its list's scroll view and again in
@@ -545,9 +559,44 @@ without a view applies the same rule to the reader's frame.
   display took focus) answers `reset: true` with the frame of the new display, since `view.display` isn't a diff's to change.
 - iOS has one display here: `display` is refused there.
 
-A frame that is already a view is refused, as is `view: automobile` on iOS, whose accessibility tree isn't Android's (the
-rules read `native.flags`, window kinds and layers); a `display` the frame has no window on is a bad
-parameter.
+A frame that is already a view is refused; a `display` the frame has no window on is a bad parameter.
+
+### AutoMobile's view (iOS)
+
+`view: automobile` on iOS (#5457) answers AutoMobile's iOS hierarchy from the same read (`sim_a11y::ios_automobile`), in the
+same v1 frame. `raw` stays the default. Each node is the reader's, `key` and fields kept, with two members added:
+
+- `$`: AutoMobile's attributes of the node, as its `ViewHierarchyResult` has them: `text`, `value`, `resource-id`, `class`, `role`,
+  `bounds` (`{left, top, right, bottom}` in whole points), `hint-text`, `view-id`, `actions` and the booleans as strings. What each comes
+  from, and what is never there, is in [automobile-observe.md "Field mapping"](automobile-observe.md#field-mapping).
+- `extras`: `automobile:iosWindowLayer`, how far the node's window is from the front (`"0"` the topmost), on a window's top nodes
+  when two or more windows have any.
+
+```json
+{"key": "...", "role": "button", "label": "General", "bounds": {"x": 48, "y": 823, "width": 1110, "height": 156},
+ "$": {"text": "General", "resource-id": "com.apple.settings.general", "view-id": "com.apple.settings.general", "class": "UIButton",
+       "role": "button", "clickable": "true", "bounds": {"left": 16, "top": 274, "right": 386, "bottom": 326}}, "children": []}
+```
+
+AutoMobile's tree is one application node over what the windows hold, in order, with `children` as `node`. A window's `root` has no
+`$` when AutoMobile's tree has the window's nodes in its place, and has one when AutoMobile keeps the window (it has an identifier);
+a kept window with an alert is beside it under a bare root, `am:root`. With `jq`:
+
+```bash
+simee observe <udid> --view automobile | jq 'def am: {"$"} + (if .extras then {extras} else {} end)
+  + (if .children == [] then {} else {node: (.children | map(am))} end); [.windows[].root | if has("$") then . else .children[] end | am]'
+```
+
+- **Windows** are those AutoMobile's runner reads: the app in front's and its keyboard, then an alert SpringBoard shows over it
+  (that alert only), back to front; SpringBoard's own when no app is in front. A view service's window is left out: the app that hosts it
+  has the same nodes. `primary_window` is the app in front, AutoMobile's `packageName`.
+- **Pruning** is the runner's and its converter's: elements over 50 points off the screen, empty ones, and copies of another
+  (`native.duplicate_of`) go; a `UIView`, `UIWindow` or `UIImageView` that says nothing gives way to its children; a label that repeats
+  its control's text, a repeated scroll bar or dictation key, and an icon's artwork go. An app's alert or sheet comes after the
+  window's other nodes.
+- `focus` is null when its node went. `keyboard`, `screen_identity`, `errors` and the rest are the read's.
+- `$` and `extras` aren't in a window's hash, which a receiver can check as before; a diff carries a node whose `$` changed. `watch`
+  with the view is a feed of its own, as on Android.
 
 ### The frame's own fields (Android)
 
@@ -779,7 +828,10 @@ in pixels as it is turned. `scale` is pixels per point.
 
 - Android: pixels are the display's pixels. `scale` is the display's density in dpi divided by 160.
 - iOS: pixels are the screen's framebuffer pixels. `scale` is `UIScreen.nativeScale`, which maps
-  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom. The helper reads
+  points to framebuffer pixels; it differs from `UIScreen.scale` under Display Zoom, and is read from
+  the device at each observation. Display Zoom also stretches the picture a little more along the
+  screen's long side (a zoomed iPhone 17: 1206/320 = 3.769 across, 2622/693 = 3.784 along), so boxes on
+  the main screen use each side's own ratio, and `scale` is the one across. The helper reads
   frames in points and converts each edge, not the size: `x = round(left * scale)`,
   `width = round(right * scale) - x`, and the same for `y` and `height`, where `round` rounds half away
   from zero. Neighboring boxes then stay touching after rounding.
@@ -934,9 +986,9 @@ On iOS (`sim_core::a11y::ios_wire`) the helper's window decides it: a window sho
 SpringBoard's: `sim_core::a11y::ios_ax::springboard_hosted`), and an app's are `app`. A window's `id` is FNV-1a of
 its key (`<bundle>/<class>[n]`, the n-th window of that class in its process) in 31 bits, so it is
 the same on every read while the window lives; a clash within one frame takes the next free id.
-The helper doesn't read window levels yet, so windows are ordered by kind (alerts, Control Center, which
-SpringBoard has a window for only while it is open, the keyboard, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
-`focused` are both the window that holds the focus (open Control Center with no alert up, else the edited field's, else an alert, else the
+The helper doesn't read window levels yet, so windows are ordered by kind (alerts, a notification banner, Control Center, which
+SpringBoard has a window for only while it is open, the keyboard, the cover sheet while it shows Notification Center or the lock screen, apps', SpringBoard's), each kind in the helper's order, and `layer` is that position. `active` and
+`focused` are both the window that holds the focus (open Control Center or cover sheet with no alert up and no field edited in it, else the edited field's, else an alert, else the
 first app window, else SpringBoard's first window: the home screen or the lock screen). `title` is null and `pip` false.
 
 ## Nodes
@@ -1153,7 +1205,8 @@ anything. Nothing that answers a question about the screen sees a copy, though:
   This last rule is simee's own, and AutoMobile differs (#4580, both on one iOS 27.2 simulator,
   2026-12-26): on Settings' Accessibility page both tools list "Motion" as a cell and a button inside it,
   and AutoMobile refuses a `unique` tap on it ("Target ambiguous: 2 matches") where simee taps the cell.
-  simee keeps its rule, since the two are one row. On Settings' first page the rows aren't doubled, and
+  simee keeps its rule, since the two are one row, and says when it was used: the answer's `target` has
+  `merged`, the keys of the matches it counted with the one it took. On Settings' first page the rows aren't doubled, and
   AutoMobile's `unique` tap on "General" works.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
 
@@ -1399,9 +1452,10 @@ one CLI command), one per device, shared by every caller:
 - `ended: true`: the feed has ended: the reader failed (`error` says why, with its
   [code](#errors)), a `stop` ended it, or nobody read it for 5 minutes. A caller that comes back
   with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
-  feeds), not a reset. A call without a cursor starts a new one.
+  feeds), not a reset. `events_dropped: true` beside it says the feed ended with [UI events](#ui-events) after the cursor unread.
+  A call without a cursor starts a new one.
 - `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
-  and answers `stopped: true`, `ended: true` and `events: []`. A cursor whose feed had already
+  and answers `stopped: true`, `ended: true` and `events: []` (with `events_dropped: true` when some were unread). A cursor whose feed had already
   ended, or that names no feed this process runs (another process's, or garbage), stops nothing:
   `stopped: false` and a `note` saying which.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
@@ -1491,7 +1545,7 @@ caller that polls after the toast went still reads it.
   frame and isn't a diff: diffs keep following each other across it. Events outlive a
   `reset: true`: a caller reset to a whole frame still gets the events it hadn't read.
 - The feed keeps the last 256 events; a caller behind the ones it dropped gets the rest and
-  `events_dropped: true`. Its repeats are dropped first: an event with the kind, text and package of
+  `events_dropped: true`. A feed that ended keeps none: a caller with unread ones gets the same flag. Its repeats are dropped first: an event with the kind, text and package of
   one kept less than 1 s before it (device time) is the same appearance (a live region raises one
   event per change of its views). Two toasts of the same text more than a second apart are two.
 - An event: `{kind, text?, package?, class?, device_uptime_ms?, captured_ns}`. `text` is what it said,
@@ -1663,6 +1717,8 @@ AutoMobile leaves it out: `act` there answers `stale`. Limits:
   window context is drawn at a few points of each. A window that can't be told (three of one size, two of
   them covered) is left out and `errors` says so.
 - A window of an app that isn't drawn (closed to the switcher) is left out, on every iOS device.
+- An app whose windows are parked at the screen's edges, as Home does in Windowed Apps, is left out without an error (#5929):
+  the home screen is in front. The parked window's card stays an element of SpringBoard's window.
 - What one background window covers of another stays in the frame.
 - An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
   window.

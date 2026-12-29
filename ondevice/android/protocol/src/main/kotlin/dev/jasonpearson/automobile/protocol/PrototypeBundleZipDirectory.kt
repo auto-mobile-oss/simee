@@ -61,7 +61,9 @@ internal class PrototypeBundleZipDirectory(private val bytes: ByteArray) {
     bundleRequire(type == 0 || type == 0x8000, link_entry, e.name)
     bundleRequire(u32(at + 38) and 0x10 == 0L, link_entry, e.name)
     bundleRequire(e.flags and 0x41 == 0, encrypted_entry, e.name)
-    bundleRequire(e.method == 0 || e.method == 8, method_unsupported, e.name)
+    // Media is stored, so an importer never inflates a large file.
+    val deflated = e.method == 8 && !PrototypeBundleLimits.isMedia(e.name)
+    bundleRequire(e.method == 0 || deflated, method_unsupported, e.name)
     bundleRequire(u16(at + 34) == 0, multi_disk, e.name)
     bundleRequire(
       listOf(e.compressed, e.expanded, e.offset).none { it == 0xffffffffL } && u16(at + 6) < 45,
@@ -106,6 +108,7 @@ internal class PrototypeBundleZipDirectory(private val bytes: ByteArray) {
     var at = directory.toInt()
     val entries = ArrayList<PrototypeBundleZipEntry>()
     val names = HashSet<String>()
+    var media = 0
     repeat(u16(end + 10)) {
       bundleRequire(at.toLong() + 46 <= end && u32(at) == 0x02014b50L, header_mismatch)
       val next = at + 46 + u16(at + 28) + u16(at + 30) + u16(at + 32)
@@ -122,6 +125,12 @@ internal class PrototypeBundleZipDirectory(private val bytes: ByteArray) {
           u32(at + 42),
         )
       attributes(at, entry)
+      if (PrototypeBundleLimits.isMedia(name)) media++
+      bundleRequire(
+        media <= PrototypeBundleLimits.MAX_MEDIA_ENTRIES &&
+          entries.size + 1 - media <= PrototypeBundleLimits.MAX_PLAIN_ENTRIES,
+        too_many_entries,
+      )
       bundleRequire(names.add(name.lowercase(Locale.ROOT)), duplicate_entry, name)
       entries.add(entry)
       at = next
@@ -144,7 +153,8 @@ internal class PrototypeBundleZipDirectory(private val bytes: ByteArray) {
   companion object {
     private val ENTRY_PATTERN =
       Regex(
-        "(?:bundle\\.json|spec\\.json|assets/[0-9a-f]{64}\\.(?:png|jpg|webp)|fonts/[0-9a-f]{64}\\.(?:ttf|otf))",
+        "(?:bundle\\.json|spec\\.json|assets/[0-9a-f]{64}\\.(?:png|jpg|webp)|fonts/[0-9a-f]{64}\\.(?:ttf|otf)|" +
+          "media/[0-9a-f]{64}\\.(?:mp4|webm|m4a|mp3|ogg|vtt))",
       )
   }
 }

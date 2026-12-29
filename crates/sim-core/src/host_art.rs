@@ -111,10 +111,10 @@ pub static LINUX_X86_64: Build = Build {
 /// auto-mobile-oss/host-art (`build/package.sh` there packs it).
 /// `lib/` also holds each library's `.so` name as a link.
 pub static MACOS_ARM64: Build = Build {
-    release: "art-16.0.0_r4-1",
-    files: &["bin/dalvikvm64", "framework/core-all.jar"],
+    release: "art-16.0.0_r4-3",
+    files: &["bin/dalvikvm64", COMPILER, "framework/core-all.jar"],
     dirs: &["lib", "root", "LICENSES"],
-    installed: "about 54 MB",
+    installed: "about 68 MB",
     boot_jars: &["framework/core-all.jar"],
     recorded_under: None,
     boot_image: None,
@@ -137,6 +137,17 @@ pub fn build_for(os: &str, arch: &str) -> Result<&'static Build, String> {
 }
 
 impl Build {
+    /// The boot jars, relative to its root, that a process reads the dex of at each start: all of them
+    /// with no boot image, else none. A copy of each can stand in for it ([`Input::boot_dir`]).
+    pub fn jars_read_at_start(&self) -> &'static [&'static str] {
+        if self.boot_image.is_none() { self.boot_jars } else { &[] }
+    }
+
+    /// Whether it comes with no boot image, so that one made on the host helps.
+    pub fn starts_from_jars(&self) -> bool {
+        self.boot_image.is_none()
+    }
+
     /// The framework profile of an API level on this runtime, or why it can't stand in for it.
     pub fn api_profile(&self, api: u32) -> Result<&'static ApiProfile, String> {
         let runs = self.profile.api;
@@ -410,6 +421,12 @@ pub struct Input<'a> {
     /// The runtime's root (what its [`Build`]'s paths are relative to).
     pub runtime: &'a Path,
     pub build: &'static Build,
+    /// The directory with copies of [`Build::jars_read_at_start`] to use in their place, each under its file name.
+    pub boot_dir: Option<&'a Path>,
+    /// A boot image made on this host ([`compile_image`]), as `-Ximage:` names it, for a runtime that comes with none.
+    pub image: Option<&'a Path>,
+    /// More of the runtime's own options, such as [`record_profile`]'s.
+    pub options: &'a [OsString],
     /// `ANDROID_DATA`: a scratch directory the runtime writes its dalvik-cache and the like in.
     pub data_dir: &'a Path,
     /// The app's classpath: the runner's dex, then the tests' and the app's dex, jar or APK files.
@@ -431,13 +448,14 @@ pub struct Launch {
 /// The runner's main class.
 pub const RUNNER_CLASS: &str = "SimeeRunner";
 
-/// The boot classpath and its recorded locations, `:`-separated, for the runtime and an optional
-/// framework.
-pub fn boot_classpath(runtime: &Path, build: &Build, framework: Option<&Framework>) -> (String, String) {
+/// The boot classpath and its recorded locations, `:`-separated, for the runtime, the directory of
+/// its boot jars' copies ([`Input::boot_dir`]) and an optional framework.
+pub fn boot_classpath(runtime: &Path, build: &Build, boot_dir: Option<&Path>, framework: Option<&Framework>) -> (String, String) {
     let mut files = Vec::new();
     let mut locations = Vec::new();
     for jar in build.boot_jars {
-        let file = runtime.join(jar).to_string_lossy().into_owned();
+        let copy = boot_dir.filter(|_| build.jars_read_at_start().contains(jar)).zip(Path::new(jar).file_name());
+        let file = copy.map_or_else(|| runtime.join(jar), |(dir, name)| dir.join(name)).to_string_lossy().into_owned();
         locations.push(build.recorded_under.map_or_else(|| file.clone(), |under| format!("{under}{jar}")));
         files.push(file);
     }
@@ -463,10 +481,11 @@ const NO_JVM_CONSCRYPT: &str = "-Dorg.conscrypt.native.workdir=/dev/null";
 /// before the first test, and the JNI class lists and data paths go in as `-D` flags.
 pub fn launch(input: &Input<'_>) -> Launch {
     let (root, build) = (input.runtime, input.build);
-    let (bcp, locations) = boot_classpath(root, build, input.framework);
+    let (bcp, locations) = boot_classpath(root, build, input.boot_dir, input.framework);
     let mut args: Vec<OsString> = vec!["-XXlib:libart.so".into()];
-    match build.boot_image {
-        Some(image) => args.extend(["-Xnorelocate".into(), format!("-Ximage:{}", root.join(image).display()).into()]),
+    // An image runs at the address it was made for: moving it would write to most of its pages.
+    match build.boot_image.map(|image| root.join(image)).or(input.image.map(Path::to_owned)) {
+        Some(image) => args.extend(["-Xnorelocate".into(), format!("-Ximage:{}", image.display()).into()]),
         None => args.push("-Xnoimage-dex2oat".into()),
     }
     args.extend([
@@ -475,6 +494,7 @@ pub fn launch(input: &Input<'_>) -> Launch {
         "-XjdwpProvider:none".into(),
         NO_JVM_CONSCRYPT.into(),
     ]);
+    args.extend(input.options.iter().cloned());
     let mut runner: Vec<String> = Vec::new();
     if let Some(f) = input.framework {
         args.push(format!("-Dicu.data.path={}", f.icu_data.display()).into());
@@ -494,15 +514,147 @@ pub fn launch(input: &Input<'_>) -> Launch {
     args.push(cp.join(":").into());
     args.push(RUNNER_CLASS.into());
     args.extend(runner.into_iter().chain(input.runner_args.iter().cloned()).map(OsString::from));
+    Launch { program: root.join("bin/dalvikvm64"), args, env: environment(root, build, input.data_dir) }
+}
+
+/// What the runtime's programs read of their environment.
+fn environment(root: &Path, build: &Build, data_dir: &Path) -> Vec<(String, OsString)> {
     let under = |dir: &str| if dir.is_empty() { root.as_os_str().to_owned() } else { root.join(dir).into_os_string() };
-    let mut env = vec![("ANDROID_DATA".to_owned(), input.data_dir.as_os_str().to_owned())];
+    let mut env = vec![("ANDROID_DATA".to_owned(), data_dir.as_os_str().to_owned())];
     for (name, dir) in ["ANDROID_ROOT", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT"].iter().zip(build.roots) {
         env.push(((*name).to_owned(), under(dir)));
     }
     env.extend(build.library_path.map(|dir| ("LD_LIBRARY_PATH".to_owned(), under(dir))));
     // The runtime logs through liblog to stderr; only fatal messages (a crash's reason) stay.
     env.push(("ANDROID_LOG_TAGS".to_owned(), "*:f".into()));
-    Launch { program: root.join("bin/dalvikvm64"), args, env }
+    env
+}
+
+/// The runtime's compiler, relative to its root. A runtime without one starts without an image.
+pub const COMPILER: &str = "bin/dex2oat";
+
+/// What a boot image is made of.
+#[derive(Clone, Copy, Debug)]
+pub struct Image<'a> {
+    pub runtime: &'a Path,
+    pub build: &'static Build,
+    /// As [`Input::boot_dir`] and [`Input::framework`] of the runs that will start from it: it is for these jars alone.
+    pub boot_dir: Option<&'a Path>,
+    pub framework: Option<&'a Framework>,
+    /// `ANDROID_DATA`, as in [`Input`].
+    pub data_dir: &'a Path,
+    /// Which classes and methods a start needs, as ART recorded them. The rest stays as dex.
+    pub profile: &'a Path,
+    /// Where the image goes: `arm64/` in this directory, which exists.
+    pub to: &'a Path,
+    /// Its address in ART's heap, from [`image_address`].
+    pub address: u32,
+}
+
+/// Where in the heap an image may be: ART's 4 GB of it, less the lowest part and what an app's own heap and an image
+/// (18 MB, with room for more) need above.
+const LOWEST: u32 = 0x5000_0000;
+const PLACES: u32 = 0x2000_0000 / IMAGE_STEP;
+/// Images start on this boundary, the largest page ART supports.
+const IMAGE_STEP: u32 = 1 << 16;
+
+/// The address a random number stands for, one of 8,192: enough that nobody outside knows it, while an app can find it
+/// in its own memory anyway.
+pub fn image_address(random: u64) -> u32 {
+    LOWEST + (random % u64::from(PLACES)) as u32 * IMAGE_STEP
+}
+
+/// The compiler's command line for a boot image, on two threads: it runs beside other work.
+pub fn compile_image(i: &Image<'_>) -> Launch {
+    let (bcp, locations) = boot_classpath(i.runtime, i.build, i.boot_dir, i.framework);
+    let mut args: Vec<OsString> = Vec::new();
+    for option in
+        ["-Xms64m".to_owned(), "-Xmx1024m".into(), format!("-Xbootclasspath:{bcp}"), format!("-Xbootclasspath-locations:{locations}")]
+    {
+        args.extend(["--runtime-arg".into(), option.into()]);
+    }
+    for (file, location) in bcp.split(':').zip(locations.split(':')) {
+        args.extend([format!("--dex-file={file}").into(), format!("--dex-location={location}").into()]);
+    }
+    let to = i.to.join("arm64");
+    args.extend([
+        format!("--image={}", to.join("boot.art").display()).into(),
+        format!("--oat-file={}", to.join("boot.oat").display()).into(),
+        format!("--oat-location={}", i.to.join("boot.oat").display()).into(),
+        format!("--base={:#x}", i.address).into(),
+        "--instruction-set=arm64".into(),
+        "--no-watch-dog".into(),
+        format!("--android-root={}", i.runtime.join(i.build.roots[0]).display()).into(),
+        "--compiler-filter=speed-profile".into(),
+        format!("--profile-file={}", i.profile.display()).into(),
+        "-j2".into(),
+    ]);
+    Launch { program: i.runtime.join(COMPILER), args, env: environment(i.runtime, i.build, i.data_dir) }
+}
+
+/// What an app's own compiled code is made from. It fits every APK with the same dex, whatever else is in it.
+#[derive(Clone, Copy, Debug)]
+pub struct AppCode<'a> {
+    pub runtime: &'a Path,
+    pub build: &'static Build,
+    /// As [`Input::boot_dir`], [`Input::framework`] and [`Input::image`] of the runs that will use it: it is for these alone.
+    pub boot_dir: Option<&'a Path>,
+    pub framework: Option<&'a Framework>,
+    pub image: &'a Path,
+    pub data_dir: &'a Path,
+    pub apk: &'a Path,
+    /// Which of its classes and methods a start needs, as ART recorded them ([`record_app_profile`]). The rest stays as
+    /// dex: ART here copies compiled code into each process's memory.
+    pub profile: &'a Path,
+    /// Where `<the APK's name>.odex` and `.vdex` go: a directory, which exists.
+    pub to: &'a Path,
+}
+
+/// The compiler's command line for an app's code, on two threads as [`compile_image`]'s. None when the APK has no name.
+pub fn compile_app(c: &AppCode<'_>) -> Option<Launch> {
+    let (bcp, locations) = boot_classpath(c.runtime, c.build, c.boot_dir, c.framework);
+    let mut args: Vec<OsString> = Vec::new();
+    // An image leaves no room for a larger heap below it.
+    for option in
+        ["-Xms64m".to_owned(), "-Xmx512m".into(), format!("-Xbootclasspath:{bcp}"), format!("-Xbootclasspath-locations:{locations}")]
+    {
+        args.extend(["--runtime-arg".into(), option.into()]);
+    }
+    let odex = c.to.join(c.apk.file_name()?).with_extension("odex");
+    args.extend([
+        format!("--boot-image={}", c.image.display()).into(),
+        format!("--dex-file={}", c.apk.display()).into(),
+        // By name alone, so that it fits the APK wherever it is.
+        format!("--dex-location={}", c.apk.file_name()?.display()).into(),
+        format!("--oat-file={}", odex.display()).into(),
+        format!("--oat-location={}", odex.display()).into(),
+        "--class-loader-context=PCL[]".into(),
+        "--instruction-set=arm64".into(),
+        "--no-watch-dog".into(),
+        format!("--android-root={}", c.runtime.join(c.build.roots[0]).display()).into(),
+        "--compiler-filter=speed-profile".into(),
+        format!("--profile-file={}", c.profile.display()).into(),
+        "-j2".into(),
+    ]);
+    Some(Launch { program: c.runtime.join(COMPILER), args, env: environment(c.runtime, c.build, c.data_dir) })
+}
+
+/// The options that make ART record, in the file at `to` (which exists, and is empty), what of the boot classpath a run
+/// uses: written 0.7 s after the start and at most every 0.3 s from then on.
+pub fn record_profile(to: &Path) -> Vec<OsString> {
+    let mut args = record_app_profile(to);
+    args.push("-Xps-profile-boot-class-path".into());
+    args
+}
+
+/// [`record_profile`]'s, for what a run uses of the files on its own class path instead.
+pub fn record_app_profile(to: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-Xjitsaveprofilinginfo".into(), format!("-Xps-profile-path:{}", to.display()).into()];
+    args.extend(
+        ["-Xps-min-first-save-ms:700", "-Xps-min-save-period-ms:300", "-Xps-min-methods-to-save:1", "-Xps-min-classes-to-save:1"]
+            .map(OsString::from),
+    );
+    args
 }
 
 /// What an input file is to ART.
@@ -672,6 +824,9 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &MACOS_ARM64,
+            boot_dir: None,
+            image: None,
+            options: &[],
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/t.jar")],
             framework: None,
@@ -687,13 +842,71 @@ mod tests {
         assert_eq!(get("LD_LIBRARY_PATH"), None, "its libraries find each other");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_image_made_here_is_started_from_where_it_was_made_for() {
+        let l = launch(&Input {
+            runtime: Path::new("/rt"),
+            build: &MACOS_ARM64,
+            boot_dir: Some(Path::new("/copies")),
+            image: Some(Path::new("/images/k-1/boot.art")),
+            options: &["-Xmore".into()],
+            data_dir: Path::new("/data"),
+            classpath: &[],
+            framework: None,
+            runner_args: &[],
+        });
+        assert_eq!(arg(&l, "-Ximage:").as_deref(), Some("-Ximage:/images/k-1/boot.art"));
+        assert!(arg(&l, "-Xnorelocate").is_some() && arg(&l, "-Xnoimage-dex2oat").is_none(), "{:?}", l.args);
+        let at = |a: &str| l.args.iter().position(|x| x == a);
+        assert!(at("-Xmore").is_some() && at("-Xmore") < at("-cp"), "{:?}", l.args);
+        let c = compile_image(&Image {
+            runtime: Path::new("/rt"),
+            build: &MACOS_ARM64,
+            boot_dir: Some(Path::new("/copies")),
+            framework: None,
+            data_dir: Path::new("/data"),
+            profile: Path::new("/work/boot.prof"),
+            to: Path::new("/images/k-1"),
+            address: 0x7100_0000,
+        });
+        assert_eq!(c.program, Path::new("/rt/bin/dex2oat"));
+        // The same jars under the same names, or ART refuses the image.
+        assert_eq!(arg(&c, "-Xbootclasspath:"), arg(&l, "-Xbootclasspath:"));
+        assert_eq!(arg(&c, "-Xbootclasspath-locations:"), arg(&l, "-Xbootclasspath-locations:"));
+        assert_eq!(arg(&c, "--dex-location=").as_deref(), Some("--dex-location=/copies/core-all.jar"));
+        assert_eq!(arg(&c, "--image=").as_deref(), Some("--image=/images/k-1/arm64/boot.art"));
+        assert_eq!(arg(&c, "--base=").as_deref(), Some("--base=0x71000000"));
+    }
+
+    #[test]
+    fn an_image_has_a_place_with_room_on_both_sides() {
+        let all: std::collections::BTreeSet<u32> =
+            (0..1000u64).map(|n| image_address(n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 7)).collect();
+        assert!(all.len() > 900, "{}", all.len());
+        assert!(all.iter().all(|a| (0x5000_0000..0x7000_0000).contains(a) && a % IMAGE_STEP == 0), "{all:x?}");
+        assert_eq!(image_address(u64::MAX), image_address(8191));
+    }
+
     // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
+    #[cfg(unix)]
+    #[test]
+    fn copies_stand_in_for_the_boot_jars_a_start_reads_and_for_no_others() {
+        let bcp = |build| boot_classpath(Path::new("/rt"), build, Some(Path::new("/copies")), None);
+        let own = "/copies/core-all.jar".to_owned();
+        assert_eq!(bcp(&MACOS_ARM64), (own.clone(), own));
+        assert_eq!(bcp(&LINUX_X86_64), boot_classpath(Path::new("/rt"), &LINUX_X86_64, None, None), "its boot image names its jars");
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_jvm_profile_boots_on_the_runtimes_own_libcore_with_the_recorded_locations() {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
+            image: None,
+            options: &[],
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/runner.dex"), PathBuf::from("/x/tests.jar")],
             framework: None,
@@ -721,6 +934,9 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
+            image: None,
+            options: &[],
             data_dir: Path::new("/data"),
             classpath: &[],
             framework: None,
@@ -741,6 +957,9 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &LINUX_X86_64,
+            boot_dir: None,
+            image: None,
+            options: &[],
             data_dir: Path::new("/data"),
             classpath: &[PathBuf::from("/x/t.jar")],
             framework: Some(&f),
@@ -803,6 +1022,9 @@ mod tests {
         let l = launch(&Input {
             runtime: Path::new("/rt"),
             build: &MACOS_ARM64,
+            boot_dir: None,
+            image: None,
+            options: &[],
             data_dir: Path::new("/data"),
             classpath: &[],
             framework: Some(&f),
@@ -825,6 +1047,8 @@ mod tests {
             let held = |p: &str| build.files.contains(&p) || build.dirs.iter().any(|d| p.starts_with(&format!("{d}/")));
             assert!(build.boot_jars.iter().all(|j| held(j)), "{}", build.release);
         }
+        // An install keeps these files alone, and without its compiler a runtime makes no boot image.
+        assert!(MACOS_ARM64.files.contains(&COMPILER));
         let real = LINUX_X86_64.files.iter().find(|f| f.ends_with("/boot.art")).expect("the image's file");
         assert_eq!(
             Some(real.replace("/x86_64/", "/").as_str()),

@@ -16,14 +16,17 @@ pub(crate) struct Orders(pub u32);
 const STARTED: u32 = 1 << 8;
 const NMI: u32 = 1 << 9;
 const INIT: u32 = 1 << 10;
+/// A second NMI.
+const AGAIN: u32 = 1 << 11;
 
 impl Orders {
     pub fn init(self) -> Orders {
         Orders(INIT)
     }
 
+    /// Two are kept: a CPU that has none runs the first one's handler while the second waits (SDM 7.7.1). More are lost there too.
     pub fn nmi(self) -> Orders {
-        Orders(self.0 | NMI)
+        Orders(self.0 | if self.0 & NMI == 0 { NMI } else { AGAIN })
     }
 
     /// Of several startup IPIs, the first: the CPU runs when the others come. A kernel sends two.
@@ -35,8 +38,8 @@ impl Orders {
         self.0 & INIT != 0
     }
 
-    pub fn has_nmi(self) -> bool {
-        self.0 & NMI != 0
+    pub fn nmis(self) -> u8 {
+        u8::from(self.0 & NMI != 0) + u8::from(self.0 & AGAIN != 0)
     }
 
     pub fn start_page(self) -> Option<u8> {
@@ -102,7 +105,7 @@ mod tests {
         assert_eq!(at(none.start(0x9a).init().start(0x9b), false), (Activity::Running, 0x9_b000));
         assert_eq!(at(none.init().start(0x9a).init(), false), waits);
         assert_eq!(at(none.init().start(0x9a), true), (Activity::Running, 0xffff_fff0), "the boot CPU waits for none");
-        assert!(!none.nmi().init().has_nmi() && none.init().nmi().start(1).has_nmi());
+        assert_eq!([none.nmi().init(), none.init().nmi().start(1), none.nmi().nmi().nmi()].map(Orders::nmis), [0, 1, 2]);
     }
 
     #[test]

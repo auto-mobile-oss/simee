@@ -150,15 +150,11 @@ impl MmioDevice for MmioTransport {
             0x030 => s.queue_sel = v,
             0x0ac => s.shm_sel = v,
             0x038 => {
-                if let Some(q) = s.core.queues.get_mut(sel) {
+                if let Some(q) = s.core.queue_mut(sel) {
                     q.num = if v.is_power_of_two() && v <= u32::from(max) { v } else { 0 };
                 }
             }
-            0x044 => {
-                if let Some(q) = s.core.queues.get_mut(sel) {
-                    q.ready = v == 1 && q.num != 0;
-                }
-            }
+            0x044 => s.core.set_ready(sel, v == 1),
             QUEUE_NOTIFY => s.core.notify(v),
             0x070 => {
                 if v == 0 {
@@ -169,7 +165,7 @@ impl MmioDevice for MmioTransport {
                 }
             }
             0x080 | 0x084 | 0x090 | 0x094 | 0x0a0 | 0x0a4 => {
-                if let Some(q) = s.core.queues.get_mut(sel) {
+                if let Some(q) = s.core.queue_mut(sel) {
                     let field = match offset {
                         0x080 | 0x084 => &mut q.desc,
                         0x090 | 0x094 => &mut q.driver,
@@ -203,11 +199,13 @@ mod tests {
         notified: Vec<u16>,
         config_writes: Vec<(u64, Vec<u8>)>,
         resets: u32,
+        taken_down: Vec<usize>,
     }
 
     struct FakeDevice {
         seen: Arc<Mutex<Seen>>,
         fail: bool,
+        resumes: bool,
     }
 
     const FEATURE_A: u64 = 1 << 3;
@@ -246,6 +244,12 @@ mod tests {
         fn reset(&mut self) {
             self.seen.lock().expect("seen").resets += 1;
         }
+        fn keep(&mut self) -> bool {
+            self.resumes
+        }
+        fn taken_down(&mut self, queue: usize) {
+            self.seen.lock().expect("seen").taken_down.push(queue);
+        }
         fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
             (id == 1).then_some((0x1_2345_6000, 0x8000_0000))
         }
@@ -258,10 +262,14 @@ mod tests {
     }
 
     fn slot(fail: bool) -> Slot {
+        slot_of(fail, false)
+    }
+
+    fn slot_of(fail: bool, resumes: bool) -> Slot {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let line = Arc::new(TestLine::default());
         let mem = Arc::new(GuestRam::new(0x4000_0000, 0x10000).expect("ram"));
-        let dev: Box<dyn VirtioDevice> = Box::new(FakeDevice { seen: seen.clone(), fail });
+        let dev: Box<dyn VirtioDevice> = Box::new(FakeDevice { seen: seen.clone(), fail, resumes });
         Slot { t: MmioTransport::new(Some(dev), Arc::new(Interrupt::new(line.clone())), mem), seen, line }
     }
 
@@ -351,6 +359,69 @@ mod tests {
         assert_eq!(s.seen.lock().expect("seen").activations.len(), 1, "activates once");
         s.w(0x050, 1);
         assert_eq!(s.seen.lock().expect("seen").notified, [0, 1], "queue 0 at activation, then the kick");
+    }
+
+    /// What Linux does to every virtio device when the guest resumes: reset, negotiate, DRIVER_OK. A driver that can't
+    /// suspend sets up no queue in between, and its device goes on with those it had.
+    #[test]
+    fn a_device_whose_driver_cannot_suspend_goes_on_when_the_guest_resumes() {
+        let s = slot_of(false, true);
+        let up = |features| {
+            s.negotiate(features);
+            s.w(0x070, 0xf);
+        };
+        s.negotiate(FEATURE_A | F_VERSION_1);
+        s.queue(0, 16, 0x4000_4000);
+        s.w(0x070, 0xf);
+        let resets = || s.seen.lock().expect("seen").resets;
+        assert_eq!(resets(), 1, "a device that isn't running is reset at once");
+        s.t.irq.raise(super::super::INT_USED_RING);
+        s.w(0x070, 0);
+        assert!(!s.line.level());
+        s.w(QUEUE_NOTIFY, 0);
+        assert_eq!(s.seen.lock().expect("seen").notified, [0], "a reset device takes no kick");
+        up(FEATURE_A | F_VERSION_1);
+        assert_eq!((resets(), s.seen.lock().expect("seen").activations.len()), (1, 1), "neither reset nor activated again");
+        assert_eq!(s.r(0x044), 1, "queue 0 is ready");
+        assert!(s.line.level(), "the interrupt the reset took away is back");
+        assert_eq!(s.seen.lock().expect("seen").notified, [0, 0], "and its queue is looked at");
+        s.w(QUEUE_NOTIFY, 0);
+        assert_eq!(s.seen.lock().expect("seen").notified, [0, 0, 0]);
+
+        // Other features: not the driver that was there.
+        up(F_VERSION_1);
+        assert_eq!((resets(), s.r(0x044), s.seen.lock().expect("seen").activations.len()), (2, 0, 2));
+        // A driver that ends (Linux clears QueueReady) or a new one resets it as soon as it touches a queue.
+        s.w(0x070, 0);
+        assert_eq!(resets(), 2);
+        s.w(0x030, 0);
+        s.w(0x044, 0);
+        assert_eq!(resets(), 3);
+        up(F_VERSION_1);
+        assert_eq!((resets(), s.seen.lock().expect("seen").activations.len()), (4, 3));
+        // One that gives up on it, too.
+        s.w(0x070, 0);
+        s.w(0x070, STATUS_FAILED);
+        assert_eq!(resets(), 5);
+    }
+
+    #[test]
+    fn a_running_device_hears_that_its_driver_takes_a_queue_away() {
+        let s = slot(false);
+        let ready = |queue, v| {
+            s.w(0x030, queue);
+            s.w(0x044, v);
+        };
+        s.negotiate(FEATURE_A | F_VERSION_1);
+        s.queue(0, 16, 0x4000_4000);
+        ready(0, 0);
+        assert!(s.seen.lock().expect("seen").taken_down.is_empty(), "it isn't running yet");
+        ready(0, 1);
+        s.w(0x070, 0xf);
+        ready(1, 0);
+        ready(0, 0);
+        ready(0, 0);
+        assert_eq!(s.seen.lock().expect("seen").taken_down, [0], "queue 1 was never in use, and queue 0 goes once");
     }
 
     /// An ioeventfd delivers QueueNotify off the MMIO path: it must mean exactly what the store

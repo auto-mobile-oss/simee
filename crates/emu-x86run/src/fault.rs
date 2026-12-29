@@ -1,5 +1,6 @@
-//! Host signals that are the guest's faults: a division, an SSE or x87 exception, a misaligned operand. And two
-//! that are the runtime's own: the return stack is full, and a stack access through a kept entry that holds nothing.
+//! Host signals that are the guest's faults: a division, an SSE or x87 exception. And three that are the runtime's own: the return
+//! stack is full, a stack access through a kept entry that holds nothing, and one to a page that was taken away after an earlier access of its
+//! block had checked for both. The last looks like a misaligned operand, so the interpreter gets that too.
 //!
 //! The handler runs on a stack of its own, since rsp is the return stack in translated code. It claims a
 //! fault only when this thread is in translated code and RIP is in the code cache. Every other one goes to the
@@ -240,7 +241,9 @@ fn claim(signal: c_int, regs: &mut [i64; 23]) -> bool {
                 return false;
             }
         }
-        (libc::SIGSEGV, trap::GP) | (libc::SIGFPE, trap::DE | trap::MF | trap::XM) => reason::FAULT,
+        // The access of a group whose page was taken away, or a misaligned operand: the interpreter knows which, and raises the second's #GP.
+        (libc::SIGSEGV, trap::GP) => reason::KEPT,
+        (libc::SIGFPE, trap::DE | trap::MF | trap::XM) => reason::FAULT,
         _ => return false,
     };
     let put = |at: usize, value: u64| {
@@ -264,8 +267,7 @@ pub(crate) fn exception(trap: u64, state: &CpuState) -> Exception {
         // SDM volume 3A, 7.15, interrupt 19: without OSXMMEXCPT it is an invalid opcode.
         trap::XM if state.cr4 & cr4::OSXMMEXCPT != 0 => Exception::simd(),
         trap::XM => Exception::undefined(),
-        // A 16-byte operand that isn't aligned (SDM volume 2, MOVAPS: #GP(0), whatever the segment).
-        _ => Exception::protection(0),
+        _ => unreachable!("the handler claims no other for the guest"),
     }
 }
 
@@ -323,7 +325,7 @@ mod tests {
         for (signal, trap, address, why) in [
             (libc::SIGSEGV, trap::PF, 0x1ff8, reason::FULL),
             (libc::SIGSEGV, trap::PF, 0x20_0010, reason::KEPT),
-            (libc::SIGSEGV, trap::GP, 0, reason::FAULT),
+            (libc::SIGSEGV, trap::GP, 0, reason::KEPT),
             (libc::SIGFPE, trap::DE, 0, reason::FAULT),
         ] {
             let mut regs = [0i64; 23];

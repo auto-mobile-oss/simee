@@ -10,6 +10,7 @@ on:
     paths:
       - crates/emu-adbframe/**
       - crates/emu-blockmath/**
+      - crates/emu-elfmath/**
       - crates/emu-erofsmath/**
       - crates/sim-aapframe/**
       - crates/emu-diskmath/**
@@ -36,6 +37,7 @@ on:
     paths:
       - crates/emu-adbframe/**
       - crates/emu-blockmath/**
+      - crates/emu-elfmath/**
       - crates/emu-erofsmath/**
       - crates/sim-aapframe/**
       - crates/emu-diskmath/**

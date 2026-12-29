@@ -15,12 +15,35 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.jasonpearson.automobile.protocol.PrototypeFadeEdges
+import dev.jasonpearson.automobile.protocol.PrototypeScrollNode
 
 internal enum class PrototypeFadeEdge {
   TOP,
   BOTTOM,
   LEFT,
   RIGHT,
+}
+
+/** How far a soft and a hard `edgeEffect` fade, in dp: the lengths iOS uses before iOS 26. */
+private const val SOFT_EDGE_DP = 24.0
+private const val HARD_EDGE_DP = 8.0
+
+/**
+ * The fades a scroll draws. Authored `fadeEdges` win over `edgeEffect`, which stands for a fade at
+ * both ends of the scroll's axis; "none" and no effect draw nothing (#4074).
+ */
+internal fun PrototypeScrollNode.drawnFadeEdges(): PrototypeFadeEdges? {
+  fadeEdges?.let {
+    return it
+  }
+  val length =
+    when (edgeEffect) {
+      "soft" -> SOFT_EDGE_DP
+      "hard" -> HARD_EDGE_DP
+      else -> return null
+    }
+  return if (axis == "horizontal") PrototypeFadeEdges(start = length, end = length)
+  else PrototypeFadeEdges(top = length, bottom = length)
 }
 
 internal data class PrototypeVisibleFade(val edge: PrototypeFadeEdge, val dp: Float)

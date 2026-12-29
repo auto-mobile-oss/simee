@@ -29,7 +29,8 @@ fn main() -> std::process::ExitCode {
         initrd,
         cmdline,
         disks: Vec::new(),
-        disk_fsync: false,
+        disk_fsync: Default::default(),
+        disk_waits: Default::default(),
         rng: true,
         balloon: None,
         ram_advice: Default::default(),
@@ -69,6 +70,7 @@ fn main() -> std::process::ExitCode {
         console: Box::new(std::io::stdout()),
         console_in: None,
         logcat: None,
+        log_port: None,
         launched: Some(launched),
     };
     match simee_emu_vmm::run(cfg, Arc::new(AtomicBool::new(false))) {

@@ -104,8 +104,21 @@ const CONTROL_TYPES: [&str; 12] = [
     "radioGroup",
 ];
 /// Components that paint their own surface, so the background under their content is unknown.
-const SURFACE_TYPES: [&str; 12] =
-    ["card", "dialog", "bottomSheet", "tooltip", "drawer", "snackbar", "topAppBar", "bottomNav", "tabBar", "button", "fab", "chip"];
+const SURFACE_TYPES: [&str; 13] = [
+    "card",
+    "dialog",
+    "popover",
+    "bottomSheet",
+    "tooltip",
+    "drawer",
+    "snackbar",
+    "topAppBar",
+    "bottomNav",
+    "tabBar",
+    "button",
+    "fab",
+    "chip",
+];
 
 /// What a node paints under its children, per mode; `None` when the host cannot know it.
 type Backgrounds = [Option<Rgba>; 2];

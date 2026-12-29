@@ -312,12 +312,20 @@ fn resources_are_listed_and_read() {
             "app",
             "tree",
             "processes",
+            "failures",
+            "perf",
+            "incidents",
+            "session",
             "device-links",
             "prefs",
             "prefs-store",
             "sdk-events",
             "db-query",
             "prototype-icons",
+            "prototype-web",
+            "prototype-embed",
+            "prototype-compose",
+            "prototype-swiftui",
             "output"
         ]
     );

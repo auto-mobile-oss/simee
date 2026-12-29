@@ -139,15 +139,12 @@ pub mod slots {
     pub const VENDOR: u32 = 31;
 }
 
-/// Stock's x86 board (`pc`), which software mode gives x86_64 images under QEMU (#55): from a
-/// running stock emulator's `/proc/bootconfig` and the images' fstab.
+/// Stock's x86 board (`pc`), whose PCI slots `emu`'s has (#55): from a running stock emulator's `/proc/bootconfig` and the images' fstab.
 pub mod x86 {
     /// `androidboot.boot_devices`: system (00:03.0) and metadata (00:06.0).
     pub const BOOT_DEVICES: &str = "pci0000:00/0000:00:03.0 pci0000:00/0000:00:06.0";
     /// virtio-rng's PCI slot, after the disks.
     pub const RNG_SLOT: u8 = 8;
-    /// The goldfish pipe's PCI function (emu's carrier for it), out of the way of stock's slots.
-    pub const PIPE_SLOT: u8 = 0x1e;
 
     /// The PCI slot of each disk, by serial. The guest names disks in slot order, so the SD card's is
     /// the highest (`vdf`).
@@ -164,8 +161,8 @@ pub mod x86 {
     }
 
     /// The PCI slot of the virtio device that has [`slots`](super::slots) number `slot` on arm64:
-    /// the disks and the rng as above, then what QEMU gives the devices emu serves it in software
-    /// mode, in the order it starts them (the first free slot is 2; 9 is the goldfish address
+    /// the disks and the rng as above, then the slots the others had when QEMU
+    /// ran these guests, in the order it started them (the first free slot is 2; 9 is the goldfish address
     /// space's). The guest names input devices and NICs in slot order. `None`: no such device.
     pub fn virtio_slot(slot: u32) -> Option<u8> {
         use super::slots::*;
@@ -183,7 +180,6 @@ pub mod x86 {
             KEYBOARD => 13,
             ROTARY => 14,
             GPU => 15,
-            // Not in software mode yet.
             SOUND => 16,
             WIFI => 17,
             SEGMENT => 18,
@@ -220,7 +216,7 @@ mod tests {
         unique.dedup();
         assert_eq!((placed.len(), unique.len()), (21, 21), "every number in `slots`, once");
         // 0 and 1 are the host and ISA bridges, 9 the goldfish address space.
-        assert!(placed.iter().all(|s| ![0, 1, 9, x86::PIPE_SLOT].contains(s) && *s < 32), "{placed:?}");
+        assert!(placed.iter().all(|s| ![0, 1, 9].contains(s) && *s < 32), "{placed:?}");
         for (n, serial) in [
             (slots::SYSTEM, "system"),
             (slots::CACHE, "cache"),

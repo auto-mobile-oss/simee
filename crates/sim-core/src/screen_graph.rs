@@ -352,6 +352,10 @@ fn kept(method: &str, params: &Value) -> (Map<String, Value>, bool) {
             whole &= out.remove(k).is_none();
         }
     }
+    if crate::redact::has_secret_url(method, params) {
+        out = crate::redact::redact_content(method, &Value::Object(out)).as_object().cloned().unwrap_or_default();
+        whole = false;
+    }
     if let Some(url) = out.get("url").and_then(Value::as_str)
         && let Some(at) = url.find(['?', '#'])
     {

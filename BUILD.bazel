@@ -15,7 +15,13 @@ filegroup(
     visibility = ["//ondevice:__subpackages__"],
 )
 
-# The JSON schemas the Android protocol module carries as Java resources.
+# The icons' R8 rules are made from its `iconName` list.
+exports_files(
+    ["ondevice/schemas/prototype-spec-contract.json"],
+    visibility = ["//ondevice/android/prototype-app-shell:__subpackages__"],
+)
+
+# The JSON schemas the Android protocol module carries as Java resources and the iOS prototype agent as text.
 filegroup(
     name = "ondevice_schemas",
     srcs = [
@@ -23,7 +29,10 @@ filegroup(
         "ondevice/schemas/prototype-platform-permissions.json",
         "ondevice/schemas/prototype-spec-contract.json",
     ],
-    visibility = ["//ondevice/android/protocol:__pkg__"],
+    visibility = [
+        "//ondevice/android/protocol:__pkg__",
+        "//ondevice/ios/prototype-agent:__pkg__",
+    ],
 )
 
 # Files above crates/ that crates/sim-android's tests read.
@@ -48,6 +57,8 @@ filegroup(
 filegroup(
     name = "simee_api_repo_files",
     srcs = [
+        "//ondevice/ios/prototype-agent:Viewer/Info.plist",
+        "//ondevice/ios/prototype-agent:Viewer/Viewer.entitlements",
         "docs/api.md",
         "docs/benchmarks.md",
         "docs/camera.md",
@@ -89,6 +100,33 @@ filegroup(
     visibility = ["//crates/sim-core:__pkg__"],
 )
 
+# Files above crates/ that apps/emu's tests read.
+filegroup(
+    name = "simee_emu_repo_files",
+    srcs = [
+        "docs/android.md",
+    ],
+    visibility = ["//apps/emu:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86dec's tests read.
+filegroup(
+    name = "simee_emu_x86dec_integration_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86dec:__pkg__"],
+)
+
+# Files above crates/ that crates/emu-x86gen's tests read.
+filegroup(
+    name = "simee_emu_x86gen_repo_files",
+    srcs = [
+        "docs/research/x86-coverage/executed.tsv",
+    ],
+    visibility = ["//crates/emu-x86gen:__pkg__"],
+)
+
 # Files above crates/ that crates/sim-host's tests read.
 filegroup(
     name = "simee_host_repo_files",
@@ -102,8 +140,15 @@ filegroup(
 filegroup(
     name = "simee_mcp_repo_files",
     srcs = [
+        "clients/go/enums.go",
+        "clients/go/methods.go",
+        "clients/go/results.go",
+        "clients/go/schema/schemas.json",
+        "clients/go/table.go",
         "clients/methods.json",
         "clients/python/src/simee/_methods.py",
+        "clients/python/src/simee/results.py",
+        "clients/python/src/simee/schemas.json",
         "docs/mcp.md",
     ] + glob(["docs/api/methods/**"], exclude = ["**/*.png", "**/*.jpg", "**/*.gif", "**/*.mp4"]) + glob(["ondevice/test/fixtures/prototype-concepts/**"]),
     visibility = ["//crates/sim-mcp:__pkg__"],
@@ -111,8 +156,20 @@ filegroup(
 
 # Files above crates/ that crates/sim-prototype's tests read.
 filegroup(
+    name = "simee_prototype_integration_files",
+    srcs = [
+        "ondevice/schemas/prototype-asset-contract.json",
+        "ondevice/test/fixtures/prototype-media-transport/cases.json",
+    ] + glob(["ondevice/test/fixtures/prototype-bundle/**"]) + glob(["ondevice/test/fixtures/prototype-spec/action-traces/**"]),
+    visibility = ["//crates/sim-prototype:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-prototype's tests read.
+filegroup(
     name = "simee_prototype_repo_files",
-    srcs = glob(["assets/**"]),
+    srcs = [
+        "ondevice/test/fixtures/prototype-spec/derive/collections.json",
+    ] + glob(["assets/**"]),
     visibility = ["//crates/sim-prototype:__pkg__"],
 )
 
@@ -123,6 +180,15 @@ filegroup(
         "demos/scene/spin.yaml",
     ],
     visibility = ["//apps/simee:__pkg__"],
+)
+
+# Files above crates/ that crates/sim-rtc's tests read.
+filegroup(
+    name = "simee_rtc_integration_files",
+    srcs = [
+        "tests/mediamtx/mediamtx.yml",
+    ],
+    visibility = ["//crates/sim-rtc:__pkg__"],
 )
 
 # Files above crates/ that crates/sim-whep-tests's tests read.

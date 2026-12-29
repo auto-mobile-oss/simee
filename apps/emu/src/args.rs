@@ -4,6 +4,8 @@ use emu_vmm::pipe::camera::{Facing, SourceSpec};
 use sim_core::emu_flags::{self as stock_flags, Class};
 use sim_core::guest_flags::{self, GuestFlags};
 
+use crate::first_boot::DiskCache;
+
 pub const USAGE: &str = "\
 usage: emu -avd NAME [options]
        emu @NAME [options]
@@ -88,8 +90,7 @@ options:
                     second, 10 times by default; any failure ends the launch)
   -quit-after-boot T
                     exit 0 as soon as the guest reports boot completed (T, a positive number of
-                    seconds, is checked; as in stock, it never ends a boot early). Not in QEMU
-                    (EMU_X86_BOARD=qemu on x86_64 Linux)
+                    seconds, is checked; as in stock, it never ends a boot early)
   -delay-adb        hold adb clients (the device shows offline) until the guest reports boot
                     completed, as stock's help says (stock 37.2.13 doesn't hold vsock adbd)
   -shell            the guest console on this terminal: stdin goes to it, its output to stdout,
@@ -138,13 +139,18 @@ options:
                     (docs/android.md, \"What emu changes in the Android image\"). For every boot of
                     one AVD: simee.image=unmodified in its config.ini. Refused together with
                     -debug-boot, -balloon and whatever else changes the image
+  -allow-suspend    let Android sleep (suspend to RAM) while its screen is off, as a phone does; adb
+                    drops for as long. A console `clock step` of 5 minutes or more then passes as
+                    sleep: the clock moves, uptime doesn't. Not for arm64 images on Linux yet. For every
+                    boot of one AVD: simee.suspend=allow in its config.ini. -prop qemu.allowsuspend=1 is
+                    the same
   -accel MODE       x86_64 Linux: auto (default: the guest runs on KVM when /dev/kvm is usable,
                     else on simee's own x86-64 CPU, several times slower), on (KVM or fail), off
-                    (simee's own CPU); -no-accel is -accel off. EMU_X86_BOARD=qemu runs the guest
-                    in QEMU instead, on KVM or in its TCG, for one release, and has -provision
-                    fetch a QEMU
-  -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
-                    sync once when the machine stops) or fsync
+                    (simee's own CPU); -no-accel is -accel off
+  -disk-cache MODE  auto (default: what the guest flushes is on the drive, once the device's
+                    first boot is over; a power cut before that starts it over), fsync
+                    (from the start) or unsafe (never: the disks sync once when the machine
+                    stops); SIMEE_DISK_CACHE sets it for a boot without the flag
   -gpu MODE         rendering mode, default auto (host GPU through MoltenVK):
                       auto, host     host GPU through MoltenVK, software if that fails
                       lavapipe, swangle, angle_indirect
@@ -180,7 +186,7 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon,
-                    and x86_64 Linux (not in QEMU)
+                    and x86_64 Linux
   -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
                     pair with each other, as stock emulators on one host do. emu joins the group's
                     netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
@@ -287,6 +293,8 @@ pub struct Opts {
     pub debug_boot: bool,
     /// `-unmodified-image`: nothing of the Android image is changed in memory (`emu_avd::unmodified`).
     pub unmodified_image: bool,
+    /// `-allow-suspend`: Android may sleep (`emu_avd::suspend`).
+    pub allow_suspend: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -320,8 +328,8 @@ pub struct Opts {
     pub thp: Option<bool>,
     /// `-ksm`: let the host kernel merge identical guest RAM pages across devices (Linux KVM).
     pub ksm: bool,
-    /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
-    pub disk_fsync: bool,
+    /// `-disk-cache auto|fsync|unsafe`: when guest disk flushes reach the drive.
+    pub disk_cache: DiskCache,
     pub create_avd: Option<String>,
     /// `-profile NAME`: with `-create-avd` one of `emu_avd::PROFILES`, what it makes; at boot that or
     /// `full`, the display a software-mode boot gives the guest (`profile.rs`).
@@ -508,6 +516,9 @@ impl std::error::Error for UnknownOption {}
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     let mut o = Opts::default();
+    if let Some(v) = std::env::var(DISK_CACHE_VAR).ok().filter(|v| !v.is_empty()) {
+        o.disk_cache = disk_cache(DISK_CACHE_VAR, &v)?;
+    }
     let mut it = args.into_iter();
     // A stray argument goes to the last flag when that one was ignored.
     let mut tail = false;
@@ -601,7 +612,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "lowram" => o.guest.low_ram = true,
             "append-userspace-opt" => {
-                o.guest.userspace_opts.push(guest_flags::parse_userspace_opt(&value(flag)?).map_err(anyhow::Error::msg)?);
+                let (name, v) = guest_flags::parse_userspace_opt(&value(flag)?).map_err(anyhow::Error::msg)?;
+                o.allow_suspend |= emu_avd::suspend::is_asked_by(&name, &v);
+                o.guest.userspace_opts.push((name, v));
             }
             "bootchart" => o.guest.bootchart = guest_flags::parse_bootchart(&value(flag)?).map_err(anyhow::Error::msg)?,
             "dalvik-vm-checkjni" => o.guest.check_jni = true,
@@ -626,6 +639,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "camera-hq-edge" => o.camera_hq_edge = true,
             "debug-boot" => o.debug_boot = true,
             "unmodified-image" => o.unmodified_image = true,
+            "allow-suspend" => o.allow_suspend = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "report-console" => {
@@ -687,11 +701,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
             }
             "disk-cache" => {
-                o.disk_fsync = match value(flag)?.as_str() {
-                    "fsync" | "writethrough" | "safe" => true,
-                    "unsafe" | "writeback" | "none" => false,
-                    other => bail!("-disk-cache takes unsafe or fsync, not '{other}'"),
-                }
+                o.disk_cache = disk_cache("-disk-cache", &value(flag)?)?;
             }
             "create-avd" => o.create_avd = Some(value(flag)?),
             "profile" => {
@@ -729,7 +739,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
             "refresh" => o.refresh = true,
-            "prop" => o.props.push(parse_prop(&value(flag)?)?),
+            "prop" => {
+                let (name, v) = parse_prop(&value(flag)?)?;
+                o.allow_suspend |= emu_avd::suspend::is_asked_by(&name, &v);
+                o.props.push((name, v));
+            }
             "camera-back" | "camera-front" => {
                 let v = camera_value(value(flag)?, host_camera);
                 if let Err(e) = emu_vmm::pipe::camera::parse_link(&v) {
@@ -778,6 +792,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
         bail!("-profile full chooses a boot's display; -create-avd makes a full-screen AVD without -profile");
     }
     Ok(o)
+}
+
+/// The variable that sets `-disk-cache` for a boot without the flag, such as every one `simee boot` starts (#5618).
+const DISK_CACHE_VAR: &str = "SIMEE_DISK_CACHE";
+
+/// The disk cache mode `v`, given by `from`.
+fn disk_cache(from: &str, v: &str) -> Result<DiskCache> {
+    match v {
+        "auto" => Ok(DiskCache::AfterFirstBoot),
+        "fsync" | "writethrough" | "safe" => Ok(DiskCache::Always),
+        "unsafe" | "writeback" | "none" => Ok(DiskCache::Never),
+        other => bail!("{from} takes auto, fsync or unsafe, not '{other}'"),
+    }
 }
 
 /// Stock's variable for `-feature`'s names.
@@ -930,6 +957,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_disk_cache_is_a_mode_by_name_and_an_error_says_where_it_came_from() {
+        assert_eq!(disk_cache("-disk-cache", "fsync").expect("fsync"), DiskCache::Always);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "unsafe").expect("unsafe"), DiskCache::Never);
+        assert_eq!(disk_cache(DISK_CACHE_VAR, "auto").expect("auto"), DiskCache::default());
+        let err = disk_cache(DISK_CACHE_VAR, "sometimes").expect_err("no such mode").to_string();
+        assert!(err.contains("SIMEE_DISK_CACHE") && err.contains("sometimes"), "{err}");
+    }
+
+    #[test]
     fn props_are_name_value_pairs_in_order() {
         let o = p("-avd x -prop ro.surface_flinger.set_idle_timer_ms=500 -prop debug.sf.x=a=b -prop empty= -port 5570");
         let props: Vec<(&str, &str)> = o.props.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1053,6 +1089,10 @@ mod tests {
         let shipped = p("-avd pixel -unmodified-image -port 5570");
         assert!(shipped.unmodified_image && shipped.ignored.is_empty());
         assert_eq!(shipped.port, Some(5570), "-unmodified-image takes no value");
+        assert!(!o.allow_suspend && p("-avd pixel -allow-suspend -port 5570").allow_suspend);
+        assert!(p("-avd pixel -prop qemu.allowsuspend=1").allow_suspend);
+        assert!(p("-avd pixel -append-userspace-opt androidboot.qemu.allowsuspend=1").allow_suspend);
+        assert!(!p("-avd pixel -prop qemu.allowsuspend=0").allow_suspend);
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(o.grpc, Some(8554));
         assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);

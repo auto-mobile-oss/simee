@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicU32, AtomicU64, fence};
 
-use crate::{Block, BlockId};
+use crate::BlockId;
 
 const SLOTS: usize = 5;
 /// Buckets a segment, 128 KiB.
@@ -111,18 +111,25 @@ pub struct Writer {
     spill: Vec<u32>,
 }
 
-type Entry = (Packed, Block);
+/// A block, by its offset in this cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub id: BlockId,
+    pub entry: u32,
+}
 
-fn pack(b: Block) -> u64 {
+type Entry = (Packed, Placed);
+
+fn pack(b: Placed) -> u64 {
     u64::from(b.id.0) << 32 | u64::from(b.entry) | 1
 }
 
-fn unpack(v: u64) -> Block {
-    Block { id: BlockId((v >> 32) as u32), entry: v as u32 & !1 }
+fn unpack(v: u64) -> Placed {
+    Placed { id: BlockId((v >> 32) as u32), entry: v as u32 & !1 }
 }
 
 impl Slot {
-    fn fill(&self, key: Packed, block: Block) {
+    fn fill(&self, key: Packed, block: Placed) {
         self.pc.store(key.pc, Relaxed);
         self.place.store(key.place, Relaxed);
         self.block.store(pack(block), Relaxed);
@@ -138,7 +145,7 @@ impl Slot {
 impl Bucket {
     /// Stops at the block. Which slot it is in can't be predicted, but it is most often one of the first two, and to look at the others
     /// is to wait for the bucket's second line.
-    fn find(&self, key: Packed) -> Option<Block> {
+    fn find(&self, key: Packed) -> Option<Placed> {
         let holds = |s: &&Slot| s.pc.load(Relaxed) == key.pc && s.place.load(Relaxed) == key.place && s.block.load(Relaxed) & 1 == 1;
         self.slots.iter().find(holds).map(|s| unpack(s.block.load(Relaxed)))
     }
@@ -186,13 +193,13 @@ impl Table {
         (if i < buckets { i } else { i - all / 2 }) as usize
     }
 
-    pub fn find(&self, key: Packed) -> Option<Block> {
+    pub fn find(&self, key: Packed) -> Option<Placed> {
         self.find_with(key, |_| ())
     }
 
     /// `at` is what a test does in the middle of it: 0 before a bucket is read, 1 between it and its spill buckets.
     #[inline(always)]
-    fn find_with(&self, key: Packed, mut at: impl FnMut(u8)) -> Option<Block> {
+    fn find_with(&self, key: Packed, mut at: impl FnMut(u8)) -> Option<Placed> {
         let hash = key.hash();
         loop {
             let buckets = self.buckets.load(Acquire);
@@ -229,7 +236,7 @@ impl Table {
     }
 
     /// Adds a block, whose key isn't in the table.
-    pub fn insert(&self, w: &mut Writer, key: Packed, block: Block) {
+    pub fn insert(&self, w: &mut Writer, key: Packed, block: Placed) {
         let buckets = self.buckets.load(Relaxed);
         let i = Self::index(key.hash(), buckets);
         let home = self.home.make(i);
@@ -341,12 +348,12 @@ mod tests {
         Packed { pc: 0x7f00_0000_0000 + (n % 700) * 4096 + n / 700 * 16, place: (n % 700) << 24 | 0x46 }
     }
 
-    fn block(n: u32) -> Block {
-        Block { id: BlockId(n), entry: n * 16 }
+    fn block(n: u32) -> Placed {
+        Placed { id: BlockId(n), entry: n * 16 }
     }
 
     /// Runs `change` once in a lookup, between its look at the bucket and at the bucket's version.
-    fn find_while(t: &Table, key: Packed, change: impl FnOnce()) -> Option<Block> {
+    fn find_while(t: &Table, key: Packed, change: impl FnOnce()) -> Option<Placed> {
         let mut change = Some(change);
         let found = t.find_with(key, |step| {
             if step == 1
@@ -528,7 +535,7 @@ mod tests {
         let ids: Vec<(usize, usize, Packed)> =
             (0..16).flat_map(|b| (0..8).map(move |i| (b, i))).map(|(b, i)| (b, i, key(of[b][i]))).collect();
         let id = |b: usize, i: usize, turn: u32| BlockId((turn % (1 << 20)) * EVER + (b * 8 + i) as u32);
-        let new = |b, i, turn| Block { id: id(b, i, turn), entry: (id(b, i, turn).0 ^ 0x5a5a) << 4 };
+        let new = |b, i, turn| Placed { id: id(b, i, turn), entry: (id(b, i, turn).0 ^ 0x5a5a) << 4 };
         for (b, of) in of.iter().enumerate() {
             t.insert(&mut w, key(of[0]), new(b, 0, 0));
         }

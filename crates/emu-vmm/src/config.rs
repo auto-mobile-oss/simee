@@ -57,8 +57,11 @@ pub enum VulkanMaps {
     Blobs,
     /// A block when the renderer offers `GlDirectMem`, else blobs: API 34.
     BlocksOrBlobs,
-    /// Blocks: API 33 and older. API 33 knows blobs too, but asks the renderer for their size, which
-    /// 37.3.10 and simee's fork leave at 0, so its `vkAllocateMemory` aborts the app (#5317).
+    /// A block when the renderer offers `GlDirectMem`, else a blob whose size the guest asks the
+    /// renderer for: API 33. Google's 37.3.10 and older fork releases leave that size at 0, and the
+    /// guest's `vkAllocateMemory` then aborts the app (#5317), so with them it stays with blocks.
+    BlocksOrSizedBlobs,
+    /// Blocks: API 32 and older.
     Blocks,
 }
 
@@ -66,7 +69,8 @@ impl VulkanMaps {
     /// Of an image's API level; one that says none is taken as new.
     pub fn of_api(api: Option<u32>) -> VulkanMaps {
         match api {
-            Some(..=33) => VulkanMaps::Blocks,
+            Some(..=32) => VulkanMaps::Blocks,
+            Some(33) => VulkanMaps::BlocksOrSizedBlobs,
             Some(34) => VulkanMaps::BlocksOrBlobs,
             _ => VulkanMaps::Blobs,
         }
@@ -86,8 +90,10 @@ pub struct MachineConfig {
     pub initrd: Option<Vec<u8>>,
     pub cmdline: String,
     pub disks: Vec<DiskSpec>,
-    /// fsync persistent disks when the guest flushes (`-disk-cache fsync`); default off.
-    pub disk_fsync: bool,
+    /// Whether the guest's flushes of persistent disks reach the drive (`-disk-cache`), now: it may change while it runs.
+    pub disk_fsync: Arc<std::sync::atomic::AtomicBool>,
+    /// The disks whose writes wait for space on the host (console `disk status`).
+    pub disk_waits: Arc<crate::virtio::blk::Waits>,
     pub rng: bool,
     /// virtio-balloon with free page reporting (`-balloon`; not on the stock board), and the
     /// host's handle on it.
@@ -175,6 +181,9 @@ pub struct MachineConfig {
     /// stock's null chardev does without `-logcat`. A spool, so a slow destination drops output
     /// rather than stalling the console worker (which also serves `modem`).
     pub logcat: Option<virtio::console::Spool>,
+    /// The number of the plain port the guest's log service writes to (`emu_avd::log_port`), feeding `logcat` as `/dev/hvc1`
+    /// does, which the service falls back to. None: it writes to `/dev/hvc1`.
+    pub log_port: Option<u32>,
     /// When the process started; set, `run` prints launch timings (kernel load, renderer wait,
     /// first vCPU start) on stderr (`-verbose`).
     pub launched: Option<Instant>,

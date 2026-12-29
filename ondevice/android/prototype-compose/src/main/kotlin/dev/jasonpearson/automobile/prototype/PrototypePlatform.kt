@@ -47,8 +47,9 @@ interface PrototypePlatformModule {
   val capability: String
 
   /**
-   * The capabilities of single calls this module supports besides [capability], such as a player's
-   * queue calls. A call whose capability isn't here is refused as unsupported.
+   * The capabilities this module supports besides [capability]: of single calls, such as a player's
+   * queue calls, or of what is behind it, such as a map's backend. A call whose capability isn't
+   * here is refused as unsupported.
    */
   val callCapabilities: Set<String>
     get() = emptySet()

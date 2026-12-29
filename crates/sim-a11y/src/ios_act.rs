@@ -501,6 +501,9 @@ pub struct Cover {
     pub at: (i32, i32),
 }
 
+/// How the reason for [`Blocked::Covered`] starts.
+pub const COVERED: &str = "the node is covered where a press would land";
+
 impl Blocked {
     /// Why, in a sentence that names what covers the node.
     pub fn reason(&self) -> String {
@@ -519,7 +522,7 @@ impl Blocked {
                 };
                 let key = c.key.as_deref().map(|k| format!(", key `{k}`")).unwrap_or_default();
                 format!(
-                    "the node is covered where a press would land: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
+                    "{COVERED}: the {} window {}'s {what}{key} is on top at ({}, {}); nothing was \
                      sent (dismiss it, or scroll the node clear, then observe again)",
                     ios_wire::kind(c.kind),
                     c.window,
@@ -548,7 +551,8 @@ impl Blocked {
 /// window is (SpringBoard's status bar, Dynamic Island, and banners). In an app's window, an element whose box spans
 /// the whole window (a window's root and the containers UIKit stacks over it), and an unlabeled
 /// group with no actions whose box holds the node's whole box (a floating bar's host view laid over
-/// the content), draw nothing of their own and cover nothing.
+/// the content), and a view that passes touches on, draw nothing of their own and cover nothing.
+/// Neither does a window on another of the device's screens (`apart`).
 pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Screen, rotation: u8) -> Result<(i32, i32), Blocked> {
     press_point_at(o, window, target, None, screen, rotation)
 }
@@ -615,6 +619,7 @@ pub(super) fn press_point_in(
         order[..place]
             .iter()
             .chain(&springboard)
+            .filter(|&&(i, _)| !apart(&o.windows[i], own))
             .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), edge, (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
@@ -694,12 +699,21 @@ pub(crate) fn intersect(a: Bounds, b: Bounds) -> Option<Bounds> {
     (right > left && bottom > top).then(|| Bounds::from_corners(left, top, right, bottom))
 }
 
-/// Whether `n`'s box holds all of `whole` (or `n` has none): it draws nothing of its own there.
+/// Whether `n`'s box holds all of `whole` (or `n` has none): it draws nothing of its own there. One
+/// short of an edge by a pixel or two still does: under Display Zoom iOS rounds a full-screen view to
+/// the picture it stretches (2621 of 2622 pixels on a zoomed iPhone 17, iOS 27.2).
 fn spans(n: &A11yNode, whole: Bounds) -> bool {
     n.bounds.is_none_or(|b| {
-        b.x <= whole.x && b.y <= whole.y && b.x + b.width >= whole.x + whole.width && b.y + b.height >= whole.y + whole.height
+        let short = if whole.width.min(whole.height) > 100 * ROUNDED { ROUNDED } else { 0 };
+        b.x <= whole.x + short
+            && b.y <= whole.y + short
+            && b.x + b.width >= whole.x + whole.width - short
+            && b.y + b.height >= whole.y + whole.height - short
     })
 }
+
+/// How many pixels short of a large view's edge rounding leaves a box that fills it ([`spans`]).
+const ROUNDED: i32 = 2;
 
 /// The points to try: the box's center when it is visible, then a 5 by 5 spread over the visible
 /// part, nearest its center first.
@@ -757,12 +771,28 @@ fn dims(n: &A11yNode) -> bool {
         || n.identifier.as_deref() == Some("PopoverDismissRegion")
 }
 
+/// Whether `n` is a view of the UIKit class `class` or, where the helper says so, of a subclass.
+fn is(n: &A11yNode, class: &str) -> bool {
+    ["class", "base_class"].iter().any(|k| n.native.get(*k).and_then(Value::as_str) == Some(class))
+}
+
+/// Whether `n` is a view UIKit gives no touches (`user_interaction_enabled` is false). A dimming view
+/// always counts as touched: the presentation around it takes the touch.
+fn untouched(n: &A11yNode) -> bool {
+    !dims(n) && n.native.get("user_interaction_enabled").and_then(Value::as_bool) == Some(false)
+}
+
 /// Whether `n`, in an app's window `window`, draws nothing of its own over a node whose box is
-/// `node`: it spans the window (and isn't a dimming view, [`dims`]), or it is an unlabeled group
-/// with no actions holding the node's box.
+/// `node`: it spans the window (and isn't a dimming view, [`dims`]), it is an unlabeled group
+/// with no actions holding the node's box, or it is of a class that passes touches on
+/// ([`super::hit::PASS_THROUGH`]: on an iPad each column has a floating bar's container of its own,
+/// as large as the column and labeled `Toolbar`).
 fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
     if dims(n) {
         return false;
+    }
+    if n.native.get("class").and_then(Value::as_str).is_some_and(|c| super::hit::PASS_THROUGH.contains(&c)) {
+        return true;
     }
     let holds = n
         .bounds
@@ -776,15 +806,47 @@ fn stand_in(n: &A11yNode) -> bool {
     n.native.get("class").and_then(Value::as_str) == Some("_UIRemoteKeyboardPlaceholderView")
 }
 
+/// Whether `n` holds the keyboard and (`x`, `y`) is outside it: nothing inside takes a touch there,
+/// whatever its box says. A keyboard slid off the screen keeps its elements below it, and the one behind
+/// its predictions is taller than the screen (iOS 27.2: 3630 pixels, from 1800 above the keyboard).
+fn beside_keyboard(n: &A11yNode, x: i32, y: i32) -> bool {
+    n.native.get("class").and_then(Value::as_str) == Some("UIInputSetHostView") && n.bounds.is_some_and(|b| !b.contains(x, y))
+}
+
 /// The topmost element of `n`'s subtree that draws at (`x`, `y`), with its ancestors: the later of
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
 /// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
 /// under a group of no size). An element scrolled out of sight (`visible: false`) claims nothing.
-fn top<'a>(n: &'a A11yNode, x: i32, y: i32, passes: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<&'a A11yNode>) -> bool {
+/// Neither does one `dead` names, with all that is inside it. What is on a navigation bar is above the
+/// page beside it, though the bar comes first; the bar's empty parts stay below, so a row that shows
+/// through them can be pressed.
+fn top<'a>(
+    n: &'a A11yNode,
+    x: i32,
+    y: i32,
+    dead: &dyn Fn(&A11yNode) -> bool,
+    passes: &dyn Fn(&A11yNode) -> bool,
+    path: &mut Vec<&'a A11yNode>,
+) -> bool {
+    if dead(n) {
+        return false;
+    }
     path.push(n);
-    if n.children.iter().rev().any(|c| top(c, x, y, passes, path)) {
-        return true;
+    for c in n.children.iter().rev() {
+        // A navigation controller draws its bar over its page, but lists the bar first.
+        if is(c, "UINavigationTransitionView") {
+            for bar in n.children.iter().filter(|b| is(b, "UINavigationBar") && !dead(b)) {
+                path.push(bar);
+                if bar.children.iter().rev().any(|c| top(c, x, y, dead, passes, path)) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        if top(c, x, y, dead, passes, path) {
+            return true;
+        }
     }
     // A row scrolled out of its list (`visible: false`) draws nothing where its box says (#4190).
     if !n.visible || n.bounds.is_none_or(|b| !b.contains(x, y)) || passes(n) {
@@ -835,13 +897,21 @@ fn above(
     let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
     let passes =
         |n: &A11yNode| stand_in(n) || if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
-    if top(&w.root, x, y, &passes, &mut path) {
+    if top(&w.root, x, y, &|n| beside_keyboard(n, x, y), &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
     if windowed && w.pid != own.pid || (w.kind == WindowKind::Alert || super::ios_ax::covers_apps(w)) && draws(&w.root, whole) {
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None
+}
+
+/// Whether two windows are on different screens of the device, by the display UIKit says each is on
+/// (`window_display`; where either doesn't say, they aren't). An iPhone Duo's SpringBoard keeps a home
+/// screen window, icons and all, on the screen not in use, and the read lists it with the rest (#5917).
+fn apart(a: &super::ios_ax::Window, b: &super::ios_ax::Window) -> bool {
+    let display = |w: &super::ios_ax::Window| w.root.native.get("window_display").and_then(Value::as_i64);
+    display(a).zip(display(b)).is_some_and(|(a, b)| a != b)
 }
 
 /// Whether anything in `n`'s subtree draws (has a box smaller than `whole`).
@@ -858,7 +928,7 @@ fn first_labeled(n: &A11yNode) -> Option<&A11yNode> {
 
 /// What covers the node whose path from its window's root is `lineage` at (`x`, `y`) in its own
 /// window `w`: the topmost element there, unless that is the node, inside it, one of its
-/// ancestors (nothing else drawing there), or the node read [`twice`].
+/// ancestors (nothing else drawing there), or the node read [`twice`] or [`echoed`].
 fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, lineage: &[&A11yNode], x: i32, y: i32) -> Option<Cover> {
     let whole = w.bounds.unwrap_or(screen);
     // In a remote view placed in the window (#2838), the view is the service's window: an element
@@ -868,8 +938,11 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     let view = lineage.iter().rev().find(|n| n.native.contains_key("remote_offset")).and_then(|n| n.bounds);
     let in_view =
         |n: &A11yNode| !dims(n) && view.is_some_and(|v| n.native.get("remote_view").and_then(Value::as_bool) == Some(true) && spans(n, v));
+    // UIKit gives a view with user interaction off no touch, nor anything inside it (an iPad menu's
+    // glass, drawn after its list on iOS 27.2, #5498). What holds the node is still looked into.
+    let dead = |n: &A11yNode| untouched(n) && !lineage.iter().any(|l| std::ptr::eq(*l, n));
     let mut path = Vec::new();
-    if !top(&w.root, x, y, &|n| host(n, whole, node) || in_view(n), &mut path) {
+    if !top(&w.root, x, y, &dead, &|n| host(n, whole, node) || in_view(n), &mut path) {
         return None;
     }
     let target = lineage.last()?;
@@ -880,7 +953,7 @@ fn within(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, line
     if lineage.iter().any(|n| std::ptr::eq(*n, *deepest)) {
         return None;
     }
-    if twice(lineage, &path) {
+    if twice(lineage, &path) || echoed(lineage, &path) {
         return None;
     }
     Some(cover(w, id, deepest, (x, y)))
@@ -905,6 +978,39 @@ fn twice(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
             && copy[1..depth].iter().zip(&original[1..]).all(|(p, l)| same(p, l))
             && mirrors(&copy[depth - 1..], original[depth - 1])
     })
+}
+
+/// Whether the topmost element, at the end of `path`, is SwiftUI's echo of the node at the end of
+/// `lineage`: a SwiftUI element beside it, in its exact box and without children, of one of two kinds.
+///
+/// A nameless one (#5847): SwiftUI lists what a button's label is made of inside the button, each part
+/// several times in one box: iOS 27.2 has a nameless button before and after the one named like the text
+/// (`button#player/button[8]`, `[9]` and `[10]`), and a press on any of them is the outer button's. It is
+/// in a button and has the node's role, and nothing to tell it by: no label, value or identifier.
+///
+/// The node's container: SwiftUI lists the view around a button as a group before and after it, with the
+/// button's own label and identifier (an icon button of a prototype on iOS 27.2). It has no value and
+/// nothing to press.
+fn echoed(lineage: &[&A11yNode], path: &[&A11yNode]) -> bool {
+    let ([.., holder, node], [.., beside, echo]) = (lineage, path) else { return false };
+    let swiftui = |n: &A11yNode| n.native.get("class").and_then(Value::as_str) == Some("SwiftUI.AccessibilityNode");
+    let nothing = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+    let nameless = || holder.role == Role::Button && node.role == echo.role && nothing(&echo.label) && nothing(&echo.identifier);
+    let container = || {
+        echo.role == Role::Group
+            && !echo.is_interactive()
+            && !(nothing(&echo.label) && nothing(&echo.identifier))
+            && node.label == echo.label
+            && node.identifier == echo.identifier
+    };
+    std::ptr::eq(*holder, *beside)
+        && swiftui(node)
+        && swiftui(echo)
+        && node.bounds.is_some()
+        && node.bounds == echo.bounds
+        && nothing(&echo.value)
+        && echo.children.is_empty()
+        && (nameless() || container())
 }
 
 /// Whether `copy`, a path down from a copy of `of`, reads element for element like `of`'s own

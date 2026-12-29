@@ -37,8 +37,9 @@ pub fn socket(avd_dir: &Path) -> PathBuf {
 fn hint(avd_dir: &Path, path: &Path) -> String {
     let own = emu_avd::state_dir(avd_dir).join("display.sock");
     if cfg!(unix) && path != own {
+        let why = if display_link::length_note(&own).is_empty() { "on a drive without Unix sockets" } else { "too long for a Unix socket" };
         return format!(
-            " (is the device running with a display? Its socket is {}, too long for a Unix socket: emu serves it at {})",
+            " (is the device running with a display? Its socket is {}, {why}: emu serves it at {})",
             own.display(),
             path.display()
         );

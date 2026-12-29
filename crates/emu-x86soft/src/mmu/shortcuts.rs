@@ -35,7 +35,7 @@ struct Piece<'a> {
 
 const NONE: Piece<'_> = Piece { tag: 0, behind: Behind::Page(Leaf(0), Size::Large) };
 
-pub(super) struct Shortcuts<'a> {
+pub(crate) struct Shortcuts<'a> {
     pieces: Box<[Piece<'a>; PIECES]>,
     /// Another number after each flush, from 1. Any flush drops all: `invlpg` too has to drop those of the whole PCID (SDM 5.10.4.1).
     epoch: u64,

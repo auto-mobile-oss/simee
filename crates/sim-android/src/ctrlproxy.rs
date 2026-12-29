@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use sim_core::ctrlproxy::{DEFAULT_PORT, Incoming, PATH, ProtocolError, Request};
+use sim_core::error_detail::prefix;
 use tungstenite::protocol::WebSocket;
 use tungstenite::{Error as WsError, Message};
 
@@ -58,8 +59,12 @@ impl std::fmt::Display for Error {
             Error::Protocol(e) => e.fmt(f),
             Error::Remote { message, .. } => write!(f, "CtrlProxy: {message}"),
             Error::Timeout { kind, after } => write!(f, "CtrlProxy: no reply to {kind} within {}s", after.as_secs_f32()),
-            Error::Closed(why) => write!(f, "CtrlProxy closed the connection: {why}"),
-            Error::Io(e) => write!(f, "CtrlProxy connection: {e}"),
+            Error::Closed(why) => write!(f, "control_connection_lost: CtrlProxy closed the connection: {why}"),
+            Error::Io(e) => {
+                // adb's own answer (`device_lost`) is nearer the cause.
+                let code = prefix(e).map_or("control_connection_lost", |(code, _)| code.code);
+                write!(f, "{code}: CtrlProxy connection: {e}")
+            }
         }
     }
 }
@@ -156,6 +161,11 @@ impl Client {
             }
         }
         Ok(None)
+    }
+
+    /// Sends `frame` as it is and waits for nothing: an answer to something the device asked.
+    pub fn push(&mut self, frame: &str) -> Result<(), Error> {
+        self.socket.send(Message::text(frame)).map_err(|e| io_error("sending", e))
     }
 
     /// How many text frames were dropped because they weren't a JSON object with a `type`. A call

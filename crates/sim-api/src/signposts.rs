@@ -975,21 +975,28 @@ mod tests {
 
     #[test]
     fn a_start_answers_once_the_stream_is_attached() {
+        /// Its first read takes 30 ms. `start` counts the wait from before the reader's thread
+        /// starts, so on any host it sees at least that.
+        struct Late(Box<dyn Read + Send>, Arc<AtomicBool>);
+        impl Read for Late {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.1.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(30));
+                    self.1.store(true, Ordering::SeqCst);
+                }
+                self.0.read(buf)
+            }
+        }
         let device = "SIGNPOSTS-ATTACHING";
-        let (stopped, more) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::<u8>::new())));
-        let (banner, attached) = (more.clone(), Arc::new(AtomicBool::new(false)));
+        let attached = Arc::new(AtomicBool::new(false));
         let told = attached.clone();
-        let log = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            told.store(true, Ordering::SeqCst);
-            lock(&banner).extend(b"Filtering the log data\n");
-        });
+        let open = feed("Filtering the log data\n".into(), Arc::default(), Arc::default());
+        let open = || open().map(|s| LogStream { reader: Box::new(Late(s.reader, told)), stop: s.stop });
         let (_rows, sink) = rows_sink();
-        let v = start(device, Filters::default(), "native", clocks(0.0), Ok(sink), feed(String::new(), stopped, more)).expect("started");
+        let v = start(device, Filters::default(), "native", clocks(0.0), Ok(sink), open).expect("started");
         assert!(attached.load(Ordering::SeqCst), "answered before the stream's first line");
         // The session starts when the stream does, not when it was asked for.
         assert!(v["started_ms"].as_i64() >= Some(WALL + 30), "{v}");
-        log.join().expect("the log's thread");
         stop(device, 0, Duration::from_secs(5), clocks(1.0), Err("no store".into())).expect("stopped");
     }
 

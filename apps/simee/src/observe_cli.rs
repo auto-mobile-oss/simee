@@ -10,7 +10,8 @@
 
 use std::io::Write;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 /// `simee observe`'s arguments.
@@ -31,9 +32,10 @@ pub struct ObserveArgs {
     /// `stock` is answered `unsupported` (no stock tool reads this).
     #[arg(long, value_parser = ["auto", "native", "stock"])]
     pub backend: Option<String>,
-    /// Android: `raw` (the default) is the frame as the reader read it; `automobile` is AutoMobile's
-    /// tree of one display: pruned, occlusion-marked, windows bottom first, node keys kept
-    /// (docs/observe.md "AutoMobile's view").
+    /// `raw` (the default) is the frame as the reader read it; `automobile` is AutoMobile's tree:
+    /// pruned, windows bottom first, node keys kept; of one display and occlusion-marked on Android,
+    /// of the app in front with AutoMobile's attributes in `$` on iOS (docs/observe.md "AutoMobile's
+    /// view").
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
     /// Android: the display to read, an id from `displays`, `active` (AutoMobile's target display)
@@ -66,6 +68,10 @@ pub struct ObserveArgs {
     /// method and parameters that do it.
     #[arg(long)]
     pub suggest: Option<u32>,
+    /// Also a picture of the main display taken right after the read, written to this PNG file; the
+    /// frame's `screenshot` says its size and how long after the frame it was taken (`skew_ms`).
+    #[arg(long, value_name = "FILE")]
+    pub screenshot: Option<std::path::PathBuf>,
 }
 
 fn focus_arg(s: &str) -> Result<Value, String> {
@@ -104,7 +110,7 @@ pub struct WatchArgs {
     /// notification.
     #[arg(long = "kind", requires = "events")]
     pub kinds: Vec<String>,
-    /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
+    /// As `observe --view`: the frame and its diffs as AutoMobile's tree (Android: of one display).
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
     /// Android: as `observe --display`: the feed of one display's windows (`all` is refused with
@@ -247,6 +253,26 @@ pub struct FocusNavigateArgs {
     pub backend: Option<String>,
 }
 
+/// `simee screen-reader`'s arguments.
+#[derive(clap::Args)]
+pub struct ScreenReaderArgs {
+    /// `on` and `off` turn the platform's reader (TalkBack, VoiceOver) on or off; `next`, `prev`,
+    /// `scroll-forward` and `scroll-backward` are its own gestures; `activate` and `first` are too on one
+    /// platform each, and an accessibility action on the other (`activate` on iOS, `first` on Android).
+    #[arg(value_parser = ["on", "off", "next", "prev", "activate", "first", "scroll-forward", "scroll-backward"])]
+    pub action: String,
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// `next`, `prev` and the scrolls: how many times (1-50, default 1); stops where the reader does.
+    #[arg(long)]
+    pub count: Option<u64>,
+    /// `activate`: `gesture` (a double tap, Android's default) or `action` (the accessibility
+    /// activate action on the focused element). By default iOS takes the action, then the double tap
+    /// if the app refuses it.
+    #[arg(long, value_parser = ["gesture", "action"])]
+    pub via: Option<String>,
+}
+
 /// `simee system-alert`'s arguments.
 #[derive(clap::Args)]
 pub struct SystemAlertArgs {
@@ -270,7 +296,8 @@ pub struct SystemAlertPolicyArgs {
     /// Set the policy: `off` (clears it), `report`, `allow`, `deny` or `allow_once`. Without it, reads it.
     #[arg(long)]
     pub mode: Option<String>,
-    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`.
+    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`;
+    /// `"leave":true` instead of `button` leaves that alert showing.
     #[arg(long = "match")]
     pub matches: Option<String>,
 }
@@ -321,7 +348,17 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     if let Some(n) = a.suggest {
         params["suggest"] = json!(n);
     }
-    let frame = call("observe", params)?;
+    if a.screenshot.is_some() {
+        params["screenshot"] = json!(true);
+    }
+    let mut frame = call("observe", params)?;
+    if let Some(path) = a.screenshot {
+        let png = frame["screenshot"].as_object_mut().and_then(|s| s.remove("png"));
+        let png = png.as_ref().and_then(Value::as_str).context("the answer has no picture")?;
+        let png = base64::engine::general_purpose::STANDARD.decode(png)?;
+        std::fs::write(&path, png).with_context(|| path.display().to_string())?;
+        frame["screenshot"]["path"] = json!(path);
+    }
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
     Ok(())
 }
@@ -513,6 +550,46 @@ pub fn focus_navigate(a: FocusNavigateArgs, call: Call<'_>, out: &mut dyn Write)
     Ok(())
 }
 
+/// `on` and `off` set `accessibility`'s reader and print its field; the rest are `screen_reader_nav`,
+/// whose answer is printed, then fails the command when the reader's focus didn't move or can't be read.
+pub fn screen_reader(a: ScreenReaderArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let action = match a.action.as_str() {
+        on @ ("on" | "off") => {
+            if a.count.is_some() || a.via.is_some() {
+                bail!("--count and --via go with the reader's moves, not with {on}");
+            }
+            let fields = call("accessibility", json!({"device": a.device}))?;
+            let has = |name: &&str| fields["fields"][*name]["supported"].as_bool() == Some(true);
+            let reader = ["talkback", "voiceover"].into_iter().find(has).context("this device has no screen reader simee can turn on")?;
+            let answer = call("accessibility", json!({"device": a.device, reader: on == "on"}))?;
+            let mut line = json!({"reader": reader, "on": answer["fields"][reader]["value"]});
+            if let Some(prompt) = answer.get("blocking_prompt") {
+                line["blocking_prompt"] = prompt.clone();
+            }
+            writeln!(out, "{}", serde_json::to_string(&line)?)?;
+            return Ok(());
+        }
+        "prev" => "previous".to_owned(),
+        other => other.replace('-', "_"),
+    };
+    let mut params = json!({"device": a.device, "action": action});
+    if let Some(n) = a.count {
+        params["count"] = n.into();
+    }
+    if let Some(via) = a.via {
+        params["via"] = via.into();
+    }
+    let answer = call("screen_reader_nav", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    if let Some(why) = answer["focus_error"].as_str() {
+        bail!("the reader's focus can't be read: {why}");
+    }
+    if matches!(action.as_str(), "next" | "previous") && answer["moved"] == false {
+        bail!("{}", answer["note"].as_str().unwrap_or("the reader's focus didn't move"));
+    }
+    Ok(())
+}
+
 pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device});
     if let Some(p) = a.press {
@@ -617,6 +694,7 @@ mod tests {
         Keyboard(KeyboardArgs),
         ImeAction(ImeActionArgs),
         FocusNavigate(FocusNavigateArgs),
+        ScreenReader(ScreenReaderArgs),
         SystemAlert(SystemAlertArgs),
         SystemAlertPolicy(SystemAlertPolicyArgs),
     }
@@ -652,6 +730,7 @@ mod tests {
                 Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
                 Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
                 Sub::FocusNavigate(a) => focus_navigate(a, &mut call, &mut out)?,
+                Sub::ScreenReader(a) => screen_reader(a, &mut call, &mut out)?,
                 Sub::SystemAlert(a) => system_alert(a, &mut call, &mut out)?,
                 Sub::SystemAlertPolicy(a) => system_alert_policy(a, &mut call, &mut out)?,
             }
@@ -725,6 +804,19 @@ mod tests {
         s.run(&["keyboard", "UDID", "--hide"]).expect("keyboard");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "wait_ms": 800}));
         assert_eq!(s.calls[1].1, json!({"device": "UDID", "hide": true}));
+    }
+
+    #[test]
+    fn a_picture_goes_to_its_file_and_not_to_the_output() {
+        let dir = sim_core::scratch::Scratch::new("simee-observe-shot");
+        let path = dir.join("shot.png");
+        let mut frame = whole(1);
+        frame["screenshot"] = json!({"png": "YWJj", "skew_ms": 4});
+        let mut s = Script::new(vec![Ok(frame)]);
+        let (out, _) = s.run(&["observe", "UDID", "--screenshot", path.to_str().expect("path")]).expect("observe");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "screenshot": true}));
+        assert_eq!(std::fs::read(&path).expect("written"), b"abc");
+        assert!(out.contains("\"skew_ms\":4") && !out.contains("YWJj"), "{out}");
     }
 
     #[test]
@@ -863,6 +955,45 @@ mod tests {
         let e = s.run(&["focus-navigate", "tv", "--element-id", "a", "--direction", "down"]).expect_err("stuck").to_string();
         assert_eq!(e, "focus did not move after 4 presses");
         assert_eq!(s.calls[1].1, json!({"device": "tv", "element_id": "a", "direction": "down"}));
+    }
+
+    #[test]
+    fn screen_reader_turns_the_platforms_reader_on_and_off() {
+        let fields = |talkback: Value, voiceover: Value| json!({"fields": {"talkback": talkback, "voiceover": voiceover}});
+        let none = json!({"supported": false});
+        let android = fields(json!({"supported": true, "value": false}), none.clone());
+        let mut on = fields(json!({"supported": true, "value": true}), none.clone());
+        on["blocking_prompt"] = json!({"package": "p", "activity": "a"});
+        let mut s = Script::new(vec![Ok(android), Ok(on)]);
+        let (out, _) = s.run(&["screen-reader", "on", "pixel"]).expect("on");
+        assert_eq!(s.calls[1], ("accessibility".to_owned(), json!({"device": "pixel", "talkback": true})));
+        let line: Value = serde_json::from_str(&out).expect("one JSON line");
+        assert_eq!(line, json!({"reader": "talkback", "on": true, "blocking_prompt": {"package": "p", "activity": "a"}}));
+        let ios = fields(none.clone(), json!({"supported": true, "value": false}));
+        let mut s = Script::new(vec![Ok(ios.clone()), Ok(ios)]);
+        s.run(&["screen-reader", "off", "iphone"]).expect("off");
+        assert_eq!(s.calls[1].1, json!({"device": "iphone", "voiceover": false}));
+        let mut s = Script::new(vec![Ok(fields(none.clone(), none))]);
+        assert!(s.run(&["screen-reader", "on", "tv"]).expect_err("neither").to_string().contains("no screen reader"));
+        assert!(Script::new(vec![]).run(&["screen-reader", "on", "pixel", "--count", "2"]).is_err());
+    }
+
+    #[test]
+    fn screen_reader_moves_print_the_answer_and_fail_at_the_end_of_the_screen() {
+        let moved = json!({"moved": true, "focused": {"announcement": "Send, button"}});
+        let end = json!({"moved": false, "note": "TalkBack's focus didn't move"});
+        let mut s = Script::new(vec![Ok(moved.clone()), Ok(end), Ok(json!({"moved": false, "changed": true}))]);
+        let (out, _) = s.run(&["screen-reader", "next", "pixel", "--count", "3"]).expect("next");
+        assert_eq!(out, format!("{moved}\n"));
+        assert_eq!(s.calls[0], ("screen_reader_nav".to_owned(), json!({"device": "pixel", "action": "next", "count": 3})));
+        let e = s.run(&["screen-reader", "prev", "pixel"]).expect_err("the start").to_string();
+        assert_eq!(e, "TalkBack's focus didn't move");
+        assert_eq!(s.calls[1].1["action"], "previous");
+        s.run(&["screen-reader", "activate", "iphone", "--via", "gesture"]).expect("an activate needn't move");
+        assert_eq!(s.calls[2].1, json!({"device": "iphone", "action": "activate", "via": "gesture"}));
+        let mut s = Script::new(vec![Ok(json!({"moved": null, "focus_error": "AX error -25205"}))]);
+        assert!(s.run(&["screen-reader", "scroll-forward", "iphone"]).expect_err("unread").to_string().contains("-25205"));
+        assert_eq!(s.calls[0].1["action"], "scroll_forward");
     }
 
     #[test]

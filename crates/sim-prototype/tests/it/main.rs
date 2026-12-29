@@ -3,6 +3,7 @@
 
 mod a11y;
 mod action_traces;
+mod bench_specs;
 mod bundle;
 mod capability_gates;
 mod compose_export;
@@ -11,7 +12,9 @@ mod corpus;
 mod embed_export;
 mod library_modules;
 mod limits;
+mod media_upload;
 mod mock;
+mod mock_rooms;
 mod motion;
 mod patch;
 mod placeholders;
@@ -28,4 +31,5 @@ mod shared_elements;
 mod state_types;
 mod stores;
 mod swiftui_export;
+mod web_page;
 mod widgets;

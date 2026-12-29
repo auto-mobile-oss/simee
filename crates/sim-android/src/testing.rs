@@ -130,7 +130,7 @@ pub fn fake_exiting_emulator(android: &Android, avd: &str) -> FakeEmulator {
 /// host until it shows the command line isn't enough: macOS's `/bin/sh` is a shim that execs the
 /// shell `/private/var/select/sh` names, so the line shows once before that second exec too
 /// (#1578). Once the script runs, every exec is behind it and the command line stays as it is.
-fn stock_stand_in(avd: &str) -> u32 {
+pub(crate) fn stock_stand_in(avd: &str) -> u32 {
     stand_in_under(std::path::Path::new("/bin/sh"), avd)
 }
 
@@ -1274,7 +1274,9 @@ impl FakeAdb {
 /// The fake adb: logs the call, then hands it to the script for its command (and, for `shell`, for the
 /// first word of what it runs). Each part holds only the arms and helpers its calls need, as `sh`
 /// parses a whole script before running any of it. See [`FAKE_ADB_PARTS`].
-const FAKE_ADB: &str = r#"echo "$*" >> "${0%/*}/adb.log"
+const FAKE_ADB: &str = r#"# A line on its input (`shell_unlisted`) runs, and is logged, as if it were an argument.
+case "$*" in "-s "*" shell -T") set -- -s "$2" shell "$(cat)";; esac
+echo "$*" >> "${0%/*}/adb.log"
 d="${0%/*}"
 # The command word and, for `shell`, the first word of what it runs: each part holds only the
 # arms its calls need: sh parses a script whole, and one script for every call was 78 KB. The
@@ -1298,6 +1300,8 @@ shell)
     "m=/data/local/tmp/simee-messages-off;") exec "$d/adb-shell-messages-off" "$@";;
     "pm") exec "$d/adb-shell-pm" "$@";;
     "ps") exec "$d/adb-shell-ps" "$@";;
+    # A guest that never finishes writing while `sync.hangs` is there.
+    "sync") [ ! -e "$d/sync.hangs" ] || exec sleep 30; exit 0;;
     "settings") exec "$d/adb-shell-settings" "$@";;
     "sh") exec "$d/adb-shell-sh" "$@";;
     "su") exec "$d/adb-shell-su" "$@";;
@@ -1989,6 +1993,8 @@ dumpsys_meminfo() {
 }
 installed() { printf 'package:android\npackage:com.android.systemui\npackage:com.google.android.apps.turbo\npackage:com.google.android.apps.wellbeing\npackage:com.google.android.partnersetup\n'; }
 case "$2" in
+    # Where the focused field's selection is (#5853): `caret` beside the script, else nothing.
+    "dumpsys input_method | grep mCursorSel") cat "$d/caret" 2>/dev/null; exit 0;;
     "dumpsys package "*" | grep -e versionCode -e versionName")
       pkg=${2#dumpsys package }; pkg=${pkg%% *}
       if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
@@ -2034,10 +2040,11 @@ case "$2" in
         '      extras={' '        android.title=String (Sync)' '        android.text=String (Done)' '      }' \
         '      actions={' '        [0] "Open" -> PendingIntent{1}' '      }'
       if [ -s "$d/notif.posted" ]; then
-        while IFS='~' read -r tag title text; do
-          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=3 key=0|com.android.shell|2000|$tag|2000: Notification(channel=shell_cmd flags=0x0))" '      extras={'
+        while IFS='~' read -r tag title text ch level labels; do
+          printf '%s\n' "    NotificationRecord(0x0aa1: pkg=com.android.shell user=UserHandle{0} id=2000 tag=$tag importance=${level:-3} key=0|com.android.shell|2000|$tag|2000: Notification(channel=${ch:-shell_cmd} flags=0x0))" '      extras={'
           [ -n "$title" ] && echo "        android.title=String ($title)"
           printf '%s\n' "        android.text=String ($text)" '      }'
+          [ -n "$labels" ] && { echo '      actions={'; echo "$labels" | tr , '\n' | sed 's/.*/        [0] "&" -> PendingIntent{1}/'; echo '      }'; }
         done < "$d/notif.posted"
       fi
       printf '%s\n' \
@@ -2092,6 +2099,8 @@ case "$2" in
     # The foreground app's frame report (#665's Tier B).
     "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     "dumpsys gfxinfo com.example.app reset") ;;
+    "dumpsys gfxinfo com.example.app framestats")
+      printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n---PROFILEDATA---\nFlags,FrameCompleted,\n0,1000000000,\n0,1008000000,\n0,1016000000,\n0,2000000000,\n0,2008000000,\n---PROFILEDATA---\n';;
     # wait_idle's stock count (#2448): a still app, two processes.
     "dumpsys gfxinfo com.example.app | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 120\n  Total frames rendered: 4\n';;
     "dumpsys gfxinfo com.example.other | grep -F 'Total frames rendered:'; true") printf 'Total frames rendered: 9\n';;
@@ -2194,6 +2203,8 @@ net_traffic() {
 # One /proc/<pid>/stat line: pid, comm, ppid, utime and stime ticks.
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
 case "$2" in
+    # `apk_check` (#5474): the device's ABIs, API level and page size are `apk-check.facts` beside the script.
+    *"getconf PAGE_SIZE"*) cat "$d/apk-check.facts" 2>/dev/null;;
     "echo ok") echo ok;;
     "echo @self \$\$; cat /proc/uptime; getprop sys.boot_completed; cat /proc/[0-9]*/stat 2>/dev/null; true")
       n=$(cat "$d/settle.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$d/settle.n"
@@ -2506,6 +2517,8 @@ case "$2" in
     *"mAppUidStatsMap"*) net_traffic;;
     # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
     "input keyevent "*) ;;
+    # `type` under the stock emulator (#5656).
+    "input text "*) ;;
     # `key {android_keycode}`'s stock path (#2437).
     "input keycombination "*) ;;
     # `tap` and `swipe`'s stock path (#2452): silent, or what `input.error` beside the script holds
@@ -3358,7 +3371,9 @@ case "$1" in
 exec-out)
   case "$2" in
     screencap) cat "$d/screencap.png";;
-    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script.
+    # `app_info`'s signing block reads (#2443): run on `base.apk` beside the script. With `apk-cut`
+    # there, a read of a range ends after 20 bytes, with exit code 0, as when adb loses the device (#5894).
+    "tail -c "*"/data/app/"*"| head -c "*) if [ -e "$d/apk-cut" ]; then n=20; else n=1000000000; fi; sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")" | head -c "$n";;
     "tail -c "*"/data/app/"*) sh -c "$(printf '%s' "$2" | sed "s#'/data/app/[^']*/base.apk'#'$d/base.apk'#g")";;
     "uiautomator dump "*) if [ -e "$d/uiautomator.xml" ]; then cat "$d/uiautomator.xml"; else printf '%s\n' '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hierarchy rotation="0"><node index="0" text="Hello" resource-id="" class="android.widget.TextView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,0][100,50]" /></hierarchy>' 'UI hierarchy dumped to: /dev/tty'; fi;;
     *) echo "fake adb: unhandled: $*" >&2; exit 2;;
@@ -3526,8 +3541,8 @@ case "$1 $2" in
   "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
   "shell dumpsys package "*) cat "$d/dumpsys";;
   "shell am broadcast -a "*) [ -e "$d/slow" ] && sleep "$(cat "$d/slow")"; a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
-  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
-  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace"; [ -e "$d/cut" ] || printf "\nsimee-end\n";;
+  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process"; [ -e "$d/cut-own" ] || printf "\nsimee-end\n";;
   "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
   "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
   "shell rm -rf "*|"shell mkdir -p "*) ;;
@@ -3545,7 +3560,7 @@ case "$1 $2" in
   "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
   "shell am profile start "*) if [ -e "$d/start-said" ]; then cat "$d/start-said"; fi;;
   "shell am profile stop "*) ;;
-  "exec-out cat "*) [ -e "$d/trace" ] && cat "$d/trace" || { echo "cat: No such file or directory" >&2; exit 1; };;
+  "exec-out cat "*) [ -e "$d/trace" ] && cat "$d/trace" || { echo "cat: No such file or directory" >&2; exit 1; }; [ -e "$d/cut" ] || printf "\nsimee-end\n";;
   "shell rm -f "*) ;;
   *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
@@ -3752,6 +3767,8 @@ impl FakeSettingsAgent {
                     Self::set_dnd(&req, &mut table.lock().expect("rows"))
                 } else if current && req["op"] == "svc" {
                     Self::svc(&req, guest.as_deref())
+                } else if current && req["op"] == "notify" {
+                    Self::notify(&req, guest.as_deref())
                 } else if current && req["op"] == "clock" {
                     Self::clock(guest.as_deref())
                 } else if let (true, "get", Some(adb)) = (current, req["op"].as_str().unwrap_or_default(), guest.as_deref()) {
@@ -3790,6 +3807,33 @@ impl FakeSettingsAgent {
         };
         rows.insert((0, "global".into(), "zen_mode".into()), zen.into());
         serde_json::json!({"ok": true, "output": "", "code": 0})
+    }
+
+    /// The `notify` op (#2471): a `tag~title~text~channel~importance~label,label` line of the fake
+    /// guest's `notif.posted`, which its dump lists. The channel `quiet` is there with importance
+    /// 2, so asking it for more posts nothing.
+    fn notify(req: &serde_json::Value, adb: Option<&std::path::Path>) -> serde_json::Value {
+        use serde_json::json;
+        let Some(adb) = adb else {
+            return json!({"ok": false, "code": "failed", "error": "notify: no guest (shell_through)"});
+        };
+        let text = |key: &str| req[key].as_str().unwrap_or_default().to_owned();
+        let asked = req["importance"].as_i64();
+        if text("channel") == "quiet" && asked.is_some_and(|i| i > 2) {
+            return json!({"ok": true, "posted": false, "importance": 2});
+        }
+        let labels: Vec<&str> = req["actions"].as_array().into_iter().flatten().filter_map(|a| a["label"].as_str()).collect();
+        let posted = adb.with_file_name("notif.posted");
+        let tag = text("tag");
+        let mut lines: Vec<String> = std::fs::read_to_string(&posted)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.split('~').next() != Some(tag.as_str()))
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("{tag}~{}~{}~{}~{}~{}", text("title"), text("text"), text("channel"), asked.unwrap_or(3), labels.join(",")));
+        std::fs::write(&posted, lines.join("\n") + "\n").expect("notif.posted");
+        json!({"ok": true, "output": "", "code": 0})
     }
 
     /// The `clock` op (#2661): the guest's clock as the fake guest's `date` reads it (the host's
@@ -3848,6 +3892,9 @@ impl FakeSettingsAgent {
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
             ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
+            ("dump", "activity", ["service", component @ "com.google.android.gms/.gcm.GcmService"]) => {
+                format!("dumpsys activity service {}", quoted(&[component]))
+            }
             ("dump", "gfxinfo", [package] | [package, "reset"]) if !package.is_empty() => format!("dumpsys gfxinfo {}", args.join(" ")),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };

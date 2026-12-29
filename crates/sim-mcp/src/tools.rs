@@ -32,21 +32,35 @@ pub const LONG_RUNNING: &[&str] = &[
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
     // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_app",
     "host_test",
     // Runs a project's own build, up to `timeout_s` (1200 by default) (#4784).
     "build_app",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
+    // Creates and boots a pool's devices, erases or deletes others (#2466).
+    "pool_run",
+    "pool_drain",
     // Boots a device when none matching is running (#3434).
     "session_open",
+    // Resets the device, and on iOS waits up to 25 s for a crash report when the session captures them (#4283).
+    "session_close",
     // Installs Android Auto's splits (a large app): copying and optimizing take seconds (#3354).
     "car_prepare",
     // `await_event` waits up to 300 s for a prototype's tap or input (#3330).
     "prototype",
     // Waits up to 60 s for a crash after its cursor (#2469).
     "failures_watch",
+    // Waits up to 60 s for the reports of processes that crashed, with `wait_ms` (#4283).
+    "crash_reports",
+    // Waits up to 60 s for a sample after its cursor (#2469).
+    "perf_watch",
+    // Waits up to 60 s for a notification after its cursor (#5630).
+    "notifications_watch",
     // Waits up to 60 s for a log line after its cursor (#3574).
     "logs_watch",
+    // Waits up to 60 s for something to happen to a session (#5461).
+    "session_watch",
     // Launches the app, then waits up to 20 s for the prototype agent to listen and 5 s for its hello (#2528).
     "prototype_launch",
     // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
@@ -95,6 +109,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "ime_action",
     // Up to 100 presses, each followed by a read and `settle_ms` (#2522).
     "focus_navigate",
+    // Up to 50 moves, each waited for up to 2 s; iOS: a cold first call starts observe's helper (#673).
+    "screen_reader_nav",
     // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",
@@ -160,10 +176,13 @@ pub const LONG_RUNNING: &[&str] = &[
     // A Wear OS or Bluetooth pairing takes many seconds (docs/design/device-links.md).
     "link",
     "shutdown",
+    "shutdown_all",
     // `on` waits up to 12 s for CarPlayApp, kickstarts it and waits 12 s again, after the attach itself.
     "carplay",
     "export",
     "import",
+    // Copies and compares a device's disks, across volumes (#5613).
+    "relocate",
     // Up to 512 MiB of one app's files cross adb or are hashed and compressed (#174).
     "app_export",
     "app_import",
@@ -461,9 +480,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far \
-         fewer bytes. width and height are the full size; a \
-         resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
+        "The screen as a PNG. To read it: max_size 1024 and format jpeg. \
+         width and height are the full size; \
+         resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe \
          take `screen`'s units (a folded foldable: the guest's layout)",
     ),
     (
@@ -754,10 +773,12 @@ fn output(tool: &str) -> Value {
             json!({"type": "object", "properties": {"added": names, "removed": names, "toolsets": {"type": "string"}, "blocked": names},
                 "required": ["added", "removed", "toolsets"]})
         }
-        // The image is a block; the structure is the screen's size, and a shaped image's format
-        // and size.
+        // The image is a block; the structure is the screen's size, a shaped image's format and size,
+        // and where to read the image again. `mime_type`, `bytes` and `captured_ns` come too and aren't
+        // listed: this one is in every agent's context (docs/mcp.md "Size budget").
         "screenshot" => json!({"type": "object", "properties": {"width": number, "height": number, "format": {"type": "string"},
-            "image_width": number, "image_height": number}, "required": ["width", "height"]}),
+            "image_width": number, "image_height": number, "path": {"type": "string"}, "uri": {"type": "string"}},
+            "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
     if tool == "recording_frame"
@@ -783,6 +804,18 @@ fn output(tool: &str) -> Value {
         // The still screen (the thumbnail, the scene's picture) is an image block, and `path` isn't offered.
         properties.remove("png");
         properties.remove("path");
+    }
+    // Where the picture can be read again (`crate::outputs`).
+    let kept = match tool {
+        "recording_frame" | "thumbnail" | "wait_idle" | "scene_render" => schema["properties"].as_object_mut(),
+        "observe" | "watch" => schema["properties"]["screenshot"]["properties"].as_object_mut(),
+        _ => None,
+    };
+    if let Some(properties) = kept {
+        properties.remove("png");
+        properties.insert("uri".into(), json!({"type": "string"}));
+        properties.insert("mime_type".into(), json!({"type": "string"}));
+        properties.insert("bytes".into(), number.clone());
     }
     match paged(tool) {
         Some(None) => {
@@ -1162,7 +1195,7 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     {
         // The structure is everything but the bytes: the screen's size, and a shaped image's
         // format and size (#200).
-        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height"]
+        let meta: serde_json::Map<String, Value> = ["width", "height", "format", "image_width", "image_height", "path", "captured_ns"]
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
@@ -1184,6 +1217,17 @@ pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_t
     }
     if name == "contrast_check" {
         return contrast_result(value);
+    }
+    // The picture of a frame (#5507) follows it as an image block.
+    let mut value = value;
+    if matches!(name, "observe" | "watch")
+        && let Some(Value::String(png)) = value.get_mut("screenshot").and_then(Value::as_object_mut).and_then(|shot| shot.remove("png"))
+    {
+        let mut result = result_with(name, Ok(value), era, short_text);
+        if let Some(content) = result["content"].as_array_mut() {
+            content.push(json!({"type": "image", "data": png, "mimeType": "image/png"}));
+        }
+        return result;
     }
     // `wait_idle`'s still screen, when asked for, a thumbnail and `scene_render`'s picture are image
     // blocks too; the rest stays structure.

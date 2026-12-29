@@ -227,6 +227,7 @@ interface CtrlProxyActions {
     mimeType: String,
     size: Long,
     sha256: String,
+    item: Boolean,
   )
 
   suspend fun putPrototypeMediaChunk(
@@ -239,6 +240,14 @@ interface CtrlProxyActions {
   suspend fun commitPrototypeMedia(requestId: String?, id: String)
 
   suspend fun abortPrototypeMedia(requestId: String?, id: String)
+
+  suspend fun putPrototypeMediaItem(requestId: String?, id: String, upload: String, name: String?)
+
+  suspend fun listPrototypeMedia(requestId: String?, id: String)
+
+  suspend fun readPrototypeMedia(requestId: String?, id: String, item: String, offset: Long)
+
+  suspend fun removePrototypeMedia(requestId: String?, id: String, items: List<String>)
 
   suspend fun listPreferenceFiles(requestId: String?, packageName: String)
 

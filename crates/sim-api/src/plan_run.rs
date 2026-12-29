@@ -138,6 +138,7 @@ fn facts_of(platform: Option<PlanPlatform>, row: &Value) -> DeviceFacts {
         form_factor: text("form_factor").and_then(sim_core::form_factor::FormFactor::parse),
         hardware: text("device_type_id").map(str::to_owned),
         os_version: text("os_version").map(str::to_owned),
+        api_level: text("runtime_id").and_then(sim_core::broker::requirement::api_of),
     }
 }
 

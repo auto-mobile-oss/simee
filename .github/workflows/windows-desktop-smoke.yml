@@ -20,7 +20,7 @@ name: Windows desktop smoke
 on:
   push:
     branches: [main]
-    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs),
+    # The desktop and every crate it builds (desktop/Cargo.toml's path dependencies and theirs; `scripts/ci-scope.py check` finds one missing),
     # what they inherit from the root workspace, and this job's own files.
     paths:
       - "desktop/**"
@@ -31,6 +31,7 @@ on:
       - "crates/emu-sparse/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
+      - "crates/sim-api-record/**"
       - "crates/sim-api-core/**"
       - "crates/sim-prefs-links/**"
       - "crates/sim-api-camera/**"
@@ -46,12 +47,29 @@ on:
       - "crates/sim-debug/**"
       - "crates/sim-encode/**"
       - "crates/sim-host/**"
+      - "crates/sim-hostapp/**"
       - "crates/sim-hostclock/**"
       - "crates/sim-netshape/**"
       - "crates/sim-png/**"
       - "crates/sim-rtc/**"
       - "crates/sim-trace/**"
       - "crates/sim-winpipe/**"
+      - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
+      - "crates/emu-elfload/**"
+      - "crates/emu-elfmath/**"
+      - "crates/emu-erofsmath/**"
+      - "crates/emu-guestclock/**"
+      - "crates/emu-hostart/**"
+      - "crates/emu-libset/**"
+      - "crates/emu-rammap/**"
+      - "crates/emu-whpx/**"
+      - "crates/emu-x86dec/**"
+      - "crates/sim-api-stream/**"
+      - "crates/sim-api-tooling/**"
+      - "crates/sim-plan/**"
+      - "crates/sim-prototype/**"
+      - "crates/sim-recording/**"
       - "assets/brand/**"
       - "Cargo.toml"
       - ".cargo/**"

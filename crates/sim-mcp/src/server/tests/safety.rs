@@ -175,6 +175,7 @@ fn a_destructive_call_without_confirmation_is_refused_and_says_how_to_confirm() 
         ("clear_container", json!({"device": "ci-2", "path": "Data/Application/x"})),
         ("reset_keychain", json!({"device": "ci-2"})),
         ("keystore", json!({"device": "ci-2", "action": "reset", "bundle_id": "com.example", "all": true})),
+        ("keychain_items", json!({"device": "ci-2", "action": "delete", "bundle_id": "com.example", "all": true})),
         // Data nothing replaces.
         ("rm", json!({"device": "ci-2", "path": "Data/x"})),
         ("uninstall", json!({"device": "ci-2", "bundle_id": "com.example"})),

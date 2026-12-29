@@ -146,6 +146,8 @@ fn a_client_that_trusts_the_certificate_calls_over_tls_1_3_with_a_token() {
     let pem = std::fs::read(secure.dir.join("mcp-tls.pem")).expect("pem");
     let served = tls::fingerprint(&certs_in(&pem)[0]);
     assert_eq!(secure.rig.running.tls_fingerprint(), Some(served.as_str()));
+    let record = crate::daemon::Record::of(&secure.rig.running);
+    assert_eq!(record.fields["url"], format!("https://{}/mcp", secure.rig.running.addr()));
     assert_eq!(served.len(), 32 * 3 - 1, "{served}");
 }
 

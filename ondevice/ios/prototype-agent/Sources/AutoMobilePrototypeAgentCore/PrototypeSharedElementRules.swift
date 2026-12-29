@@ -69,7 +69,7 @@ enum PrototypeSharedElementRules {
             }
             if source { continue }
             let boundary = nodes.filter {
-                ["dialog", "bottomSheet"].contains($0.value["type"]?.stringValue ?? "") &&
+                ["dialog", "popover", "bottomSheet"].contains($0.value["type"]?.stringValue ?? "") &&
                     (node.path == $0.path || node.path.hasPrefix("\($0.path)."))
             }.map(\.path).joined(separator: "/")
             let entry = Occurrence(

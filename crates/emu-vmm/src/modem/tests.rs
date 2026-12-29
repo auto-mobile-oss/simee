@@ -985,6 +985,47 @@ fn host_state_changes_produce_parseable_updates() {
     assert_eq!(r.read(&out).len(), 4);
 }
 
+/// A radio on the console port has one state for voice and data, the one that is off (#160); API
+/// 30's radio on the pipe hears each on its own. Both as stock 37.2.13 does.
+#[test]
+fn data_going_off_takes_a_console_port_radio_out_of_service() {
+    use RegState::{Denied, Home, Roaming, Searching, Unregistered};
+    const NAMES: [&str; 3] = ["CREG", "CGREG", "CEREG"];
+    let mut r = Rig::up();
+    let state = |line: &str| parse_reg(line).expect("parses").0;
+    for (voice, data, reported) in [
+        (Home, Unregistered, 0),
+        (Home, Searching, 2),
+        (Home, Denied, 3),
+        (Roaming, Unregistered, 0),
+        (Unregistered, Home, 0),
+        (Searching, Unregistered, 2),
+        (Home, Roaming, 5),
+        (Roaming, Home, 5),
+        (Home, Home, 1),
+    ] {
+        let outs = [r.modem.set_voice_state(voice), r.modem.set_data_state(data), r.modem.set_voice_state(voice), r.modem.network_status()];
+        for name in NAMES {
+            for out in &outs[1..] {
+                assert_eq!(state(&find(&r.read(out), name).expect(name)), reported, "+{name}, voice {voice:?}, data {data:?}");
+            }
+            assert_eq!(state(&r.cmd(&format!("AT+{name}?"), name)), reported, "AT+{name}?, voice {voice:?}, data {data:?}");
+        }
+        assert_eq!((r.modem.voice_state(), r.modem.data_state()), (voice, data), "`gsm status` keeps them apart");
+    }
+    r.modem.set_data_state(Unregistered);
+    r.modem.call_incoming("5551234").expect("a call still rings with data off");
+
+    r.modem.set_reference_ril(true);
+    let out = r.modem.set_data_state(Searching);
+    let lines = r.read(&out);
+    assert!(find(&lines, "CREG").is_none(), "voice didn't change: {lines:?}");
+    assert_eq!(state(&find(&lines, "CGREG").expect("CGREG")), 2);
+    let ask = |r: &mut Rig, at: &[u8]| String::from_utf8(r.modem.input(at)).expect("ascii");
+    assert!(ask(&mut r, b"AT+CREG?\r").starts_with("+CREG: 2,1,"), "voice is still home");
+    assert!(ask(&mut r, b"AT+CGREG?\r").starts_with("+CGREG: 2,2,"), "data is searching");
+}
+
 #[test]
 fn partial_input_is_buffered() {
     let mut m = Modem::new();

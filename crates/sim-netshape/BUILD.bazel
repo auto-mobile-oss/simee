@@ -12,4 +12,8 @@ simee_library(
         "//crates/sim-core:simee-core",
         "//crates/sim-hostclock:simee-hostclock",
     ],
+    integration = {
+        "native": "tests/native.rs",
+        "plain_routing": "tests/plain_routing.rs",
+    },
 )

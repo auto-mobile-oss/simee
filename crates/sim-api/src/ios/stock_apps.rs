@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::already;
+use sim_core::error_detail::{app_failure, coded};
 use sim_core::platform::Platform;
 use sim_coresim::{Device, SimCall};
 
 use super::stock_settings::{native_check, simctl_within};
 use super::{Session, booted_with_simctl, stock_app_records, terminate_found_nothing};
-use crate::params::{err, need_str, pairs, strings};
+use crate::params::{err, need_str, opt_bool, pairs, strings};
 use crate::refuse_early::{bundle_id, launch_flags};
 
 /// How long `simctl install` may take: a large app on a loaded host copies for minutes.
@@ -27,12 +28,23 @@ fn simctl_terminate(d: &Device, bundle: &str) -> Result<(), String> {
     simctl_within(d, "terminate", &[Some("terminate"), None, Some(bundle)], LIMIT).map(drop)
 }
 
+fn install_failed(e: impl std::fmt::Display) -> String {
+    app_failure("app_install_failed", e)
+}
+
+fn launch_failed(e: impl std::fmt::Display) -> String {
+    app_failure("app_launch_failed", e)
+}
+
 /// `install` on iOS by the path `backend` asks for.
 pub(super) fn install(s: &mut Session, p: &Value) -> Result<Value, String> {
-    for key in ["paths", "downgrade", "grant_all", "test", "user", "existing", "bundle", "signing_sha256", "allow_destructive_recovery"] {
+    for key in ["paths", "downgrade", "grant_all", "test", "user", "bundle", "signing_sha256", "allow_destructive_recovery"] {
         if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false) && *v != json!([])) {
             return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
         }
+    }
+    if p.get("existing").is_some_and(|v| !v.is_null()) {
+        return reset_existing(s, p);
     }
     need_str(p, "path")?;
     crate::backend::run(
@@ -43,7 +55,9 @@ pub(super) fn install(s: &mut Session, p: &Value) -> Result<Value, String> {
         |_| None,
         (
             |s: &mut Session| native_check(s, p, SimCall::Install),
-            |_: &mut Session, d: Device| install_with(&d, p, |path| d.install(path).map_err(err), |id| d.terminate(id).map_err(err)),
+            |_: &mut Session, d: Device| {
+                install_with(&d, p, |path| d.install(path).map_err(install_failed), |id| d.terminate(id).map_err(err))
+            },
         ),
         (
             |s: &mut Session| booted_with_simctl(s, p),
@@ -51,11 +65,61 @@ pub(super) fn install(s: &mut Session, p: &Value) -> Result<Value, String> {
                 let put = |path: &str| {
                     // simctl takes a path from its own directory, which is this process's.
                     if !Path::new(path).exists() {
-                        return Err(format!("no such app bundle: {path}"));
+                        return Err(coded("bad_request", format!("no such app bundle: {path}")));
                     }
-                    simctl_within(&d, "install", &[Some("install"), None, Some(path)], INSTALL_LIMIT).map(drop)
+                    simctl_within(&d, "install", &[Some("install"), None, Some(path)], INSTALL_LIMIT).map(drop).map_err(install_failed)
                 };
                 install_with(&d, p, put, |id| simctl_terminate(&d, id))
+            },
+        ),
+    )
+}
+
+/// The app `install {existing, reset_data}` clears (#5513). Without `reset_data` there is nothing to do:
+/// an iOS device has no other user to install an app from.
+fn existing_app(p: &Value) -> Result<&str, String> {
+    let id = need_str(p, "existing")?;
+    if p.get("path").is_some_and(|v| !v.is_null()) {
+        return Err("`existing` names an app the device already has: it takes no `path`".into());
+    }
+    if opt_bool(p, "if_changed")?.unwrap_or(false) {
+        return Err("`if_changed` compares an app's files (`path`), which `existing` has none of".into());
+    }
+    if !opt_bool(p, "reset_data")?.unwrap_or(false) {
+        return Err(
+            "`existing` on an iOS device goes with `reset_data: true`, which clears that app's data (to install an app, give `path`)"
+                .into(),
+        );
+    }
+    Ok(id)
+}
+
+/// `install {existing, reset_data}`: an installed app's data cleared, by the path `backend` asks for.
+fn reset_existing(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let id = existing_app(p)?;
+    let missing = || coded("app_not_installed", format!("`{id}` isn't installed on this device: `apps` lists the bundle ids that are"));
+    crate::backend::run(
+        "install",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
+        (
+            |s: &mut Session| native_check(s, p, SimCall::Terminate),
+            |_: &mut Session, d: Device| {
+                if !d.installed_apps().map_err(err)?.iter().any(|a| a == id) {
+                    return Err(missing());
+                }
+                crate::install_check::reset_ios(Path::new(&d.data_path()), id, |id| drop(d.terminate(id)))
+            },
+        ),
+        (
+            |s: &mut Session| booted_with_simctl(s, p),
+            |_: &mut Session, d: Device| {
+                if !stock_app_records(&d)?.iter().any(|a| a["CFBundleIdentifier"] == id) {
+                    return Err(missing());
+                }
+                crate::install_check::reset_ios(Path::new(&d.data_path()), id, |id| drop(simctl_terminate(&d, id)))
             },
         ),
     )
@@ -181,7 +245,7 @@ fn launch_with(
     start: impl FnOnce(&str, &[String], &[(String, String)], bool) -> Result<i32, String>,
 ) -> Result<Value, String> {
     let bundle = bundle_id(p)?;
-    super::refuse_being_updated(d, bundle)?;
+    super::refuse_being_updated(d, bundle).map_err(launch_failed)?;
     let launch = launch_flags(p)?;
     let mut env = pairs(p, "env");
     if launch.shaped {
@@ -200,12 +264,12 @@ fn launch_with(
     super::add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || super::app_shim(d))?;
     let wait_alive = launch.wait_alive_ms;
     let pid = start(bundle, &strings(p, "args"), &env, launch.restart)
-        .map_err(|e| sim_core::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle)))?;
+        .map_err(|e| launch_failed(sim_core::ios_error_text::launch_failed(bundle, &e, || super::is_installed(d, bundle))))?;
     // An app that dies at once still gets a pid from the service (#4203): watch it.
     let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
     let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
     if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
-        return Err(sim_core::launch::exited_message(bundle, pid, after));
+        return Err(launch_failed(sim_core::launch::exited_message(bundle, pid, after)));
     }
     if !nav_reader {
         return Ok(json!({"pid": pid}));
@@ -226,7 +290,23 @@ fn launch_with(
 
 #[cfg(test)]
 mod tests {
-    use super::launched_pid;
+    use serde_json::json;
+
+    use super::{existing_app, launched_pid};
+
+    #[test]
+    fn existing_clears_data_and_nothing_else() {
+        assert_eq!(existing_app(&json!({"existing": "com.a", "reset_data": true})), Ok("com.a"));
+        for (p, why) in [
+            (json!({"existing": "com.a"}), "goes with `reset_data: true`"),
+            (json!({"existing": "com.a", "reset_data": true, "path": "/a.app"}), "takes no `path`"),
+            (json!({"existing": "com.a", "reset_data": true, "if_changed": true}), "has none of"),
+            (json!({"existing": "com.a", "reset_data": "yes"}), "reset_data"),
+            (json!({"existing": 3, "reset_data": true}), "existing"),
+        ] {
+            assert!(existing_app(&p).expect_err("refused").contains(why), "{p}");
+        }
+    }
 
     #[test]
     fn the_pid_a_launch_prints_follows_its_bundle_id() {

@@ -20,6 +20,9 @@
 //! - **Blobs** come back as `{"base64": …}` (as `params` take them): `sqlite3`'s `-json` prints a blob as
 //!   a string, indistinguishable from text and lossy, so the output is `-quote -header`'s SQL literals
 //!   ([`parse_sets`]).
+//! - **Core Data** (iOS, #2518): `db_query {core_data: true}` puts the store's entities in reach of the SQL by
+//!   their own names, and `db_tables` names the entity of each table and the attribute of each column.
+//!   Both come from the model the store keeps in itself ([`sim_core::core_data`]).
 //! - **Limits**: `limit` rows (default [`DEFAULT_LIMIT`], at most [`MAX_LIMIT`]); `sqlite3`'s
 //!   output goes through `head`, so a large table stops the shell once the limit is passed rather
 //!   than printing all of it, and the result says `truncated`.
@@ -46,6 +49,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::core_data;
 use sim_core::db_stamp::{self, DbStamp};
 use sim_core::platform::Platform;
 
@@ -240,6 +244,7 @@ pub(crate) struct Request<'a> {
     if_changed: Option<&'a str>,
     snapshot: bool,
     stop: bool,
+    core_data: bool,
 }
 
 /// `method`'s parameters on `platform`, read before anything runs: the app, then what each method
@@ -247,8 +252,17 @@ pub(crate) struct Request<'a> {
 /// a parked device is unparked.
 pub(crate) fn request<'a>(platform: Platform, method: &str, p: &'a Value) -> Result<Request<'a>, String> {
     let app = need_str(p, "bundle_id")?;
-    let mut req =
-        Request { app, path: "", sql: "", params: Vec::new(), limit: DEFAULT_LIMIT, if_changed: None, snapshot: false, stop: false };
+    let mut req = Request {
+        app,
+        path: "",
+        sql: "",
+        params: Vec::new(),
+        limit: DEFAULT_LIMIT,
+        if_changed: None,
+        snapshot: false,
+        stop: false,
+        core_data: false,
+    };
     match method {
         "db_list" => {}
         "db_tables" => {
@@ -260,6 +274,10 @@ pub(crate) fn request<'a>(platform: Platform, method: &str, p: &'a Value) -> Res
             req.params = bound(p.get("params"))?;
             req.limit = limit(p)?;
             req.if_changed = if_changed(p)?;
+            req.core_data = opt_bool(p, "core_data")?.unwrap_or(false);
+            if req.core_data && platform == Platform::Android {
+                return Err("`core_data` is iOS's: Android has no Core Data stores".into());
+            }
             req.path = need_str(p, "path")?;
             req.snapshot = opt_bool(p, "snapshot")?.unwrap_or(false);
         }
@@ -283,7 +301,7 @@ pub(crate) fn request<'a>(platform: Platform, method: &str, p: &'a Value) -> Res
 
 /// Answers `method` on `target`. Every parameter is read before anything runs.
 pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result<Value, String> {
-    let Request { app, path, sql, params, limit, if_changed, snapshot, stop } = request(target.platform(), method, p)?;
+    let Request { app, path, sql, params, limit, if_changed, snapshot, stop, core_data } = request(target.platform(), method, p)?;
     match method {
         "db_list" => {
             let files = target.list(app)?;
@@ -305,7 +323,12 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             let snapshot = snapshot_dir(target, snapshot)?;
             let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
             let (sets, _, _) = run_plan(target, app, &at, &plan)?;
-            Ok(Value::Array(tables(sets.into_iter().next().unwrap_or_default())))
+            let mut tables = tables(sets.into_iter().next().unwrap_or_default());
+            // A store whose model can't be read still has its tables.
+            if let Ok(Some(store)) = core_data_store(target, app, &at, &plan, &tables) {
+                name_entities(&mut tables, &store);
+            }
+            Ok(Value::Array(tables))
         }
         "db_query" => {
             let at = target.locate(app, path)?;
@@ -316,9 +339,13 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             {
                 return Ok(json!({"unchanged": true, "token": stamp.token()}));
             }
-            let plan = Plan { sql: vec![sql.into()], params, write: false, head: Some(READ_BYTES), snapshot };
+            let (sql, left_out) = if core_data { entity_sql(target, app, &at, &snapshot, sql)? } else { (sql.to_owned(), None) };
+            let plan = Plan { sql: vec![sql], params, write: false, head: Some(READ_BYTES), snapshot };
             let (sets, stamp, cut) = run_plan(target, app, &at, &plan)?;
             let mut out = query_result(sets, limit);
+            if let Some(why) = left_out {
+                out["note"] = json!(out["note"].as_str().map_or_else(|| why.clone(), |note| format!("{note}; {why}")));
+            }
             // The stream was cut at the byte bound: rows past it were never read.
             out["truncated"] = json!(out["truncated"] == json!(true) || cut);
             out["token"] = stamp.map(|s| s.token()).into();
@@ -331,6 +358,86 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
                 Plan { sql: vec![BEFORE_SQL.into(), sql.into(), CHANGES_SQL.into()], params, write: true, head: None, snapshot: None };
             let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(exec_result(target.platform(), sets, limit, state))
+        }
+    }
+}
+
+/// The entities of the Core Data store at `at`, whose `tables` were just read as `plan` reads; `None`
+/// when it isn't one.
+fn core_data_store(
+    target: &mut dyn Target,
+    app: &str,
+    at: &Located,
+    plan: &Plan,
+    tables: &[Value],
+) -> Result<Option<core_data::Store>, String> {
+    let has = |name: &str| tables.iter().any(|t| t["name"] == name);
+    if target.platform() != Platform::Ios || !has(core_data::MODEL_TABLE) || !has(core_data::ENTITY_TABLE) {
+        return Ok(None);
+    }
+    let sql = vec![
+        format!("SELECT Z_ENT AS id, Z_NAME AS name FROM {}", core_data::ENTITY_TABLE),
+        format!("SELECT Z_CONTENT AS model FROM {} LIMIT 1", core_data::MODEL_TABLE),
+    ];
+    let (sets, _, _) = run_plan(target, app, at, &Plan { sql, ..plan.clone() })?;
+    let [entities, model] = sets.as_slice() else { return Err("the store's model didn't read".into()) };
+    let ids: Vec<(i64, String)> =
+        entities.rows.iter().filter_map(|row| Some((row.first()?.as_i64()?, row.get(1)?.as_str()?.to_owned()))).collect();
+    let content = model.rows.first().and_then(|row| row.first()).and_then(|v| v["base64"].as_str()).ok_or("the store holds no model")?;
+    let content =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, content).map_err(|e| format!("the store's model: {e}"))?;
+    let tables: Vec<(String, Vec<String>)> = tables
+        .iter()
+        .filter_map(|t| {
+            let columns = t["columns"].as_array()?.iter().filter_map(|c| c["name"].as_str().map(str::to_owned)).collect();
+            Some((t["name"].as_str()?.to_owned(), columns))
+        })
+        .collect();
+    Ok(Some(core_data::Store::new(&core_data::Model::read(&content)?, &ids, &tables)))
+}
+
+/// `sql` over the entities it names (`db_query {core_data: true}`), and which of their attributes it
+/// can't have.
+fn entity_sql(
+    target: &mut dyn Target,
+    app: &str,
+    at: &Located,
+    snapshot: &Option<String>,
+    sql: &str,
+) -> Result<(String, Option<String>), String> {
+    let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot: snapshot.clone() };
+    let (sets, _, _) = run_plan(target, app, at, &plan)?;
+    let tables = tables(sets.into_iter().next().unwrap_or_default());
+    let store = core_data_store(target, app, at, &plan, &tables)?
+        .ok_or("`core_data`: this database isn't a Core Data store that keeps its model (it has no Z_MODELCACHE table)")?;
+    let (sql, named) = store.sql(sql);
+    let left_out: Vec<String> = named.iter().flat_map(|e| e.ambiguous.iter().map(|a| format!("{}.{a}", e.name))).collect();
+    let note = (!left_out.is_empty()).then(|| {
+        format!(
+            "not readable by name: {} (another entity of the same table has an attribute of that name, and the store doesn't say \
+             whose column is whose; query the numbered columns themselves)",
+            left_out.join(", ")
+        )
+    });
+    Ok((sql, note))
+}
+
+/// Adds to [`tables`]' entries what a Core Data store calls them: a table's `entities`, a column's
+/// `attribute` with its `attribute_type`, or the entity a `relationship` leads to.
+fn name_entities(tables: &mut [Value], store: &core_data::Store) {
+    for table in tables {
+        let of: Vec<&core_data::Entity> = store.entities.iter().filter(|e| table["name"] == e.table.as_str()).collect();
+        if of.is_empty() {
+            continue;
+        }
+        table["entities"] = of.iter().map(|e| e.name.as_str()).collect();
+        for column in table["columns"].as_array_mut().into_iter().flatten() {
+            let Some(known) = of.iter().flat_map(|e| &e.columns).find(|c| column["name"] == c.column.as_str()) else { continue };
+            column["attribute"] = json!(known.name);
+            match &known.kind {
+                core_data::Kind::ToOne(entity) => column["relationship"] = json!(entity),
+                kind => column["attribute_type"] = json!(kind.type_name()),
+            }
         }
     }
 }

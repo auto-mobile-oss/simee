@@ -8,9 +8,8 @@
 //! Dropping the [`Waker`] makes the [`Wakeup`] read ready for good (end of stream): the
 //! shutdown signal a thread sleeping with no timeout needs.
 //!
-//! This is the portable wakeup. The Linux-only device backends keep their eventfds
-//! (`vhost_user`, `vfio_user`, KVM's ioeventfd): those protocols pass eventfds between
-//! processes and have no Windows peer.
+//! This is the portable wakeup. What KVM rings itself (its ioeventfd) keeps an eventfd: Linux only,
+//! with no Windows peer.
 use std::io::{self, Read, Write};
 
 #[cfg(unix)]

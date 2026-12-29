@@ -196,8 +196,7 @@ impl MmioDevice for PciHost {
     }
 }
 
-/// One function's config space on its own, for a transport that delivers config cycles itself
-/// (vfio-user: the frontend forwards every config read and write).
+/// One function's config space on its own: [`PciBus`] hands it the config cycles for its slot.
 pub struct ConfigSpace {
     f: FnState,
     /// Interrupt pin (1 = INTA; 0: none) and the line the guest writes there.

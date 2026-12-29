@@ -4,11 +4,20 @@
 //! and are skipped by count. `threadtime` has no year (`MM-DD HH:MM:SS.mmm`): the order of two
 //! stamps is the shorter way round the year, so a feed read across New Year's Eve goes on, and
 //! [`Cursor::since_arg`] names the year `-T` needs for a cursor from December read in January.
+//!
+//! The cursor also holds the boot it was read under (#2469). The log is in memory, so after a
+//! reboot everything in it is new, whatever its stamps ([`Cursor::start`]).
+
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-const PREFIX: &str = "l1|";
+/// A cursor with a boot id, `l2|<boot>|<time>|<seen>`.
+const PREFIX: &str = "l2|";
+
+/// A cursor without one, `l1|<time>|<seen>`: from before boot ids, or of a guest whose id can't be read.
+const NO_BOOT: &str = "l1|";
 
 /// The length of a stamp, `MM-DD HH:MM:SS.mmm`.
 const STAMP_LEN: usize = 18;
@@ -20,6 +29,24 @@ pub struct Cursor {
     pub time: String,
     /// How many lines with that stamp were seen.
     pub seen: usize,
+    /// The guest's boot id when it was read; empty when unknown.
+    pub boot: String,
+}
+
+/// Where one read of the log starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Where the log stands: no line is answered.
+    Now,
+    /// The oldest line held.
+    Oldest,
+    After(Cursor),
+}
+
+/// A boot id as a guest prints it, or empty when `text` isn't one.
+pub fn boot_id(text: &str) -> &str {
+    let id = text.trim();
+    if id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') { id } else { "" }
 }
 
 impl Cursor {
@@ -27,14 +54,29 @@ impl Cursor {
         let bad = || format!("`cursor` {text:?} isn't one `logs_watch` answered; call without a cursor to start");
         let raw = URL_SAFE_NO_PAD.decode(text).map_err(|_| bad())?;
         let raw = String::from_utf8(raw).map_err(|_| bad())?;
-        let rest = raw.strip_prefix(PREFIX).ok_or_else(bad)?;
+        let (boot, rest) = match raw.strip_prefix(PREFIX) {
+            Some(rest) => rest.split_once('|').filter(|(boot, _)| !boot.is_empty() && boot_id(boot) == *boot).ok_or_else(bad)?,
+            None => ("", raw.strip_prefix(NO_BOOT).ok_or_else(bad)?),
+        };
         let (time, seen) = rest.rsplit_once('|').ok_or_else(bad)?;
         key(time).ok_or_else(bad)?;
-        Ok(Cursor { time: time.to_owned(), seen: seen.parse().map_err(|_| bad())? })
+        Ok(Cursor { time: time.to_owned(), seen: seen.parse().map_err(|_| bad())?, boot: boot.to_owned() })
     }
 
     pub fn encode(&self) -> String {
-        URL_SAFE_NO_PAD.encode(format!("{PREFIX}{}|{}", self.time, self.seen))
+        let at = format!("{}|{}", self.time, self.seen);
+        URL_SAFE_NO_PAD.encode(if self.boot.is_empty() { format!("{NO_BOOT}{at}") } else { format!("{PREFIX}{}|{at}", self.boot) })
+    }
+
+    /// Where a read from this cursor starts on a guest whose boot is `boot` (empty: unknown) and
+    /// whose clock says `now`, a stamp cut to the second: the oldest line after a reboot, and where
+    /// the log stands when the cursor is ahead of the clock, which was set back.
+    pub fn start(self, boot: &str, now: &str) -> Start {
+        if !self.boot.is_empty() && !boot.is_empty() && self.boot != boot {
+            return Start::Oldest;
+        }
+        let ahead = key(now).zip(key(&self.time)).is_some_and(|(now, at)| order(until(now, Duration::ZERO), at).is_gt());
+        if ahead { Start::Now } else { Start::After(self) }
     }
 
     /// The argument of `logcat -T` that reads from this cursor, given the guest's `today`
@@ -89,6 +131,11 @@ fn order(a: u64, b: u64) -> std::cmp::Ordering {
     }
 }
 
+/// The latest a line can be stamped `elapsed` after the clock said `now` (cut to the second).
+fn until(now: u64, elapsed: Duration) -> u64 {
+    (now + 1000 + u64::try_from(elapsed.as_millis()).unwrap_or(0)) % YEAR_MS
+}
+
 /// A line's stamp, when it is a `threadtime` line (logcat's `--------- beginning of` banners
 /// aren't).
 pub fn stamp(line: &str) -> Option<&str> {
@@ -96,51 +143,73 @@ pub fn stamp(line: &str) -> Option<&str> {
     key(s).map(|_| s)
 }
 
-/// The lines of `lines` (logcat's output, oldest first) after `cursor`, at most `max`, and the
-/// cursor after them. Without a cursor nothing is answered: the call only says where the log
-/// stands (the newest stamp of `lines` and how many lines carry it), so a caller sees what is logged
-/// from now on and reads `logs` for the past. With no line to move it, the cursor stays as it was.
-pub fn page(lines: &[String], cursor: Option<&Cursor>, max: usize) -> Page {
-    let stamped = lines.iter().filter_map(|l| stamp(l).map(|s| (s, l)));
-    let Some(from) = cursor else {
-        let mut newest: Option<Cursor> = None;
-        for (s, _) in stamped {
-            newest = match newest {
-                Some(c) if c.time == s => Some(Cursor { time: c.time, seen: c.seen + 1 }),
-                Some(c) if order(key(&c.time).unwrap_or(0), key(s).unwrap_or(0)).is_lt() => Some(c),
-                _ => Some(Cursor { time: s.to_owned(), seen: 1 }),
-            };
+/// The lines of `lines` (logcat's output, oldest first) from `start`, at most `max`, and the
+/// cursor after them (its boot left empty). [`Start::Now`] answers no line: the call only says where
+/// the log stands (the newest stamp of `lines` and how many lines carry it), so a caller sees what is
+/// logged from now on and reads `logs` for the past. With no line to move it, the cursor stays as it
+/// was. `now` is the guest's clock and how long ago it was read: a line stamped later is from before
+/// the clock was set back, and is left out until the clock reaches it, so that no cursor is ahead of the clock.
+pub fn page(lines: &[String], start: &Start, max: usize, now: (&str, Duration)) -> Page {
+    let latest = key(now.0).map(|k| until(k, now.1));
+    let past = |s: &str| latest.is_none_or(|latest| order(latest, key(s).unwrap_or(0)).is_le());
+    let stamped = lines.iter().filter_map(|l| stamp(l).map(|s| (s, l))).filter(|(s, _)| past(s));
+    let cursor = |time: &str, seen| Cursor { time: time.to_owned(), seen, boot: String::new() };
+    let from = match start {
+        Start::Now => {
+            let mut newest: Option<Cursor> = None;
+            for (s, _) in stamped {
+                newest = match newest {
+                    Some(c) if c.time == s => Some(Cursor { seen: c.seen + 1, ..c }),
+                    Some(c) if order(key(&c.time).unwrap_or(0), key(s).unwrap_or(0)).is_lt() => Some(c),
+                    _ => Some(cursor(s, 1)),
+                };
+            }
+            return Page { lines: Vec::new(), cursor: newest };
         }
-        return Page { lines: Vec::new(), cursor: newest };
+        Start::Oldest => None,
+        Start::After(from) => Some((from, key(&from.time).unwrap_or(0))),
     };
-    let at = key(&from.time).unwrap_or(0);
     let mut skipped = 0;
     let mut out: Vec<String> = Vec::new();
     let mut last: Option<Cursor> = None;
     for (s, line) in stamped {
-        match order(at, key(s).unwrap_or(0)) {
-            std::cmp::Ordering::Less => continue,
-            std::cmp::Ordering::Equal if s == from.time && skipped < from.seen => {
-                skipped += 1;
-                continue;
+        // How many lines with this stamp were seen before this page.
+        let mut seen = 0;
+        if let Some((from, at)) = from {
+            match order(at, key(s).unwrap_or(0)) {
+                std::cmp::Ordering::Less => continue,
+                std::cmp::Ordering::Equal if skipped < from.seen => {
+                    skipped += 1;
+                    continue;
+                }
+                std::cmp::Ordering::Equal => seen = from.seen,
+                std::cmp::Ordering::Greater => {}
             }
-            _ => {}
         }
         if out.len() == max {
             break;
         }
         out.push(line.clone());
         last = match last {
-            Some(c) if c.time == s => Some(Cursor { time: c.time, seen: c.seen + 1 }),
-            _ => Some(Cursor { time: s.to_owned(), seen: 1 + if s == from.time { from.seen } else { 0 } }),
+            Some(c) if c.time == s => Some(Cursor { seen: c.seen + 1, ..c }),
+            _ => Some(cursor(s, seen + 1)),
         };
     }
-    Page { lines: out, cursor: Some(last.unwrap_or_else(|| from.clone())) }
+    Page { lines: out, cursor: last.or_else(|| from.map(|(from, _)| from.clone())) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read under a clock later than every line of these tests' logs, or without one.
+    fn page(lines: &[String], cursor: Option<&Cursor>, max: usize) -> Page {
+        super::page(lines, &cursor.map_or(Start::Now, |c| Start::After(c.clone())), max, ("", Duration::ZERO))
+    }
+
+    fn at(time: &str, seen: usize) -> Cursor {
+        Cursor { time: time.into(), seen, boot: String::new() }
+    }
 
     fn l(stamp: &str, msg: &str) -> String {
         format!("{stamp}  1000  1000 I Tag: {msg}")
@@ -152,7 +221,7 @@ mod tests {
 
     #[test]
     fn cursor_round_trips_and_rejects_others() {
-        let c = Cursor { time: "12-31 23:59:59.999".into(), seen: 3 };
+        let c = at("12-31 23:59:59.999", 3);
         assert_eq!(Cursor::parse(&c.encode()), Ok(c));
         for bad in ["", "f2|x|1", "bm90IGEgY3Vyc29y", "!!"] {
             assert!(Cursor::parse(bad).expect_err(bad).contains("logs_watch"), "{bad}");
@@ -168,7 +237,7 @@ mod tests {
         with_banner.extend(all);
         let p = page(&with_banner, None, 10);
         assert!(p.lines.is_empty());
-        assert_eq!(p.cursor, Some(Cursor { time: "11-26 09:00:01.000".into(), seen: 2 }));
+        assert_eq!(p.cursor, Some(at("11-26 09:00:01.000", 2)));
         assert_eq!(page(&[], None, 10).cursor, None);
     }
 
@@ -176,15 +245,15 @@ mod tests {
     fn a_same_timestamp_burst_is_delivered_once_across_polls() {
         let t = "11-26 09:00:01.000";
         let first = lines(&[(t, "a"), (t, "b")]);
-        let p = page(&first, Some(&Cursor { time: "11-26 09:00:00.000".into(), seen: 0 }), 10);
+        let p = page(&first, Some(&at("11-26 09:00:00.000", 0)), 10);
         assert_eq!(p.lines.len(), 2);
         let cursor = p.cursor.expect("cursor");
-        assert_eq!(cursor, Cursor { time: t.into(), seen: 2 });
+        assert_eq!(cursor, at(t, 2));
         // `-T` returns the two again, and a third arrives at the same millisecond, then a later one.
         let second = lines(&[(t, "a"), (t, "b"), (t, "c"), ("11-26 09:00:02.000", "d")]);
         let p = page(&second, Some(&cursor), 10);
         assert_eq!(p.lines, lines(&[(t, "c"), ("11-26 09:00:02.000", "d")]));
-        assert_eq!(p.cursor, Some(Cursor { time: "11-26 09:00:02.000".into(), seen: 1 }));
+        assert_eq!(p.cursor, Some(at("11-26 09:00:02.000", 1)));
         // Nothing new: the cursor stays and no line comes twice.
         let again = page(&second, p.cursor.as_ref(), 10);
         assert!(again.lines.is_empty());
@@ -195,7 +264,7 @@ mod tests {
     fn the_cap_stops_inside_a_burst_and_the_next_read_goes_on() {
         let t = "11-26 09:00:01.000";
         let all = lines(&[(t, "a"), (t, "b"), (t, "c")]);
-        let start = Cursor { time: "11-26 09:00:00.000".into(), seen: 0 };
+        let start = at("11-26 09:00:00.000", 0);
         let p = page(&all, Some(&start), 2);
         assert_eq!(p.lines.len(), 2);
         let rest = page(&all, p.cursor.as_ref(), 2);
@@ -204,7 +273,7 @@ mod tests {
 
     #[test]
     fn year_rollover_keeps_the_order() {
-        let cursor = Cursor { time: "12-31 23:59:59.999".into(), seen: 1 };
+        let cursor = at("12-31 23:59:59.999", 1);
         let all = lines(&[
             ("12-31 23:59:59.998", "old"),
             ("12-31 23:59:59.999", "seen"),
@@ -213,9 +282,9 @@ mod tests {
         ]);
         let p = page(&all, Some(&cursor), 10);
         assert_eq!(p.lines, lines(&[("12-31 23:59:59.999", "same ms"), ("01-01 00:00:00.001", "new")]));
-        assert_eq!(p.cursor, Some(Cursor { time: "01-01 00:00:00.001".into(), seen: 1 }));
+        assert_eq!(p.cursor, Some(at("01-01 00:00:00.001", 1)));
         // And from January on, the cursor's `-T` names last year.
-        let c = Cursor { time: "12-31 23:59:59.999".into(), seen: 1 };
+        let c = at("12-31 23:59:59.999", 1);
         assert_eq!(c.since_arg((2027, 1, 1)), "2026-12-31 23:59:59.999");
         assert_eq!(c.since_arg((2026, 12, 31)), "2026-12-31 23:59:59.999");
         assert_eq!(p.cursor.expect("cursor").since_arg((2027, 1, 1)), "2027-01-01 00:00:00.001");
@@ -230,5 +299,62 @@ mod tests {
         ] {
             assert!(text.lines().all(|l| stamp(l).is_none()));
         }
+    }
+
+    #[test]
+    fn a_cursor_holds_its_boot_and_one_from_before_still_reads() {
+        let c = Cursor { boot: "5a1c0f3e-0001".into(), ..at("12-09 09:00:01.000", 2) };
+        assert_eq!(Cursor::parse(&c.encode()), Ok(c.clone()));
+        // The format from before boot ids, which is also what an unknown boot is written as.
+        let old = URL_SAFE_NO_PAD.encode("l1|12-09 09:00:01.000|2");
+        assert_eq!(Cursor::parse(&old), Ok(at("12-09 09:00:01.000", 2)));
+        assert_eq!(at("12-09 09:00:01.000", 2).encode(), old);
+        for bad in ["l2|12-09 09:00:01.000|2", "l2||12-09 09:00:01.000|2", "l2|no id|12-09 09:00:01.000|2"] {
+            assert!(Cursor::parse(&URL_SAFE_NO_PAD.encode(bad)).is_err(), "{bad}");
+        }
+        assert_eq!((boot_id(" 5a1c-0f\n"), boot_id("cat: no such file"), boot_id("")), ("5a1c-0f", "", ""));
+    }
+
+    #[test]
+    fn a_new_boot_reads_from_the_oldest_line_and_a_clock_set_back_from_now() {
+        let c = Cursor { boot: "b1".into(), ..at("12-09 09:00:01.900", 1) };
+        let now = "12-09 09:00:05.000";
+        assert_eq!(c.clone().start("b2", now), Start::Oldest);
+        assert_eq!(c.clone().start("b1", now), Start::After(c.clone()));
+        assert_eq!(c.clone().start("", now), Start::After(c.clone()), "a boot that can't be read is no reboot");
+        assert_eq!(at(&c.time, 1).start("b2", now), Start::After(at(&c.time, 1)), "nor is a cursor without one");
+        assert_eq!(c.clone().start("b1", "12-09 09:00:01.000"), Start::After(c.clone()), "the same second");
+        assert_eq!(c.start("b1", "12-09 09:00:00.000"), Start::Now);
+        let december = at("12-31 23:59:59.999", 1);
+        assert_eq!(december.clone().start("", "01-01 00:00:00.000"), Start::After(december), "a new year isn't a step back");
+        let january = at("01-01 00:00:03.000", 1);
+        assert_eq!(january.start("", "12-31 23:59:00.000"), Start::Now, "a step back across it is");
+    }
+
+    #[test]
+    fn a_new_boots_log_is_answered_from_its_oldest_line_a_page_at_a_time() {
+        let t = "12-09 09:00:01.000";
+        let all = lines(&[("12-09 09:00:00.000", "a"), (t, "b"), (t, "c")]);
+        let clock = ("12-09 09:00:05.000", Duration::ZERO);
+        let p = super::page(&all, &Start::Oldest, 2, clock);
+        assert_eq!((p.lines, p.cursor.clone()), (all[..2].to_vec(), Some(at(t, 1))));
+        assert_eq!(super::page(&all, &Start::After(p.cursor.expect("cursor")), 2, clock).lines, all[2..]);
+        assert_eq!(super::page(&[], &Start::Oldest, 2, clock), Page { lines: Vec::new(), cursor: None });
+    }
+
+    #[test]
+    fn lines_from_before_a_clock_was_set_back_never_put_a_cursor_ahead_of_it() {
+        // Logged at 10:00, then the clock went back to 09:00.
+        let all = lines(&[("12-09 10:00:00.000", "before"), ("12-09 09:00:01.000", "after")]);
+        let clock = ("12-09 09:00:05.000", Duration::ZERO);
+        let now = super::page(&all, &Start::Now, 10, clock).cursor.expect("cursor");
+        assert_eq!(now, at("12-09 09:00:01.000", 1));
+        let next = super::page(&all, &Start::After(now.clone()), 10, clock);
+        assert_eq!((next.lines, next.cursor), (Vec::new(), Some(now)));
+        // A line logged while a call waits is later than the clock it read, by at most the wait.
+        let later = lines(&[("12-09 09:00:08.500", "new")]);
+        let from = Start::After(at("12-09 09:00:01.000", 1));
+        assert!(super::page(&later, &from, 10, clock).lines.is_empty());
+        assert_eq!(super::page(&later, &from, 10, (clock.0, Duration::from_secs(3))).lines, later);
     }
 }

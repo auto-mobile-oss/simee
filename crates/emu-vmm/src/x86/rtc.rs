@@ -43,6 +43,11 @@ const REG_D: u8 = 0x0d;
 /// The century byte (`FADT.CENTURY` names it where a firmware sets it; QEMU's too).
 const CENTURY: u8 = 0x32;
 
+/// The alarm's day of the month and its month, which the FADT names for a guest that may sleep: with them an alarm can be up to a year
+/// ahead. 0, as they start, is any.
+pub const MDAY_ALARM: u8 = 0x7d;
+pub const MONTH_ALARM: u8 = 0x7e;
+
 const A_UIP: u8 = 0x80;
 const B_SET: u8 = 0x80;
 const B_PIE: u8 = 0x40;
@@ -59,6 +64,8 @@ const D_VRT: u8 = 0x80;
 const NS: i128 = 1_000_000_000;
 /// Seconds in a day.
 const DAY: i64 = 86_400;
+/// How far ahead an alarm is looked for, in days.
+const YEAR_DAYS: i64 = 366;
 /// How long before each second's update register A reports it in progress (the MC146818's
 /// 244 us window), in nanoseconds.
 const UIP_NS: i128 = 244_000;
@@ -275,13 +282,33 @@ impl State {
         Some(NS / hz)
     }
 
-    fn alarm_matches(&self, c: &Civil) -> bool {
+    /// The first second after `from` (Unix time) that the alarm registers match, within a year.
+    fn next_alarm(&self, from: i64) -> Option<i64> {
         let field = |reg: u8, now: u8| {
             let a = self.ram[usize::from(reg)];
             // 0b11xxxxxx is "don't care".
             a & 0xc0 == 0xc0 || a == now
         };
-        field(SEC_ALARM, self.encode(c.sec)) && field(MIN_ALARM, self.encode(c.min)) && field(HOUR_ALARM, self.encode_hour(c.hour))
+        let date = |reg: u8, now: u8| self.ram[usize::from(reg)] == 0 || field(reg, now);
+        let after = from + 1;
+        let today = after.div_euclid(DAY);
+        // The first matching time of a day from its second `start` on.
+        let first = |start: i64| {
+            let hours = (0..24u8).filter(|&h| field(HOUR_ALARM, self.encode_hour(h)));
+            let mins = || (0..60u8).filter(|&m| field(MIN_ALARM, self.encode(m)));
+            let secs = || (0..60u8).filter(|&s| field(SEC_ALARM, self.encode(s)));
+            hours
+                .flat_map(|h| mins().map(move |m| i64::from(h) * 3600 + i64::from(m) * 60))
+                .filter(|minute| minute + 59 >= start)
+                .find_map(|minute| secs().map(|s| minute + i64::from(s)).find(|&t| t >= start))
+        };
+        let (rest, whole) = (first(after.rem_euclid(DAY)), first(0)?);
+        (today..=today + YEAR_DAYS)
+            .filter(|&day| {
+                let (_, month, mday) = civil_from_days(day);
+                date(MDAY_ALARM, self.encode(mday)) && date(MONTH_ALARM, self.encode(month))
+            })
+            .find_map(|day| Some(day * DAY + if day == today { rest? } else { whole }))
     }
 
     /// Sets register C's flags for what happened between `seen_ns` and `wall`: a second's update
@@ -294,11 +321,10 @@ impl State {
         let b = self.ram[usize::from(REG_B)];
         if b & B_SET == 0 && wall.div_euclid(NS) > self.seen_ns.div_euclid(NS) {
             c |= C_UF;
-            // Every second since then, a day's worth at most: the alarm repeats daily.
             let secs = |ns: i128| i64::try_from(ns.div_euclid(NS)).unwrap_or(0);
             let (from, to) = (secs(self.seen_ns), secs(wall));
             let flagged = self.ram[usize::from(REG_C)] & C_AF != 0;
-            if !flagged && (from.max(to - DAY) + 1..=to).any(|s| self.alarm_matches(&Civil::from_unix(s))) {
+            if !flagged && self.next_alarm(from).is_some_and(|at| at <= to) {
                 c |= C_AF;
             }
         }
@@ -363,6 +389,23 @@ impl Rtc {
         s.catch_up(wall);
         self.update(&mut s);
         s.next_deadline(now)
+    }
+
+    /// How far the alarm is, in nanoseconds of guest time: 0 once it went off, until the guest has seen it. `None`: it is off.
+    pub fn next_alarm_ns(&self) -> Option<u64> {
+        let mut s = self.lock();
+        let now = s.now(self.time.now_ns());
+        let wall = s.wall(now);
+        s.catch_up(wall);
+        self.update(&mut s);
+        if s.ram[usize::from(REG_B)] & (B_AIE | B_SET) != B_AIE {
+            return None;
+        }
+        if s.ram[usize::from(REG_C)] & C_AF != 0 {
+            return Some(0);
+        }
+        let at = s.next_alarm(i64::try_from(wall.div_euclid(NS)).ok()?)?;
+        u64::try_from(i128::from(at) * NS - wall).ok()
     }
 
     fn update(&self, s: &mut State) {
@@ -602,6 +645,37 @@ mod tests {
         // CMOS RAM beyond the clock is plain storage.
         cmos_write(&b, 0x40, 0xa5);
         assert_eq!(cmos_read(&b, 0x40), 0xa5);
+    }
+
+    /// `cmos_set_alarm` writes the date too where the FADT names its bytes.
+    #[test]
+    fn an_alarm_says_how_far_it_is_up_to_a_year() {
+        let b = board(); // 2026-12-06 23:59:58.5
+        let s = 1_000_000_000;
+        let day = 86_400 * s;
+        let set = |fields: &[(u8, u8)]| fields.iter().for_each(|&(reg, v)| cmos_write(&b, reg, v));
+        set(&[(HOUR_ALARM, 0x23), (MIN_ALARM, 0x59), (SEC_ALARM, 0x59)]);
+        assert_eq!(b.rtc.next_alarm_ns(), None, "its interrupt is off");
+        cmos_write(&b, REG_B, B_24H | B_AIE);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(s / 2));
+        cmos_write(&b, SEC_ALARM, 0x58);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(day - s / 2), "this second is past");
+        set(&[(MDAY_ALARM, 0x09), (MONTH_ALARM, 0x12)]);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(3 * day - s / 2));
+        cmos_write(&b, MONTH_ALARM, 0x01);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(34 * day - s / 2));
+        cmos_write(&b, MONTH_ALARM, 0x13);
+        assert_eq!(b.rtc.next_alarm_ns(), None, "no such month");
+        // The day alone, two days on: the days before pass without it.
+        set(&[(MDAY_ALARM, 0x08), (MONTH_ALARM, 0xff)]);
+        b.time.advance(2 * day - s);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(s / 2));
+        assert_eq!(cmos_read(&b, REG_C) & C_AF, 0);
+        b.time.advance(s);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(0), "due until the guest has seen it");
+        assert!(b.irq.level());
+        assert_eq!(cmos_read(&b, REG_C) & C_AF, C_AF);
+        assert_eq!(b.rtc.next_alarm_ns(), Some(31 * day - s / 2), "the 8th of January");
     }
 
     /// What passed before a write is flagged by the rate and alarm it passed under, though no poll

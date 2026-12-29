@@ -17,6 +17,10 @@ mod console;
 mod display_server;
 // Builds and tests everywhere; only a boot serves it.
 #[cfg_attr(not(boots), allow(dead_code))]
+mod drive;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod first_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
 mod fold;
 mod golden;
 // Builds and tests everywhere; only a boot on emu's own board serves it.
@@ -38,6 +42,8 @@ mod profile;
 mod provision;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod quit_after_boot;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod refresh_rate;
 #[cfg(boots)]
 mod renderer_check;
 #[cfg_attr(not(boots), allow(dead_code))]
@@ -175,6 +181,8 @@ fn exit_overrun(limit: std::time::Duration, code: i32, why: Option<String>, held
 #[cfg(boots)]
 fn limit_stops(held: &std::sync::Arc<Held>, verbose: bool, fault: impl Fn(String) -> String + Send + Sync + 'static) {
     let held = held.clone();
+    // Whoever asked for the stop waits as long as the disks take (`Running::writing_out`).
+    emu_vmm::on_disk_release(emu_avd::mark_writing_out);
     emu_vmm::on_teardown_overrun(move |reason| {
         let why = match reason {
             emu_vmm::StopReason::Fault(msg) => Some(format!("guest fault: {}", fault(msg.clone()))),
@@ -271,9 +279,6 @@ struct Held {
     advert: std::sync::Mutex<Option<console::Advertisement>>,
     /// The instance's logcat spool, once it has one (a forced exit drains it).
     logcat: std::sync::OnceLock<emu_vmm::virtio::console::Spool>,
-    /// The pid of the QEMU that runs the guest (`EMU_X86_BOARD=qemu`), 0 without one: a forced exit kills it.
-    #[cfg(soft)]
-    qemu_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[cfg(boots)]
@@ -360,8 +365,6 @@ impl Exiting for Forced<'_> {
         // console.log is written unbuffered; logcat's queue and stderr are what's held (stdout's
         // lock may be held by a stuck logcat writer, and its lines already flushed).
         instance::flush_output(self.0.logcat.get(), true);
-        #[cfg(soft)]
-        emu_vmm::soft::kill_qemu(&self.0.qemu_pid);
     }
     fn remove_advertisement(&mut self) {
         drop(self.0.take_advert());
@@ -512,59 +515,17 @@ fn create_avd(env: &emu_avd::Env, name: &str, sysdir: &str, opts: &args::Opts) -
     golden::start_from_golden(env, name, opts)
 }
 
-/// The two steps `real_main` takes before anything else, so a test can record their order.
-trait EarlySteps {
-    /// `emu __die-with-parent <pid> -- <command…>` (software mode only): runs QEMU, dying with
-    /// its parent (`emu_vmm::soft::die_with_parent`).
-    #[cfg(soft)]
-    fn die_with_parent(&mut self, parent: &str, command: &[String]) -> ExitCode;
-    /// `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
-    fn enable_frame_trace(&mut self);
-}
-
-struct RealEarly;
-
-impl EarlySteps for RealEarly {
-    #[cfg(soft)]
-    fn die_with_parent(&mut self, parent: &str, command: &[String]) -> ExitCode {
-        eprintln!("emu: {}", emu_vmm::soft::die_with_parent(parent.parse().unwrap_or(0), command));
-        ExitCode::FAILURE
-    }
-
-    fn enable_frame_trace(&mut self) {
-        emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
-    }
-}
-
-/// The wrapper dispatch comes first and ends the process: the wrapper isn't the emulator, and a
-/// trace writer started before it would leave a header-only file the analysis glob picks up.
-/// Only a command line that isn't the wrapper's goes on to the frame trace (`Some` is the exit).
-fn early_steps(raw: &[String], steps: &mut impl EarlySteps) -> Option<ExitCode> {
-    #[cfg(soft)]
-    if let [_, cmd, parent, sep, command @ ..] = raw
-        && cmd == "__die-with-parent"
-        && sep == "--"
-    {
-        return Some(steps.die_with_parent(parent, command));
-    }
-    let _ = raw;
-    steps.enable_frame_trace();
-    None
-}
-
 fn real_main() -> Result<ExitCode> {
     let launched = std::time::Instant::now();
-    let raw: Vec<String> = std::env::args().collect();
-    if let Some(code) = early_steps(&raw, &mut RealEarly) {
-        return Ok(code);
-    }
+    // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
+    emu_proto::frame_trace::enable_from_env("emu", sim_hostclock::mono_ns);
     // First, before any thread exists.
     let signals = on_signal::shutdown_signals();
     // Before the NAT sizes its flow caps from it.
     raise_nofile();
     // Internal: `emu -probe-load <lib64>` (see renderer_check.rs).
     #[cfg(boots)]
-    if let [_, flag, lib64] = raw.as_slice()
+    if let [_, flag, lib64] = std::env::args().collect::<Vec<_>>().as_slice()
         && flag == renderer_check::FLAG
     {
         renderer_check::child(std::path::Path::new(lib64));
@@ -607,6 +568,9 @@ fn real_main() -> Result<ExitCode> {
             println!("{name}");
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if !opts.accel_check && !opts.webcam_list {
+        drive::check()?;
     }
     if opts.webcam_list {
         print!("{}", args::webcam_list(&emu_vmm::pipe::camera::host_cameras()?));
@@ -712,21 +676,22 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// `-avd NAME -dry-run`: prints the boot plan without booting (on any host), and fails if the
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
+    #[cfg(soft)]
+    software::refuse_qemu().map_err(anyhow::Error::msg)?;
     let avd = opts.load(env, name)?;
     instance::unmodified_image(&avd, opts)?;
     let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
+    #[cfg_attr(not(soft), allow(unused_mut))]
     let mut plan = instance::BootPlan::new(&avd, opts, renderer);
     // Which board the boot would run on; where it would refuse (`-accel on` without KVM), so does this.
     #[cfg_attr(not(soft), allow(unused_mut))]
     let mut no_board = None::<String>;
     #[cfg(soft)]
     if let Some(board) = &mut plan.x86_board {
-        match software::x86_board(opts.accel, instance::missing_in_qemu(&avd, opts)) {
-            Ok((picked, needs)) => {
+        match software::x86_board(opts.accel) {
+            Ok(picked) => {
                 *board = picked;
-                if let Some(needs) = needs {
-                    eprintln!("emu: note: this AVD can't boot here yet: {needs}");
-                }
+                no_board = instance::may_suspend(&avd, opts).err();
             }
             Err(why) => no_board = Some(why),
         }
@@ -827,7 +792,7 @@ fn grpc_services(inst: &instance::Instance, opts: &args::Opts) -> grpc::Services
     services
 }
 
-/// x86_64 AVDs on Linux, on KVM, on simee's own x86-64 CPU or in QEMU (`software`).
+/// x86_64 AVDs on Linux, on KVM or on simee's own x86-64 CPU (`software`).
 #[cfg(soft)]
 fn boot(
     env: &emu_avd::Env,
@@ -918,7 +883,7 @@ fn boot(
                 }
                 emu_vmm::request_stop(&stop);
             };
-            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping) else { return };
+            let Some((sig, forced)) = on_signal::watch(&signals, SHUTDOWN_LIMIT, stopping, emu_vmm::writing_disks) else { return };
             if forced != on_signal::Forced::Overrun {
                 eprintln!("emu: a second signal: exiting without finishing the shutdown");
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
@@ -935,7 +900,8 @@ fn boot(
 
     let avd = opts.load(env, name)?;
     emu_vmm::launch::mark("AVD config parsed");
-    let inst = instance::Instance::prepare(&avd, opts, false)?;
+    instance::ensure_adb_key();
+    let inst = instance::Instance::prepare(&avd, opts)?;
     emu_vmm::launch::mark("instance prepared (ports, display, devices' state)");
     if let Some(spool) = &inst.logcat {
         let _ = held.logcat.set(spool.clone());
@@ -997,6 +963,7 @@ fn boot(
             rotation_unknown: instance::rotation_unknown(&avd),
             clock: inst.clock.clone(),
             profiler: inst.profiler.clone(),
+            disk_waits: inst.disk_waits.clone(),
             profile_dir: emu_avd::private::private_state_dir(&avd.dir).ok(),
         },
     )?;
@@ -1031,8 +998,22 @@ fn boot(
         let stopping = stop.clone();
         quit_after_boot::start(inst.booted.clone(), stop.clone(), move || emu_vmm::request_stop(&stopping))?;
     }
+    let drive = drive::Drive::start(&avd.dir, {
+        let stop = stop.clone();
+        move || emu_vmm::request_stop(&stop)
+    });
     let code = loop {
-        let out = emu_vmm::run(cfg, stop.clone())?;
+        let out = match emu_vmm::run(cfg, stop.clone()) {
+            Ok(out) => out,
+            // A boot that failed because its files went away.
+            Err(e) => return Err(drive.lost().map_or(e, anyhow::Error::msg)),
+        };
+        // The machine is gone, so a first boot's disks are whole, booted or not.
+        inst.new_disks.keep();
+        let lost = drive.lost();
+        if lost.is_some() {
+            stop.store(true, Ordering::SeqCst);
+        }
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // Power-off, a signal, `kill` or a fault: write out what is queued and finish a WAV's sizes.
             inst.audio_tap.stop();
@@ -1044,6 +1025,10 @@ fn boot(
             // What runs from here to the exit: the logs flushed, the advertisement and display
             // socket removed (`exit_after_stop`; no static destructors).
             emu_vmm::teardown_step(Some(EXITING), opts.verbose);
+        }
+        if let Some(why) = lost {
+            eprintln!("emu: {why}");
+            break 1;
         }
         match out.reason {
             emu_vmm::StopReason::Reset if !stop.load(Ordering::SeqCst) => {
@@ -1073,47 +1058,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    /// Records the early steps in the order they ran.
-    #[derive(Default)]
-    struct Recorded(Vec<&'static str>);
-
-    impl EarlySteps for Recorded {
-        #[cfg(soft)]
-        fn die_with_parent(&mut self, _: &str, _: &[String]) -> ExitCode {
-            self.0.push("wrapper");
-            ExitCode::FAILURE
-        }
-
-        fn enable_frame_trace(&mut self) {
-            self.0.push("trace");
-        }
-    }
-
-    fn argv(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
-    }
-
-    /// The wrapper dispatch runs first and nothing after it: no trace writer (#3375).
-    #[cfg(soft)]
-    #[test]
-    fn the_wrapper_is_dispatched_before_the_frame_trace_and_ends_the_process() {
-        let mut steps = Recorded::default();
-        let done = early_steps(&argv(&["emu", "__die-with-parent", "42", "--", "qemu", "-x"]), &mut steps);
-        assert!(done.is_some());
-        assert_eq!(steps.0, ["wrapper"]);
-    }
-
-    /// Any other command line goes on to the frame trace, the wrapper's name in another place
-    /// included.
-    #[test]
-    fn other_command_lines_start_the_frame_trace_and_go_on() {
-        for line in [&["emu", "-list-avds"][..], &["emu", "__die-with-parent", "42"], &["emu", "-avd", "__die-with-parent", "--"]] {
-            let mut steps = Recorded::default();
-            assert!(early_steps(&argv(line), &mut steps).is_none(), "{line:?}");
-            assert_eq!(steps.0, ["trace"], "{line:?}");
-        }
-    }
 
     /// Software mode and the main loop share one turn (#2814): follow the server's list first, and
     /// announce only after the wait, so a listed instance has no timer.

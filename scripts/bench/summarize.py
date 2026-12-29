@@ -3,7 +3,7 @@
 
     python3 -I scripts/bench/summarize.py host                       # this host, as JSON
     python3 -I scripts/bench/summarize.py finish --name NAME --samples FILE --host-start FILE
-        --host-end FILE --out FILE [--args TEXT] [--arms a,b] [--note TEXT]
+        --host-end FILE --out FILE [--args TEXT] [--arms a,b] [--note TEXT] [--renderers FILE]
 
     python3 -I scripts/bench/summarize.py check FILE...    # is each result publishable?
 
@@ -26,7 +26,26 @@ version, rounds, commit, machine, load, thermal state and power at the start and
 quiet gate's outcome) and whether the run is publishable: it passed the gate, ran three or more
 rounds, has no noisy measure, and the host was not under thermal pressure or on battery at the
 end. A run with `--load` (lib.sh: a busy host on purpose, BENCH_LOAD) records the load and is
-never publishable. Only publishable results go into the published tables; `check` says which are.
+never publishable. `--renderers` names a file of `arm<tab>renderer` lines, one per boot
+(lib.sh's bench_renderer): the record keeps each arm's, and an arm that ran on more than one is not
+publishable. Only publishable results go into the published tables; `check` says which are, and how many
+values it judged.
+
+`--round-range 1` is for a benchmark that times one command many times in each round (lib.sh's
+BENCH_ROUND_RANGE). It adds to the check of all calls' IQR: a measure is also noisy when its rounds'
+medians differ, largest minus smallest, by more than its noise budget. It needs ROUND_RANGE_MIN
+rounds, and a call that failed makes the run not publishable. The table then shows each round's
+median and the middle half of the calls; every call is in `samples`.
+
+`--or-range GLOB` names the metrics (case ignored) that may scatter by their nature, such as a call
+after an idle moment. Each is judged like any other. When one arm's is noisy, the metric is no
+benchmark row for *any* arm: the table gives every arm's middle half and largest value, marked as
+not a benchmark row, the record lists it under `ranges`, and it doesn't keep the other rows out.
+Everything else that makes a run not publishable still counts for it.
+
+A Python benchmark that reports many small steps may name the values it publishes (`finish`'s `published`): only those
+are judged and written to the result, and the rest goes to `<name>-<time>-causes.json`, which is never published. The
+list is in the script, committed before the run (docs/research/bench-protocol.md).
 
 Benchmarks written in Python load this file with importlib (python3 -I leaves the script's own
 directory off sys.path), so there is one copy of the format.
@@ -48,6 +67,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 QUIET_SH = os.path.join(HERE, 'quiet.sh')
 BUDGETS = os.path.join(HERE, 'noise-budgets.tsv')
 MIN_ROUNDS = 3
+# Rounds the check of the rounds' range needs: three show too little of a drift.
+ROUND_RANGE_MIN = 5
 
 
 def _run(*cmd, timeout=20):
@@ -259,6 +280,44 @@ def spreads(samples, arms, metrics, budgets=BUDGETS):
     return out
 
 
+def _values(samples, arm, metric):
+    """{round: the arm's numbers for the metric}, and how many samples were words instead."""
+    rounds, words = {}, 0
+    for s in samples:
+        if s['arm'] == arm and s['metric'] == metric:
+            v = _num(str(s['value']))
+            if v is None:
+                words += 1
+            else:
+                rounds.setdefault(s['round'], []).append(v)
+    return rounds, words
+
+
+def round_range(samples, spread_by_arm):
+    """Adds each measure's `round_medians` and their range over p50 to its spread, marks it noisy when
+    that is over its budget, and returns the reasons not to publish. The IQR of all calls misses a
+    slow first round: a fifth of the calls is less than the quarter it leaves out."""
+    noisy, why = [], []
+    for arm in dict.fromkeys(s['arm'] for s in samples):
+        for m in dict.fromkeys(s['metric'] for s in samples if s['arm'] == arm):
+            rounds, words = _values(samples, arm, m)
+            if words:
+                why.append(f'{m} ({arm}) {words} calls gave no number')
+            if len(rounds) < ROUND_RANGE_MIN:
+                why.append(f'{m} ({arm}) has {len(rounds)} rounds with a number (the range of the rounds needs {ROUND_RANGE_MIN})')
+            if not rounds:
+                continue
+            sp = spread_by_arm[arm][m]
+            sp['round_medians'] = [statistics.median(v) for _, v in sorted(rounds.items())]
+            width = max(sp['round_medians']) - min(sp['round_medians'])
+            rel = width / abs(sp['p50']) if sp['p50'] else (0.0 if width == 0 else math.inf)
+            sp['rel_round_range'] = rel if math.isfinite(rel) else None
+            if sp['budget'] is not None and rel > sp['budget']:
+                sp['noisy'] = True
+                noisy.append(f"{m} ({arm}) rounds' range/p50 {rel:.2f} over its budget {sp['budget']:.2f}")
+    return noisy, why
+
+
 def script_version(script):
     """`name@sha256[:12]` of the benchmark's own file: a changed method is a changed version."""
     try:
@@ -329,9 +388,43 @@ def write_json(path, data):
             os.unlink(tmp)
 
 
-def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''):
+def read_renderers(path):
+    """{arm: the renderers its boots ran, each once}, from lines of `arm<tab>renderer`."""
+    by_arm = {}
+    with open(path) as f:
+        for line in f:
+            arm, sep, renderer = line.rstrip('\n').partition('\t')
+            if sep and renderer not in by_arm.setdefault(arm, []):
+                by_arm[arm].append(renderer)
+    return by_arm
+
+
+CAUSES = 'For finding causes. Not judged by the noise budgets, and never published or quoted.'
+
+
+def split(samples, published):
+    """(the samples of the values `published` names for each arm, the others, the named ones no sample has)."""
+    names = {arm: list(published(arm)) for arm in dict.fromkeys(s['arm'] for s in samples)}
+    listed = [s for s in samples if s['metric'] in names[s['arm']]]
+    there = {(s['arm'], s['metric']) for s in listed}
+    return (listed, [s for s in samples if s['metric'] not in names[s['arm']]],
+            [f'{metric} ({arm}) was not measured' for arm in names for metric in names[arm] if (arm, metric) not in there])
+
+
+def finish(name, samples, host_start, host_end, out, args='', arms=None, note='', renderers=None, published=None, reasons=(), rounds_too=False,
+           or_range=''):
     """Writes the JSON result to `out` and returns the Markdown table. `samples` are dicts with
-    round, arm, metric, value (a number or a word) and load1."""
+    round, arm, metric, value (a number or a word) and load1. `published` answers the names of an arm's values that
+    are published: only they are judged, each of them has to be there, and the rest goes to a file of its own.
+    `reasons` are the benchmark's own for a run that must not be published as it is. `rounds_too` also
+    judges how far the rounds' medians lie apart (round_range). `or_range` is a glob over the metrics that are
+    given as a range for every arm when one arm's is noisy."""
+    left_out, why = [], list(reasons)
+    if published is not None:
+        samples, left_out, absent = split(samples, published)
+        why += absent
+        if str(host_start.get('simee_commit') or '').endswith('-dirty'):
+            why.append('uncommitted changes: the list of published values has to be committed before the run')
     order_arms, order_metrics = [], []
     for s in samples:
         if s['arm'] not in order_arms:
@@ -351,6 +444,13 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
     noisy = [f"{m} ({arm}) IQR/p50 {sp['rel_iqr']:.2f} over its budget {sp['budget']:.2f}" if sp['rel_iqr'] is not None
              else f"{m} ({arm}) IQR over a median of 0"
              for arm, ms in spread_by_arm.items() for m, sp in ms.items() if sp['noisy']]
+    if rounds_too:
+        apart, unfit = round_range(samples, spread_by_arm)
+        noisy += apart
+        why += unfit
+    ranges = [m for m in order_metrics if or_range and fnmatch.fnmatchcase(m.lower(), or_range.lower())
+              and any(ms[m]['noisy'] for ms in spread_by_arm.values() if m in ms)]
+    noisy = [n for n in noisy if not any(n.startswith(f'{m} (') for m in ranges)]
     failed = []
     for arm in order_arms:
         for m in order_metrics:
@@ -362,10 +462,23 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                  os.environ.get('BENCH_SCRIPT') or sys.argv[0], noisy, failed,
                  load_spec(os.environ.get('BENCH_LOAD', '')))
     rec['noisy'] = noisy
+    if or_range:
+        rec['ranges'] = ranges
+    rec['not_publishable'] += why
+    rec['publishable'] = not rec['not_publishable']
+    rec['judged'] = len({(s['arm'], s['metric']) for s in samples})
+    rec['left_out'] = len({(s['arm'], s['metric']) for s in left_out})
+    if renderers:
+        rec['renderers'] = renderers
+        mixed = [f'{arm} ran on more than one renderer: {"; ".join(rs)}' for arm, rs in renderers.items() if len(rs) > 1]
+        rec['not_publishable'] += mixed
+        rec['publishable'] = not rec['not_publishable']
     result = {'benchmark': name, 'args': args, 'note': note, 'host_start': host_start, 'host_end': host_end,
               'record': rec, 'arms': order_arms, 'medians': medians, 'spread': spread_by_arm, 'samples': samples}
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     write_json(out, result)
+    if published is not None:
+        write_json(os.path.splitext(out)[0] + '-causes.json', {'benchmark': name, 'never_published': CAUSES, 'samples': left_out})
     write_json(out[:-5] + '.host.json' if out.endswith('.json') else out + '.host.json', rec)
     lines = [f'| Measure | {" | ".join(order_arms)} |', '| --- |' + ' --- |' * len(order_arms)]
     for m in order_metrics:
@@ -377,8 +490,19 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                 continue
             med = medians.get(arm, {}).get(m)
             head = _fmt(med) if med is not None else runs[0]
+            if m in ranges and med is not None:
+                vals = [v for r in _values(samples, arm, m)[0].values() for v in r]
+                cells.append(f'middle half {percentile(vals, 25):.4g}-{percentile(vals, 75):.4g}, largest {_fmt(max(vals))}')
+                continue
+            if rounds_too and med is not None:
+                sp, (by_round, words) = spread_by_arm[arm][m], _values(samples, arm, m)
+                vals = [v for r in by_round.values() for v in r]
+                cells.append(f'{head} (rounds {", ".join(_fmt(v) for v in sp["round_medians"])}; middle half of the calls '
+                             f'{percentile(vals, 25):.4g}-{percentile(vals, 75):.4g}' + (f'; {words} without a number)' if words else ')'))
+                continue
             cells.append(head if len(runs) == 1 else f'{head} ({", ".join(_fmt(_num(r)) if _num(r) is not None else r for r in runs)})')
-        lines.append(f'| {m} | {" | ".join(cells)} |')
+        name_cell = f'{m} (a range, not a benchmark row)' if m in ranges else m
+        lines.append(f'| {name_cell} | {" | ".join(cells)} |')
     h = host_start
     loads = [x.get('load1') for x in (host_start, host_end) if x.get('load1') is not None]
     lines.append('')
@@ -388,6 +512,8 @@ def finish(name, samples, host_start, host_end, out, args='', arms=None, note=''
                  f"JSON: {out}")
     if note:
         lines.append(note)
+    if renderers:
+        lines.append('Renderers: ' + '; '.join(f'{arm}: {" / ".join(rs)}' for arm, rs in renderers.items()) + '.')
     lines.append(f"Quiet gate: {rec['quiet_gate']}; thermal {rec['thermal_start']}, power {rec['power_start']}.")
     if rec['load'] is not None:
         ms, me = rec['memory_start'] or {}, rec['memory_end'] or {}
@@ -433,7 +559,10 @@ def check(paths):
                     why.append('a busy host on purpose (--load): never a docs/benchmarks.md row')
         except (OSError, ValueError, KeyError) as e:
             ok, why = False, [f'no host record ({e})']
-        print(f'{"publishable    " if ok else "NOT publishable"} {path}' + ('' if ok else ': ' + '; '.join(why)))
+            rec = {}
+        left = f', {rec["left_out"]} left out and never published' if rec.get('left_out') else ''
+        count = f' ({rec["judged"]} values judged{left})' if 'judged' in rec else ''
+        print(f'{"publishable    " if ok else "NOT publishable"} {path}{count}' + ('' if ok else ': ' + '; '.join(why)))
         bad += not ok
     return 1 if bad else 0
 
@@ -464,7 +593,9 @@ def main():
     hs = json.load(open(opts['host-start']))
     he = json.load(open(opts['host-end'])) if os.path.exists(opts.get('host-end', '')) else hs
     arms = [a for a in opts.get('arms', '').split(',') if a]
-    print(finish(opts['name'], samples, hs, he, opts['out'], opts.get('args', ''), arms, opts.get('note', '')))
+    print(finish(opts['name'], samples, hs, he, opts['out'], opts.get('args', ''), arms, opts.get('note', ''),
+                 read_renderers(opts['renderers']) if 'renderers' in opts else None, rounds_too=opts.get('round-range') == '1',
+                 or_range=opts.get('or-range', '')))
     return 0
 
 

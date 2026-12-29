@@ -1,0 +1,32 @@
+{
+  "spec": {
+    "id": "b",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "requires": {
+      "platform": ["test"],
+      "permissions": [
+        {
+          "name": "bluetooth",
+          "purpose": "Find your heart rate strap"
+        }
+      ]
+    },
+    "root": {
+      "type": "button",
+      "label": "Go",
+      "onTap": [
+        {
+          "type": "platform",
+          "call": "ble.scan",
+          "args": {}
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.onTap[0].call",
+  "expectedMessage": "Platform module ble is not declared in requires.platform"
+}

@@ -5,6 +5,7 @@ load("//bazel/android:notices.bzl", "third_party_notices")
 _DEPS = [
     "//ondevice/android/protocol",
     "//ondevice/android/prototype-compose",
+    "//ondevice/android/prototype-map-maplibre",
     "//ondevice/android/prototype-saved",
     "@maven//:androidx_activity_activity_compose",
     "@maven//:androidx_compose_foundation_foundation",
@@ -42,24 +43,35 @@ android_app_module(
     deps = _DEPS,
 )
 
+# The licenses somebody read, one file each: a library under another one fails the build that packages it.
+filegroup(
+    name = "reviewed_licenses",
+    srcs = glob(["license-config/licenses/*.json"]),
+    visibility = ["//ondevice/android:__subpackages__"],
+)
+
 # The licenses screen's list (LicensesActivity): every Maven artifact the app packages.
 third_party_notices(
     name = "notices",
-    licenses = ["license-config/licenses/Apache-2.0.json"],
+    licenses = [":reviewed_licenses"],
     notices = "notices.json",
     deps = _DEPS,
 )
 
-# A standalone app with no privileged code or host transport (Ktor).
+# A standalone app with no privileged code, host transport (Ktor), media player or recorder (its privacy
+# page names what a prototype there may hold). `modules` is all of ondevice/ it may package, so linking
+# //ondevice/android/prototype-recorder fails here.
 dependency_boundary_test(
     name = "dependency_boundary",
     dep = ":lib",
     forbidden_groups = [
+        "androidx.media3",
         "io.ktor",
     ],
     modules = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-map-maplibre",
         "//ondevice/android/prototype-saved",
     ],
 )

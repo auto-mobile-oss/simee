@@ -79,6 +79,7 @@ class DirectoryLibraryImport(
           label ?: defaultLabel(),
           bundle.spec.toString(Charsets.UTF_8),
           assets,
+          bundle.media,
         ),
         source,
         bundle.requires,

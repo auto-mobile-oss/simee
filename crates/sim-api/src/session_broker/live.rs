@@ -61,10 +61,11 @@ impl Lease {
     /// with no write for most calls. The device lease's own limit is an hour: under an idle window
     /// of an hour it can end up to a minute before the session does.
     pub fn new(device: &str, owner: &str, rules: Rules) -> Lease {
-        let ttl_ms = (2 * rules.idle_ms).min(MAX_LEASE_MS);
+        // Never so short that a call would extend it each time.
+        let ttl_ms = (2 * rules.idle_ms).clamp(2 * LEASE_PACE_MS, MAX_LEASE_MS);
         // The table keys a simulator by its lowercase UDID.
         let device = if sim_core::device::is_udid(device) { device.to_ascii_lowercase() } else { device.to_owned() };
-        Lease { device, owner: owner.to_owned(), ttl_ms, keep_ms: rules.idle_ms.min(ttl_ms - LEASE_PACE_MS) }
+        Lease { device, owner: owner.to_owned(), ttl_ms, keep_ms: rules.idle_ms.clamp(LEASE_PACE_MS, ttl_ms - LEASE_PACE_MS) }
     }
 
     pub fn ttl_s(&self) -> u64 {

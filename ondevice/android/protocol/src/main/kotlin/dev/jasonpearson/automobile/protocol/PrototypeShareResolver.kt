@@ -96,21 +96,34 @@ internal object PrototypeShareResolver {
     }
     val resolved = linkedMapOf<String, JsonElement>()
     for (name in args.keys.sorted()) {
-      var value =
+      val value =
         resolveBinding(args[name] as? JsonObject ?: JsonObject(emptyMap()), inputs)
           ?: return failure(error("args.$name", "Share binding is missing"))
-      value = bindStrings(value, inputs)
-      if (name == "images" && value is JsonArray)
-        value =
-          JsonArray(
-            value.map { entry ->
-              val pointer = text((entry as? JsonObject)?.get("data"))
-              if (pointer == null) entry
-              else PrototypeDataPointer.resolve(inputs["data"] as? JsonObject, pointer) ?: JsonNull
-            },
-          )
-      resolved[name] = value
+      resolved[name] = bindArgument(name, value, inputs)
     }
+    return resolveBound(resolved, inputs)
+  }
+
+  /** Fills the placeholders and image `{data}` entries in one argument's value. */
+  fun bindArgument(name: String, value: JsonElement, inputs: JsonObject): JsonElement {
+    val bound = bindStrings(value, inputs)
+    if (name != "images" || bound !is JsonArray) return bound
+    return JsonArray(
+      bound.map { entry ->
+        val pointer = text((entry as? JsonObject)?.get("data"))
+        if (pointer == null) entry
+        else PrototypeDataPointer.resolve(inputs["data"] as? JsonObject, pointer) ?: JsonNull
+      },
+    )
+  }
+
+  /** [resolved] holds plain values: every binding, placeholder and pointer is already filled in. */
+  fun resolveBound(
+    resolved: Map<String, JsonElement>,
+    inputs: JsonObject,
+  ): PrototypeShareResolution {
+    fun failure(error: PrototypeSpecError): PrototypeShareResolution =
+      PrototypeShareResolution.Failure(PrototypeShareError(error.path, error.message))
     val assets = inputs["assets"] as? JsonObject ?: JsonObject(emptyMap())
     PrototypeShareValidation.argumentsError(JsonObject(resolved), "args", assets.keys, true)?.let {
       return failure(it)

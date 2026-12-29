@@ -14,7 +14,7 @@ that repeats the README or a doc. Paragraphs stop at the text
 column (680 pt); tables and figures use half again that width where the browser has it.
 
 - `/`: the landing page. A hero (the headline, the README's first paragraph, the install line,
-  a link to the quick start and the source, and the desktop window's screenshot), four headline
+  a link to the quick start and the source, and the desktop window's screenshot), three headline
   measurements read from the README's Performance table at build time (`STATS` in `src/home.rs`;
   a test fails when a row they name changes), six cards on what simee does with a link each, then
   the README's Performance table and Quick start (without its support table) and further
@@ -95,6 +95,11 @@ The canonical origin is https://simee.dev: canonical URLs, `og:url`, `og:image` 
 name it by default (`scripts/build.sh`, `website.yml`). To serve it: `fly certs add simee.dev -a simee`
 and point the domain's DNS at the app as `fly certs show` says. To name another origin, set the
 repository variable `SIMEE_WEB_ORIGIN` to `https://<domain>`.
+
+`simee.dev/go` is the Go client's import path: the `Caddyfile` answers `?go-get=1` under it with the
+`go-import` tag for `clients/go`, and sends a browser to that folder on GitHub.
+`scripts/check-serve.sh` builds the image and checks those answers, the front page and a 404; the
+workflow runs it before a deploy.
 
 Check an image before deploying: `docker build -t simee website && docker run --rm -p 8080:8080
 simee`, then http://localhost:8080 (WebGPU works on localhost).

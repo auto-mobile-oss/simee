@@ -12,6 +12,8 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use sim_core::error_detail::coded;
+
 /// The token as last read from disk. Only a token that exists is kept: a missing or empty file
 /// is looked for again, because a console creates it on first start.
 static TOKEN: Mutex<Option<String>> = Mutex::new(None);
@@ -46,9 +48,16 @@ fn is_auth_failure(reason: &str) -> bool {
 /// How long a console may stay silent before the call fails.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The code of a console connection that closed or broke under a running emulator.
+const DISCONNECTED: &str = "control_connection_lost";
+
 fn connect(port: u16) -> Result<TcpStream, String> {
     let addr = (Ipv4Addr::LOCALHOST, port).into();
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| format!("console {port}: {e}"))?;
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| {
+        // The emulator itself listens there: nothing listening is an emulator that is gone.
+        let gone = e.kind() == std::io::ErrorKind::ConnectionRefused;
+        coded(if gone { "device_lost" } else { DISCONNECTED }, format!("console {port}: {e}"))
+    })?;
     s.set_read_timeout(Some(READ_TIMEOUT)).map_err(|e| e.to_string())?;
     // Commands are small lines the guest acts on: don't let Nagle hold one back.
     let _ = s.set_nodelay(true);
@@ -91,7 +100,7 @@ fn send_with_timeout(port: u16, commands: &[String], token: Option<&str>, timeou
             Err(Failure::Transport(why)) => {
                 // Its start: a command can carry a clipboard or a description a megabyte long.
                 let c: String = c.chars().take(64).collect();
-                return Err(format!("console {port} stopped answering `{c}` ({why}); the command may have run"));
+                return Err(coded(DISCONNECTED, format!("console {port} stopped answering `{c}` ({why}); the command may have run")));
             }
         }
     }
@@ -143,7 +152,8 @@ impl Session {
     /// Reads up to and including the next `OK`, or fails at a `KO:` line.
     fn read_reply(&mut self) -> Result<Vec<String>, String> {
         self.read_reply_raw().map_err(|f| match f {
-            Failure::Refused(r) | Failure::Transport(r) => r,
+            Failure::Refused(r) => r,
+            Failure::Transport(r) => coded(DISCONNECTED, r),
         })
     }
 
@@ -177,7 +187,8 @@ impl Session {
     /// Sends one command and returns its reply lines (without the `OK`).
     pub fn command(&mut self, command: &str) -> Result<Vec<String>, String> {
         self.command_raw(command).map_err(|f| match f {
-            Failure::Refused(r) | Failure::Transport(r) => r,
+            Failure::Refused(r) => r,
+            Failure::Transport(r) => coded(DISCONNECTED, r),
         })
     }
 }

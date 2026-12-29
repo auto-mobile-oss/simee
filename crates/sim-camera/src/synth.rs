@@ -236,7 +236,9 @@ fn decode_png(bytes: &[u8]) -> std::result::Result<(u32, u32, Vec<u8>), String> 
     Ok((info.width, info.height, bgra))
 }
 
-fn decode_jpeg(bytes: &[u8]) -> std::result::Result<(u32, u32, Vec<u8>), String> {
+/// A JPEG's width, height and opaque BGRA pixels, within [`MAX_IMAGE_SIDE`] and [`MAX_IMAGE_PIXELS`]
+/// (an app icon given as one is read with it too, #4050).
+pub fn decode_jpeg(bytes: &[u8]) -> std::result::Result<(u32, u32, Vec<u8>), String> {
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
     let (w, h) = jpeg_size(bytes).ok_or("no frame header in the JPEG")?;

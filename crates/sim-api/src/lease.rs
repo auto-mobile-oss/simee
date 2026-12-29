@@ -16,7 +16,7 @@
 //! costs one `stat`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -77,6 +77,11 @@ fn vacant() -> bool {
         Some(s) => s.is_vacant(),
         None => LOCAL.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
     }
+}
+
+/// How many devices are leased now.
+pub(crate) fn active() -> Result<usize, String> {
+    if vacant() { Ok(0) } else { with_table(|t| t.active(sim_core::device_lease_store::now_ms())) }
 }
 
 /// A session's place in the lease table: a socket connection's identity, whose close ends the
@@ -160,6 +165,63 @@ pub(crate) fn holder(device: &str) -> Option<String> {
     with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner)).ok().flatten()
 }
 
+/// Every lease held now, from one read of the table: what a list of devices shows.
+pub(crate) struct Held {
+    /// `None`: the table can't be read.
+    by_device: Option<BTreeMap<String, Holder>>,
+    now: u64,
+}
+
+pub(crate) fn all_held() -> Held {
+    let now = now_ms();
+    Held { by_device: if vacant() { Some(BTreeMap::new()) } else { with_table(|t| t.holders(now)).ok() }, now }
+}
+
+#[cfg(test)]
+impl Held {
+    /// A table in which each device has the owner beside it.
+    pub(crate) fn of(rows: &[(&str, &str)]) -> Held {
+        let holder = |owner: &str| Holder { owner: owner.to_owned(), conn: None, expires_ms: u64::MAX };
+        Held { by_device: Some(rows.iter().map(|(d, o)| ((*d).to_owned(), holder(o))).collect()), now: 0 }
+    }
+
+    pub(crate) fn unreadable() -> Held {
+        Held { by_device: None, now: 0 }
+    }
+}
+
+impl Held {
+    /// The holder of the device a row of `platform` calls `id`.
+    fn holder(&self, platform: &Value, id: &str) -> Option<&Holder> {
+        let by_device = self.by_device.as_ref()?;
+        if platform == "ios" { by_device.get(&id.to_ascii_lowercase()) } else { by_device.get(id) }
+    }
+
+    /// Who holds it: `None` when nobody does, an error when the table can't be read.
+    pub(crate) fn owner(&self, platform: &Value, id: &str) -> Result<Option<&str>, ()> {
+        if self.by_device.is_none() { Err(()) } else { Ok(self.holder(platform, id).map(|h| h.owner.as_str())) }
+    }
+
+    /// Whether anyone holds it (with a table that can't be read, everything is held).
+    pub(crate) fn holds(&self, platform: &Value, id: &str) -> bool {
+        self.by_device.is_none() || self.holder(platform, id).is_some()
+    }
+
+    /// Puts `lease` on a device's row whose id is under `id`: its holder, or null. A table that can't
+    /// be read adds nothing.
+    pub(crate) fn put(&self, row: &mut Value, id: &str) {
+        let (true, Some(device)) = (self.by_device.is_some(), row[id].as_str()) else { return };
+        let lease = self.holder(&row["platform"], device).map(|h| {
+            let mut lease = holder_json(h, self.now);
+            if let Some(session) = h.owner.strip_prefix(crate::session_broker::OWNER) {
+                lease["session"] = json!(session);
+            }
+            lease
+        });
+        row["lease"] = json!(lease);
+    }
+}
+
 /// The owner whose lease on `device` goes on once this process has exited: [`holder`], but for a lease
 /// one of its own connections holds.
 #[cfg(unix)]
@@ -212,6 +274,12 @@ fn call_table(s: &mut Session, p: &Value) -> Result<Value, String> {
     let bound = if p.get("persist").and_then(Value::as_bool).unwrap_or(false) { None } else { conn };
     let device = key_of(s, p)?;
     with_table(|table| table_action(table, action, &device, now_ms(), conn, bound, need_owner, ttl))?
+}
+
+/// `device_lease` for a minute on a device no backend knows.
+#[cfg(all(test, unix))]
+pub(crate) fn act_in_test(action: &str, device: &str, owner: &str) {
+    with_table(|t| table_action(t, action, device, now_ms(), None, None, || Ok(owner), || Ok(60_000))).expect("table").expect(action);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -278,7 +346,8 @@ pub(crate) fn takes_device(method: &str) -> bool {
         .get_or_init(|| {
             crate::methods::METHODS
                 .iter()
-                .filter(|(m, params, _)| !matches!(*m, "create" | "import") && names_device(params))
+                // `prototype_export`'s device says whose record on the host to read.
+                .filter(|(m, params, _)| !matches!(*m, "create" | "import" | "prototype_export") && names_device(params))
                 .map(|(m, _, _)| *m)
                 .collect()
         })
@@ -400,9 +469,9 @@ pub(crate) fn admit(s: &mut Session, method: &str, p: &Value) -> Result<Admitted
 }
 
 /// `p` without the `owner` that named the lease holder: the gate has read it, and no method but
-/// `device_lease` takes one (`storage`'s strict parameter check rejects it).
+/// `device_lease`, `session_open` and `sessions` takes one (`storage`'s strict parameter check rejects it).
 pub(crate) fn without_owner<'a>(method: &str, p: &'a Value) -> std::borrow::Cow<'a, Value> {
-    if is_method(method) || p.get("owner").is_none() {
+    if is_method(method) || matches!(method, "session_open" | "sessions") || p.get("owner").is_none() {
         return std::borrow::Cow::Borrowed(p);
     }
     let mut rest = p.clone();
@@ -575,7 +644,9 @@ mod tests {
     fn owner_is_stripped_after_the_gate_reads_it() {
         let p = json!({"device": "x", "owner": "ci"});
         assert_eq!(*without_owner("tap", &p), json!({"device": "x"}));
-        assert_eq!(*without_owner("device_lease", &p), p);
+        for takes_one in ["device_lease", "session_open", "sessions"] {
+            assert_eq!(*without_owner(takes_one, &p), p);
+        }
         let e = call(&mut Session::default(), "reclaim", &json!({"owner": "ci"})).err().unwrap_or_default();
         assert!(!e.contains("owner"), "{e}");
     }
@@ -641,6 +712,7 @@ mod tests {
 
     #[test]
     fn a_method_without_a_device_is_never_gated() {
+        assert!(!takes_device("prototype_export"), "it reads and writes only the host");
         assert!(!takes_device("farm_ceiling") && !takes_device("create") && !takes_device("devices"));
         assert!(takes_device("tap") && takes_device("boot") && takes_device("device_lease"));
     }

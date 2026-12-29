@@ -1,5 +1,5 @@
 //! Guest RAM addressed by guest physical address: an anonymous host mapping, or a shared one of
-//! another process's memory fd (a vhost-user frontend's guest RAM, [`GuestRam::map_shared`]).
+//! a memory fd somebody else has too, such as a GPU blob's ([`GuestRam::map_shared`]).
 use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -108,7 +108,7 @@ pub struct GuestRam {
     /// back and the guest no longer reaches ([`GuestRam::guest_reaches`]).
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     holes: std::sync::Mutex<Vec<Range<u64>>>,
-    /// A shared mapping of another process's memory ([`GuestRam::map_shared`]): pages are
+    /// A shared mapping of a memory fd ([`GuestRam::map_shared`]): pages are
     /// freed in the file, not replaced in this mapping.
     shared: bool,
     /// Mapped with nothing reserved for it ([`GuestRam::sparse`]), as pages that replace some of it
@@ -209,9 +209,9 @@ impl GuestRam {
         Ok(())
     }
 
-    /// Maps `len` bytes of `fd` from `offset` as guest RAM at `base`, shared: the memory another
-    /// process (a vhost-user frontend such as QEMU) gives its guest, so device threads here read
-    /// and write what the guest sees. The mapping stays valid after `fd` is closed.
+    /// Maps `len` bytes of `fd` from `offset` as guest RAM at `base`, shared: memory that somebody
+    /// else has too, such as a blob the renderer made, so that both see what either writes. The mapping
+    /// stays valid after `fd` is closed.
     #[cfg(unix)]
     pub fn map_shared(base: u64, len: u64, fd: std::os::fd::BorrowedFd<'_>, offset: u64) -> Result<GuestRam> {
         use std::os::fd::AsRawFd;
@@ -238,58 +238,6 @@ impl GuestRam {
             return Err(Error::Mmap(len as usize));
         }
         ram.shared = true;
-        Ok(ram)
-    }
-
-    /// Guest RAM at `base` that is `fd` in pieces: each `(gpa, len, offset)` span maps `len` bytes of
-    /// `fd` from `offset` at guest address `gpa` (shared, as [`GuestRam::map_shared`]). The
-    /// span `base..base + len` is one mapping; what no span covers (the hole a board leaves
-    /// below 4 GiB) reads as zeroes, committed only if touched. A frontend that splits its RAM
-    /// around the hole (QEMU's `pc` board at 3.5 GiB and up) hands out one fd at two offsets.
-    #[cfg(unix)]
-    pub fn map_shared_spans(base: u64, len: u64, fd: std::os::fd::BorrowedFd<'_>, spans: &[(u64, u64, u64)]) -> Result<GuestRam> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: sysconf has no preconditions.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
-        if len == 0 || !len.is_multiple_of(page) {
-            return Err(Error::Invalid("shared guest RAM must be a non-zero whole number of pages"));
-        }
-        let mut ram = GuestRam::new_anon(base, len, page)?;
-        for &(gpa, n, offset) in spans {
-            let rel = gpa.wrapping_sub(base);
-            let inside = gpa >= base && rel.checked_add(n).is_some_and(|e| e <= len);
-            if !inside || n == 0 || ![rel, n, offset].iter().all(|v| v.is_multiple_of(page)) {
-                return Err(Error::Invalid("a shared guest RAM span must be page aligned, non-empty and inside the RAM"));
-            }
-            let off = libc::off_t::try_from(offset).map_err(|_| Error::Invalid("shared guest RAM offset out of range"))?;
-            // SAFETY: MAP_FIXED over `rel..rel + n` of our own anonymous reservation (checked to lie
-            // inside it above), so no other mapping is replaced; the result is checked and the
-            // descriptor is borrowed only for the call.
-            let ptr = unsafe {
-                libc::mmap(
-                    ram.ptr.add(rel as usize).cast(),
-                    n as usize,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED | libc::MAP_FIXED,
-                    fd.as_raw_fd(),
-                    off,
-                )
-            };
-            if ptr == libc::MAP_FAILED {
-                return Err(Error::Mmap(n as usize));
-            }
-        }
-        ram.shared = true;
-        Ok(ram)
-    }
-
-    #[cfg(unix)]
-    fn new_anon(base: u64, len: u64, page: u64) -> Result<GuestRam> {
-        if !base.is_multiple_of(page) {
-            return Err(Error::Invalid("shared guest RAM base must be page aligned"));
-        }
-        let ram = Self::reserve(base, len, NO_HOLE)?;
-        ram.commit()?;
         Ok(ram)
     }
 
@@ -342,9 +290,8 @@ impl GuestRam {
         self.base + self.len
     }
 
-    /// Whether this is memory other processes map and may write ([`GuestRam::map_shared`]), as the peer
-    /// of a vhost-user or vfio-user device does. Nothing here learns of their writes. Memory that isn't
-    /// shared can't be given to such a peer.
+    /// Whether this is memory that others map and may write ([`GuestRam::map_shared`]). Nothing here learns
+    /// of their writes.
     pub fn is_shared(&self) -> bool {
         self.shared
     }
@@ -863,6 +810,38 @@ impl GuestRam {
         let rc = unsafe { libc::mincore(self.ptr.add(start).cast(), n, vec.as_mut_ptr().cast()) };
         (rc == 0).then(|| vec.iter().filter(|&&v| v & 1 != 0).count() as u64 * page as u64)
     }
+
+    /// How many bytes of guest `[addr, addr + len)` have host memory of their own, counting whole host
+    /// pages. [`GuestRam::resident`] also counts a page that was only read: on Linux that is the kernel's
+    /// one shared page of zeroes, which costs nothing, and any process that reads this one's memory puts
+    /// it there (GitHub's hosted runners have one, #5685). So ask this whether freed memory went back.
+    /// Private memory that KSM hasn't merged; the same as `resident` on hosts other than Linux.
+    #[cfg(unix)]
+    pub fn held(&self, addr: u64, len: u64) -> Option<u64> {
+        #[cfg(not(target_os = "linux"))]
+        return self.resident(addr, len);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::FileExt;
+            let off = self.offset(addr, len as usize).ok()?;
+            // SAFETY: sysconf has no preconditions.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            let page = usize::try_from(page).ok().filter(|&p| p > 0)?;
+            let first = (self.ptr.addr() + off) / page;
+            let n = (self.ptr.addr() + off + len as usize).div_ceil(page) - first;
+            let mut entries = vec![0u8; n * 8];
+            std::fs::File::open("/proc/self/pagemap").ok()?.read_exact_at(&mut entries, first as u64 * 8).ok()?;
+            let (entries, _) = entries.as_chunks::<8>();
+            Some(entries.iter().filter(|e| own_page(u64::from_ne_bytes(**e))).count() as u64 * page as u64)
+        }
+    }
+}
+
+/// Whether a `/proc/<pid>/pagemap` entry is a page only this process maps, in memory (bits 63 and 56)
+/// or swapped out (bit 62). The shared page of zeroes has bit 63 alone.
+#[cfg(target_os = "linux")]
+fn own_page(entry: u64) -> bool {
+    entry & (1 << 62) != 0 || entry & (1 << 63) != 0 && entry & (1 << 56) != 0
 }
 
 /// Replaces `n` bytes of anonymous memory at `host` with fresh zero-fill-on-demand pages, which
@@ -1065,6 +1044,11 @@ mod sys {
 mod tests {
     use super::*;
 
+    /// Held by the tests that fill tens of MiB: one of them measures the whole process, and
+    /// `cargo test` runs them all in one.
+    #[cfg(unix)]
+    static FILLS_RAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     const LOW: u64 = 0x8000;
     const HIGH_BASE: u64 = 0x1_0000_0000;
     const HIGH: u64 = 0x1_0000;
@@ -1128,7 +1112,6 @@ mod tests {
             ("new", GuestRam::new(LEN, LEN)),
             ("sparse", GuestRam::sparse(LEN, LEN)),
             ("shared", GuestRam::map_shared(LEN, LEN, fd, 0)),
-            ("spans", GuestRam::map_shared_spans(0, 2 * LEN, fd, &[(LEN, LEN, 0)])),
             ("split", GuestRam::split(0, LOW, HIGH_BASE, HIGH)),
         ];
         for (kind, ram) in kinds {
@@ -1234,31 +1217,6 @@ mod tests {
         assert_eq!(whole.regions().collect::<Vec<_>>(), [(0x4000, LOW)], "RAM without a hole is one region");
     }
 
-    /// One fd at two offsets, a hole between: what a frontend with RAM above 4 GiB maps.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn shared_spans_map_one_fd_at_two_guest_addresses() {
-        use std::os::fd::AsFd;
-        let page = 0x4000u64;
-        let fd = rustix::fs::memfd_create("ram", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
-        rustix::fs::ftruncate(&fd, 4 * page).expect("size");
-        let backing = GuestRam::map_shared(0, 4 * page, fd.as_fd(), 0).expect("map");
-        backing.write(0, b"low").expect("low");
-        backing.write(3 * page, b"high").expect("high");
-        // Offsets 0..2 at guest 0, offset 3 at guest 6: pages 2..6 are a hole.
-        let ram = GuestRam::map_shared_spans(0, 7 * page, fd.as_fd(), &[(0, 3 * page, 0), (6 * page, page, 3 * page)]).expect("spans");
-        let mut b = [0u8; 4];
-        ram.read(0, &mut b[..3]).expect("read");
-        assert_eq!(&b[..3], b"low");
-        ram.read(6 * page, &mut b).expect("read");
-        assert_eq!(&b, b"high");
-        ram.write(6 * page + 8, b"x").expect("write through");
-        backing.read(3 * page + 8, &mut b[..1]).expect("read back");
-        assert_eq!(b[0], b'x', "shared with the fd");
-        ram.write(4 * page, b"hole").expect("the hole is plain memory");
-        assert!(GuestRam::map_shared_spans(0, 4 * page, fd.as_fd(), &[(3 * page, 2 * page, 0)]).is_err(), "past the end");
-    }
-
     /// Larger than this host's RAM and swap, which a plain mapping is refused for on Linux.
     #[cfg(target_os = "linux")]
     #[test]
@@ -1294,6 +1252,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn discarding_runs_leaves_the_memory_one_mapping() {
+        let _alone = FILLS_RAM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for ram in [GuestRam::new(0, 64 << 20), GuestRam::sparse(0, 64 << 20)] {
             let ram = ram.expect("alloc");
             ram.write(0, &vec![0x5a; 64 << 20]).expect("fill");
@@ -1408,6 +1367,7 @@ mod tests {
     fn discard_returns_pages_to_the_host() {
         const B: u64 = 0x4000_0000;
         const LEN: u64 = 64 << 20;
+        let _alone = FILLS_RAM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ram = GuestRam::new(B, LEN).expect("alloc");
         let before = phys_footprint().expect("footprint");
         ram.write(B, &vec![1u8; LEN as usize]).expect("touch");
@@ -1416,7 +1376,7 @@ mod tests {
         let after = phys_footprint().expect("footprint");
         assert!(touched >= before + LEN * 3 / 4, "touching commits: {before} -> {touched}");
         assert!(after + LEN * 3 / 4 <= touched, "discard releases: {touched} -> {after}");
-        assert_eq!(ram.resident(B, LEN), Some(0), "no page of the range is resident");
+        assert_eq!(ram.held(B, LEN), Some(0), "no page of the range is held");
         assert_eq!(ram.read_u64(B + LEN / 2), Ok(0));
         assert!(ram.resident(B, LEN).is_some_and(|r| r > 0 && r <= 0x4000), "one page back after a read");
     }
@@ -1433,8 +1393,25 @@ mod tests {
         assert_eq!(ram.resident(B, 0x20_0000), None, "outside the RAM");
     }
 
-    /// Two shared mappings of one memfd, as QEMU's guest RAM and a vhost-user backend's view of
-    /// it: writes show through both ways, and a discard frees the pages for both.
+    /// Another process may read a freed range at any time (#5685): that costs no memory, and a write does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_that_was_only_read_is_not_held() {
+        const B: u64 = 0x4000_0000;
+        const LEN: u64 = 1 << 20;
+        let ram = GuestRam::new(B, LEN).expect("alloc");
+        ram.write(B, &vec![1u8; LEN as usize]).expect("fill");
+        assert_eq!(ram.held(B, LEN), Some(LEN), "written");
+        assert_eq!(ram.discard(B, LEN).expect("discard"), LEN);
+        ram.read(B, &mut vec![0u8; LEN as usize]).expect("read");
+        assert_eq!((ram.resident(B, LEN), ram.held(B, LEN)), (Some(LEN), Some(0)), "read after it was freed");
+        ram.write(B + 0x8000, &[1]).expect("write");
+        assert!(ram.held(B, LEN).is_some_and(|h| h > 0 && h <= 0x1_0000), "one page written");
+        assert_eq!(ram.held(B, LEN + 1), None, "outside the RAM");
+    }
+
+    /// Two shared mappings of one memfd, as the renderer's view of a blob and the guest's: writes show
+    /// through both ways, and a discard frees the pages for both.
     #[cfg(target_os = "linux")]
     #[test]
     fn shared_ram_is_one_memory_for_both_sides() {
@@ -1561,18 +1538,15 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// A vhost-user or vfio-user peer writes such RAM without a word.
+    /// Whoever else has such RAM writes it without a word.
     #[cfg(unix)]
     #[test]
     fn ram_that_others_write_takes_no_listener() {
         use std::os::fd::AsFd;
         let (path, file) = tmp_file("shared", &[0; 0x8000]);
-        let one = GuestRam::map_shared(0, 0x8000, file.as_fd(), 0).expect("map");
-        let spans = GuestRam::map_shared_spans(0, 0x8000, file.as_fd(), &[(0, 0x4000, 0)]).expect("map");
-        for ram in [one, spans] {
-            assert!(ram.is_shared());
-            assert!(ram.on_write(Box::new(|_, _| ())).is_err());
-        }
+        let ram = GuestRam::map_shared(0, 0x8000, file.as_fd(), 0).expect("map");
+        assert!(ram.is_shared());
+        assert!(ram.on_write(Box::new(|_, _| ())).is_err());
         assert!(!GuestRam::new(0, 0x8000).expect("alloc").is_shared());
         let _ = std::fs::remove_file(path);
     }

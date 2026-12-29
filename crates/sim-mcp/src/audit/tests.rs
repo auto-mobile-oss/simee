@@ -4,7 +4,16 @@ use super::*;
 use crate::backend::fake::Scratch;
 
 fn entry(tool: &str, status: &'static str) -> Entry {
-    Entry { client: "agent".into(), tool: tool.into(), args: json!({}), status, duration_ms: 3, detail: None, admission: None }
+    Entry {
+        client: "agent".into(),
+        tool: tool.into(),
+        args: json!({}),
+        status,
+        duration_ms: 3,
+        detail: None,
+        admission: None,
+        preauthorized: None,
+    }
 }
 
 fn log_at(dir: &Scratch, max_bytes: u64) -> (AuditLog, PathBuf) {
@@ -341,4 +350,19 @@ fn an_audit_line_never_holds_a_notification_a_setting_or_a_key_press() {
     let mut key = entry("key", status::OK);
     key.args = json!({"device": "d", "usage": 4242});
     assert!(!key.to_json(1).to_string().contains("4242"), "a key press is a character of typed text");
+}
+
+/// #5518: a link that carries a one-time sign-in value.
+#[test]
+fn a_link_marked_secret_is_logged_by_its_host_and_one_that_is_not_as_sent() {
+    let url = "app://acme/login/hunter2-made-up";
+    let mut e = entry("open_url", status::ERROR);
+    e.args = json!({"device": "d", "url": url, "secret": true});
+    e.detail = Some(format!("no app opens {url}"));
+    let line = e.to_json(1);
+    assert_eq!(line["args"], json!({"device": "d", "url": "app://acme/[redacted]", "secret": "[redacted]"}));
+    assert_eq!(line["detail"], "no app opens app://acme/[redacted]");
+    assert!(!line.to_string().contains("hunter2"));
+    e.args = json!({"device": "d", "url": url});
+    assert_eq!(e.to_json(1)["args"], e.args);
 }

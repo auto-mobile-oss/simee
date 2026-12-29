@@ -8,6 +8,7 @@ simee_library(
     crate_name = "emu_hostart",
     deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-elfload:simee-emu-elfload",
         "//crates/emu-ext4:simee-emu-ext4",
         "//crates/sim-core:simee-core",
     ],

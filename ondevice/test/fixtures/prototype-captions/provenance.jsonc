@@ -1,0 +1,6 @@
+{
+  "provenance": "synthetic",
+  "summary": "WebVTT texts and the cues a prototype's videoPlayer reads from them",
+  "source": "issue #4078",
+  "reason": "authored for PrototypeCaptionsTest.kt and PrototypeCaptionsTests.swift, so that the Android and the iOS reader agree"
+}

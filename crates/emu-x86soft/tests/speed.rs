@@ -24,6 +24,18 @@ fn time(
     before: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
     body: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
 ) -> (f64, Counters) {
+    time_in(rig::Size::default(), engine, rounds, prepare, before, body)
+}
+
+/// The same in a guest of another size.
+fn time_in(
+    size: rig::Size,
+    engine: Engine,
+    rounds: u32,
+    prepare: impl Fn(&Guest),
+    before: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
+    body: impl Fn(&mut CodeAssembler) -> Result<(), IcedError>,
+) -> (f64, Counters) {
     let code = assemble(64, CODE, |a| {
         before(a)?;
         // Once to have it translated.
@@ -48,7 +60,7 @@ fn time(
         exit(a)
     });
     let runs = (0..3).map(|_| {
-        let guest = Guest::new(engine, &code);
+        let guest = Guest::with(engine, size, &code);
         prepare(&guest);
         let ran = guest.run();
         (f64::from(ran.said[0]) * 256.0 / tsc_hz() as f64 * 1e9 / f64::from(rounds), ran.counters)
@@ -85,6 +97,59 @@ fn speed_of_plain_code() {
             },
         );
         println!("{engine:?}: {:.0} M instructions/s ({ns:.2} ns for 24)", 24e3 / ns);
+    }
+}
+
+/// Accesses near each other off one register, for which one look at the TLB is enough, and what a function does with the stack.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_accesses_near_each_other() {
+    type Body = fn(&mut CodeAssembler) -> Result<(), IcedError>;
+    let all: [(&str, Body); 5] = [
+        ("8 loads off one register", |a| (0..8).try_for_each(|i| a.mov(rax, qword_ptr(r12 + 8 * i)))),
+        ("2 loads off one register", |a| (0..2).try_for_each(|i| a.mov(rax, qword_ptr(r12 + 8 * i)))),
+        ("4 loads and 4 stores off one register", |a| {
+            (0..4).try_for_each(|i| {
+                a.mov(rax, qword_ptr(r12 + 16 * i))?;
+                a.mov(qword_ptr(r12 + 16 * i + 8), rax)
+            })
+        }),
+        ("4 loads, each address from the one before, and the field beside it", |a| {
+            a.mov(rbx, r12)?;
+            (0..4).try_for_each(|_| {
+                a.mov(rax, qword_ptr(rbx + 8))?;
+                a.mov(rbx, qword_ptr(rbx))
+            })
+        }),
+        ("a call that saves 5 registers and has 4 locals", |a| {
+            let (mut over, mut f) = (a.create_label(), a.create_label());
+            a.call(f)?;
+            a.jmp(over)?;
+            a.set_label(&mut f)?;
+            let saved = [rbx, rbp, r13, r14, r8];
+            saved.into_iter().try_for_each(|r| a.push(r))?;
+            a.sub(rsp, 40)?;
+            (0..4).try_for_each(|i| a.mov(qword_ptr(rsp + 8 * i), rax))?;
+            (0..4).try_for_each(|i| a.add(rax, qword_ptr(rsp + 8 * i)))?;
+            a.add(rsp, 40)?;
+            saved.into_iter().rev().try_for_each(|r| a.pop(r))?;
+            a.ret()?;
+            a.set_label(&mut over)?;
+            a.nop()
+        }),
+    ];
+    for engine in engines() {
+        for (what, body) in all {
+            // [r12] has its own address, for the loads that follow one another.
+            let start: Body = |a| {
+                a.mov(r12, 0x20_0000u64)?;
+                a.mov(qword_ptr(r12), r12)
+            };
+            // The stack is the kernel's alone, as a kernel has it: one that a user could reach isn't kept.
+            let own = |g: &Guest| g.word(TABLE + 8 * ((CODE >> 12) - 1), (CODE - 0x1000) | 3);
+            let (ns, _) = time(engine, rounds(engine, 100_000, 10_000_000), own, start, body);
+            println!("{engine:?}: {ns:.2} ns for {what}");
+        }
     }
 }
 
@@ -137,6 +202,52 @@ fn speed_of_calls_into_one_line() {
             let (ns, counters) = time(Engine::Translate, 4_000_000, prepare, before, body);
             println!("{what}, {order}: {ns:.1} ns a call, {} lookups", counters.lookups);
         }
+    }
+}
+
+/// Calls of two or three functions in turns, each in a page of its own: pages whose numbers have places of their own, and ones that share a
+/// place, as busy pages of a program and a library do in about one of 20 processes of Android's shell (#4840).
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_calls_between_pages_that_share_a_place() {
+    const ORDER: u64 = 0x20_0000;
+    const FUNCTIONS: u64 = 0x21_0000;
+    // The tables for the 2 MiB from `ALSO` + 2 MiB on.
+    const TABLES: u64 = 0x22_0000;
+    // 4,096 pages are 16 MiB, so an address and the same one behind these have the same place.
+    const ALSO: u64 = 0x4000_0000;
+    const THIRD: u64 = ALSO + (16 << 20);
+    for (what, starts) in [
+        ("2 places", vec![FUNCTIONS, ALSO + FUNCTIONS + 0x1000]),
+        ("1 place, 2 pages", vec![FUNCTIONS, ALSO + FUNCTIONS]),
+        ("3 places", vec![FUNCTIONS, ALSO + FUNCTIONS + 0x1000, THIRD + FUNCTIONS + 0x2000]),
+        ("1 place, 3 pages", vec![FUNCTIONS, ALSO + FUNCTIONS, THIRD + FUNCTIONS]),
+    ] {
+        let prepare = |g: &Guest| {
+            g.ram.write(FUNCTIONS, &[0xc3; 3 * 4096]).expect("in RAM");
+            g.word(LARGE - 0x1000 + 8, TABLES | 3);
+            for from in [ALSO, THIRD] {
+                g.word(TABLES + 8 * ((from + FUNCTIONS) >> 21 & 511), (TABLES + 0x1000) | 3);
+            }
+            for i in 0..3 {
+                g.word(TABLES + 0x1000 + 8 * ((FUNCTIONS >> 12 & 511) + i), (FUNCTIONS + 0x1000 * i) | 0x63);
+            }
+            for i in 0..4095 {
+                g.word(ORDER + 8 * i, starts[i as usize % starts.len()]);
+            }
+        };
+        let before = |a: &mut CodeAssembler| {
+            a.mov(r12, ORDER)?;
+            a.xor(ebx, ebx)
+        };
+        let body = |a: &mut CodeAssembler| {
+            a.mov(rax, qword_ptr(r12 + rbx))?;
+            a.add(ebx, 8)?;
+            a.and(ebx, 0x3ff8)?;
+            a.call(rax)
+        };
+        let (ns, counters) = time(Engine::Translate, 4_000_000, prepare, before, body);
+        println!("{what}: {ns:.1} ns a call, {} lookups", counters.lookups);
     }
 }
 
@@ -574,5 +685,59 @@ fn speed_of_a_write_beside_code() {
             a.call(r13)
         });
         println!("{engine:?}: {:.0} ns to store to code, translate it again and run it, {counters:?}", on - call);
+    }
+}
+
+/// Loads that each say where the next is, over all cache lines of more and more memory in 4 KiB pages, and the same on the host.
+#[test]
+#[ignore = "a measurement: run it in release"]
+fn speed_of_random_loads() {
+    const AT: u64 = 0x4000_0000;
+    const FROM: u64 = 0x80_0000;
+    const TABLES: u64 = 0x20_0000;
+    let size = rig::Size { cpus: 1, ram: 0x500_0000, code_cache: 8 << 20 };
+    // A cycle through all of them (Sattolo).
+    let cycle = |lines: usize| {
+        let mut next: Vec<u32> = (0..lines as u32).collect();
+        let mut x = 0x1234_5677_89ab_cdefu64;
+        for i in (1..lines).rev() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            next.swap(i, (x % i as u64) as usize);
+        }
+        next
+    };
+    for kib in [256usize, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10] {
+        let next = cycle(kib * 16);
+        let prepare = |g: &Guest| {
+            g.word(ROOT + 0x1008, TABLES | 7);
+            for n in 0..32 {
+                let table = TABLES + 0x1000 * (n + 1);
+                g.word(TABLES + 8 * n, table | 7);
+                for i in 0..512 {
+                    g.word(table + 8 * i, (FROM + ((n * 512 + i) << 12)) | 0x67);
+                }
+            }
+            for (i, to) in next.iter().enumerate() {
+                g.word(FROM + 64 * i as u64, AT + 64 * u64::from(*to));
+            }
+        };
+        let (ns, c) = time_in(
+            size,
+            *engines().last().expect("one"),
+            if cfg!(target_os = "linux") { 4_000_000 } else { 40_000 },
+            prepare,
+            |a| a.mov(rbx, AT),
+            |a| a.mov(rbx, qword_ptr(rbx)),
+        );
+        let mut own = vec![0usize; kib * 128];
+        next.iter().enumerate().for_each(|(i, to)| own[i * 8] = *to as usize * 8);
+        let mut at = 0;
+        (0..1_000_000).for_each(|_| at = own[at]);
+        let begun = std::time::Instant::now();
+        (0..4_000_000).for_each(|_| at = own[at]);
+        let host = begun.elapsed().as_nanos() as f64 / 4e6;
+        println!("LOADS {kib} KiB: {ns:.1} ns, on the host {host:.1} ({}), {} walks", at % 2, c.walks);
     }
 }

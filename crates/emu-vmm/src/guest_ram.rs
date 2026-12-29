@@ -1,6 +1,5 @@
 //! The running guest's main RAM, for the console's `memory`: how much of it the host holds
-//! resident (#1004). Registered by the machine once it has mapped the RAM; software mode (QEMU
-//! owns the guest's memory) never registers one.
+//! resident (#1004). Registered by the machine once it has mapped the RAM.
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use emu_hvf::GuestRam;

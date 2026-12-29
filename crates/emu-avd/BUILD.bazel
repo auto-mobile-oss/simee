@@ -10,6 +10,7 @@ simee_library(
     deps = [
         "//crates/emu-ext4:simee-emu-ext4",
         "//crates/emu-proto:simee-emu-proto",
+        "//crates/emu-sparse:simee-emu-sparse",
         "//crates/sim-bundle:simee-bundle",
         "//crates/sim-core:simee-core",
     ],

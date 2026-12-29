@@ -63,11 +63,16 @@ fn records(state: &Path, days: u64) -> Vec<Value> {
 pub(crate) fn call(p: &Value) -> Result<Value, String> {
     let filter = parse(p)?;
     let state = crate::state_dir().ok_or("no state directory: set HOME (LOCALAPPDATA on Windows) or SIMEE_STATE_DIR")?;
-    Ok(answer(&state, &filter))
+    Ok(answer(&state, &filter, p.get(crate::WITHIN)))
 }
 
-pub(crate) fn answer(state: &Path, filter: &Filter) -> Value {
-    history(&records(state, filter.days), filter, wall_ms())
+/// `within` ([`crate::WITHIN`]) leaves only its devices' runs, in the counts and totals too.
+pub(crate) fn answer(state: &Path, filter: &Filter, within: Option<&Value>) -> Value {
+    let mut kept = records(state, filter.days);
+    if let Some(within) = within {
+        kept.retain(|r| r["device"].is_string() && within["devices"].as_array().is_some_and(|ids| ids.contains(&r["device"])));
+    }
+    history(&kept, filter, wall_ms())
 }
 
 #[cfg(test)]

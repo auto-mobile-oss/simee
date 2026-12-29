@@ -68,14 +68,15 @@ fn refusal(spec: &str, assets: &[Asset]) -> Rejection {
     plan(spec, assets).expect_err("expected a refusal")
 }
 
-fn written(layout: &Layout, path: &str) -> Vec<u8> {
-    layout.files.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("no {path}")).1.clone()
+fn written(layout: &Layout<'_>, path: &str) -> Vec<u8> {
+    layout.files.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("no {path}")).1.to_vec()
 }
 
 #[test]
 fn fixture_manifest_and_files_match_byte_for_byte() {
     let document = fixture();
-    let layout = plan(&spec(), &assets()).expect("layout");
+    let (text, list) = (spec(), assets());
+    let layout = plan(&text, &list).expect("layout");
     let expected = &document["expected"];
     assert_eq!(serde_json::to_value(&layout.manifest).expect("manifest"), expected["manifest"]);
     assert_eq!(layout.manifest.to_json(), expected_manifest_text(), "key order and layout as AutoMobile serializes it");
@@ -99,7 +100,7 @@ fn fixture_manifest_and_files_match_byte_for_byte() {
 fn empty_assets_keep_spec_whitespace_and_empty_manifest_lists() {
     let text = format!(" {}\n", spec());
     let layout = plan(&text, &[]).expect("layout");
-    assert_eq!(written(&layout, SPEC_FILE), text.into_bytes());
+    assert_eq!(written(&layout, SPEC_FILE), text.as_bytes());
     let manifest = String::from_utf8(written(&layout, MANIFEST_FILE)).expect("utf8");
     assert_eq!(manifest, "{\n  \"formatVersion\": 1,\n  \"specFile\": \"spec.json\",\n  \"assets\": [],\n  \"fonts\": []\n}\n");
 }
@@ -107,8 +108,8 @@ fn empty_assets_keep_spec_whitespace_and_empty_manifest_lists() {
 #[test]
 fn spec_refusals() {
     assert_eq!(refusal("{}", &[]), Rejection::InvalidSpec);
-    assert_eq!(refusal(&" ".repeat(1_048_577), &[]), Rejection::SpecTooLarge);
-    assert!(plan(&format!("{}{}", spec(), " ".repeat(1_048_576 - spec().len())), &[]).is_ok(), "the spec cap is inclusive");
+    assert_eq!(refusal(&" ".repeat(4_194_305), &[]), Rejection::SpecTooLarge);
+    assert!(plan(&format!("{}{}", spec(), " ".repeat(4_194_304 - spec().len())), &[]).is_ok(), "the spec cap is inclusive");
 }
 
 #[test]
@@ -146,9 +147,52 @@ fn caps_are_inclusive() {
     assert!(plan(&spec(), &[asset("f", "font/otf", b"OTTO".to_vec())]).is_ok());
     // Four 4 MiB entries reach the total exactly, and identical bytes still count once per entry.
     let four: Vec<Asset> = (0..4).map(|i| asset(&i.to_string(), "image/png", vec![0; 4_194_304])).collect();
-    let layout = plan(&spec(), &four).expect("layout");
+    let text = spec();
+    let layout = plan(&text, &four).expect("layout");
     assert_eq!(layout.manifest.assets.len(), 4);
     assert_eq!(layout.files.len(), 3, "one asset file, spec and manifest");
+}
+
+const CLIP_SPEC: &str = r#"{"id":"clip-demo","window":{"placement":{"type":"fullscreen"}},"requires":{"platform":["media"]},"root":{"type":"videoPlayer","id":"player","source":{"asset":"clip"}}}"#;
+
+fn mp4(size: usize) -> Vec<u8> {
+    let mut bytes = vec![0; size];
+    bytes[4..12].copy_from_slice(b"ftypisom");
+    bytes
+}
+
+#[test]
+fn media_and_a_spec_over_1_mib_are_laid_out_as_version_2() {
+    let text = format!("{CLIP_SPEC}{}", " ".repeat(1_048_577));
+    let list = [asset("clip", "video/mp4", mp4(24)), asset("words", "text/vtt", b"WEBVTT\n".to_vec())];
+    let layout = plan(&text, &list).expect("layout");
+    assert_eq!(layout.manifest.format_version, 2);
+    assert!(layout.manifest.assets.is_empty() && layout.manifest.fonts.is_empty());
+    let clip = &layout.manifest.media[0];
+    assert_eq!(clip.file, format!("media/{}.mp4", sha256_hex(&mp4(24))));
+    assert_eq!(written(&layout, &clip.file), mp4(24));
+    assert_eq!(written(&layout, SPEC_FILE), text.as_bytes());
+    let manifest: Value = serde_json::from_slice(&written(&layout, MANIFEST_FILE)).expect("JSON");
+    assert_eq!(manifest["formatVersion"], 2);
+    assert_eq!(manifest["media"][1]["mediaType"], "text/vtt");
+}
+
+#[test]
+fn media_has_caps_of_its_own() {
+    let refused = |list: &[Asset]| refusal(CLIP_SPEC, list);
+    assert_eq!(refused(&[asset("clip", "video/mp4", b"not a video".to_vec())]), Rejection::UnsupportedMimeType);
+    assert_eq!(refused(&[asset("clip", "text/vtt", b"WEBVTT\n\xff".to_vec())]), Rejection::UnsupportedMimeType);
+    assert_eq!(refused(&[asset("clip", "video/mp4", mp4(67_108_865))]), Rejection::AssetTooLarge);
+    let mut captions = vec![b'\n'; 262_145];
+    captions[..6].copy_from_slice(b"WEBVTT");
+    assert_eq!(refused(&[asset("clip", "text/vtt", captions)]), Rejection::AssetTooLarge);
+    let clips = |count: usize| (0..count).map(|i| asset(&i.to_string(), "video/mp4", mp4(24))).collect::<Vec<_>>();
+    assert_eq!(refused(&clips(17)), Rejection::CountLimit);
+    // Sixteen media files leave the 32 images and fonts their room.
+    let image = assets().remove(0);
+    let mut full = clips(16);
+    full.extend((16..48).map(|i| Asset { id: i.to_string(), ..image.clone() }));
+    assert!(plan(CLIP_SPEC, &full).is_ok());
 }
 
 #[test]

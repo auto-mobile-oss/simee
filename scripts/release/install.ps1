@@ -5,7 +5,7 @@
 #
 # It downloads this host's release zip and its .sha256, refuses a zip whose SHA-256 doesn't match
 # before unpacking anything, puts simee.exe, emu.exe and emulator\emu.exe in
-# %LOCALAPPDATA%\Programs\simee (the MSI's folder; -Prefix changes it), adds that folder to the
+# %LOCALAPPDATA%\Programs\simee (the MSI's folder; -Prefix or SIMEE_INSTALL_DIR changes it), adds that folder to the
 # user PATH (HKCU\Environment, kept REG_EXPAND_SZ, announced to new terminals), then runs
 # `simee setup`, which asks before it downloads, accepts a license or elevates. This script does
 # none of those.
@@ -16,7 +16,7 @@ param(
   # The release to install (0.5.1); empty is the latest.
   [string]$Version = $env:SIMEE_VERSION,
   # The folder simee.exe goes in.
-  [string]$Prefix = '',
+  [string]$Prefix = $env:SIMEE_INSTALL_DIR,
   # Install only; don't run `simee setup`.
   [switch]$NoSetup,
   # Leave the user PATH alone.

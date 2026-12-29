@@ -43,6 +43,7 @@ const NEEDS_SIM_DISPLAY: &str = "it needs the simulator's framebuffer and HID po
 const NEEDS_SHAPER: &str = "it injects simee's shaper and proxy settings into the simulator's processes, which a physical iPhone can't run";
 const NEEDS_SIM_PROCESS: &str =
     "it reads the simulator's processes, sockets, audio or cameras from the host, which a physical iPhone doesn't expose to it";
+const NEEDS_SIM_FILES: &str = "it reads the app's entitlements, the device's log and its notification settings from the simulator's files on the host, and none of them can be read on a physical iPhone";
 const NEEDS_SIMCTL_OVERRIDE: &str = "it is a `simctl` override of the simulator's own services, which a physical iPhone doesn't have";
 
 /// The methods that can't run on a physical device, with the reason.
@@ -56,6 +57,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("clone", EMULATOR_ONLY),
     ("rename", EMULATOR_ONLY),
     ("export", EMULATOR_ONLY),
+    ("relocate", EMULATOR_ONLY),
     ("import", EMULATOR_ONLY),
     ("erase", EMULATOR_ONLY),
     ("reset", EMULATOR_ONLY),
@@ -63,6 +65,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("shutdown", EMULATOR_ONLY),
     ("device_types", EMULATOR_ONLY),
     ("runtimes", EMULATOR_ONLY),
+    ("runtimes_partial", EMULATOR_ONLY),
     ("admission_check", EMULATOR_ONLY),
     ("console", CONSOLE_ONLY),
     ("ble_peripheral", CONSOLE_ONLY),
@@ -104,11 +107,15 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("clipboard_get", EMU_CHANNEL_ONLY),
     ("clipboard_set", EMU_CHANNEL_ONLY),
     ("touch_latency", EMU_CHANNEL_ONLY),
+    // Its gestures are touches on emu's display; adb's injected input isn't known to reach TalkBack.
+    ("screen_reader_nav", EMU_CHANNEL_ONLY),
     ("network_shape", SHAPER_ONLY),
 ];
 
 /// The other methods that reach Android: they work on a physical device.
 pub(crate) const SUPPORTED: &[&str] = &[
+    // Runs an APK's activity on the host; names no device (#4487).
+    "host_app",
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
     // Builds a project's app on the host; names no device (#4784).
@@ -123,6 +130,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "tooling_inventory",
     "tooling_check",
     "tooling_install",
@@ -148,7 +156,9 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "scene_locate",
     "scene_tap",
     "farm_status",
+    "ready",
     "farm_ceiling",
+    "shutdown_all",
     "device_lease",
     "journal",
     "journal_revert",
@@ -163,6 +173,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "links",
     "link_status",
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -220,14 +231,22 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
+    "prototype_stamp",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
+    "device_incidents",
+    "session_status",
+    "session_watch",
     "sessions",
     "a11y_tree",
     "a11y_element",
@@ -245,6 +264,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "type",
     "key",
     "open_url",
+    "apk_check",
     "install",
     "uninstall",
     "launch",
@@ -256,6 +276,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "startup_time",
     "apps",
     "app_info",
+    "push_readiness",
     "appearance",
     "screen_awake",
     "privacy",
@@ -354,6 +375,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "crash_reports",
     "failures_watch",
     "logs_watch",
+    "stand_ins",
     "info",
     "network_state",
     "network_flows",
@@ -374,6 +396,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "app_ops",
     "notification_policy",
     "notifications",
+    "notifications_watch",
     "notification_post",
     "app_compat",
     "fault_state",
@@ -404,6 +427,7 @@ pub fn physical(method: &str) -> Option<Physical> {
 /// The iOS methods that can't run on a physical iPhone, with the reason.
 pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("runtimes", NEEDS_CORESIMULATOR),
+    ("runtimes_partial", NEEDS_CORESIMULATOR),
     ("device_types", NEEDS_CORESIMULATOR),
     ("create", NEEDS_CORESIMULATOR),
     ("delete", NEEDS_CORESIMULATOR),
@@ -416,6 +440,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("golden_ensure", NEEDS_CORESIMULATOR),
     ("golden_list", NEEDS_CORESIMULATOR),
     ("rename", NEEDS_CORESIMULATOR),
+    ("relocate", NEEDS_CORESIMULATOR),
     ("export", NEEDS_CORESIMULATOR),
     ("import", NEEDS_CORESIMULATOR),
     ("shutdown", NEEDS_CORESIMULATOR),
@@ -446,6 +471,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("highlight", NEEDS_SIM_DISPLAY),
     ("pinch", NEEDS_SIM_DISPLAY),
     ("multi_touch", NEEDS_SIM_DISPLAY),
+    ("screen_reader_nav", NEEDS_SIM_DISPLAY),
     ("drag_path", NEEDS_SIM_DISPLAY),
     ("drag_and_drop", NEEDS_SIM_DISPLAY),
     ("touch", NEEDS_SIM_DISPLAY),
@@ -505,6 +531,8 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("location_route", NEEDS_SIMCTL_OVERRIDE),
     ("privacy", NEEDS_SIMCTL_OVERRIDE),
     ("push", NEEDS_SIMCTL_OVERRIDE),
+    ("push_readiness", NEEDS_SIM_FILES),
+    ("notification_post", NEEDS_SIMCTL_OVERRIDE),
     ("status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("clear_status_bar", NEEDS_SIMCTL_OVERRIDE),
     ("content_size", NEEDS_SIMCTL_OVERRIDE),
@@ -524,6 +552,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("ca_debug", NEEDS_SIMCTL_OVERRIDE),
     ("ca_debug_state", NEEDS_SIMCTL_OVERRIDE),
     ("reset_keychain", NEEDS_SIMCTL_OVERRIDE),
+    ("keychain_items", NEEDS_SIM_PROCESS),
     ("defaults_read", NEEDS_SIMCTL_OVERRIDE),
     ("defaults_write", NEEDS_SIMCTL_OVERRIDE),
     ("hardware_keyboard", NEEDS_SIMCTL_OVERRIDE),
@@ -535,6 +564,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("cert_remove", NEEDS_SIMCTL_OVERRIDE),
     ("ctrlproxy", NEEDS_SIMCTL_OVERRIDE),
     ("prototype_launch", NEEDS_SIMCTL_OVERRIDE),
+    ("prototype", NEEDS_SIMCTL_OVERRIDE),
 ];
 
 /// The other methods that reach iOS: `devicectl`, the runner or the host alone covers them on an iPhone.
@@ -547,6 +577,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "tooling_inventory",
     "tooling_check",
     "tooling_stage",
@@ -568,7 +599,9 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "scene_locate",
     "scene_tap",
     "farm_status",
+    "ready",
     "farm_ceiling",
+    "shutdown_all",
     "device_lease",
     "profile",
     "device_resources",
@@ -577,6 +610,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "links",
     "link_status",
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -618,15 +652,23 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
     "prototype_export",
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
+    "host_app",
     "build_app",
     "demo_render",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
+    "device_incidents",
+    "session_status",
+    "session_watch",
     "sessions",
     "a11y_tree",
     "a11y_element",
@@ -677,6 +719,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "set_ui_state",
     "notification",
     "notifications",
+    "notifications_watch",
     "nav_graph",
     "navigate_to",
     "explore",

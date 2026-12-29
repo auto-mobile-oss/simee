@@ -14,12 +14,16 @@ use sim_core::child_wait::Pace;
 use sim_core::host_art::{self, Framework, Input};
 use sim_core::host_test::Ending;
 use sim_core::hostfs::CommandExt as _;
+use sim_core::spans::span;
 
 use crate::runtime::Runtime;
 use crate::{Error, Result, runner};
 
 /// How often the wait looks at the child, the clock and the caller's cancel, at the least.
 const POLL: Duration = Duration::from_millis(20);
+
+/// The command to start in place of the one it is given.
+pub type Confine<'a> = dyn Fn(&Command) -> Result<Command> + 'a;
 
 /// One process to run.
 pub struct Request<'a> {
@@ -32,8 +36,18 @@ pub struct Request<'a> {
     pub framework: Option<&'a Framework>,
     /// The runner's arguments, without `--results`.
     pub runner_args: &'a [String],
+    /// A directory of libraries the process finds by name, after the runtime's own.
+    pub libraries: Option<&'a Path>,
+    /// The boot image it starts from, if one was made here ([`crate::image`]).
+    pub image: Option<&'a Path>,
+    /// More of the runtime's own options.
+    pub options: &'a [std::ffi::OsString],
     /// The directory the process runs in (a module's own, as Gradle runs its tests).
     pub cwd: Option<&'a Path>,
+    /// Makes of the command the one that is started, or stops the run ([`crate::sandbox`]).
+    pub confine: Option<&'a Confine<'a>>,
+    /// What the process reads as its standard input, a socket for both ways; nothing without one.
+    pub stdin: Option<&'a std::fs::File>,
     pub timeout: Duration,
     /// The most output bytes kept, from the end.
     pub output_limit: usize,
@@ -138,23 +152,34 @@ fn ended(child: &mut Child, leftovers: Leftovers) -> std::io::Result<Option<Exit
         if waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?.is_none() {
             return Ok(None);
         }
-        // An error is an empty group: the child left nothing.
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        kill_group(pid);
         return child.wait().map(Some);
     }
     let _ = leftovers;
     child.try_wait()
 }
 
-/// Kills the child's whole process group on unix (the child leads its own); the child alone elsewhere.
-/// The child must not have been reaped.
+/// SIGKILLs everything in `group`, whose leader is a child that hasn't been reaped, so its ID is nobody else's.
+///
+/// macOS signals who is in the group at that moment, and misses a child that is being forked (`sim-api-core`'s `procgroup`,
+/// #5639): the group is signaled until nobody alive is in it. On Linux once is enough, and there a zombie counts as in it.
+#[cfg(unix)]
+fn kill_group(group: rustix::process::Pid) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while rustix::process::kill_process_group(group, rustix::process::Signal::KILL).is_ok()
+        && cfg!(target_os = "macos")
+        && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Kills the child's whole process group on unix (the child led it when it started), and the child itself, which may have
+/// joined another. The child must not have been reaped.
 fn kill(child: &mut Child) {
     #[cfg(unix)]
-    {
-        let group = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw);
-        if group.is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).is_ok()) {
-            return;
-        }
+    if let Some(group) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
+        kill_group(group);
     }
     let _ = child.kill();
 }
@@ -216,11 +241,24 @@ pub fn supervise(
     on_start: &(dyn Fn(u32) + Sync),
     canceled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Supervised> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null());
+    supervise_reading(command, leftovers, timeout, output_limit, on_start, canceled)
+}
+
+/// [`supervise`], with the standard input `command` was given.
+fn supervise_reading(
+    command: &mut Command,
+    leftovers: Leftovers,
+    timeout: Duration,
+    output_limit: usize,
+    on_start: &(dyn Fn(u32) + Sync),
+    canceled: &(dyn Fn() -> bool + Sync),
+) -> Result<Supervised> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.process_group(0);
     let program = PathBuf::from(command.get_program());
     let started = Instant::now();
-    let mut child = command.spawn().map_err(Error::io(&program))?;
+    let mut child = span("spawn", || command.spawn()).map_err(Error::io(&program))?;
     let pid = child.id();
     on_start(pid);
     let tail = Arc::new(Mutex::new(Tail { buf: VecDeque::new(), cap: output_limit, dropped: false }));
@@ -291,6 +329,9 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let launch = host_art::launch(&Input {
         runtime: req.runtime.root(),
         build: req.runtime.build(),
+        boot_dir: req.runtime.boot_dir(),
+        image: req.image,
+        options: req.options,
         data_dir: &data,
         classpath: &classpath,
         framework: req.framework,
@@ -298,13 +339,28 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     });
     let mut command = Command::new(&launch.program);
     command.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k, v)));
+    if let Some(dir) = req.libraries {
+        let name = if cfg!(target_os = "macos") { "DYLD_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
+        let own = launch.env.iter().find(|(k, _)| k == name).map(|(_, v)| PathBuf::from(v));
+        let path =
+            std::env::join_paths(own.into_iter().chain([dir.to_owned()])).map_err(|e| Error::Setup(format!("{}: {e}", dir.display())))?;
+        command.env(name, path);
+    }
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
-    let seen = supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled)?;
+    if let Some(confine) = req.confine {
+        command = span("start.sandbox", || confine(&command))?;
+    }
+    command.stdin(match req.stdin {
+        Some(socket) => Stdio::from(socket.try_clone().map_err(Error::io(req.work))?),
+        None => Stdio::null(),
+    });
+    let seen =
+        span("process", || supervise_reading(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled))?;
     Ok(Outcome {
         ending: seen.ending,
-        results: read_results(&results)?,
+        results: read_text(&results, MAX_RESULTS)?,
         output: seen.output,
         truncated: seen.truncated,
         pid: seen.pid,
@@ -316,16 +372,43 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
 /// The most of a results file read: a run of 100,000 failing tests with full stacks is under it.
 const MAX_RESULTS: u64 = 1 << 30;
 
-/// The results file as text. A process that never wrote one left none, and a line torn inside a
+/// Opens a file the process left in its folder, which may have put anything there under that name: a link would have
+/// this process read what the other may not, and a pipe would hold it. It is opened first and looked at afterwards, so what
+/// was looked at is what is read.
+pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
+    let odd = || std::io::Error::new(std::io::ErrorKind::InvalidData, "the run left a link or another odd file here, and it isn't read");
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file: std::fs::File = match rustix::fs::open(path, flags, Mode::empty()) {
+            Ok(f) => f.into(),
+            // A link, and on macOS a socket.
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NXIO) => return Err(odd()),
+            Err(e) => return Err(e.into()),
+        };
+        let meta = file.metadata()?;
+        if meta.is_file() && std::os::unix::fs::MetadataExt::nlink(&meta) == 1 { Ok(file) } else { Err(odd()) }
+    }
+    #[cfg(not(unix))]
+    {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err(odd());
+        }
+        std::fs::File::open(path)
+    }
+}
+
+/// The first `most` bytes of a file the process wrote, as text. A process that never wrote it left none, and a line torn inside a
 /// character by a kill costs that line, not the file.
-fn read_results(path: &Path) -> Result<String> {
-    let file = match std::fs::File::open(path) {
+pub fn read_text(path: &Path, most: u64) -> Result<String> {
+    let file = match open_plain(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(Error::io(path)(e)),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_RESULTS).read_to_end(&mut bytes).map_err(Error::io(path))?;
+    file.take(most).read_to_end(&mut bytes).map_err(Error::io(path))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -357,7 +440,12 @@ mod tests {
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
+            image: None,
+            options: &[],
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout,
             output_limit: limit,
             on_start: &|_| {},
@@ -416,7 +504,12 @@ echo hello from a test
             classpath: &[PathBuf::from("/x/tests.jar")],
             framework: None,
             runner_args: &["--filter".into(), "A#b".into()],
+            libraries: None,
+            image: None,
+            options: &[],
             cwd: Some(&dir),
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(20),
             output_limit: 1024,
             on_start: &|p| pid.store(p, Ordering::SeqCst),
@@ -453,6 +546,55 @@ echo hello from a test
         assert!(alive(&bystander.id().to_string()), "an unrelated process was not");
         let _ = bystander.kill();
         let _ = bystander.wait();
+    }
+
+    /// The child joins this process's group and leaves its own child in the one it led: both end.
+    #[test]
+    fn a_child_that_left_its_group_ends_at_the_deadline_with_what_is_in_it() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-group");
+        let mut c = Command::new("perl");
+        let leaves = "my $k = fork(); if (!$k) { sleep 60; exit } setpgrp(0, getpgrp(getppid())) or die; open(F, '>left'); print F $k; close F; sleep 60";
+        c.args(["-e", leaves]).current_dir(&*dir);
+        let seen = supervise(&mut c, Leftovers::Kill, Duration::from_secs(3), 1024, &|_| {}, &|| false).expect("runs");
+        assert_eq!(seen.ending, Ending::TimedOut { secs: 3 }, "{seen:?}");
+        assert!(seen.elapsed < Duration::from_secs(20), "{:?}", seen.elapsed);
+        assert!(gone(&std::fs::read_to_string(dir.join("left")).expect("it left")));
+    }
+
+    /// Killed at any moment, so also while it forks: on macOS one signal misses about one child in 60 (#5639).
+    #[test]
+    fn a_child_being_forked_ends_with_its_group() {
+        std::thread::scope(|scope| {
+            for worker in 0..8u64 {
+                scope.spawn(move || {
+                    for round in 0..40 {
+                        let mut c = Command::new("sh");
+                        c.args(["-c", "sleep 60 & sleep 60 & wait"]).process_group(0).stdout(Stdio::piped());
+                        let mut child = c.spawn().expect("sh");
+                        let mut out = child.stdout.take().expect("stdout");
+                        std::thread::sleep(Duration::from_micros((round * 8 + worker) * 50));
+                        kill(&mut child);
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        // The pipe ends when the last of them does.
+                        std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
+                        let all = rx.recv_timeout(Duration::from_secs(10));
+                        kill(&mut child);
+                        child.wait().expect("reaped");
+                        assert_eq!(all, Ok(true), "round {round}");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_file_is_not_waited_for() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-pipe");
+        let pipe = dir.join("results.jsonl");
+        assert!(Command::new("mkfifo").arg(&pipe).status().expect("mkfifo").success());
+        assert!(open_plain(&pipe).expect_err("a pipe").to_string().contains("isn't read"));
+        assert!(open_plain(&dir).is_err(), "a folder");
+        assert_eq!(open_plain(&dir.join("none")).expect_err("nothing").kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -496,7 +638,12 @@ echo hello from a test
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
+            image: None,
+            options: &[],
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(60),
             output_limit: 1024,
             on_start: &|_| {},
@@ -557,6 +704,40 @@ echo hello from a test
     }
 
     #[test]
+    fn a_link_in_place_of_the_results_is_not_followed() {
+        let (rt, dir) = runtime_running("rm -f \"$R\"; $LINK \"$(dirname \"$R\")/../secret\" \"$R\"");
+        let secret = dir.join("secret");
+        std::fs::write(&secret, PASSING).expect("file");
+        for link in ["ln -s", "ln"] {
+            let bin = dir.join("bin/dalvikvm64");
+            let body = std::fs::read_to_string(&bin).expect("script").replace("$LINK", link);
+            sim_core::script::write_script(&bin, body.split_once('\n').expect("a #! line").1);
+            let work = dir.join("work");
+            let _ = std::fs::remove_dir_all(&work);
+            let e = run(&Request {
+                runtime: &rt,
+                work: &work,
+                classpath: &[],
+                framework: None,
+                runner_args: &[],
+                libraries: None,
+                image: None,
+                options: &[],
+                cwd: None,
+                confine: None,
+                stdin: None,
+                timeout: Duration::from_secs(20),
+                output_limit: 1024,
+                on_start: &|_| {},
+                canceled: &|| false,
+            })
+            .expect_err("not read");
+            assert!(e.to_string().contains("isn't read"), "{link}: {e}");
+            sim_core::script::write_script(&bin, &body.split_once('\n').expect("a #! line").1.replace(link, "$LINK"));
+        }
+    }
+
+    #[test]
     fn a_missing_binary_is_an_error_naming_it() {
         let (rt, dir) = runtime_running("true");
         std::fs::remove_file(dir.join("bin/dalvikvm64")).expect("remove");
@@ -567,7 +748,12 @@ echo hello from a test
             classpath: &[],
             framework: None,
             runner_args: &[],
+            libraries: None,
+            image: None,
+            options: &[],
             cwd: None,
+            confine: None,
+            stdin: None,
             timeout: Duration::from_secs(5),
             output_limit: 10,
             on_start: &|_| {},

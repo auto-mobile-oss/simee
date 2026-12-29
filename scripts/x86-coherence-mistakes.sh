@@ -50,8 +50,8 @@ done
 applied=
 trap '[[ -z $applied ]] || git apply -R "$applied"' EXIT
 export SIMEE_X86_FULL=1
-# A guest that hangs says so sooner.
-export SIMEE_X86_PATIENCE=30
+# A guest that hangs says so sooner. On a slow host give it more seconds: one that is only slow would count as a mistake that was found.
+export SIMEE_X86_PATIENCE=${SIMEE_X86_PATIENCE:-30}
 # A mistake may leave something unused.
 export RUSTFLAGS="${RUSTFLAGS:-} --cap-lints warn"
 

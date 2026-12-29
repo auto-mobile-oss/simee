@@ -59,7 +59,7 @@ pub struct ConsoleInfo {
     /// The guest's RAM as booted (`-memory` or the AVD's `hw.ramSize`): `memory target` never
     /// asks the balloon for more than this less its headroom, even before the guest says its own.
     pub guest_ram_bytes: u64,
-    /// An x86_64 guest, on simee's own board or QEMU's: no balloon device, whatever `-balloon` says.
+    /// An x86_64 guest: its board has no balloon device, whatever `-balloon` says.
     pub software_mode: bool,
     /// The guest may turn its display without emu knowing (`crate::instance::rotation_unknown`):
     /// `rotation` says `unknown`.
@@ -70,6 +70,8 @@ pub struct ConsoleInfo {
     /// The whole-system profiler (`profile`), and the directory its profiles are written to
     /// (`<avd>/simee/`; `None`: nowhere to write, so `profile start` refuses).
     pub profiler: Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (`disk status`).
+    pub disk_waits: Arc<emu_vmm::virtio::blk::Waits>,
     pub profile_dir: Option<std::path::PathBuf>,
 }
 
@@ -260,13 +262,28 @@ fn avd_snapshot(words: &[&str]) -> String {
     }
 }
 
+/// simee extension: `disk status`, a line for each disk whose writes wait because the host has no
+/// space left (#5615), as [`emu_proto::disk_wait::DiskWait`] writes it; none when none waits.
+fn disk(info: &ConsoleInfo, words: &[&str]) -> String {
+    if words != ["status"] {
+        return "KO: usage: disk status".into();
+    }
+    let line = |(disk, w): (String, emu_vmm::virtio::blk::Wait)| {
+        let image = w.image.display().to_string();
+        emu_proto::disk_wait::DiskWait { disk, writes: w.writes as u64, seconds: w.since.elapsed().as_secs(), image }.to_line()
+    };
+    let lines: String = info.disk_waits.list().into_iter().map(|w| line(w) + "\r\n").collect();
+    lines + "OK"
+}
+
 /// simee extension (stock has no console command for guest time; #187): `clock status`,
 /// `clock freeze`, `clock resume`, `clock step <duration>` (`1h`, `90s`, `250ms`, `1h30m`) and
 /// `clock rate <x>` (`10`, `0.5`). Each answers with the clock's status line
 /// ([`emu_proto::guest_time::Status`]); a step first says how many sub-steps it took and how many
 /// timer deadlines it crossed. Where no hypervisor clock drives the guest (this build has none,
 /// or software mode), a change is a `KO` that says nothing was applied and what the model says.
-fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
+fn clock(info: &ConsoleInfo, words: &[&str]) -> String {
+    let clock = &info.clock;
     use emu_proto::guest_time::{Rate, parse_duration};
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "guest time, host time and how far they differ"),
@@ -294,14 +311,106 @@ fn clock(clock: &emu_vmm::clock::GuestClock, words: &[&str]) -> String {
         },
         ["step"] => "KO: missing <duration> argument: clock step <duration>, as 1h, 90s, 250ms or 1h30m".into(),
         ["step", duration] => match parse_duration(duration) {
-            Ok(ns) => match clock.step(ns) {
-                Ok(r) => format!("step substeps={} deadlines={}\r\n{}\r\nOK", r.substeps, r.deadlines, r.status.to_line()),
+            Ok(ns) => match step(info, ns) {
+                Ok((r, naps)) => {
+                    let slept = naps.map(|s| format!(" naps={}", s.naps)).unwrap_or_default();
+                    let note = match naps {
+                        Some(s) if s.left_ns == 0 => String::new(),
+                        Some(s) => format!(
+                            "\r\nnote: the guest stayed awake for the last {} s of it, so uptime moved too; \
+                             `dumpsys power` lists the wake locks that keep it awake",
+                            s.left_ns / 1_000_000_000
+                        ),
+                        None if ns >= LONG_STEP_NS => "\r\nnote: uptime moved too, and a long step can restart Android; \
+                             a device started with emu -allow-suspend sleeps through it"
+                            .to_string(),
+                        None => String::new(),
+                    };
+                    format!("step substeps={} deadlines={}{slept}\r\n{}{note}\r\nOK", r.substeps, r.deadlines, r.status.to_line())
+                }
                 Err(e) => format!("KO: {e}"),
             },
             Err(why) => format!("KO: {why}"),
         },
         _ => sub_help(ABOUT, SUBCOMMANDS, "KO:  bad sub-command"),
     }
+}
+
+/// From here on a `clock step` is long: Android's watchdog restarts the framework when a jump of its uptime makes a thread look
+/// blocked for a minute.
+const LONG_STEP_NS: u64 = 5 * 60 * 1_000_000_000;
+
+/// `clock step`: a long one passes while the guest sleeps, if it may, so its uptime stays where it is, as on a phone left alone
+/// (#5037); with the times it slept then. A guest that was awake is put to sleep and woken for it. What it doesn't sleep through, and
+/// a short step, passes with the guest awake.
+fn step(info: &ConsoleInfo, ns: u64) -> Result<(emu_vmm::clock::StepReport, Option<emu_vmm::clock::Slept>), emu_vmm::clock::ClockError> {
+    use emu_vmm::devices::goldfish_battery::Status;
+    /// Linux's `KEY_SLEEP`, which only ever turns the screen off, and `KEY_POWER`, which turns one that is off on: API 36's key layout
+    /// for this keyboard has no `KEY_WAKEUP`.
+    const SLEEP: u16 = 142;
+    const POWER: u16 = 116;
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// What Android takes to turn the screen off.
+    const SCREEN_OFF: std::time::Duration = std::time::Duration::from_secs(1);
+    /// What passes with the guest awake before it is given another chance to sleep, and how often. After a boot, jobs hold
+    /// wake locks for nothing until Android ends them after 10 minutes.
+    const AWAKE_NS: u64 = 4 * 60 * 1_000_000_000;
+    const CHANCES: usize = 6;
+    let clock = &info.clock;
+    if ns < LONG_STEP_NS || !clock.may_sleep() || !clock.is_bound() || clock.is_frozen() {
+        return Ok((clock.step(ns)?, None));
+    }
+    // One at a time: each puts back the charger and the screen it found.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let was_awake = !clock.is_asleep();
+    let key = |code| {
+        if was_awake && let Some(inputs) = info.inputs.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            inputs.keyboard.tap_key(code);
+        }
+    };
+    // Off the charger: on it, Android starts its nightly work (it compiles every app) and stays awake for that.
+    let power = info.battery.state();
+    info.battery.update(|b| (b.ac_online, b.status) = (false, Status::Discharging));
+    key(SLEEP);
+    let (mut substeps, mut deadlines) = (0, 0);
+    let slept = (|| {
+        let mut pass = |ns| -> Result<(), emu_vmm::clock::ClockError> {
+            let awake = clock.step(ns)?;
+            (substeps, deadlines) = (substeps + awake.substeps, deadlines + awake.deadlines);
+            Ok(())
+        };
+        let mut slept = clock.step_asleep(ns, PATIENCE)?;
+        for _ in 0..CHANCES {
+            if slept.left_ns == 0 {
+                return Ok(slept);
+            }
+            let awake = slept.left_ns.min(AWAKE_NS);
+            pass(awake)?;
+            let on = clock.step_asleep(slept.left_ns - awake, PATIENCE / 3)?;
+            slept = emu_vmm::clock::Slept { naps: slept.naps + on.naps, left_ns: on.left_ns };
+        }
+        if slept.left_ns > 0 {
+            pass(slept.left_ns)?;
+        }
+        Ok(slept)
+    })();
+    info.battery.update(|b| {
+        // Unless a `power` command changed it meanwhile.
+        if (b.ac_online, b.status) == (false, Status::Discharging) {
+            (b.ac_online, b.status) = (power.ac_online, power.status);
+        }
+    });
+    // Last: Android drops a key that is older than 10 s by its uptime. The power key turns a screen off that something turned on during
+    // the step, so that goes off first.
+    key(SLEEP);
+    if was_awake {
+        std::thread::sleep(SCREEN_OFF);
+    }
+    key(POWER);
+    let slept = slept?;
+    let report = emu_vmm::clock::StepReport { substeps: substeps + slept.naps, deadlines, status: clock.status() };
+    Ok((report, Some(slept)))
 }
 
 /// simee extension (#186): `profile start [<rate Hz>] [<seconds>]` samples every vCPU from the
@@ -949,6 +1058,7 @@ const HELP: &[(&str, &str)] = &[
     ("camera", "list or relink the back and front cameras' sources (simee)"),
     ("memory", "host RSS, guest free memory, balloon size; memory target <MiB> sizes the balloon (simee)"),
     ("clock", "freeze, resume, step or change the rate of guest time; clock status (simee)"),
+    ("disk", "disk status: the disks whose writes wait for space on the host (simee)"),
     ("profile", "sample every vCPU's stack from the hypervisor: profile start|status|stop (simee)"),
 ];
 
@@ -1426,7 +1536,8 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
         "proxy" if matches!(words, [_, "clear", ..]) => proxy(info, None),
         "proxy" if matches!(words, [_, "set", _, ..]) => proxy(info, Some(words[2])),
         "redir" => redir(info, &words[1..]),
-        "clock" => clock(&info.clock, &words[1..]),
+        "clock" => clock(info, &words[1..]),
+        "disk" => disk(info, &words[1..]),
         "profile" => profile(info, &words[1..]),
         "audio" => audio(info, &words[1..]),
         // simee, #2524: the words and the answer are `sim_core::ble_console`'s.
@@ -1725,8 +1836,10 @@ impl Advertisement {
         prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
+        let process = i32::try_from(std::process::id()).ok().and_then(emu_avd::process_identity);
+        let process = process.map(|p| format!("{}={p}\n", emu_avd::PROCESS_KEY)).unwrap_or_default();
         let body = format!(
-            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
+            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{process}{}={}\n{extra}",
             who.console,
             who.adb,
             who.id.unwrap_or(avd_name),
@@ -1798,8 +1911,16 @@ fn prune_stale(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let Some(name) = e.file_name().to_str().map(str::to_owned) else { continue };
-        let Some(running) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse(&name, &t)) else { continue };
-        if running.simee && !running.alive() {
+        // A `Running::writing_out` mark that an emu which was killed left.
+        let marks = name.strip_prefix("pid_").and_then(|n| n.strip_suffix(".writing")).and_then(|pid| pid.parse().ok());
+        if marks.is_some_and(|pid| !emu_avd::pid_alive(pid)) {
+            let _ = std::fs::remove_file(e.path());
+            continue;
+        }
+        let Some((running, live)) = std::fs::read_to_string(e.path()).ok().and_then(|t| emu_avd::Running::parse_live(&name, &t)) else {
+            continue;
+        };
+        if running.simee && !live {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -1871,6 +1992,7 @@ mod tests {
             rotation_unknown: false,
             clock: Default::default(),
             profiler: Arc::default(),
+            disk_waits: Arc::default(),
             profile_dir: Some(std::env::temp_dir()),
         }
     }
@@ -2730,6 +2852,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let nowhere = ConsoleInfo { profile_dir: None, ..console(FormFactor::Phone) };
         assert_eq!(run(&nowhere, "profile start"), "KO: no state directory to write the profile to");
+    }
+
+    /// A bound clock, whose guest here never sleeps by itself: the test says it does.
+    #[test]
+    fn a_long_clock_step_passes_as_sleep_only_where_the_guest_may_sleep() {
+        struct Host(std::time::Instant);
+        impl emu_vmm::clock::ClockBackend for Host {
+            fn host_ticks(&self) -> u64 {
+                self.0.elapsed().as_nanos() as u64
+            }
+            fn freq_hz(&self) -> u64 {
+                1_000_000_000
+            }
+            fn kick_all(&self) {}
+            fn apply_offset(&self, _offset: u64) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let unbound = console(FormFactor::Phone);
+        unbound.clock.allow_sleep();
+        let refused = run(&unbound, "clock step 1h");
+        assert!(refused.starts_with("KO: nothing was applied"), "{refused}");
+        let info = console(FormFactor::Phone);
+        let _gate = info.clock.bind(std::sync::Arc::new(Host(std::time::Instant::now())), 1);
+        let long = run(&info, "clock step 1h");
+        assert!(
+            long.starts_with("step substeps=") && long.contains("\r\nnote: uptime moved too") && long.contains("-allow-suspend"),
+            "{long}"
+        );
+        assert!(!run(&info, "clock step 60s").contains("note:"));
+        info.clock.allow_sleep();
+        info.clock.fell_asleep();
+        let power = info.battery.state();
+        let slept = run(&info, "clock step 24h");
+        assert!(slept.starts_with("step substeps=1 deadlines=0 naps=1\r\nstate=running"), "{slept}");
+        assert_eq!(info.battery.state(), power, "back on its charger");
+        assert!(!run(&info, "clock step 60s").contains("naps="), "a short one is as before");
     }
 
     #[test]
@@ -3646,14 +3805,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 
+    /// The refresh period of the two tests below, and the longest a stop may take: the time is only there to tell a
+    /// stop from a period waited out, so no machine is too slow for it (100 ms was too short for a hosted one, #5831).
+    const HOUR: Duration = Duration::from_secs(3600);
+    const STOPPED_AT_ONCE: Duration = Duration::from_secs(36);
+
     /// Stopping emu never waits out a refresh period (#930's `boot (tcg)` stop): dropped while its
     /// thread is mid-wait on an hour-long period, the advertisement stops the thread, joins it and
     /// removes the file at once.
     #[test]
     fn dropping_the_advertisement_mid_wait_returns_at_once() {
         let dir = running_dir("drop");
-        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", Duration::from_secs(3600))
-            .expect("ad");
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", HOUR).expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         assert!(ad.keeper.is_some(), "the refresh thread runs");
         // Long enough for the thread to be parked in its wait.
@@ -3661,8 +3824,26 @@ mod tests {
         let started = std::time::Instant::now();
         drop(ad);
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(100), "drop took {took:?}");
+        assert!(took < STOPPED_AT_ONCE, "drop took {took:?}");
         assert!(!path.exists(), "dropped: removed");
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
+    }
+
+    /// The same for a refresh thread that polls, as on a host whose directory can't be watched: the test above only
+    /// reaches the watch where there is one.
+    #[test]
+    fn a_polling_refresh_thread_stops_mid_wait() {
+        let dir = running_dir("poll-stop");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("pid_1.ini");
+        let (stop, rx) = channel::<()>();
+        let keeper = std::thread::spawn(move || keep(&path, "", None, &rx, HOUR));
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        drop(stop);
+        keeper.join().expect("the refresh thread");
+        let took = started.elapsed();
+        assert!(took < STOPPED_AT_ONCE, "the stop took {took:?}");
         let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
     }
 }

@@ -1789,7 +1789,7 @@ fn ios_before_boot(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &st
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn ios_booted(ios: &mut dyn IosHost, process: &'static dyn Process, udid: &str) {
     if let Err(e) = reapply(ios, &Env::host(process), udid) {
-        eprintln!("simee: {udid}'s saved camera link wasn't applied: {e}");
+        sim_core::serve_log::warn("sim_api_camera", &format!("simee: {udid}'s saved camera link wasn't applied: {e}"));
     }
 }
 

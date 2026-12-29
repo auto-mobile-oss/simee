@@ -386,7 +386,7 @@ enum PrototypeRepeat {
         case .string("select")?:
             string("label", &fields)
             list("options", &fields)
-        case .string("menu")?:
+        case .string("menu")?, .string("contextMenu")?:
             guard case let .array(items)? = fields["items"] else { break }
             fields["items"] = .array(items.map { item in
                 guard case var .object(entry) = item else { return item }
@@ -421,6 +421,10 @@ enum PrototypeRepeat {
             list("start", in: &swipe)
             list("end", in: &swipe)
             fields["swipeActions"] = .object(swipe)
+        }
+        PrototypeM3Expressive.mapMenus(&fields) { entry in
+            string("label", in: &entry)
+            string("trailingText", in: &entry)
         }
         if case let .array(checks)? = fields["checks"] {
             fields["checks"] = .array(checks.map { check in
@@ -573,6 +577,14 @@ extension PrototypeRepeat {
         for part in ["navigationIcon", "confirm", "dismiss", "action"] {
             if case let .object(member)? = fields[part] {
                 try validateEmitActions(member["onTap"], path: "\(path).\(part).onTap", scope: scope)
+            }
+        }
+        for (key, items) in PrototypeM3Expressive.menus {
+            guard case let .array(entries)? = fields[key]?.objectFields?[items] else { continue }
+            for (index, entry) in entries.enumerated() {
+                try validateEmitActions(
+                    entry.objectFields?["onTap"], path: "\(path).\(key).\(items)[\(index)].onTap", scope: scope
+                )
             }
         }
         if case let .array(actions)? = fields["actions"] {
@@ -761,6 +773,7 @@ struct PrototypeRepeatInstance {
             bindList("end", in: &swipe) { bindPartFields(&$0) }
             fields["swipeActions"] = .object(swipe)
         }
+        PrototypeM3Expressive.mapMenus(&fields) { bindPartFields(&$0) }
         guard case let .string(type)? = fields["type"] else { return }
         switch type {
         case "topAppBar":
@@ -794,7 +807,7 @@ struct PrototypeRepeatInstance {
         case "chart":
             // A repeat-bound series path takes the row's placeholders, as Android's repeat does.
             bindList("series", in: &fields) { bindString("path", in: &$0) }
-        case "menu":
+        case "menu", "contextMenu":
             bindList("items", in: &fields) { bindPartFields(&$0) }
         case "dialog":
             bindPart("confirm", in: &fields)
@@ -903,8 +916,15 @@ struct PrototypeRepeatInstance {
         case .string("platform")?:
             bindRequest(&fields)
             if case let .object(args)? = fields["args"] {
+                let share = fields["call"] == .string("share.open")
                 fields["args"] = .object(args.mapValues { value in
-                    guard case let .object(binding) = value else { return value }
+                    guard case var .object(binding) = value else { return value }
+                    // `share.open` is the one call whose literal text takes placeholders. The row's
+                    // are filled in here, where the row is known; the tap fills in the rest.
+                    if share, let literal = binding["value"] {
+                        binding["value"] = interpolateStrings(literal)
+                        return .object(binding)
+                    }
                     return bindDataValue(binding)
                 })
             }
@@ -1023,6 +1043,15 @@ struct PrototypeRepeatInstance {
         }
         if let negated = fields["not"] { fields["not"] = bindCondition(negated) }
         return .object(fields)
+    }
+
+    private func interpolateStrings(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case let .string(text): .string(interpolate(text))
+        case let .array(array): .array(array.map(interpolateStrings))
+        case let .object(fields): .object(fields.mapValues(interpolateStrings))
+        default: value
+        }
     }
 
     /// A string operand: text is interpolated, numbers and booleans pass through. A string that is

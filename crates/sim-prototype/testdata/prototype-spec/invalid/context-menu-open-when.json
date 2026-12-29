@@ -1,0 +1,52 @@
+{
+  "spec": {
+    "id": "context-menu",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "state": {
+      "open": false
+    },
+    "root": {
+      "type": "contextMenu",
+      "testTag": "photo",
+      "child": {
+        "type": "card",
+        "children": [
+          {
+            "type": "text",
+            "text": "Lake at dawn"
+          }
+        ]
+      },
+      "items": [
+        {
+          "label": "Share",
+          "icon": "share",
+          "trailingText": "Send",
+          "onTap": [
+            {
+              "type": "emit",
+              "name": "share"
+            }
+          ]
+        },
+        {
+          "type": "divider"
+        },
+        {
+          "label": "Delete",
+          "icon": "delete",
+          "enabled": false
+        }
+      ],
+      "openWhen": {
+        "key": "open",
+        "equals": true
+      }
+    }
+  },
+  "expectedPath": "root.openWhen"
+}

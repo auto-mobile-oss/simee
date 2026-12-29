@@ -246,7 +246,14 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
             vec![one("pressButton", step)]
         }
         "ime_action" => vec![one("imeAction", json!({"action": a.text("action")}))],
-        "open_url" => vec![one("openLink", json!({"url": a.text("url")}))],
+        "open_url" => {
+            if a.take("secret") == Some(json!(true)) {
+                return Err(
+                    "its link is marked `secret`, and a plan would hold it: write the step with a `${name}` from the plan's params".into(),
+                );
+            }
+            vec![one("openLink", json!({"url": a.text("url")}))]
+        }
         "launch" => {
             // `launch` restarts a running app unless told not to; a plan's `launchApp` does not.
             let cold = a.take("restart") != Some(json!(false));

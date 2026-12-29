@@ -183,7 +183,14 @@ impl Store {
             Err(e) => {
                 let aside = self.dir.join(format!("{TABLE}.corrupt-{}", now_ms()));
                 fs::rename(&path, &aside).map_err(UpdateError::Unavailable)?;
-                eprintln!("simee: the lease table {} doesn't parse ({e}); moved to {} and started empty", path.display(), aside.display());
+                crate::serve_log::warn(
+                    "sim_core",
+                    &format!(
+                        "simee: the lease table {} doesn't parse ({e}); moved to {} and started empty",
+                        path.display(),
+                        aside.display()
+                    ),
+                );
                 Leases::new()
             }
         };

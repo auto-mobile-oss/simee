@@ -12,7 +12,7 @@ internal object PrototypeCollection {
     reduce: JsonObject?,
     data: JsonElement?,
     state: Map<String, JsonElement>,
-  ): JsonElement {
+  ): JsonElement? {
     val pointer = collection.getValue("of").jsonObject.getValue("data").jsonPrimitive.content
     val filters = clauses(collection)
     val rows =
@@ -24,8 +24,17 @@ internal object PrototypeCollection {
     val sort = collection["sort"] as? JsonObject
     val ordered = if (sort == null) rows else rows.sortedWith { a, b -> compareRows(a, b, sort) }
     val limited = limit(collection["limit"])?.let(ordered::take) ?: ordered
-    return if (reduce == null) JsonArray(limited) else reduce(limited, reduce)
+    return when {
+      reduce == null -> JsonArray(limited)
+      readsFirst(reduce) ->
+        limited.firstOrNull()?.get(reduce.getValue("field").jsonPrimitive.content)
+      else -> reduce(limited, reduce)
+    }
   }
+
+  /** One field of the first matching row, as it is in the data; without either, no value. */
+  fun readsFirst(reduce: JsonObject?): Boolean =
+    (reduce?.get("op") as? JsonPrimitive)?.contentOrNull == "first"
 
   /**
    * Raw JSON may spell an integral limit as `1.0` or `1e2` before input normalization; read it as a

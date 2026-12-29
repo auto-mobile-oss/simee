@@ -588,7 +588,8 @@ internal object PrototypeBindableFields {
 
     fun component(node: JsonObject, path: String): T? =
       when ((node["type"] as? JsonPrimitive)?.content) {
-        "menu" ->
+        "menu",
+        "contextMenu" ->
           objects(node, "items", path).firstNotNullOfOrNull { (entry, entryPath) ->
             visitor.field(entry, "trailingText", entryPath, PrototypeBindableKind.TEXT)
               ?: part(entry, entryPath)

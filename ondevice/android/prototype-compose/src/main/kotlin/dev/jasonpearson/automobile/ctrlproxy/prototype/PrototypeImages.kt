@@ -59,6 +59,10 @@ internal class BitmapPrototypeImage(val bitmap: Bitmap) : PrototypeDecodedImage 
     get() = bitmap.allocationByteCount.toLong()
 }
 
+/** An image as it is drawn, after its EXIF orientation: its full size, and [bitmap] of it. */
+@InternalAutoMobilePrototypeApi
+class PrototypeImageProbe(val width: Int, val height: Int, val bitmap: Bitmap)
+
 /**
  * [BitmapFactory] decoding with `inSampleSize` chosen by [prototypeImageSampleSize], so only a
  * display-sized bitmap is allocated within both pixel and byte budgets. EXIF orientation is applied
@@ -77,6 +81,16 @@ class BitmapPrototypeImageDecoder(
       Log.w(TAG, "Prototype image decode ran out of memory (${bytes.size} encoded bytes)", error)
       null
     }
+
+  /** The image's size as drawn and a bitmap for [target]; null when it can't be decoded. */
+  fun probe(bytes: ByteArray, target: PrototypeImageTarget): PrototypeImageProbe? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val bitmap = (decode(bytes, target) as? BitmapPrototypeImage)?.bitmap ?: return null
+    return if (imageOrientation(bytes) in 5..8)
+      PrototypeImageProbe(bounds.outHeight, bounds.outWidth, bitmap)
+    else PrototypeImageProbe(bounds.outWidth, bounds.outHeight, bitmap)
+  }
 
   private fun decodeSampled(
     bytes: ByteArray,

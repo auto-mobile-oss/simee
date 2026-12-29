@@ -21,6 +21,8 @@ system image: API 36 arm64-v8a on a Mac, and on Linux API 35 x86_64 in the SDK (
 non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
 and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
+To start an app's screen on the same runtime instead of its tests, see [host-app.md](host-app.md) (experimental).
+
 ## Two backends
 
 `backend: auto|native|stock` ([docs/api.md](api.md#backends)):
@@ -120,6 +122,7 @@ Bazel build that fails is an error, never a reason to try Gradle.
 Why `bazel test` and not a JVM that `simee` starts: the test process is the same JVM on the same
 classpath, and Bazel already does the sharding, the deadline and the cleanup. What it adds to a warm run
 is to be measured ([benchmarks-pending.md](benchmarks-pending.md)).
+`scripts/bench/host-test.sh` times the two backends against each other on the same modules.
 
 ## The native backend
 
@@ -187,7 +190,8 @@ JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitP
 and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
 The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 30 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
-any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
+any run of characters; a space or a comma is the name's own (a Kotlin test called `` `adds two` ``), and only a control
+character is refused. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
 
 In a test, `localhost` is 127.0.0.1 alone, as a device's own hosts file has it. Linux hosts often list
@@ -211,6 +215,17 @@ a size or hash mismatch, never unpacked unverified), keeps only the 92 MB a run 
 archive under `<sdk>/simee/host-art/art-15.0.0-beta2/`, and deletes the archive. It is never fetched
 at build time, and a run with no `install` and no runtime says how to get one.
 
+**Starting from the dex** (#4718). Two passes over every byte of the dex took a large part of each process's
+start, and simee spares ART both. The jars it makes or reads out of an image hold their dex stored on a multiple of 4,
+the only place ART maps one from; any other is copied into memory first. The Mac runtime's boot jar comes compressed, so a
+copy like that is made once, under `<sdk>/simee/host-art/boot/<release>/` (about 11 MB). And beside each jar of the
+call's own dex simee writes a `.dm` file holding a vdex (`sim_core::vdex`), which tells ART not to check the file's checksum and structure
+again. It says of every class that it isn't verified, so ART verifies each one when it is first used, as it does without the file. `tests`
+and `classpath` files a caller names get none. A framework an older simee read out
+of its image with unaligned jars is read out again, once. The libraries aren't compiled ahead with `dex2oat` (#4718, closed): ART ignores compiled code once a
+jar before it on the classpath has changed, which every edit of a test does, it exists on Linux only, and it is no gain everywhere
+(rough runs in [benchmarks-pending.md](benchmarks-pending.md)).
+
 **The framework.** `framework: true` boots with a system image's `android.*` on the boot
 classpath: the 40-odd boot jars read out of the image in process (`emu-ext4`; the SDK's
 `system-images/android-35/*/x86_64`, on a Mac `android-36/*/arm64-v8a`, or `system_image`) and cached per
@@ -228,7 +243,7 @@ other `api` is refused with why.
 | Host | Runtime | `framework: true` |
 |---|---|---|
 | Linux x86_64 | R8's prebuilt host ART of Android 15, about 92 MB of a 979 MB archive | yes, with an API 35 image |
-| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 24 MB archive, 54 MB on disk | yes, with an API 36 image |
+| macOS arm64 | simee's own build of Android 16's ([auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art)), a 29 MB archive, 68 MB on disk | yes, with an API 36 image |
 
 simee's own is built, checked and published by [auto-mobile-oss/host-art](https://github.com/auto-mobile-oss/host-art),
 which holds Android's sources and simee's changes to them; a release's tag is its complete source, and
@@ -242,7 +257,9 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
 
 ## Not yet
 
-- **Robolectric** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692)). A selected class whose `@RunWith` is
+- **Robolectric, by design** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692), closed): its tests run on a plain JVM through Bazel (above). A prototype that ran them on host ART was
+  faster for one module and slower for another (rough medians of 3 on GitHub runners, making the dex not counted: `auto-mobile-sdk` 12.8 s against 18.8 s on the JVM,
+  `prototype-compose` 77.4 s against 46.8 s), can't run mockk, and would replace parts of Robolectric that each of its releases can change. A selected class whose `@RunWith` is
   Robolectric's runner, a subclass of it or `AndroidJUnit4` is refused before anything runs: `auto` runs
   the whole call in stock (above) and says so, and `backend: native` names the classes. 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
   Robolectric and are out of scope (they need a shadowed `Application`, resources and window

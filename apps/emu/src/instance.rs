@@ -34,10 +34,10 @@ const BASE_CMDLINE: &str = "8250.nr_uarts=1 no_timer_check console=ttyAMA0,38400
 ///
 /// Plus `kfence.sample_interval=0`. These kernels build KFENCE with static keys
 /// (`CONFIG_KFENCE_STATIC_KEYS`), so every 500 ms its sampling flips a branch inside every slab
-/// allocation, live-patching kernel text through an `int3`. Under QEMU's multi-threaded TCG
+/// allocation, live-patching kernel text through an `int3`. Under the multi-threaded TCG of QEMU, which ran these guests up to v0.6.0,
 /// another vCPU can execute the breakpoint after the patch has finished. Guests panicked with
 /// `int3` in `__kmem_cache_alloc_node`, three CPUs at once, and each flip also invalidates
-/// QEMU's translations of that code. With hardware virtualization the CPU keeps that coherent,
+/// translations of that code, simee's own CPU's too. With hardware virtualization the CPU keeps that coherent,
 /// so other boards keep KFENCE.
 ///
 /// And `tsc=noirqtime` (#5009). A real-time guest thread that polls with sleeps shorter than it takes
@@ -139,6 +139,8 @@ pub struct Instance {
     /// each boot's vCPUs.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub profiler: std::sync::Arc<emu_vmm::profile::hub::Hub>,
+    /// Disks whose writes wait for space on the host (console `disk status`).
+    pub disk_waits: std::sync::Arc<emu_vmm::virtio::blk::Waits>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
@@ -159,7 +161,7 @@ pub struct Instance {
     #[cfg_attr(not(hv), allow(dead_code))]
     pub audio_inject: std::sync::Arc<emu_vmm::audio::inject::Inject>,
     /// Whether the guest has finished booting: set by its `bootcomplete` event, cleared when it
-    /// resets. gRPC `getStatus` reports it and `-quit-after-boot` waits for it (not on the QEMU board).
+    /// resets. gRPC `getStatus` reports it and `-quit-after-boot` waits for it.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub booted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Android XR images: the guest's XR service link.
@@ -175,6 +177,8 @@ pub struct Instance {
     /// `-shell`: host input for the guest console, which each boot's UART attaches to.
     #[cfg_attr(not(hv), allow(dead_code))]
     pub console_in: Option<std::sync::Arc<emu_vmm::devices::pl011::ConsoleIn>>,
+    /// The disks a first boot is making, and whether the guest's flushes reach the drive (#3273).
+    pub new_disks: std::sync::Arc<crate::first_boot::NewDisks>,
     _lock: Option<File>,
     /// The locks of `-data`'s, `-cache`'s, `-encryption-key`'s and `-sdcard`'s files ([`lock_disk`]), when their
     /// writes go to disk.
@@ -244,12 +248,6 @@ fn timeouts_var() -> Option<String> {
     std::env::var_os(emu_avd::slow_guest::MULTIPLIER_ENV).map(|v| v.to_string_lossy().into_owned())
 }
 
-/// The timeouts' multiplier of a guest in QEMU.
-#[cfg(soft)]
-fn qemu_multiplier(accel: emu_vmm::soft::Accel, var: Option<&str>) -> Result<u32> {
-    emu_avd::slow_guest::multiplier(var, accel == emu_vmm::soft::Accel::Tcg).map_err(anyhow::Error::msg)
-}
-
 /// How many times a boot would stretch Android's timeouts, and when, for `-dry-run`; a value the boot refuses is an error.
 pub fn dry_run_timeouts(opts: &Opts) -> anyhow::Result<(u32, &'static str)> {
     timeouts_of(timeouts_var().as_deref(), cfg!(soft), opts.accel)
@@ -280,6 +278,7 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
         let changes = [
             ("-debug-boot", opts.debug_boot),
             ("-balloon", opts.balloon),
+            ("-allow-suspend (or simee.suspend=allow)", opts.allow_suspend || avd.get(emu_avd::suspend::CONFIG_KEY) == Some("allow")),
             (emu_avd::slow_guest::MULTIPLIER_ENV, stretched),
             ("a CA declared for this AVD (simee keeps it in simee/system-ca)", !emu_avd::system_ca::declared(&avd.dir).0.is_empty()),
         ];
@@ -288,8 +287,23 @@ fn unmodified_with(avd: &Avd, opts: &Opts, timeouts: Option<&str>) -> anyhow::Re
     Ok(by)
 }
 
+/// Whether Android may sleep on this boot (`emu_avd::suspend`): on Hypervisor.framework, whose backend answers the guest's suspend, and on
+/// simee's own x86 board on Linux. An error where the flag asks for it and it can't be, or the AVD's setting can't be read.
+pub fn may_suspend(avd: &Avd, opts: &Opts) -> std::result::Result<bool, String> {
+    const X86_64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    const ARM64: bool = cfg!(target_os = "macos");
+    let can = if avd.is_x86_64() { X86_64 } else { ARM64 };
+    emu_avd::suspend::asked(opts.allow_suspend, avd.get(emu_avd::suspend::CONFIG_KEY), can)
+}
+
 #[cfg(boots)]
 impl Instance {
+    /// The AVD's directory.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    pub fn avd_dir(&self) -> &Path {
+        &self.avd.dir
+    }
+
     /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
     /// stdout and stderr (`emu.log` when a launcher redirects them, the kernel's lines with
     /// `-show-kernel`) and `console.log`. The process exits without flushing them
@@ -299,20 +313,29 @@ impl Instance {
         let _ = (&self.console_log).flush();
     }
 
-    /// `own_x86_board`: the guest will run on simee's own x86 board, as the caller's pick of the board
-    /// has it (`crate::software`).
-    pub fn prepare(avd: &Avd, opts: &Opts, own_x86_board: bool) -> Result<Instance> {
+    pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
         let unmodified = unmodified_image(avd, opts)?;
+        may_suspend(avd, opts).map_err(anyhow::Error::msg)?;
         let dir = emu_avd::state_dir(&avd.dir);
         emu_avd::private::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let lock = if opts.read_only {
             None
         } else {
-            let f = File::create(dir.join("instance.lock"))?;
-            if f.try_lock().is_err() {
-                bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+            let at = dir.join("instance.lock");
+            let f = File::create(&at)?;
+            match emu_avd::volume::take_lock(&f, &at) {
+                Ok(()) => Some(f),
+                Err(emu_avd::volume::LockError::Held) => {
+                    bail!("AVD '{}' is already running (use -read-only to start another instance)", avd.name);
+                }
+                Err(emu_avd::volume::LockError::Unsafe(why)) => {
+                    bail!(
+                        "not starting '{}': {why} in {}, so a second emulator could corrupt its disks (docs/storage.md)",
+                        avd.name,
+                        dir.display()
+                    );
+                }
             }
-            Some(f)
         };
         if opts.wipe_data && opts.read_only {
             bail!("-wipe-data and -read-only can't be combined");
@@ -347,7 +370,13 @@ impl Instance {
         }
         if opts.wipe_data {
             // The disks the flags name are the ones this boot resets (#3592).
-            wipe(&dir, &[userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)])?;
+            let disks = [userdata_image(avd, opts), cache_image(avd, opts), key_image(avd, opts)];
+            let made = disks.each_ref().map(|d| crate::first_boot::made_at(d));
+            wipe(&dir, &[disks, made].concat())?;
+            // Without its user data, what is left of a golden's clone would come back.
+            if opts.images.data.is_none() {
+                emu_avd::golden_clone::discard(&dir)?;
+            }
         }
         if opts.writable_system {
             for (image, own, copy) in writable_images(avd, opts) {
@@ -362,8 +391,37 @@ impl Instance {
         // (`emu-ext4`) and writes only metadata, so the image stays sparse. `-data` names another
         // file, created the same way when it is missing, as stock 37.2.13 creates it (#3592).
         let userdata = userdata_image(avd, opts);
+        let (cache, key) = (cache_image(avd, opts), key_image(avd, opts));
+        let cloned = opts.images.data.is_none() && goldens_clone(avd, &dir, opts.read_only)?;
+        let host_boot = emu_hvf::host::host_boot();
+        if !opts.read_only
+            && !cloned
+            && crate::first_boot::clear(&[&userdata, &cache, &key], host_boot.as_deref()).context("an interrupted first boot's disks")?
+        {
+            eprintln!("emu: the first boot of '{}' was interrupted: starting it over", avd.name);
+        }
         // A first boot, as stock tells one: no user data yet (a new AVD, or `-wipe-data`).
-        let first_boot = !userdata.exists();
+        // One that `emu` was killed in goes on as a later boot does, on the disks it made.
+        let goes_on = !cloned && crate::first_boot::goes_on(&userdata, host_boot.as_deref());
+        let first_boot = !cloned && !goes_on && !userdata.exists();
+        // The disks it makes get their names when it is over (`first_boot`). Under `-read-only` the
+        // guest's writes are discarded, so what is made here is all there will be.
+        let mut new_disks = Vec::new();
+        let mut making = |disk: &Path| {
+            if (cloned || goes_on) && opts.read_only {
+                return crate::first_boot::opened(disk).unwrap_or_else(|| disk.to_path_buf());
+            }
+            if cloned && crate::first_boot::opened(disk).is_none() {
+                return disk.to_path_buf();
+            }
+            if !(first_boot || cloned || goes_on) || opts.read_only || disk.symlink_metadata().is_ok() {
+                return disk.to_path_buf();
+            }
+            new_disks.push(disk.to_path_buf());
+            crate::first_boot::made_at(disk)
+        };
+        let data = userdata.clone();
+        let (userdata, cache, key) = (making(&userdata), making(&cache), making(&key));
         // Only the hypervisor's boots rebuild their machine on a guest reset, which the
         // authorization's reboot relies on. Decided before user data exists: its marker
         // (`authorize-pending`) is what makes a start after an interrupted first boot retry.
@@ -374,10 +432,7 @@ impl Instance {
             }
             None
         } else if cfg!(hv) {
-            let mut env = emu_avd::Env::from_env();
-            if let Some(sdk) = &avd.sdk_root {
-                env.sdk_root = Some(sdk.clone());
-            }
+            let env = goldens_env(avd);
             let host = crate::authorize::Host { adb: env.sdk_adb(), android_dir: emu_avd::adbkey::android_dir() };
             crate::authorize::decide(&avd.sysdir, &dir, first_boot, opts.read_only, opts.debug_boot, host)
         } else {
@@ -386,7 +441,6 @@ impl Instance {
         if first_boot {
             create_userdata(&userdata, opts.images.data_bytes.unwrap_or_else(|| avd.data_partition_bytes()))?;
         }
-        let cache = cache_image(avd, opts);
         let new_cache = !cache.exists();
         emu_vmm::disk::ensure_sparse(&cache, opts.images.cache_bytes.unwrap_or(CACHE_BYTES))?;
         for (flag, asked, disk, made) in
@@ -398,14 +452,16 @@ impl Instance {
         }
         let key_src = avd.sysdir.join("encryptionkey.img");
         if key_src.is_file() {
-            let key_dst = key_image(avd, opts);
-            if !key_dst.exists() {
-                emu_avd::golden::clone_file_atomic(&key_src, &key_dst)?;
+            if !key.exists() {
+                emu_avd::golden::clone_file_atomic(&key_src, &key)?;
             }
         } else {
-            emu_vmm::disk::ensure_sparse(&key_image(avd, opts), 18 << 20)?;
+            emu_vmm::disk::ensure_sparse(&key, 18 << 20)?;
         }
-        // `<HOME>/Library/Caches/simee/ports/<port>.lock`, which launchers (sim-android's
+        if first_boot && !opts.read_only {
+            crate::first_boot::made(&data, host_boot.as_deref()).context("noting the new device's disks")?;
+        }
+        // `<run dir>/ports/<port>.lock` (`emu_avd::port_lock_dir`), which launchers (sim-android's
         // allocator) also look at.
         let lock_dir = emu_avd::port_lock_dir().unwrap_or_else(|| dir.join("ports"));
         let (console_port, port_claim) = match opts.port {
@@ -439,7 +495,7 @@ impl Instance {
         // Before anything is derived from the renderer's directory: Google's, when simee's own is
         // the default, doesn't run here, and this boot can do with Google's.
         let may_fall_back =
-            crate::renderer_check::google_may_run(own_x86_board, opts.gpu.as_deref(), avd.get("hw.gpu.mode"), emu_avd::gpu::System::host());
+            crate::renderer_check::google_may_run(cfg!(soft), opts.gpu.as_deref(), avd.get("hw.gpu.mode"), emu_avd::gpu::System::host());
         let fallback = gpu_lib64
             .as_ref()
             .and(avd.sdk_root.as_deref())
@@ -572,6 +628,7 @@ impl Instance {
             battery: Default::default(),
             clock: Default::default(),
             profiler: Default::default(),
+            disk_waits: Default::default(),
             telephony: std::sync::Arc::new(emu_vmm::telephony::Telephony::with_setup(modem_setup(opts))),
             bt_netsim,
             ble: std::sync::Arc::new(emu_vmm::bt::ble::Ble::new(radio)),
@@ -592,6 +649,11 @@ impl Instance {
             console_log,
             logcat,
             first_boot_key,
+            new_disks: if cloned {
+                crate::first_boot::NewDisks::cloned(opts.disk_cache, new_disks, dir.join(emu_avd::golden_clone::MARK))
+            } else {
+                crate::first_boot::NewDisks::new(opts.disk_cache, new_disks)
+            },
         })
     }
 
@@ -616,7 +678,7 @@ impl Instance {
             height: self.avd.lcd().1,
             verbose: opts.verbose,
             display: display.clone(),
-            // The x86 boards draw with Vulkan alone, whatever the image, as software mode's QEMU does.
+            // The x86 board draws with Vulkan alone, whatever the image.
             vulkan_only: cfg!(soft) || guest_on_angle(&self.avd),
             virtual_queue: cfg!(soft) || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
             // Their GLES encoder's transport (see `pipe_gles`).
@@ -657,19 +719,26 @@ impl Instance {
     /// The machine for a guest whose CPU is the host's, or software (`emulated`).
     #[cfg(boots)]
     fn config_on(&self, emulated: bool, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
+        self.new_disks.watch();
         let mut plan = self.plan(opts);
         plan.stretch_timeouts(emu_avd::slow_guest::multiplier(timeouts_var().as_deref(), emulated).map_err(anyhow::Error::msg)?, "");
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
         for d in &plan.disks {
-            if !d.path.is_file() {
-                bail!("missing disk image {}", d.path.display());
+            if !d.file().is_file() {
+                bail!("missing disk image {}", d.file().display());
             }
         }
         plan.warn_unpatched();
         #[cfg(soft)]
         self.warn_no_video(&plan);
+        #[cfg(soft)]
+        let sleeps = !emulated
+            && plan.sleep_in_waits(&self.avd, std::env::var(emu_avd::vendor_fix::WAITS_ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
+        // Without a stream the service has nothing to write.
+        let log_port = self.logcat.is_some()
+            && plan.log_through_a_port(&self.avd, std::env::var(emu_avd::log_port::ENV).ok().as_deref()).map_err(anyhow::Error::msg)?;
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -681,17 +750,21 @@ impl Instance {
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
 
+        if plan.may_suspend {
+            self.clock.allow_sleep();
+        }
         Ok(emu_vmm::MachineConfig {
             cpus: plan.cpus,
             api_level: self.avd.api_level(),
             ram_bytes: plan.ram_bytes,
             kernel: plan.kernel,
             // Inflated gzip kernels, beside vkprobe's verdicts.
-            kernel_cache: std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/simee")),
+            kernel_cache: sim_core::dirs::cache_dir(),
             initrd: Some(initrd),
             cmdline: plan.cmdline,
             disks: plan.disks,
-            disk_fsync: opts.disk_fsync,
+            disk_fsync: self.new_disks.flushes(),
+            disk_waits: self.disk_waits.clone(),
             rng: true,
             balloon: self.balloon.clone(),
             ram_advice: emu_hvf::RamAdvice::select(opts.thp, opts.ksm, opts.balloon),
@@ -745,10 +818,13 @@ impl Instance {
                 let authorize = self.first_boot_key.clone().filter(|f| f.pending());
                 let serial = format!("emulator-{}", self.console_port);
                 let booted = self.booted.clone();
+                let new_disks = self.new_disks.clone();
                 let adb = self.delay_adb(opts);
                 let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
+                let refresh_rate = crate::refresh_rate::at_boot(&self.avd, plan.unmodified.is_some(), self.console_port);
                 Some(std::sync::Arc::new(move |event: &str| {
                     if event == "bootcomplete" {
+                        new_disks.boot_completed();
                         // `-delay-adb`: held clients go to adbd now (the first-boot key push
                         // below needs adb too).
                         if let Some(adb) = &adb {
@@ -759,10 +835,14 @@ impl Instance {
                             return;
                         }
                         booted.store(true, std::sync::atomic::Ordering::Release);
+                        #[cfg(soft)]
+                        if sleeps && let Err(e) = emu_vmm::hv::set_halt_poll(std::time::Duration::ZERO) {
+                            eprintln!("emu: the host still polls for halted vCPUs, which costs CPU while Android draws: {e}");
+                        }
                         // On stdout, like the launch line: tools can watch for it.
                         println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                        if let Some(l) = &locale {
-                            l.change();
+                        for change in [&locale, &refresh_rate].into_iter().flatten() {
+                            change.change();
                         }
                         // What the boot cost the vCPUs (scripts/android-bench.sh reads vcpu0's).
                         if let Some(exits) = emu_vmm::exit_counts().filter(|_| verbose) {
@@ -780,6 +860,7 @@ impl Instance {
             console,
             console_in: self.console_in.clone(),
             logcat,
+            log_port: log_port.then_some(emu_avd::log_port::PORT),
             launched: opts.verbose.then_some(launched),
         })
     }
@@ -839,7 +920,7 @@ enum SoftDriver {
 
 #[cfg(soft)]
 impl Instance {
-    /// An x86_64 host runs only x86_64 images, on either board.
+    /// An x86_64 host runs only x86_64 images.
     pub fn refuse_arm64_image(&self) -> Result<()> {
         if !self.avd.is_x86_64() {
             bail!(
@@ -850,7 +931,7 @@ impl Instance {
         Ok(())
     }
 
-    /// The Vulkan driver of the x86 boards' renderer: simee's lavapipe where it is installed and
+    /// The Vulkan driver of the x86 board's renderer: simee's lavapipe where it is installed and
     /// loads ([`soft_gpu`]), else SwiftShader; or the one `-gpu-driver` names. Says what it passed
     /// over, and why.
     fn soft_driver(&self, opts: &Opts) -> Result<SoftDriver> {
@@ -887,108 +968,6 @@ impl Instance {
         }
         emu_vmm::start_renderer(spec);
         Ok(())
-    }
-
-    /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
-    /// (`emu_vmm::soft`). The renderer runs on simee's lavapipe where it is installed and loads
-    /// ([`soft_gpu`]), else on SwiftShader.
-    pub fn soft_config(
-        &self,
-        opts: &Opts,
-        qemu: PathBuf,
-        accel: emu_vmm::soft::Accel,
-        child_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
-    ) -> Result<emu_vmm::soft::Config> {
-        let mut plan = self.plan(opts);
-        self.refuse_arm64_image()?;
-        if let Some(missing) = plan.missing().first() {
-            bail!("missing {}", missing.display());
-        }
-        // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts unless others are asked for.
-        plan.x86_board = Some(X86Board::Qemu { kvm: accel == emu_vmm::soft::Accel::Kvm });
-        plan.stretch_timeouts(qemu_multiplier(accel, timeouts_var().as_deref())?, "");
-        plan.warn_unpatched();
-        self.warn_no_video(&plan);
-        let initrd = plan.initrd()?;
-        let log = self.console_log.try_clone().context("console.log")?;
-        let console: Box<dyn Write + Send> =
-            if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
-        let driver = self.soft_driver(opts)?;
-        let (w, h, _) = self.avd.lcd();
-        let gpu = self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::soft::Gpu {
-            lib64: lib64.clone(),
-            icd: match driver {
-                SoftDriver::Ours(icd) => icd,
-                SoftDriver::Named(_) => emu_gfxstream::Icd::SwiftShader,
-            },
-            driver: opts.gpu_driver.clone(),
-            width: w,
-            height: h,
-            display: display.clone(),
-            image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
-            features_off: image_renderer_features_off(&self.avd),
-            pages: guest_pages(&self.avd),
-            verbose: opts.verbose,
-        });
-        let started = std::time::Instant::now();
-        let adb = self.delay_adb(opts);
-        let locale = crate::locale::AtBoot::new(&self.avd, &opts.guest.locale, self.console_port);
-        Ok(emu_vmm::soft::Config {
-            qemu,
-            // Short: unix socket paths are limited to 108 bytes.
-            dir: std::env::temp_dir().join(format!("simee-{}", std::process::id())),
-            cpus: plan.cpus,
-            ram_bytes: plan.ram_bytes,
-            kernel: plan.kernel,
-            initrd,
-            cmdline: plan.cmdline,
-            disks: plan.disks,
-            disk_fsync: opts.disk_fsync,
-            adb: self.adb.clone(),
-            gpu,
-            boot_props: plan.boot_props,
-            on_guest_event: Some(std::sync::Arc::new(move |event: &str| {
-                if event == "bootcomplete" {
-                    if let Some(adb) = &adb {
-                        adb.open();
-                    }
-                    // On stdout, like the launch line: tools can watch for it.
-                    println!("emu: boot completed in {:.1}s", started.elapsed().as_secs_f64());
-                    if let Some(l) = &locale {
-                        l.change();
-                    }
-                }
-            })),
-            sensors: self.sensors.clone(),
-            clipboard: self.clipboard.clone(),
-            fingerprint: self.fingerprint.clone(),
-            gps: self.gps.clone(),
-            telephony: self.telephony.clone(),
-            bt_netsim: self.bt_netsim.clone(),
-            uwb_serial: self.avd.uwb_serial_port(),
-            network: self.network.clone(),
-            nat_flows: self.nat_flows.clone(),
-            redirects: self.redirects.clone(),
-            sdk_socket: Some(emu_avd::sdk_socket(&self.avd.dir)),
-            car: self.car.clone(),
-            xr: self.xr.clone(),
-            input: Some((w, h)),
-            touch_screen: plan.touch_screen,
-            on_input: {
-                let slot = self.inputs.clone();
-                Some(std::sync::Arc::new(move |i| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(i)))
-            },
-            console,
-            logcat: self.logcat.clone(),
-            verbose: opts.verbose,
-            accel,
-            accel_fallback: opts.accel.is_none(),
-            // QEMU dies with this process, whatever ends it (`emu_vmm::soft::die_with_parent`).
-            launcher: std::env::current_exe()
-                .map(|exe| vec![exe.into_os_string(), "__die-with-parent".into(), std::process::id().to_string().into(), "--".into()])
-                .unwrap_or_default(),
-            child_pid,
-        })
     }
 }
 
@@ -1303,7 +1282,7 @@ fn draws_on_host_gpu(avd: &Avd, opts: &Opts) -> bool {
 
 /// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
 /// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without ANGLE, and x86_64 Linux's
-/// software board starts it on Vulkan alone (`emu_vmm::soft`).
+/// board starts it on Vulkan alone ([`Instance::gpu_spec`]).
 pub fn host_gl_missing(avd: &Avd) -> bool {
     cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
 }
@@ -1387,6 +1366,8 @@ pub struct BootPlan {
     pub wifi: bool,
     /// What asks for the image as shipped (`emu_avd::unmodified`): the changes below that emu makes by itself are left out then.
     pub unmodified: Option<String>,
+    /// Android may sleep ([`may_suspend`]): the image keeps a wake lock otherwise.
+    pub may_suspend: bool,
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
     /// or why there is none (the boot refuses to start). None on a normal boot.
     pub debug_boot: Option<std::result::Result<emu_avd::debug_boot::Source, String>>,
@@ -1401,15 +1382,18 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
-    /// The x86 GPU driver (#4983, `emu_avd::balloon_driver::gpu`), loaded by first-stage init with
-    /// the balloon's, or why the image has none (the boot goes on as it was). None on arm64 (not
-    /// tried on a Mac) and on a kernel that loads it in time.
+    /// The x86 GPU driver (#4983, #5423, `emu_avd::balloon_driver::gpu`), loaded by first-stage init
+    /// with the balloon's, or why the image has none (the boot goes on as it was). None on arm64 and
+    /// on a board without virtio-gpu ([`pipe_gles`]).
     pub gpu_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// The touchscreen's driver (#5643, `emu_avd::balloon_driver::input`), loaded the same way on the
+    /// same boards as [`Self::gpu_driver`], or why the image has none.
+    pub input_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
     /// The first stage's `/init` (#4826, `emu_avd::init_wait`): the image's own without a 2 s wait, or as shipped, or a setting that
     /// can't be read (the boot refuses to start). None on arm64 and on API 30 and older, which boot as they are.
     pub init: Option<std::result::Result<emu_avd::init_wait::Init, String>>,
     /// What makes Android's timeouts longer for this boot ([`BootPlan::stretch_timeouts`]). None
-    /// unless software runs the guest's CPU, QEMU's or simee's own, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
+    /// unless simee's own CPU runs the guest, or `EMU_TIMEOUT_MULTIPLIER` says otherwise.
     pub timeouts: Option<Timeouts>,
     /// What keeps adb on in an API 36 Wear image (#5275, `emu_avd::watch_adb`): the archive that goes after the ramdisk, or why there is
     /// none (the boot goes on as the image has it). None on other images and for `-debug-boot`, which turns adb on in the framework.
@@ -1444,8 +1428,6 @@ pub enum X86Board {
     Native,
     /// simee's own, on simee's own x86-64 CPU.
     Soft,
-    /// QEMU's, its CPU on KVM or in TCG (`emu_vmm::soft`).
-    Qemu { kvm: bool },
 }
 
 impl X86Board {
@@ -1454,8 +1436,6 @@ impl X86Board {
             X86Board::Unpicked => "x86 board (8250 UART, RTC): simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU",
             X86Board::Native => "simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM",
             X86Board::Soft => "simee's own x86 board (8250 UART, RTC, goldfish battery), on simee's own x86-64 CPU",
-            X86Board::Qemu { kvm: true } => "QEMU's pc board (8250 UART, RTC), CPU on KVM",
-            X86Board::Qemu { kvm: false } => "QEMU's pc board (8250 UART, RTC), CPU in TCG",
         }
     }
 }
@@ -1476,7 +1456,14 @@ impl BootPlan {
     fn with_overrides(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>, debug_boot: bool, hda_override: Option<&str>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
-        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
+        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec {
+            slot,
+            made_at: crate::first_boot::opened(&path),
+            path,
+            mode,
+            serial: serial.to_string(),
+            patch: None,
+        };
         // `-writable-system` (#3593): the AVD's own copies, which keep the guest's writes as stock's
         // `system.img.qcow2` and `vendor.img.qcow2` do; without it the SDK's images, writes discarded.
         // `-system` and `-vendor` (#3592) name other images to read, or for a writable boot, the
@@ -1550,6 +1537,8 @@ impl BootPlan {
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             unmodified,
+            // What can't be read, `Instance::prepare` has refused before a boot. The image as shipped has no driver for it.
+            may_suspend: !as_shipped && may_suspend(avd, opts).unwrap_or(false),
             debug_boot: debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
             // Patches are computed from the image this boot reads (#3593): a writable boot's copy
             // may differ from the SDK's image (the guest's writes, or an image updated since).
@@ -1558,9 +1547,10 @@ impl BootPlan {
             // Neither x86 board has a balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64() && !as_shipped)
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
-            gpu_driver: (avd.is_x86_64() && !as_shipped)
-                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string()).transpose())
-                .flatten(),
+            gpu_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::gpu(&avd.sysdir).map_err(|e| e.to_string())),
+            input_driver: (avd.is_x86_64() && !pipe_gles(avd) && !as_shipped)
+                .then(|| emu_avd::balloon_driver::input(&avd.sysdir).map_err(|e| e.to_string())),
             init: None,
             timeouts: None,
             watch_adb: None,
@@ -1626,6 +1616,13 @@ impl BootPlan {
         for (k, v) in opts.guest.bootconfig() {
             bc.set(k, v);
         }
+        if plan.may_suspend {
+            if avd.is_x86_64() {
+                plan.cmdline.push(' ');
+                plan.cmdline.push_str(emu_avd::suspend::X86_CMDLINE);
+            }
+            bc.set(emu_avd::suspend::BOOT_PROPERTY, "1");
+        }
         if takes_bootconfig(avd) {
             for (k, v) in &opts.guest.userspace_opts {
                 bc.set(k, v);
@@ -1677,7 +1674,9 @@ impl BootPlan {
         }
         // One archive for every driver: a second one's module lists would replace the first's.
         let mut drivers = None::<emu_avd::balloon_driver::Driver>;
-        for (what, driver) in [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver)] {
+        for (what, driver) in
+            [("-balloon", &self.balloon_driver), ("the GPU driver", &self.gpu_driver), ("the touchscreen driver", &self.input_driver)]
+        {
             match driver {
                 Some(Ok(d)) => {
                     drivers = Some(match drivers.take() {
@@ -1721,6 +1720,13 @@ impl BootPlan {
                 if let emu_avd::init_wait::Init::Short(archive) = init {
                     initrd.extend_from_slice(archive);
                 }
+            }
+        }
+        if self.may_suspend {
+            // After the balloon's archive: the kernel keeps the last file of a name.
+            match std::fs::read(&self.ramdisk).map_err(|e| e.to_string()).and_then(|r| emu_avd::suspend::archive(&r)) {
+                Ok(archive) => initrd.extend(archive),
+                Err(why) => eprintln!("emu: the guest's vsock driver is as shipped, so adb may hang after the guest slept: {why}"),
             }
         }
         if !self.bootconfig.entries().is_empty() {
@@ -1779,6 +1785,59 @@ impl BootPlan {
 }
 
 impl BootPlan {
+    /// For a guest on KVM: has the guest's graphics driver sleep while it waits for the host, in memory (#5470,
+    /// `emu_avd::vendor_fix::sleeping_waits`), `var` being `EMU_GUEST_WAITS`'s value. Whether this boot has it: not one as
+    /// shipped, nor an image with another driver.
+    #[cfg_attr(not(soft), allow(dead_code))]
+    fn sleep_in_waits(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::vendor_fix::waits_wanted(var)? || self.unmodified.is_some() {
+            return Ok(false);
+        }
+        let patch = emu_avd::vendor_fix::sleeping_waits(avd, &self.patch_source).unwrap_or_else(|why| {
+            eprintln!("emu: Android spins while it waits for the renderer on this boot: {why}");
+            Default::default()
+        });
+        let changed = self.lay_over_system(patch);
+        if changed {
+            eprintln!(
+                "emu: Android's graphics driver is changed in memory: it sleeps while it waits for the renderer ({}=stock boots it as shipped)",
+                emu_avd::vendor_fix::WAITS_ENV
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Has the guest's log service write to a port of its own instead of a terminal, in memory (#2720, `emu_avd::log_port`),
+    /// `var` being `EMU_GUEST_LOG`'s value. Whether this boot has it: not one as shipped, nor an image with another service.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn log_through_a_port(&mut self, avd: &Avd, var: Option<&str>) -> std::result::Result<bool, String> {
+        if !emu_avd::log_port::wanted(var)? || self.unmodified.is_some() || !takes_bootconfig(avd) {
+            return Ok(false);
+        }
+        let production = avd.build_props().get("ro.build.type").is_some_and(|t| t == "user");
+        let patch = emu_avd::log_port::patch(&self.patch_source, &self.over_system(), production).unwrap_or_else(|why| {
+            eprintln!("emu: Android's log goes through its terminal on this boot: {why}");
+            Default::default()
+        });
+        Ok(self.lay_over_system(patch))
+    }
+
+    /// What the system disk's in-memory copy gets so far.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn over_system(&self) -> std::sync::Arc<DiskPatch> {
+        self.disks.iter().find(|d| d.serial == "system").and_then(|d| d.patch.clone()).unwrap_or_default()
+    }
+
+    /// Adds `patch` to what the system disk's in-memory copy gets. Whether there was anything to add.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn lay_over_system(&mut self, patch: emu_avd::vendor_fix::Patch) -> bool {
+        let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system").filter(|_| !patch.is_empty()) else { return false };
+        let mut writes = system.patch.take().map(|p| p.to_vec()).unwrap_or_default();
+        writes.extend(patch.writes);
+        system.patch = Some(std::sync::Arc::new(writes));
+        true
+    }
+
     /// Says on stderr which of the system disk's patches this boot goes without, and why.
     #[cfg_attr(not(boots), allow(dead_code))]
     fn warn_unpatched(&self) {
@@ -1823,24 +1882,15 @@ impl BootPlan {
             .and_then(|ramdisk| emu_avd::slow_guest::archive(&ramdisk, times, others))
             .map(Option::unwrap_or_default);
         let mut own = Ok(emu_avd::slow_guest::OwnLines::default());
-        if archive.is_ok() && self.ramdisk_props {
-            // QEMU gets the writes as an overlay, which only a disk whose writes are discarded can have.
-            let takes_writes = !matches!(self.x86_board, Some(X86Board::Qemu { .. })) || system_is_ephemeral(self);
-            if let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system") {
-                own = emu_avd::slow_guest::own_lines(&self.patch_source);
-                if let Ok(own) = &mut own
-                    && !own.writes.is_empty()
-                {
-                    if takes_writes {
-                        std::sync::Arc::make_mut(system.patch.get_or_insert_default()).extend(own.writes.iter().cloned());
-                    } else {
-                        own.kept.extend(
-                            own.off
-                                .drain(..)
-                                .map(|line| format!("{line}: the QEMU board changes only an image whose writes are discarded")),
-                        );
-                    }
-                }
+        if archive.is_ok()
+            && self.ramdisk_props
+            && let Some(system) = self.disks.iter_mut().find(|d| d.serial == "system")
+        {
+            own = emu_avd::slow_guest::own_lines(&self.patch_source);
+            if let Ok(own) = &own
+                && !own.writes.is_empty()
+            {
+                std::sync::Arc::make_mut(system.patch.get_or_insert_default()).extend(own.writes.iter().cloned());
             }
         }
         self.timeouts = Some(Timeouts { times, when, archive, own });
@@ -1875,9 +1925,6 @@ impl std::fmt::Display for BootPlan {
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
         match &self.vendor_fix {
-            Some(Ok(p)) if !p.is_empty() && matches!(self.x86_board, Some(X86Board::Qemu { .. })) && !system_is_ephemeral(self) => {
-                writeln!(f, "vendor    fix not applied: the QEMU board fixes only an image whose writes are discarded")?
-            }
             Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
             Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
             _ => {}
@@ -1898,6 +1945,14 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "gpu       {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "gpu       no driver at boot: {why}")?,
+        }
+        match &self.input_driver {
+            None => {}
+            Some(Ok(d)) => {
+                let names: Vec<&str> = d.modules.iter().map(|(n, ..)| n.as_str()).collect();
+                writeln!(f, "input     {} from {}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
+            }
+            Some(Err(why)) => writeln!(f, "input     no driver at boot: {why}")?,
         }
         match &self.init {
             None => {}
@@ -2040,7 +2095,7 @@ fn dns_servers(servers: &[String], say: impl Fn(String)) -> Vec<std::net::Socket
 /// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
 /// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
 /// default for now; `-feature VirtioWifi` or `EMU_VIRTIO_WIFI=1` turns it on for such images, `0`
-/// keeps it off. Not in software mode, whose board is QEMU's.
+/// keeps it off. Not on the x86 board.
 fn wifi(avd: &Avd) -> bool {
     let wanted = match std::env::var("EMU_VIRTIO_WIFI").as_deref() {
         Ok("1" | "on" | "yes") => true,
@@ -2240,6 +2295,46 @@ fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::sys
 /// boot's writes to it stay in memory, as stock's do (it attaches the system image read-only).
 fn system_image(avd: &Avd, opts: &Opts) -> PathBuf {
     opts.images.system.clone().unwrap_or_else(|| avd.system_image())
+}
+
+/// Whether `avd` starts from a golden's clone the drive doesn't have yet (`emu_avd::golden_clone`), after
+/// making it whole again if the host restarted since. A `-read-only` start, which writes no disk and
+/// holds no lock, puts it on the drive first, unless another emu is doing so.
+#[cfg(boots)]
+fn goldens_clone(avd: &Avd, dir: &Path, read_only: bool) -> Result<bool> {
+    use emu_avd::golden_clone::{Found, Settled, found};
+    if read_only {
+        if found(dir) != Found::Nothing {
+            let lock = emu_avd::Unlocking(File::create(dir.join("instance.lock"))?);
+            if lock.try_lock().is_ok() {
+                goldens_env(avd).finish_clone(avd)?;
+            }
+        }
+        return Ok(found(dir) == Found::Whole);
+    }
+    match goldens_env(avd).settle_clone(avd)? {
+        Settled::Again(golden) => {
+            eprintln!("emu: the host stopped before '{}' was all on its drive: made it again from the golden {golden}", avd.name);
+        }
+        Settled::NoGolden => {
+            eprintln!(
+                "emu: warning: the host stopped before '{}' was all on its drive, and its image has no golden now: it starts with a first boot",
+                avd.name
+            );
+        }
+        Settled::Nothing | Settled::Whole => {}
+    }
+    Ok(found(dir) == Found::Whole)
+}
+
+/// Where `avd`'s image keeps its goldens.
+#[cfg(boots)]
+fn goldens_env(avd: &Avd) -> emu_avd::Env {
+    let mut env = emu_avd::Env::from_env();
+    if let Some(sdk) = &avd.sdk_root {
+        env.sdk_root = Some(sdk.clone());
+    }
+    env
 }
 
 /// The user data disk a boot uses: `-data`, else `<avd>/simee/userdata.img` (#3592).
@@ -2705,7 +2800,7 @@ const PROP_VALUE_MAX: usize = 91;
 fn guest_egl(avd: &Avd) -> String {
     std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| match avd.feature_override("GuestAngle") {
         Some(false) => "emulation".into(),
-        _ => default_egl(avd.api_level(), AngleImage::of(avd), CAR_34_ON_ANGLE).into(),
+        _ => default_egl(avd.api_level(), AngleImage::of(avd), ANGLE_34).into(),
     })
 }
 
@@ -2719,29 +2814,28 @@ fn guest_egl(avd: &Avd) -> String {
 ///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
 ///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
 ///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
-///   Automotive's ANGLE is a newer build (2.1.25633) and draws right on x86-64 Linux (`car_34`,
-///   [`CAR_34_ON_ANGLE`]);
+///   On x86-64 Linux the ones that were checked draw right on it (`angle_34`, [`ANGLE_34`]);
 /// - display glasses (`ai-glasses`): they show the paired phone's stream, which their projection
 ///   client decodes into YUV buffers and draws with GL. On ANGLE binding a decoded frame fails
 ///   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap) and the
 ///   display stays black; on the encoder, as stock runs them (the image doesn't ask for
 ///   `GuestAngle`), the phone's projected clock shows (#1519).
-fn default_egl(api: Option<u32>, image: AngleImage, car_34: bool) -> &'static str {
+fn default_egl(api: Option<u32>, image: AngleImage, angle_34: bool) -> &'static str {
     if image.glasses {
         return "emulation";
     }
     match api {
         Some(..34) => "emulation",
-        Some(34) if !(image.guest_angle || image.car && car_34) => "emulation",
+        Some(34) if !(image.guest_angle || image.draws_34 && angle_34) => "emulation",
         _ => "angle",
     }
 }
 
-/// Whether API 34 Automotive draws on its ANGLE on this host: on x86-64 Linux, where there is no host
-/// GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE writes its
-/// vertices to, which the GPU never saw (#5317). With that shared the phones and Wear OS draw too, but
-/// not everything ([`own_angle_fault`]). Other hosts have the encoder, or weren't checked (arm64 Linux).
-const CAR_34_ON_ANGLE: bool = cfg!(soft);
+/// Whether API 34's phones, Wear OS and Automotive draw on their ANGLE on this host ([`AngleImage::draws_34`]): on x86-64
+/// Linux, where there is no host GL for the encoder. What left API 34 screens black on lavapipe was the memory ANGLE
+/// writes its vertices to, which the GPU never saw (#5317), and the phones' unfinished screenshots were a fence the
+/// renderer lost (#5355). Other hosts have the encoder, or weren't checked (arm64 Linux).
+const ANGLE_34: bool = cfg!(soft);
 
 /// Why a guest can't have its graphics on this host ([`host_gl_missing`], [`emu_avd::gpu::renderer_gap`]): a
 /// setting that takes it off ANGLE, or what is wrong when its image draws on it. None when it can.
@@ -2750,10 +2844,10 @@ pub fn no_gl_for(avd: &Avd) -> Option<NoGl> {
         // Without `-feature`, which `AngleImage` would read as the image's own answer.
         let shipped = Avd { features: Default::default(), ..avd.clone() };
         let image = AngleImage::of(&shipped);
-        let default = default_egl(avd.api_level(), image, CAR_34_ON_ANGLE);
+        let default = default_egl(avd.api_level(), image, ANGLE_34);
         let var = std::env::var("EMU_GUEST_EGL").ok();
         asked_off_angle(var.as_deref(), avd.feature_override("GuestAngle"), default)
-            .map_or_else(|| NoGl::Image(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
+            .map_or_else(|| (if image.glasses { NoGl::Kind } else { NoGl::Image })(own_angle_fault(avd.api_level(), image)), NoGl::Asked)
     })
 }
 
@@ -2771,7 +2865,7 @@ fn asked_off_angle(var: Option<&str>, feature: Option<bool>, default: &str) -> O
 }
 
 /// What a boot on x86-64 Linux says when the image's videos won't play in it. The image's allocator records no format for a decoded
-/// picture, so emu has to fix the allocator (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
+/// picture, so emu has to fix the allocator, or the Vulkan driver on API 34's phones (`fixed`: [`software_vendor_fixed`]) or the decoder stops ([`software_renderer_features`]).
 /// API 34's images that ask for ANGLE themselves (google-xr) have another allocator.
 #[cfg(any(soft, test))]
 fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) -> Option<String> {
@@ -2779,20 +2873,11 @@ fn video_gap(api: Option<u32>, image: AngleImage, fixed: bool, ephemeral: bool) 
         return None;
     }
     let why = if ephemeral {
-        "emu has no fix for this build of the image's graphics allocator"
+        "emu has no fix for this build of the image's graphics files"
     } else {
-        "emu fixes the image's graphics allocator only in a system disk whose writes are discarded: drop -writable-system"
+        "emu fixes the image's graphics files only in a system disk whose writes are discarded: drop -writable-system"
     };
     Some(format!("videos won't play on this boot (#5317): {why}"))
-}
-
-/// What a guest needs to boot that the QEMU board doesn't give it: Automotive's audio service crashes at every start
-/// without a sound card before API 36, and Android waits for it (34-ext9 and 35-ext15 never booted there; 36.1 does).
-/// `-no-renderer` boots short of the home screen anyway.
-#[cfg(any(soft, test))]
-pub fn missing_in_qemu(avd: &Avd, opts: &Opts) -> Option<&'static str> {
-    let needs_sound = avd.is_car() && avd.api_level().is_some_and(|api| api < 36);
-    (needs_sound && !opts.no_renderer).then_some("the sound card that Automotive needs before API 36")
 }
 
 /// What is wrong when an image that [`default_egl`] keeps off its own ANGLE draws on it.
@@ -2800,7 +2885,8 @@ fn own_angle_fault(api: Option<u32>, image: AngleImage) -> &'static str {
     match api {
         _ if image.glasses => "its own ANGLE can't draw the paired phone's picture",
         Some(34) if cfg!(target_arch = "x86_64") => {
-            "on its own ANGLE videos don't play, and a phone's screenshot can be unfinished (EMU_GUEST_EGL=angle boots it like that)"
+            "of API 34's images, only the current phone and Wear OS images and Automotive with Google APIs are \
+             known to work on their own ANGLE (EMU_GUEST_EGL=angle tries another)"
         }
         Some(34) => "its own ANGLE hasn't been checked on arm64 Linux (EMU_GUEST_EGL=angle tries it)",
         _ => "its own ANGLE can't draw Android's screen",
@@ -2819,14 +2905,31 @@ struct AngleImage {
     /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
     /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
     glasses: bool,
-    /// Android Automotive without the Play Store: API 34's draws right on its ANGLE on x86-64 Linux
-    /// ([`CAR_34_ON_ANGLE`]). The Play Store image's vendor partition is EROFS, which no vendor fix is
-    /// written to, so videos don't play on it.
-    car: bool,
+    /// A phone, Wear OS or Automotive image whose API 34 was checked on its ANGLE on x86-64 Linux ([`ANGLE_34`]): the screen,
+    /// screenshots and videos are right.
+    draws_34: bool,
     /// A build whose guest Vulkan driver can't import BGRA_8888 by external format
     /// ([`VK_BGRA_BROKEN_BUILDS`]), so SurfaceFlinger's RenderEngine stays on Skia GL.
     vk_bgra_broken: bool,
 }
+
+/// [`AngleImage::draws_34`] for an API 34 image; `known` is whether its Vulkan driver is the build that was checked. The
+/// Play Store images of 2023 have an older one, and get no window surface from their ANGLE.
+fn draws_34(avd: &Avd, known: impl FnOnce() -> bool) -> bool {
+    let tags = avd.image_tags();
+    if avd.is_car() {
+        return true;
+    }
+    tags.split(',').all(|t| CHECKED_34_TAGS.contains(&t.trim())) && known()
+}
+
+/// Whether the Vulkan driver of an API 34 phone or watch is the build `emu` has a fix for.
+fn known_34_driver(avd: &Avd) -> bool {
+    matches!(emu_avd::vendor_fix::for_avd(avd), Some(Ok(p)) if p.fixed.contains(&sim_core::vendor_fix::YV12_COLORS_API34))
+}
+
+/// The tags of the phones' images, which tablets and foldables boot too, and of Wear OS's.
+const CHECKED_34_TAGS: [&str; 4] = ["default", "google_apis", "google_apis_playstore", "android-wear"];
 
 impl AngleImage {
     fn of(avd: &Avd) -> Self {
@@ -2834,7 +2937,7 @@ impl AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
             glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
-            car: avd.is_car() && !avd.image_tags().contains("playstore"),
+            draws_34: ANGLE_34 && avd.api_level() == Some(34) && draws_34(avd, || known_34_driver(avd)),
             vk_bgra_broken: vk_bgra_broken(&avd.build_props()),
         }
     }
@@ -2930,7 +3033,7 @@ fn image_renderer_features_off(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_off(|name| avd.image_feature(name) == Some(false))
 }
 
-/// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
+/// [`image_renderer_features`] for the x86 board. An image before API 36 goes without the
 /// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
 /// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
 /// and the display restarts, where without the cache only the decoder crashes (#4723).
@@ -2943,16 +3046,17 @@ fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     features
 }
 
-/// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
+/// Whether the x86 board's boot of `plan` fixes the image's allocator or, on the API 34 phones, its Vulkan driver, which the YUV
+/// cache needs.
 #[cfg_attr(not(soft), allow(dead_code))]
 fn software_vendor_fixed(plan: &BootPlan) -> bool {
-    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86};
-    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what];
+    use sim_core::vendor_fix::{ALLOCATOR_YV12_API35_X86, ALLOCATOR_YV12_CAR34_X86, YV12_COLORS_API34};
+    let fixes = [ALLOCATOR_YV12_API35_X86.what, ALLOCATOR_YV12_CAR34_X86.what, YV12_COLORS_API34];
     system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.iter().any(|f| fixes.contains(f)))
 }
 
-/// Whether the guest's writes to the system disk are discarded: the only kind software mode's QEMU
-/// takes a patch over.
+/// Whether the guest's writes to the system disk are discarded: only then does this
+/// boot's fix count as one ([`software_vendor_fixed`], `video_gap`).
 fn system_is_ephemeral(plan: &BootPlan) -> bool {
     plan.disks.iter().any(|d| d.serial == "system" && d.mode == DiskMode::Ephemeral)
 }
@@ -2975,6 +3079,20 @@ fn boot_props(avd: &Avd, opts: &Opts, ram_bytes: u64) -> Vec<(String, String)> {
         }
     }
     props
+}
+
+/// Gives the host an adb key before a boot when it has none (#5662), so that the guest gets it on its first boot
+/// (`androidboot.qemu.adb.pubkey`). Only real boots call it: a dry run writes nothing.
+#[cfg(boots)]
+pub fn ensure_adb_key() {
+    let Some(dir) = emu_avd::adbkey::android_dir() else { return };
+    match emu_avd::adbkey::AdbKey::ensure_public(&dir) {
+        Ok(false) => {}
+        Ok(true) => {
+            eprintln!("emu: wrote {}, which the host didn't have, so that this device trusts its adb", dir.join("adbkey.pub").display())
+        }
+        Err(e) => eprintln!("emu: warning: this device may say unauthorized to adb: the host has no adb key and making one failed: {e}"),
+    }
 }
 
 #[cfg(test)]
@@ -3170,7 +3288,6 @@ mod tests {
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
         assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
-
         // An x86_64 image is looked at too; this one has no vendor partition to fix.
         add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
         let mut p = plan(&s, "x86-35");
@@ -3180,7 +3297,11 @@ mod tests {
         let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
         p.vendor_fix = fixed("another fix");
         assert!(!software_vendor_fixed(&p), "only the allocator's fix counts");
-        for fix in [sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86, sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86] {
+        for fix in [
+            sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86,
+            sim_core::vendor_fix::ALLOCATOR_YV12_CAR34_X86,
+            sim_core::vendor_fix::YV12_COLORS_WEAR34_X86,
+        ] {
             p.vendor_fix = fixed(fix.what);
             assert!(software_vendor_fixed(&p), "{}", fix.what);
         }
@@ -3634,8 +3755,8 @@ mod tests {
     fn images_below_api_34_get_the_gles_encoder() {
         // API 31–33's ANGLE gives SurfaceFlinger no EGL config on the renderer's Vulkan.
         for api in [31, 32, 33] {
-            for car in [false, true] {
-                let image = AngleImage { car, ..AngleImage::default() };
+            for draws_34 in [false, true] {
+                let image = AngleImage { draws_34, ..AngleImage::default() };
                 assert_eq!(default_egl(Some(api), image, true), "emulation", "API {api}");
             }
         }
@@ -3645,12 +3766,17 @@ mod tests {
     }
 
     #[test]
-    fn api_34_draws_on_angle_only_where_the_image_asks_for_it() {
+    fn api_34_draws_on_angle_where_the_image_asks_for_it_or_was_checked() {
         // The API 34 phone's own ANGLE draws a black screen on the renderer's Vulkan (#1290).
         assert_eq!(default_egl(Some(34), AngleImage::default(), false), "emulation");
-        assert_eq!(default_egl(Some(34), AngleImage::default(), true), "emulation", "on x86-64 Linux too");
+        assert_eq!(default_egl(Some(34), AngleImage::default(), true), "emulation", "one that wasn't checked");
         let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
         assert_eq!(default_egl(Some(34), xr, false), "angle", "google-xr 34 (GuestAngle) draws on ANGLE");
+        // On another host and on x86-64 Linux. `known`: the image's driver is the one that was checked.
+        let egls = |avd: &Avd, known: bool| {
+            let image = AngleImage { draws_34: draws_34(avd, || known), ..AngleImage::of(avd) };
+            [false, true].map(|on| default_egl(avd.api_level(), image, on))
+        };
         // From the images' own advancedFeatures.ini, at the API level a real one states.
         let s = sdk("egl34");
         for (dir, api) in [
@@ -3662,25 +3788,41 @@ mod tests {
             let props = s.root.join("sdk/system-images").join(dir).join("arm64-v8a/source.properties");
             std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
         }
-        // Automotive only on x86-64 Linux, which has no host GL and where it was checked (#5317).
+        // Automotive and the phones only on x86-64 Linux, which has no host GL and where they were checked (#5317).
         for (name, want, on_x86_linux) in
             [("phone", "angle", "angle"), ("tv", "emulation", "emulation"), ("car", "emulation", "angle"), ("headset", "angle", "angle")]
         {
             let avd = s.env.load(name).expect("load");
-            let image = AngleImage::of(&avd);
-            assert_eq!([false, true].map(|on| default_egl(avd.api_level(), image, on)), [want, on_x86_linux], "{name}");
+            assert_eq!(egls(&avd, true), [want, on_x86_linux], "{name}");
         }
-        // The Play Store car can't have the fix its videos need.
+        // The Play Store car too: its videos need a fix, which its EROFS vendor partition can have (#4729).
         let config = s.root.join("avd/car.avd/config.ini");
         let ini = std::fs::read_to_string(&config).expect("config.ini");
         let ini: String = ini.lines().filter(|l| !l.starts_with("tag.ids")).map(|l| format!("{l}\n")).collect();
         std::fs::write(&config, ini + "tag.ids=android-automotive,google_apis_playstore\n").expect("config.ini");
         let play = s.env.load("car").expect("load");
         assert!(play.is_car());
-        assert_eq!(default_egl(play.api_level(), AngleImage::of(&play), true), "emulation");
+        assert_eq!(egls(&play, true), ["emulation", "angle"]);
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
-        let u = s.env.load("u").expect("load");
-        assert_eq!(default_egl(u.api_level(), AngleImage::of(&u), false), "emulation", "the API 34 phone");
+        for tags in [
+            "google_apis",
+            "default",
+            "google_apis_playstore",
+            "google_apis, google_apis_playstore",
+            "android-wear",
+            "android-tv",
+            "google_apis,android-desktop",
+        ] {
+            let config = s.root.join("avd/u.avd/config.ini");
+            let ini = std::fs::read_to_string(&config).expect("config.ini");
+            let ini: String = ini.lines().filter(|l| !l.starts_with("tag.id")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&config, format!("{ini}tag.ids={tags}\n")).expect("config.ini");
+            let u = s.env.load("u").expect("load");
+            let on_x86_linux = if tags.contains("tv") || tags.contains("desktop") { "emulation" } else { "angle" };
+            assert_eq!(egls(&u, true), ["emulation", on_x86_linux], "{tags}");
+            assert_eq!(egls(&u, false), ["emulation"; 2], "{tags}, with a driver that wasn't checked");
+            assert!(!AngleImage::of(&u).draws_34, "this image has no vendor files");
+        }
     }
 
     #[test]
@@ -3689,7 +3831,7 @@ mod tests {
         let plain = AngleImage::default();
         assert!(fault(33, plain).contains("can't draw Android's screen"));
         assert!(fault(36, AngleImage { glasses: true, ..plain }).contains("paired phone"));
-        assert_eq!(fault(34, plain).contains("videos"), cfg!(target_arch = "x86_64"));
+        assert_eq!(fault(34, plain).contains("current phone and Wear OS images"), cfg!(target_arch = "x86_64"));
         assert!(fault(34, plain).contains("EMU_GUEST_EGL=angle"));
     }
 
@@ -3707,24 +3849,9 @@ mod tests {
     }
 
     #[test]
-    fn automotive_before_api_36_needs_a_sound_card_qemu_lacks() {
-        let s = sdk("carqemu");
-        let car = s.env.load("car").expect("load");
-        let props = car.sysdir.join("source.properties");
-        for (api, needs) in [(34, true), (35, true), (36, false)] {
-            std::fs::write(&props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
-            let car = s.env.load("car").expect("load");
-            assert_eq!((car.is_car(), car.api_level()), (true, Some(api)));
-            assert_eq!(missing_in_qemu(&car, &Opts::default()).is_some(), needs, "API {api}");
-            assert_eq!(missing_in_qemu(&car, &Opts { no_renderer: true, ..Opts::default() }), None);
-        }
-        assert_eq!(missing_in_qemu(&s.env.load("phone").expect("load"), &Opts::default()), None);
-    }
-
-    #[test]
     fn a_boot_whose_videos_wont_play_says_so() {
         let plain = AngleImage::default();
-        let car = AngleImage { car: true, ..plain };
+        let car = AngleImage { draws_34: true, ..plain };
         let why = video_gap(Some(34), car, false, true).expect("another build of the allocator");
         assert!(why.contains("no fix for this build"), "{why}");
         let why = video_gap(Some(34), car, false, false).expect("a system disk that keeps its writes");
@@ -3924,6 +4051,60 @@ mod tests {
         assert!(!phone.to_string().contains("vendor    fix"), "{phone}");
     }
 
+    /// On KVM the guest's waits for the host are changed beside the other patches (#5470), but not on a boot as shipped or with
+    /// `EMU_GUEST_WAITS=stock`, and an image without the driver they are for boots as it is.
+    #[test]
+    fn the_guests_waits_are_changed_beside_the_other_patches() {
+        let s = sdk("waits");
+        let avd = s.env.load("x86").expect("load");
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = BootPlan::new(&avd, &Opts::default(), None);
+        assert_eq!(p.sleep_in_waits(&avd, None), Ok(false), "no vendor partition to change");
+        assert_eq!(p.sleep_in_waits(&avd, Some("stock")), Ok(false));
+        assert!(p.sleep_in_waits(&avd, Some("off")).is_err());
+        assert!(!p.lay_over_system(Default::default()));
+        assert_eq!(system(&p), None);
+
+        let patch = |at| emu_avd::vendor_fix::Patch { writes: vec![(at, vec![1])], fixed: vec!["waits"] };
+        assert!(p.lay_over_system(patch(7)) && p.lay_over_system(patch(9)));
+        assert_eq!(system(&p).as_deref(), Some(&vec![(7, vec![1]), (9, vec![1])]));
+
+        let mut shipped = BootPlan::new(&avd, &Opts { unmodified_image: true, ..Opts::default() }, None);
+        assert_eq!(shipped.sleep_in_waits(&avd, None), Ok(false));
+        assert_eq!(system(&shipped), None);
+    }
+
+    /// The guest's log goes through a port on images that have the service for it (#2720), but not on a boot as shipped, with
+    /// `EMU_GUEST_LOG=stock`, or on API 30 and older, whose service is another. The other patches stay.
+    #[test]
+    fn the_guests_log_goes_through_a_port() {
+        let s = sdk("log-port");
+        let avd = s.env.load("x86").expect("load");
+        let rc =
+            "# a comment that is long enough to make room\nservice goldfish-logcat /system/bin/logcat -f /dev/hvc1 ${ro.boot.logcat}\n";
+        let dir = s.root.join("log-port-image");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let image = emu_avd::testing::vendor_image(&dir, "/etc/init/hw/init.ranchu.rc", rc.as_bytes());
+        let plan = |opts: &Opts| {
+            let mut p = BootPlan::new(&avd, opts, None);
+            p.patch_source = image.clone();
+            p
+        };
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let mut p = plan(&Opts::default());
+        assert_eq!(p.log_through_a_port(&avd, Some("stock")), Ok(false));
+        assert!(p.log_through_a_port(&avd, Some("hvc1")).is_err());
+        assert_eq!(system(&p), None);
+        p.lay_over_system(emu_avd::vendor_fix::Patch { writes: vec![(7, vec![1])], fixed: vec!["waits"] });
+        assert_eq!(p.log_through_a_port(&avd, None), Ok(true));
+        assert_eq!(system(&p).map(|w| (w.len(), w[0].clone())), Some((2, (7, vec![1]))));
+
+        let mut shipped = plan(&Opts { unmodified_image: true, ..Opts::default() });
+        assert_eq!(shipped.log_through_a_port(&avd, None), Ok(false));
+        p.patch_source = s.root.join("none.img");
+        assert_eq!(p.log_through_a_port(&avd, None), Ok(false), "an image that can't be read boots all the same");
+    }
+
     /// sim-core's test root CA (`0297e8ef.0`).
     const ROOT: &str = "-----BEGIN CERTIFICATE-----
 MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
@@ -4041,9 +4222,39 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(missing.to_string().contains("balloon   no driver at boot"), "{missing}");
     }
 
-    /// An x86_64 image on a 6.12 kernel gets its GPU driver from first-stage init (#4983), alone or
-    /// with the balloon's in one archive; arm64 and older kernels get nothing; a missing module is
-    /// a line on stderr and the boot goes on.
+    /// An x86_64 image gets its touchscreen's driver from first-stage init too (#5643), in the GPU's
+    /// archive; arm64 is left alone, and an image without the module boots with the GPU's only.
+    #[test]
+    fn x86_touchscreen_driver_is_appended_with_the_gpus() {
+        const KO: &[u8] = b"\x7fELF\0vermagic=6.12.81-android17-0 SMP preempt mod_unload x86_64\0";
+        let s = sdk("input-driver");
+        let dir = s.root.join("sdk/system-images/android-36/default/x86_64");
+        let ramdisk = emu_avd::testing::ramdisk("virtio_mmio.ko\n", "/lib/modules/virtio_mmio.ko:\n");
+        std::fs::write(dir.join("ramdisk.img"), &ramdisk).expect("ramdisk");
+        let modules_load = |plan: &BootPlan| {
+            let initrd = plan.initrd().expect("initrd");
+            let added = &initrd[ramdisk.len()..initrd.len() - plan.bootconfig.encode().len()];
+            let unpacked = emu_avd::debug_boot::unlz4_legacy(added).expect("added");
+            let es = sim_core::initramfs::entries(&unpacked).expect("entries");
+            String::from_utf8(sim_core::initramfs::file(&es, "lib/modules/modules.load").expect("load").to_vec()).expect("utf8")
+        };
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("virtio_input.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     virtio_input.ko from system_dlkm"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\nvirtio_input.ko\n");
+
+        let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
+        assert!(arm.input_driver.is_none());
+
+        emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", KO), ("modules.dep", b"")]);
+        let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
+        assert!(plan.to_string().contains("input     no driver at boot"), "{plan}");
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
+    }
+
+    /// An x86_64 image gets its GPU driver from first-stage init (#4983, #5423), alone or with the
+    /// balloon's in one archive; arm64 and a board without virtio-gpu get nothing; a missing module
+    /// is a line on stderr and the boot goes on.
     #[test]
     fn x86_gpu_driver_is_appended_to_the_first_stage_module_list() {
         const GPU: &[u8] = b"\x7fELF\0vermagic=6.12.81-android16-6-gabc SMP preempt mod_unload x86_64\0";
@@ -4075,17 +4286,15 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         both.balloon_driver = Some(emu_avd::balloon_driver::find(&dir).map_err(|e| e.to_string()));
         assert_eq!(modules_load(&both), "virtio_mmio.ko\nvirtio_balloon.ko\nvirtio_dma_buf.ko\nvirtio-gpu.ko\n");
 
-        // arm64 is left alone until somebody has tried it on a Mac.
+        // arm64 is left alone: the one API 37 image tried on a Mac loads it in time (#4983).
         let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
         assert!(arm.gpu_driver.is_none());
 
-        // A 6.6 kernel loads it in time.
+        // An older kernel's too (#5423).
         let old = std::str::from_utf8(GPU).expect("utf8").replace("6.12.81", "6.6.66").into_bytes();
         emu_avd::testing::system_img_dlkm(&dir, &[("virtio-gpu.ko", &old), ("modules.dep", b"")]);
         let plan = BootPlan::new(&s.env.load("x86").expect("load"), &Opts::default(), None);
-        assert!(plan.gpu_driver.is_none());
-        assert!(plan.initrd().expect("initrd").starts_with(&ramdisk));
-        assert_eq!(plan.initrd().expect("initrd").len(), ramdisk.len() + plan.bootconfig.encode().len());
+        assert_eq!(modules_load(&plan), "virtio_mmio.ko\nvirtio-gpu.ko\n");
 
         // A module missing: the plan says so and the boot goes on with the image's ramdisk.
         emu_avd::testing::system_img_dlkm(&dir, &[("modules.dep", b"")]);
@@ -4190,7 +4399,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let turned_off = Some(vec![(line as u64, b"#".to_vec())]);
         let (plan, patch, plain) = stretched(&avd, &Opts::default(), 1, None);
         assert!(patch.is_none() && !plan.contains("\ntimeouts"), "{plan}");
-        for board in [X86Board::Native, X86Board::Soft, X86Board::Qemu { kvm: true }, X86Board::Qemu { kvm: false }] {
+        for board in [X86Board::Native, X86Board::Soft] {
             let (plan, patch, initrd) = stretched(&avd, &Opts::default(), 10, Some(board));
             assert_eq!(patch, turned_off, "{plan}");
             assert!(initrd > plain, "with the ramdisk's archive");
@@ -4200,12 +4409,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let (plan, patch, _) = stretched(&avd, &as_shipped, 10, None);
         assert!(patch.is_none() && !plan.contains("\ntimeouts"), "{plan}");
 
-        // What the guest writes to its own copy of the disk stays there, so QEMU gets no overlay; simee's boards read over it.
+        // What the guest writes to its own copy of the disk stays there, and the board reads over it.
         let writable = Opts { writable_system: true, ..Opts::default() };
         let (plan, patch, _) = stretched(&avd, &writable, 10, Some(X86Board::Native));
         assert_eq!(patch, turned_off, "{plan}");
-        let (plan, patch, _) = stretched(&avd, &writable, 10, Some(X86Board::Qemu { kvm: false }));
-        assert!(patch.is_none() && plan.contains("left as it is: /vendor/build.prop's 3: the QEMU board"), "{plan}");
 
         // The ramdisk can't get the number: the image keeps its own.
         std::fs::write(dir.join("ramdisk.img"), b"\x1f\x8b gzip").expect("ramdisk");
@@ -4236,7 +4443,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
 
         let as_shipped = |p: &BootPlan, by: &str| {
             assert_eq!(p.unmodified.as_deref(), Some(by));
-            assert!(p.init.is_none() && p.gpu_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(), "{p}");
+            assert!(
+                p.init.is_none() && p.gpu_driver.is_none() && p.input_driver.is_none() && p.vendor_fix.is_none() && p.system_ca.is_none(),
+                "{p}"
+            );
             assert!(p.disks.iter().all(|d| d.patch.is_none()), "{p}");
             assert!(p.initrd().expect("initrd").starts_with(&ramdisk));
             assert_eq!(added(p), 0, "the ramdisk and the bootconfig, no more");
@@ -4246,6 +4456,30 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         as_shipped(&BootPlan::new(&avd, &flag, None), "-unmodified-image");
         std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "unmodified".into());
         as_shipped(&BootPlan::new(&avd, &Opts::default(), None), "simee.image=unmodified");
+    }
+
+    #[test]
+    fn a_guest_may_sleep_only_when_asked_and_where_it_can() {
+        let s = sdk("allow-suspend");
+        let mut avd = s.env.load("phone").expect("load");
+        let property = |avd: &Avd, opts: &Opts| {
+            let plan = BootPlan::new(avd, opts, None);
+            assert_eq!(plan.may_suspend, plan.bootconfig.get(emu_avd::suspend::BOOT_PROPERTY) == Some("1"));
+            plan.may_suspend
+        };
+        let flag = Opts { allow_suspend: true, ..Opts::default() };
+        let can = cfg!(target_os = "macos") && !avd.is_x86_64();
+        assert!(!property(&avd, &Opts::default()));
+        assert_eq!(property(&avd, &flag), can);
+        assert_eq!(may_suspend(&avd, &flag).is_ok(), can);
+        std::sync::Arc::make_mut(&mut avd.config).insert("simee.suspend".into(), "allow".into());
+        assert_eq!(property(&avd, &Opts::default()), can);
+        let x86 = s.env.load("x86").expect("load");
+        let can = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (opts, sleeps) in [(&flag, can), (&Opts::default(), false)] {
+            assert_eq!(property(&x86, opts), sleeps);
+            assert_eq!(BootPlan::new(&x86, opts, None).cmdline.split(' ').any(|w| w == "no-kvmclock"), sleeps);
+        }
     }
 
     #[test]
@@ -4259,6 +4493,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(why(&avd, flag(), Some("10")).contains("EMU_TIMEOUT_MULTIPLIER would change it"));
         assert!(why(&avd, Opts { balloon: true, ..flag() }, None).contains("-balloon would change it"));
         assert!(why(&avd, Opts { debug_boot: true, ..flag() }, None).contains("-debug-boot would change it"));
+        assert!(why(&avd, Opts { allow_suspend: true, ..flag() }, None).contains("-allow-suspend"));
         std::sync::Arc::make_mut(&mut avd.config).insert("simee.image".into(), "shipped".into());
         assert!(why(&avd, Opts::default(), None).contains("expected unmodified or fast"));
         emu_avd::system_ca::declare(&avd.dir, ROOT).expect("declare");
@@ -4312,18 +4547,6 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(soft)]
-    #[test]
-    fn androids_timeouts_are_stretched_in_tcg_and_on_kvm_when_asked() {
-        use emu_vmm::soft::Accel;
-        for (accel, var, want) in [(Accel::Tcg, None, 10), (Accel::Kvm, None, 1), (Accel::Tcg, Some("3"), 3), (Accel::Kvm, Some("3"), 3)] {
-            assert_eq!(qemu_multiplier(accel, var).expect("a multiplier"), want, "{accel:?}, {var:?}");
-        }
-        for accel in [Accel::Tcg, Accel::Kvm] {
-            assert!(qemu_multiplier(accel, Some("0")).is_err(), "{accel:?}");
-        }
-    }
-
     #[test]
     fn a_dry_run_says_how_far_androids_timeouts_are_stretched() {
         let s = sdk("dry-timeouts");
@@ -4356,7 +4579,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let logcat = s.root.join("logcat.txt");
         // A port outside 5554..5682, so no real emulator or farm is affected by its claim.
         let opts = Opts { port: Some(6990), gpu: Some("off".into()), logcat_output: Some(logcat.display().to_string()), ..Opts::default() };
-        let inst = Instance::prepare(&avd, &opts, false).expect("prepare");
+        let inst = Instance::prepare(&avd, &opts).expect("prepare");
         let launched = std::time::Instant::now();
         let mut first = inst.machine_config(&opts, launched).expect("config");
         first.console.write_all(b"Kernel panic - not syncing: sysrq triggered crash\n").expect("console");
@@ -5126,7 +5349,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let arm = BootPlan::new(&s.env.load("phone").expect("load"), &Opts::default(), None);
         assert!(x86.cmdline.starts_with("8250.nr_uarts=1 no_timer_check console=ttyS0,38400 "), "{}", x86.cmdline);
         assert!(!x86.cmdline.contains("ttyAMA0"), "{}", x86.cmdline);
-        // KFENCE's sampling flips a static key twice a second, patching kernel text that TCG's
+        // KFENCE's sampling flips a static key twice a second, patching kernel text that
         // other vCPUs may be running.
         assert!(x86.cmdline.contains(" kfence.sample_interval=0"), "{}", x86.cmdline);
         assert!(!arm.cmdline.contains("kfence"), "only software mode needs it: {}", arm.cmdline);
@@ -5142,8 +5365,6 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(board(X86Board::Native).contains("simee's own x86 board (8250 UART, RTC, goldfish battery), CPU on KVM"));
         assert!(!board(X86Board::Native).contains("QEMU") && !board(X86Board::Native).contains("TCG"));
         assert!(board(X86Board::Soft).contains("goldfish battery), on simee's own x86-64 CPU"));
-        assert!(board(X86Board::Qemu { kvm: false }).contains("QEMU's pc board (8250 UART, RTC), CPU in TCG"));
-        assert!(board(X86Board::Qemu { kvm: true }).contains("QEMU's pc board (8250 UART, RTC), CPU on KVM"));
         assert!(x86.to_string().contains("simee's own on x86_64 Linux, on KVM or without it on simee's own x86-64 CPU"), "{x86}");
         assert!(arm.to_string().contains("PL011") && !arm.to_string().contains("x86 board"), "{arm}");
         assert!(x86.to_string().contains("userdata  pci 00:05.0 "), "{x86}");

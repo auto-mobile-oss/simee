@@ -1,0 +1,74 @@
+name: Moved volume
+
+# Boots an Android device from a volume that another host filled and lost (#5617):
+# scripts/ci/moved-volume.sh says what a "host" is here and what must hold.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/ci/moved-volume.sh"
+      - ".github/workflows/moved-volume.yml"
+
+concurrency:
+  group: moved-volume-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  move:
+    name: a volume on its next host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+      # Accepts the Android SDK License for what the setup downloads, as linux-x86-boot.yml does.
+      SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+    steps:
+      - name: Volume
+        run: |
+          truncate -s 24G "$RUNNER_TEMP/volume.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/volume.img"
+          sudo mkdir -p /srv/simee-volume
+          sudo mount "$(sudo losetup --find --show "$RUNNER_TEMP/volume.img")" /srv/simee-volume
+          sudo chown "$(id -u):$(id -g)" /srv/simee-volume
+          echo "ANDROID_HOME=/srv/simee-volume/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/srv/simee-volume/sdk" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/enable-kvm
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: software-mode
+          save-if: false
+      - name: Build simee and emu
+        run: cargo build --locked --release -p simee-emu -p simee
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+      - name: Set up
+        timeout-minutes: 20
+        run: |
+          target/release/simee tooling setup --platform android --plan --json > plan.json
+          token=$(python3 -I -c 'import json; print(json.load(open("plan.json"))["plan_token"])')
+          target/release/simee tooling setup --platform android --plan-token "$token"
+          df -h /srv/simee-volume
+      - name: Move the volume
+        run: scripts/ci/moved-volume.sh target/release/simee moved /srv/simee-volume
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat moved/table.md >> "$GITHUB_STEP_SUMMARY" || echo "Nothing booted." >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moved-volume
+          path: moved/
+          if-no-files-found: ignore

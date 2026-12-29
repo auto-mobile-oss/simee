@@ -91,7 +91,7 @@ fn table_1_has_measures_as_rows_and_a_source_icon_per_platform() {
     let perf = content::readme_section("Performance");
     let header = perf.lines().find(|l| l.starts_with('|')).expect("README ## Performance has a table");
     let cells: Vec<&str> = header.trim_matches('|').split('|').map(str::trim).collect();
-    assert_eq!(cells, ["Measure", "simee, Android / iOS", "Android emulator (QEMU)", "Simulator.app", "Source"]);
+    assert_eq!(cells, ["Measure", "simee, Android / iOS", "Android emulator (QEMU), software graphics", "Simulator.app", "Source"]);
     // Each source is an icon whose tooltip names the platform, host and date, not file names in
     // the cell.
     // The Performance section's prose below the table has links too; only the table's carry a

@@ -925,6 +925,11 @@ data class PrototypeResult(
    * the host can tell a full store from a corrupt stream.
    */
   @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaCode: String? = null,
+  /** Only the replies to `put_prototype_media_item` and `list_prototype_media` (#4055). */
+  @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaItems: List<JsonObject>? = null,
+  /** Only the reply to `read_prototype_media`: the chunk's base64 and the whole file's size. */
+  @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaData: String? = null,
+  @EncodeDefault(EncodeDefault.Mode.NEVER) val mediaSize: Long? = null,
   /** Only the reply to a `notifications.push` simulate (#14285): whether a handler ran. */
   @EncodeDefault(EncodeDefault.Mode.NEVER) val pushHandled: Boolean? = null,
   /** Only the reply to a `notifications.push` simulate: foreground, background or notification. */

@@ -6,10 +6,14 @@ name: Release
 # the tag). Pushing a `vX.Y.Z` tag by hand does the same for that tag. Run it by hand
 # (workflow_dispatch) for a dry run on any branch: binaries are built and the crates are packaged
 # and verified, but nothing is uploaded. A release PR (a `release/` branch, as scripts/release.sh
-# opens) runs the same dry run, as does a PR that changes this workflow or scripts/release/, so a
+# opens) runs the same dry run, so a
 # target that can't build or launch fails on the PR instead of after the merge (v0.5.0's
 # x86_64-apple-darwin link and its arm64 binary that needed macOS 26 both showed only after its
-# tag). Other PRs that touch Cargo.toml start the run and skip at `version`.
+# tag). The merge ships that dry run's files when it has the very same source tree, and builds only when it
+# doesn't (scripts/release/reuse-dry-run.sh). A PR that changes this workflow or scripts/release/ runs it without the
+# Macs (#5627; for the profile's scripts alone, only the `profile` job; for these scripts' tests, nothing:
+# release-mode.sh): start it by hand on the branch when the change concerns them. Other PRs that touch Cargo.toml skip
+# at `version`.
 #
 # Every step is safe to rerun: scripts/publish.sh skips crates already on crates.io, and an
 # existing GitHub release gets its assets replaced.
@@ -31,6 +35,8 @@ concurrency:
 permissions:
   contents: read
 
+# No Actions cache reaches a file that ships: the toolchain is installed anew (`cache: "false"`), and nothing restores Cargo's
+# registry or build output. A pull request can write caches that only its own runs read, and its dry run's files may ship.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -43,8 +49,24 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.v.outputs.version }}
-      # release: build, package and upload. dry-run: build and package only. skip: nothing to do.
+      # release: build, package and upload. dry-run: build and package only. profile: the `profile` job alone. skip: nothing to do.
       mode: ${{ steps.v.outputs.mode }}
+      # The dry run whose files this release ships; empty when it builds them.
+      reuse: ${{ steps.reuse.outputs.run }}
+      # true for a release and a dry run: every job but `profile`, which also runs alone.
+      run: ${{ steps.v.outputs.mode == 'release' || steps.v.outputs.mode == 'dry-run' }}
+      # `run`, unless the files of a dry run ship: the jobs that build and try them.
+      fresh: ${{ (steps.v.outputs.mode == 'release' || steps.v.outputs.mode == 'dry-run') && steps.reuse.outputs.run == '' }}
+      # The targets each matrix builds or tries: without the Macs in a dry run of a pull request that
+      # isn't a release (#5627).
+      build: ${{ steps.v.outputs.build }}
+      install: ${{ steps.v.outputs.install }}
+      mac: ${{ steps.v.outputs.mac }}
+    permissions:
+      contents: read
+      # For the pull request of this commit, and its dry run.
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,25 +113,33 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
+          grep -E '^(mac|build|install)=' <<<"$decision" | tee -a "$GITHUB_OUTPUT"
+      - id: reuse
+        if: steps.v.outputs.mode == 'release' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          found="$(scripts/release/reuse-dry-run.sh)"
+          echo "$found" | tee -a "$GITHUB_OUTPUT"
+          run="${found#run=}"
+          if [ -n "$run" ]; then
+            echo "Ships the files of its dry run, [$run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run): the same source tree" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
   # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
   # API); `emu` carries the hypervisor entitlement: ad-hoc signed as `make emu-dist` does, or with a
   # Developer ID (and notarized) when the secrets exist (docs/release-packages.md "Signing").
   # Linux: `simee` and `emu` (KVM, or software mode without it).
+  # Intel is compiled on Apple silicon, whose hosted runners take about half as long; `launch` starts it on an Intel Mac.
   build:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.fresh == 'true'
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.build) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 45 }}
     steps:
@@ -117,6 +147,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - run: rustup target add ${{ matrix.target }}
       # OpenH264's C++ is compiled from source (docs/streaming.md "H.264 patents"); nasm is its x86
       # SIMD, and without it `openh264-sys2` skips the assembly silently (#2024). The arm64 build
@@ -132,11 +163,19 @@ jobs:
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Build simee and emu
+        if: matrix.target != 'x86_64-unknown-linux-gnu'
         shell: bash
         run: |
           features=()
           if [ "$RUNNER_OS" != macOS ]; then features=(--features openh264); fi
           cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }} "${features[@]}"
+      # Apart, as `profile` compiles it: the two `emu` differ in the profile alone.
+      - name: Build simee and emu (Linux x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 30
+        run: |
+          cargo build --locked --profile dist -p simee --target x86_64-unknown-linux-gnu --features openh264
+          scripts/release/pgo.sh plain
       # The Linux archives are built on Ubuntu 22.04 (glibc 2.35) so they start on 22.04 and later;
       # a binary that needs a newer libc fails here, not on a user's host (#4258).
       - name: Check the glibc floor (Linux)
@@ -227,6 +266,14 @@ jobs:
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           rm -r "$name"
+      # The method table for a client in any language, with the hash this build's `identity` answers (#4126,
+      # docs/clients.md): github-release attaches it with the archives.
+      - name: Add methods.json
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          scripts/release/methods-asset.sh "target/${{ matrix.target }}/dist/simee" dist/methods.json
+          cd dist
+          sha256sum methods.json > methods.json.sha256
       # The CLI alone. The desktop job replaces this zip with one that also carries
       # simee-desktop.exe (Scoop's Start menu shortcut, #2013); if that job fails, this one ships.
       - name: Package (Windows)
@@ -248,30 +295,156 @@ jobs:
           rm -r "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.target }}
+          # `linux-archive` makes the one that ships of Linux x86_64's.
+          name: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && 'plain' || 'dist' }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
-  # The desktop, on every target `simee ui` downloads it for (#2083), apart from `build` so a
-  # desktop failure never holds up the crates.io publish: github-release attaches whatever this
-  # job uploaded and warns about the rest. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
+  # Linux x86_64's `emu` with a profile of one boot of API 36 on simee's own x86-64 CPU, which takes 2 s off a boot without KVM
+  # (docs/design/x86-translator.md "A release with a profile"). Beside `build`, which makes the plain one: 11 to 21 minutes that
+  # `build`'s Linux leg would add to every release. Whatever fails here, `linux-archive` ships the plain one and warns.
+  profile:
+    needs: version
+    if: needs.version.outputs.fresh == 'true' || needs.version.outputs.mode == 'profile'
+    runs-on: ubuntu-22.04
+    # On its own it is what the pull request changed, so there a failure is red.
+    continue-on-error: ${{ needs.version.outputs.mode != 'profile' }}
+    # Its steps' own limits, all reached, are under this one: a job that runs out of time isn't a failure that may be ignored.
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
+      - name: Install nasm
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
+      - name: emu that counts
+        id: pgo-counters
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          rustup component add llvm-tools
+          scripts/release/pgo.sh counters
+      - name: Boot API 36 with it
+        id: pgo-boot
+        if: steps.pgo-counters.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: |
+          scripts/ci/apt-install.sh libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
+          # `exec`, here and in the check: a step that runs out of time signals its shell alone, and the script has to end its emu.
+          exec scripts/release/pgo.sh boot
+      - name: emu with that profile
+        id: pgo-build
+        if: steps.pgo-boot.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: scripts/release/pgo.sh build
+      - name: The translator's tests on that build
+        id: pgo-test
+        if: steps.pgo-build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: scripts/release/pgo.sh test
+      - name: API 36 boots with that build
+        id: pgo-check
+        if: steps.pgo-test.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/pgo-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/pgo-sdk
+          ANDROID_AVD_HOME: ${{ runner.temp }}/pgo-avd
+        run: exec scripts/release/pgo.sh check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pgo-test.outcome == 'success' && steps.pgo-check.outcome == 'success'
+        with:
+          name: emu-with-profile
+          path: target/pgo/use/x86_64-unknown-linux-gnu/dist/emu
+          if-no-files-found: error
+      - name: What became of it
+        env:
+          STEPS: "counting build ${{ steps.pgo-counters.outcome }}, training boot ${{ steps.pgo-boot.outcome }}, build ${{ steps.pgo-build.outcome }}, tests ${{ steps.pgo-test.outcome }}, its boot ${{ steps.pgo-check.outcome }}"
+          ALONE: ${{ needs.version.outputs.mode == 'profile' && !(steps.pgo-test.outcome == 'success' && steps.pgo-check.outcome == 'success') }}
+        run: |
+          echo "emu with a profile (Linux x86_64) - $STEPS" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$ALONE" != true ] || { echo "::error::no emu with a profile that passed its tests and booted"; exit 1; }
+
+  # The Linux x86_64 archive: `build`'s, with `profile`'s `emu` in it when that one passed its tests and booted.
+  linux-archive:
+    needs: [version, build, profile]
+    if: needs.version.outputs.fresh == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: plain-x86_64-unknown-linux-gnu
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: emu-with-profile
+          path: target/pgo/use/x86_64-unknown-linux-gnu/dist
+      - name: Which emu ships
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          (cd dist && sha256sum -c "$name.tar.gz.sha256")
+          new="target/pgo/use/$TARGET/dist/emu"
+          if [ ! -f "$new" ]; then
+            echo "::warning::emu for Linux x86_64 ships without a profile, so boots without KVM take longer: see the profile job"
+            echo "emu for Linux x86_64 ships **without** a profile" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # An artifact doesn't keep the mode.
+          chmod 755 "$new"
+          tar xzf "dist/$name.tar.gz" -C dist
+          mkdir -p "target/$TARGET/dist"
+          cp "dist/$name/emu" "target/$TARGET/dist/emu"
+          scripts/release/pgo.sh take
+          scripts/release/check-glibc.sh --max 2.35 "target/$TARGET/dist/emu"
+          # One file under two names, as `build` packs it.
+          cp "target/$TARGET/dist/emu" "dist/$name/emu"
+          ln -f "dist/$name/emu" "dist/$name/emulator/emu"
+          cd dist
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          rm -r "$name"
+          echo "emu for Linux x86_64 has a profile of a boot" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: dist/*
+          if-no-files-found: error
+
+  # The desktop, on every target `simee ui` downloads it for (#2083), beside `build`.
+  # `publish` waits for it. `simee-desktop-v<version>-<target>.tar.gz` (macOS:
   # `simee.app`; Linux: `simee-desktop`) or `.zip` (Windows: `simee-desktop.exe`), each file at the
   # archive's root; a `.dmg` per macOS target; on Windows a per-user `.msi` and the CLI zip again
-  # with `simee-desktop.exe` in it, so this leg waits for `build`'s signed executables. Signing
+  # with `simee-desktop.exe` in it: `desktop-windows` packs those, so that only it waits for `build`'s
+  # signed executables and these builds start beside `build`'s. Signing
   # (Developer ID and notarization, Authenticode) runs only when its secrets exist and is skipped
   # with a notice otherwise: docs/release-packages.md.
   desktop:
-    needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    needs: version
+    if: needs.version.outputs.fresh == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-26}
-          - {target: x86_64-apple-darwin, os: macos-15-intel}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.build) }}
     runs-on: ${{ matrix.os }}
     # macOS notarizes twice (the app, then the dmg), each submission up to 20 minutes.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 150 || 75 }}
@@ -280,6 +453,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - run: rustup target add ${{ matrix.target }}
       - name: Desktop build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -361,27 +535,45 @@ jobs:
           tar czf "dist/$name.tar.gz" -C "desktop/target/$TARGET/dist" simee-desktop
           cd dist
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-      # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
-      - name: The CLI from build (Windows)
-        if: runner.os == 'Windows'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ runner.os == 'Windows' && 'exe' || 'desktop' }}-${{ matrix.target }}
+          path: ${{ runner.os == 'Windows' && format('desktop/target/{0}/dist/simee-desktop.exe', matrix.target) || 'dist/*' }}
+          if-no-files-found: error
+
+  # Windows's desktop packages: `desktop`'s simee-desktop.exe and `build`'s signed CLI, as a zip each and an MSI of both.
+  desktop-windows:
+    needs: [version, build, desktop]
+    # Another leg of `desktop` that failed doesn't stop it.
+    if: ${{ !cancelled() && needs.version.outputs.fresh == 'true' && needs.build.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The desktop
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist-${{ matrix.target }}
+          name: exe-x86_64-pc-windows-msvc
+          path: desktop/target/x86_64-pc-windows-msvc/dist
+      # build's CLI zip holds the signed simee.exe and emu.exe the MSI and the fuller zip take.
+      - name: The CLI from build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-x86_64-pc-windows-msvc
           path: cli
-      - name: Sign the desktop (Windows)
-        if: runner.os == 'Windows'
+      - name: Sign the desktop
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: scripts/release/windows-sign.sh "desktop/target/$TARGET/dist/simee-desktop.exe"
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
         run: |
           name="simee-v$VERSION-$TARGET"
           exe="desktop/target/$TARGET/dist/simee-desktop.exe"
@@ -398,12 +590,9 @@ jobs:
           sha256sum "$desktop.zip" > "$desktop.zip.sha256"
       # WiX v5, pinned (scripts/release/windows-msi.sh): packaging/windows/simee.wxs (per-user,
       # Start menu, PATH, MajorUpgrade).
-      - name: Build the MSI (Windows)
-        if: runner.os == 'Windows'
+      - name: Build the MSI
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.version.outputs.version }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
@@ -415,7 +604,7 @@ jobs:
           sha256sum "$(basename "$msi")" > "$(basename "$msi").sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ matrix.target }}
+          name: desktop-x86_64-pc-windows-msvc
           path: dist/*
           if-no-files-found: error
 
@@ -424,7 +613,7 @@ jobs:
   # and C sources the crates embed, which a Linux build skips.
   package:
     needs: version
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.fresh == 'true' && needs.version.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -432,6 +621,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       # Members with publish = false (simee-whep-tests, xtask) are never packaged.
       - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
@@ -442,7 +632,7 @@ jobs:
   # it.
   launch:
     needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    if: needs.version.outputs.fresh == 'true' && needs.version.outputs.mac == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -468,25 +658,50 @@ jobs:
           "$dir/emu" -version
           "$dir/emulator/emu" -version
 
+  # The same for each simee.app: `--list-environments` prints and exits before a window opens, once dyld has found every symbol.
+  # `publish` waits for it.
+  desktop-launch:
+    needs: [version, desktop]
+    if: ${{ !cancelled() && needs.version.outputs.fresh == 'true' && needs.version.outputs.mac == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-15}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist
+      - name: simee.app starts
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sw_vers
+          tar xzf "dist/simee-desktop-v$VERSION-$TARGET.tar.gz"
+          codesign --verify --strict simee.app
+          simee.app/Contents/MacOS/simee-desktop --list-environments | tee environments
+          [ -s environments ]
+
   # The install line (#3672): scripts/release/install.sh on macOS and both Linux arches,
   # install.ps1 on Windows, each into a fresh user directory with --no-setup / -NoSetup, from the
-  # archives `build` just made (SIMEE_RELEASE_URL). Then `simee --version`, `emu -accel-check` (it
+  # archives this run just made (SIMEE_RELEASE_URL). Then `simee --version`, `emu -accel-check` (it
   # answers; a runner may have no hypervisor) and `simee doctor` run from the installed copy, and
   # the seconds from the install line to doctor's answer go to the job summary. On macOS the
   # archive is quarantined first, as a browser download is, and the installed `emu` must carry no
   # quarantine and the hypervisor entitlement. A `.sha256` with one digit changed must fail the
   # script before it installs anything. Publishing waits for it.
   install:
-    needs: [version, build]
-    if: needs.version.outputs.mode != 'skip'
+    needs: [version, build, linux-archive]
+    if: needs.version.outputs.fresh == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-latest}
-          - {target: x86_64-unknown-linux-gnu, os: ubuntu-22.04}
-          - {target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm}
-          - {target: x86_64-pc-windows-msvc, os: windows-latest}
+        include: ${{ fromJSON(needs.version.outputs.install) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -523,6 +738,9 @@ jobs:
           [ "$(HOME="$home" bash -lc 'command -v simee')" = "$bin/simee" ]
           "$bin/simee" --version
           "$bin/emu" -version
+          # A release without the H.264 encoder can't record or stream (#3657).
+          HOME="$home" "$bin/simee" doctor --json |
+            python3 -c 'import json, sys; e = json.load(sys.stdin)["encoder"]; print("encoder:", e); sys.exit(not e["h264"])'
           # 0 with a usable hypervisor, 1 without (hosted macOS runners have none); either way it answers.
           accel=$("$bin/emu" -accel-check) || true
           echo "$accel"
@@ -586,6 +804,8 @@ jobs:
           & "$dir\simee.exe" --version
           & "$dir\emu.exe" -version
           & "$dir\emulator\emu.exe" -version
+          # Only printed: Windows has no frame source for its encoder yet (#250).
+          (& "$dir\simee.exe" doctor --json | Out-String | ConvertFrom-Json).encoder | ConvertTo-Json -Compress
           $accel = & "$dir\emu.exe" -accel-check
           $accel
           if (-not ($accel -contains 'accel:')) { throw 'emu -accel-check printed no accel: block' }
@@ -641,11 +861,59 @@ jobs:
           if (Test-Path $prefix) { throw "$prefix was created" }
           exit 0
 
+  # The container image for Android devices on Linux KVM hosts (#4245), from the Linux x86_64 archive
+  # `linux-archive` made, with an API 36 device booted in it on the runner's KVM. `publish` waits for it.
+  image:
+    needs: [version, linux-archive]
+    if: needs.version.outputs.fresh == 'true'
+    uses: ./.github/workflows/oci-image.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  # The Python and Go clients (scripts/release/clients.sh), built and tried in dry runs too. `publish` waits
+  # for them, but in a pre-release, which goes out without them: Python can't write its version (docs/release-packages.md).
+  clients:
+    needs: version
+    if: needs.version.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/release/clients.sh "$VERSION" python-client
+      - name: Say what will happen to the Python client
+        env:
+          PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
+          MODE: ${{ needs.version.outputs.mode }}
+        run: |
+          if [ "$PUBLISH_PYPI" != true ]; then
+            echo "::notice::the Python client isn't published: PyPI isn't set up yet (docs/release-packages.md, Client libraries)"
+          elif [ "$MODE" = release ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::warning::client-python will fail: the environment pypi accepts only main, and this run is for $GITHUB_REF. The rest of the release isn't affected. Allow this tag in the environment, then rerun client-python alone"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-client
+          path: python-client/
+          if-no-files-found: error
+          retention-days: 7
+
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository auto-mobile-oss/simee, workflow release.yml, environment crates-io.
+  # Nothing goes out before every job that builds or tries a part of the release has passed: a published version can't be taken
+  # back. When one fails, "Re-run failed jobs" repeats it and goes on from here (docs/release-packages.md "When a job fails").
   publish:
-    needs: [version, build, launch, install, package]
-    if: needs.version.outputs.mode == 'release'
+    needs: [version, build, launch, install, package, desktop, desktop-windows, desktop-launch, image, clients]
+    # With `reuse` those jobs, all but `clients`, were skipped here: they passed in the dry run, on the same source tree.
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.mode == 'release'
+      && (needs.version.outputs.reuse != '' || (needs.build.result == 'success' && needs.launch.result == 'success'
+      && needs.install.result == 'success' && needs.package.result == 'success' && needs.desktop.result == 'success'
+      && needs.desktop-windows.result == 'success' && needs.desktop-launch.result == 'success' && needs.image.result == 'success'))
+      && (needs.clients.result == 'success' || contains(needs.version.outputs.version, '-')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: crates-io
@@ -657,48 +925,63 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with: {cache: "false"}
       - id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: scripts/publish.sh
 
-  # Runs once the crates are published, whatever became of the desktop job (unless the run was
-  # cancelled): the desktop assets
-  # that job uploaded replace or join build's, and each one missing is a warning, not a failure.
+  # Runs once the crates are published. The desktop's files replace or join build's. One that is missing although its job passed
+  # is a warning: the crates are out by now.
   github-release:
-    needs: [version, publish, desktop]
+    needs: [version, publish]
     if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      # The dry run's files.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
           pattern: dist-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
         with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
           pattern: desktop-*
           merge-multiple: true
           path: desktop-dist
+      - name: Every file is the one its .sha256 names
+        run: |
+          for dir in dist desktop-dist; do
+            [ -d "$dir" ] || continue
+            for f in "$dir"/*; do
+              case $f in
+                *.sha256) (cd "$dir" && sha256sum -c "${f##*/}") ;;
+                *) [ -f "$f.sha256" ] || { echo "::error::$f has no .sha256"; exit 1; } ;;
+              esac
+            done
+          done
       - name: Add the desktop assets
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          DESKTOP: ${{ needs.desktop.result }}
         run: |
           # The Windows CLI zip with simee-desktop.exe replaces build's CLI-only one.
           if [ -d desktop-dist ]; then cp -f desktop-dist/* dist/; fi
           missing=0
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             for f in "simee-desktop-v$VERSION-$t.tar.gz" "simee-v$VERSION-$t.dmg"; do
-              [ -f "dist/$f" ] || { echo "::warning::$f is missing: the desktop job's $t leg didn't finish"; missing=1; }
+              [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
             done
           done
           for f in "simee-desktop-v$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
@@ -707,7 +990,7 @@ jobs:
             [ -f "dist/$f" ] || { echo "::warning::$f is missing: the release goes out without it"; missing=1; }
           done
           if [ "$missing" = 1 ]; then
-            echo "::warning::desktop job: $DESKTOP; the Windows CLI zip may lack simee-desktop.exe. Rerun the desktop job's failed legs, then this job, to attach the rest"
+            echo "::warning::the desktop jobs passed, but not every file of theirs is here; the Windows CLI zip may lack simee-desktop.exe. Once they upload it, rerun them and this job to attach the rest"
           fi
       # The install line's scripts (#3672), so releases/latest/download/install.sh is this release's.
       - name: Add install.sh and install.ps1
@@ -725,18 +1008,42 @@ jobs:
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             exit 0
           fi
-          # Notes: this version's CHANGELOG.md section, else GitHub's generated notes.
-          awk -v v="$VERSION" '
-            index($0, "## [" v "]") == 1 { on = 1; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' CHANGELOG.md > notes.md
+          # Notes: this version's CHANGELOG.md section, shortened when GitHub would refuse it (a release
+          # body has at most 125,000 characters), else GitHub's generated notes.
+          python3 -I scripts/release-changelog.py notes "$VERSION" 120000 > notes.md
           if grep -q '[^[:space:]]' notes.md; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
           # Creates the tag at this commit when it does not exist yet (release from main).
           gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "simee $tag" "${notes[@]}" "${prerelease[@]}"
+
+  # Pushes the image `image` tested as ghcr.io/<owner>/<repo>:<version>, after the release exists, while the
+  # repository variable PUBLISH_OCI_IMAGE is `true` (docs/release-packages.md "Container image").
+  image-push:
+    needs: [version, image, github-release]
+    if: ${{ !cancelled() && vars.PUBLISH_OCI_IMAGE == 'true' && needs.version.outputs.mode == 'release' && (needs.version.outputs.reuse != '' || needs.image.result == 'success') && needs.github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ needs.version.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
+          name: oci-image
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
+          docker load -i simee-image.tar.gz
+          docker tag "simee:$VERSION" "$name"
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker push "$name"
+          echo "pushed $name" >> "$GITHUB_STEP_SUMMARY"
 
   # The user's install path on fresh windows-latest runners (#2252): the release's MSI, then its
   # zip through the Scoop bucket's manifest, each installed, launched, smoke-tested and uninstalled
@@ -748,3 +1055,63 @@ jobs:
     uses: ./.github/workflows/windows-install.yml
     with:
       release: v${{ needs.version.outputs.version }}
+
+  # The Python and Go clients install this release on fresh Linux and macOS runners, start it and list the devices (#5622).
+  # Like windows-install, after the release exists.
+  client-install:
+    needs: [version, github-release]
+    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.github-release.result == 'success' }}
+    uses: ./.github/workflows/client-install.yml
+
+  # Both clients go out only after `client-install` has installed the new release with them on clean machines.
+  # PyPI trusted publishing (OIDC, no token): the project's publisher on PyPI is repository auto-mobile-oss/simee,
+  # workflow release.yml, environment pypi. Until that is set up and the repository variable PUBLISH_PYPI is `true`, it is skipped,
+  # and `clients` says so. No other job needs this one or `client-go`: each can be rerun alone.
+  client-python:
+    needs: [version, clients, client-install]
+    if: ${{ !cancelled() && vars.PUBLISH_PYPI == 'true' && needs.version.outputs.mode == 'release' && needs.clients.result == 'success' && needs.client-install.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-client
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A rerun after an upload that went through.
+          skip-existing: true
+
+  # A Go module's release is a tag; the module proxy keeps what it once served, so a version can't be taken back.
+  client-go:
+    needs: [version, clients, client-install]
+    if: ${{ !cancelled() && needs.version.outputs.mode == 'release' && needs.clients.result == 'success' && needs.client-install.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          tag="clients/go/v$VERSION"
+          there="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" -q ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [ -z "$there" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" -q .ref
+          elif [ "$there" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag is at $there, not at this release's commit"
+            exit 1
+          fi
+          # What a user runs, through the public proxy, which then has the version.
+          mkdir "$RUNNER_TEMP/user" && cd "$RUNNER_TEMP/user"
+          go mod init example.com/user
+          for wait in 0 15 30 60; do
+            sleep "$wait"
+            if go get "simee.dev/go@v$VERSION"; then exit 0; fi
+          done
+          echo "::error::$tag is there, but go get doesn't find it"
+          exit 1

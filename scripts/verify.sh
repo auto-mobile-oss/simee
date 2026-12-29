@@ -56,6 +56,7 @@ crates=(
   "crates/emu-x86math Simee/X86math simee.x86math"
   "crates/emu-adbframe Simee/Adbframe simee.adbframe"
   "crates/emu-blockmath Simee/Blockmath simee.blockmath"
+  "crates/emu-elfmath Simee/Elfmath simee.elfmath"
   "crates/emu-erofsmath Simee/Erofsmath simee.erofsmath"
   "crates/sim-aapframe Simee/Aapframe simee.aapframe"
 )

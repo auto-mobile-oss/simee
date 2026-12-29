@@ -156,7 +156,7 @@ extension PrototypeLocationSource {
 }
 
 @MainActor
-final class PrototypeLocationModule: PrototypePlatformModule {
+final class PrototypeLocationModule: PrototypeSimulatedModule {
     let name = "location"
     let capability = "prototype_platform_location_v1"
     // Intentionally empty: availability must report a typed error instead of withholding membership.
@@ -164,7 +164,11 @@ final class PrototypeLocationModule: PrototypePlatformModule {
     private let source: any PrototypeLocationSource
     private let bundle: any PrototypeBundleReader
     private let clock: any PrototypeClock
+    let supportsSimulation = true
     private var current: PrototypeLocationFix?
+    /// A fix from the host stands in for the device's, permission and services included (#4049).
+    private var simulated: PrototypeLocationFix?
+    var simulating: Bool { simulated != nil }
     private var block: JSONValue?
     private var started = false
     private var generation = 0
@@ -188,7 +192,7 @@ final class PrototypeLocationModule: PrototypePlatformModule {
 
     private var hasUsage: Bool { bundle.containsInfoPlistKey("NSLocationWhenInUseUsageDescription") }
     var state: [String: JSONValue] {
-        ["current": current?.json ?? .object([:]), "servicesEnabled": .bool(hasUsage && source.servicesEnabled)]
+        ["current": (simulated ?? current)?.json ?? .object([:]), "servicesEnabled": .bool(hasUsage && source.servicesEnabled)]
     }
 
     var events: AsyncStream<PlatformEvent> {
@@ -207,6 +211,7 @@ final class PrototypeLocationModule: PrototypePlatformModule {
     }
 
     func availability() -> PlatformAvailability {
+        guard simulated == nil else { return .ready }
         guard hasUsage else { return .unavailable("missing_usage_description") }
         return source.servicesEnabled ? .ready : .unavailable("disabled")
     }
@@ -219,6 +224,7 @@ final class PrototypeLocationModule: PrototypePlatformModule {
         guard call.call == "location.request" else { return .failure(.unsupported, "Unknown call") }
         if case let .unavailable(reason) = availability() { return .failure(.unavailable, reason) }
         if let invalid = PrototypePlatformDriver.invalidArguments(call) { return invalid }
+        if let simulated { return .success(simulated.json) }
         started = true
         let requestGeneration = generation
         if source.authorization == .notDetermined { await source.requestAuthorization() }
@@ -270,8 +276,35 @@ final class PrototypeLocationModule: PrototypePlatformModule {
         }
     }
 
+    /// `location.updated` with a fix's fields as its data, of which only `latitude` and `longitude` are
+    /// needed. It holds until one with no data, which goes back to the device's own.
+    func simulate(_ event: PlatformEvent) -> Bool {
+        guard event.event == "location.updated", let fields = event.data.objectFields else { return false }
+        if fields.isEmpty { simulated = nil }
+        else {
+            guard let fix = try? PrototypeLocationFix(simulated: event.data, now: clock.nowMilliseconds)
+            else { return false }
+            simulated = fix
+        }
+        return true
+    }
+
+    func refusal(_ event: PlatformEvent) -> String? {
+        guard event.event == "location.updated", event.data.objectFields?.isEmpty == false else { return nil }
+        do { _ = try PrototypeLocationFix(simulated: event.data, now: clock.nowMilliseconds) }
+        catch { return PrototypePlatformSimulation.message(error) }
+        return nil
+    }
+
+    func delivered(_: PlatformEvent) -> JSONValue? {
+        simulated.flatMap { PrototypeLocationEventSummary.of($0.json.objectFields ?? [:]) }
+    }
+
+    func clearSimulation() { simulated = nil }
+
     func stop() {
         generation += 1
+        simulated = nil
         source.setAuthorizationChangeHandler(nil)
         guard started else { return }
         started = false
@@ -374,6 +407,7 @@ final class PrototypeLocationModule: PrototypePlatformModule {
         current = fix
         lastUpdate = fix
         deliveredAt = clock.nowMilliseconds
+        guard simulated == nil else { return }
         refresh()
         if let summary = PrototypeLocationEventSummary.of(fix.json.objectFields ?? [:]) {
             subscribers.values.forEach { $0.yield(PlatformEvent(event: "location.updated", data: summary)) }

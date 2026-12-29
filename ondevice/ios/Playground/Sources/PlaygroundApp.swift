@@ -11,6 +11,9 @@ struct PlaygroundApp: App {
             AutoMobileNavigation.shared.registerSwiftUI()
         }
 
+        // Set before the launch ends, or iOS drops the tap or the reply that launched the app.
+        NotificationFixture.shared.listen()
+
         do {
             try PhotosAuthorizationProbe.writeLiveSnapshotToDocuments()
         } catch {

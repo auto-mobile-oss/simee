@@ -44,7 +44,7 @@ class PrototypeMissingAssetsTest {
       lifecycle = PrototypeLifecycle(FakePrototypeTimer()),
       displays = PrototypeDisplayProvider { it == 2 },
       requestScope = cleanupScope,
-      clearAssets = { store.clear() },
+      retireAssets = { store.release() },
       hasAsset = { store.lookup(it) != null },
     )
 

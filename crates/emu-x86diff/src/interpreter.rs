@@ -12,7 +12,7 @@ use emu_x86walk::{Access, Memory, Operation, Outcome as Walk, is_canonical, phys
 use crate::accesses::prefixes;
 use crate::case::Case;
 use crate::engine::Engine;
-use crate::forms::{NO_TABLES, cpu_model, offered, runs_alone};
+use crate::forms::{NO_TABLES, OTHER_SLOTS, cpu_model, offered, runs_alone};
 use crate::layout::{self, HIGH, PAGE, Ram, STUBS, control};
 use crate::monitor::{CURRENT, LEFT, STUB_LEN, TSS};
 use crate::outcome::{End, Outcome, Slot, System, port_value, visible};
@@ -69,7 +69,9 @@ impl Machine {
             out[n] = match walk(&mut self.memory, &s.paging(&self.model), from, access) {
                 // The monitor's view goes on past what this engine has, where the real one has more slots.
                 Walk::Mapped(page) if physical(page, from) + part as u64 > self.memory.0.len() as u64 => {
-                    self.unsupported = Some(NO_TABLES.into());
+                    // With other tables the same address may be anything.
+                    let view = from >= HIGH && physical(page, from) == from - HIGH;
+                    self.unsupported = Some(if view { OTHER_SLOTS } else { NO_TABLES }.into());
                     return Err(Exception::protection(0));
                 }
                 Walk::Mapped(page) => (physical(page, from), part),
@@ -509,6 +511,22 @@ mod tests {
         // That stops at the first use of the slot's linear address, on a Xeon 6975P-C too.
         assert_eq!(end("64 kernel at=1ff6 code=f20f22d9 rcx=5000").0, End::Shutdown);
     }
+
+    /// The monitor's view maps a gigabyte, of which this engine has one slot.
+    #[test]
+    fn a_later_slots_memory_has_no_answer() {
+        let mut engine = Interpreter::new(40);
+        let mut end = |case: &str| engine.run_one(&case.parse().expect("a case")).end;
+        let other = End::Unsupported(OTHER_SLOTS.into());
+        // str [rax+rdi*8], as `x86 diff` 299 came to it through an imul: slot 1's second data page
+        assert_eq!(end("64 kernel code=0f000cf8 rax=ffff8ffffffffff2 rdi=507f"), other);
+        // mov eax, [rax]: the first byte after slot 0, the last ones in it, and a user's
+        assert_eq!(end("64 kernel code=8b00 rax=ffff900000020000"), other);
+        assert_eq!(end("64 kernel code=8b00 rax=ffff90000001fffc"), End::Vector { vector: 3, code: None, address: None });
+        let refused = End::Vector { vector: 14, code: Some(5), address: Some(0xffff_9000_0002_0000) };
+        assert_eq!(end("64 user code=8b00 rax=ffff900000020000"), refused);
+    }
+
     /// Each as an EPYC 9V74 and a Xeon 6975P-C ended it.
     #[test]
     fn amds_reading_of_an_instruction_is_its_own() {

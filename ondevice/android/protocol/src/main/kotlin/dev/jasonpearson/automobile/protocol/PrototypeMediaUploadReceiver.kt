@@ -9,6 +9,7 @@ import java.nio.charset.CharsetDecoder
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Where media bytes live while they stream in and after commit. Names are opaque receiver tokens,
@@ -125,6 +126,9 @@ data class PrototypeMediaInfo(
   val fileName: String,
 )
 
+/** What [PrototypeMediaUploadReceiver.take] gave away. */
+class PrototypeTakenMedia(val info: PrototypeMediaInfo, val file: File)
+
 sealed interface PrototypeMediaResult {
   /** A begin or chunk was accepted; [received] bytes are on disk so far. */
   data class Accepted(val received: Long) : PrototypeMediaResult
@@ -146,6 +150,10 @@ sealed interface PrototypeMediaResult {
  * uploads together; when full a begin is rejected, never evicting, like the image store. Replacing
  * an id keeps the old asset readable until the new one commits, and its bytes are not counted
  * twice. Calls are serialized on the receiver; a chunk is at most one contract chunk of I/O.
+ *
+ * A dismissal drops in two steps, because its windows read their files until they have left the
+ * screen: [retire] marks what is there now and [dropRetired] deletes it later. Retired files stay
+ * readable but no longer count against the caps.
  */
 class PrototypeMediaUploadReceiver(
   private val files: PrototypeMediaFiles,
@@ -164,6 +172,7 @@ class PrototypeMediaUploadReceiver(
     val sha256: String,
     val fileName: String,
     val partial: PrototypeMediaPartialFile,
+    var generation: Long,
   ) {
     var received = 0L
     val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
@@ -215,26 +224,42 @@ class PrototypeMediaUploadReceiver(
 
     private fun signatureProblem(): Problem? {
       signatureChecked = true
-      return if (PrototypeMediaContract.signatureMatches(mimeType, head.toByteArray())) null
+      return if (PrototypeMediaItemRules.signatureMatches(mimeType, head.toByteArray())) null
       else PrototypeMediaRejection.CONTENT_MISMATCH to "Media bytes are not $mimeType."
     }
   }
 
-  private val stored = LinkedHashMap<String, PrototypeMediaInfo>()
+  /** A committed asset; like an upload's, its [generation] is when its `begin` came. */
+  private class Stored(val info: PrototypeMediaInfo, var generation: Long)
+
+  private val stored = LinkedHashMap<String, Stored>()
   private val pending = HashMap<String, Upload>()
 
-  @Synchronized fun lookup(id: String): PrototypeMediaInfo? = stored[id]
+  // Bumped by every retire: what an earlier generation began is retired. Outside the receiver's
+  // lock, so that retire never waits for a chunk to be written.
+  private val generation = AtomicLong()
 
-  @Synchronized fun file(id: String): File? = stored[id]?.let { files.file(it.fileName) }
+  @Synchronized fun lookup(id: String): PrototypeMediaInfo? = stored[id]?.info
+
+  @Synchronized fun file(id: String): File? = stored[id]?.let { files.file(it.info.fileName) }
 
   @Synchronized
-  fun begin(id: String, mimeType: String, size: Long, sha256: String): PrototypeMediaResult {
-    beginProblem(limits, id, mimeType, size, sha256)?.let {
+  fun begin(
+    id: String,
+    mimeType: String,
+    size: Long,
+    sha256: String,
+    item: Boolean = false,
+  ): PrototypeMediaResult {
+    beginProblem(limits, id, mimeType, size, sha256, item)?.let {
       return reject(it.first, it.second)
     }
     // A new begin for an id restarts its upload; the earlier partial file is dropped first.
     pending.remove(id)?.partial?.discard()
-    capacityProblem(limits, id, size, stored.values, pending.mapValues { it.value.size })?.let {
+    val current = generation.get()
+    val counted = stored.values.filter { it.generation >= current }.map { it.info }
+    val uploading = pending.filterValues { it.generation >= current }.mapValues { it.value.size }
+    capacityProblem(limits, id, size, counted, uploading)?.let {
       return reject(it.first, it.second)
     }
     val fileName = newName()
@@ -247,7 +272,7 @@ class PrototypeMediaUploadReceiver(
           "Cannot store media: ${error.message}",
         )
       }
-    pending[id] = Upload(mimeType, size, sha256, fileName, partial)
+    pending[id] = Upload(mimeType, size, sha256, fileName, partial, current)
     return PrototypeMediaResult.Accepted(0)
   }
 
@@ -310,9 +335,21 @@ class PrototypeMediaUploadReceiver(
     pending.remove(id)
     val info = PrototypeMediaInfo(id, upload.mimeType, upload.size, upload.fileName)
     val previous = stored.remove(id)
-    previous?.let { files.delete(it.fileName) }
-    stored[id] = info
+    previous?.let { files.delete(it.info.fileName) }
+    stored[id] = Stored(info, upload.generation)
     return PrototypeMediaResult.Stored(info, replaced = previous != null)
+  }
+
+  /**
+   * Hands the committed asset [id] and its file to the caller, who now owns the file: no later
+   * [clear] or dismissal deletes it. Null when there is none, or it has no file.
+   */
+  @Synchronized
+  fun take(id: String): PrototypeTakenMedia? {
+    val info = lookup(id) ?: return null
+    val file = file(id) ?: return null
+    stored.remove(id)
+    return PrototypeTakenMedia(info, file)
   }
 
   /** Drops an in-flight upload and its partial file. Idempotent. */
@@ -326,8 +363,34 @@ class PrototypeMediaUploadReceiver(
   fun clear() {
     pending.values.forEach { it.partial.discard() }
     pending.clear()
-    stored.values.forEach { files.delete(it.fileName) }
+    stored.values.forEach { files.delete(it.info.fileName) }
     stored.clear()
+  }
+
+  /**
+   * Marks every committed asset and in-flight upload for the [dropRetired] that takes the returned
+   * ticket. Nothing is deleted yet, and an upload begun from now on is not marked, whatever its id.
+   */
+  fun retire(): Long = generation.getAndIncrement()
+
+  /**
+   * Drops what was committed or in flight when [retire] returned [ticket], except the ids in
+   * [inUse], which stay as if they had just been uploaded.
+   */
+  @Synchronized
+  fun dropRetired(ticket: Long, inUse: Set<String> = emptySet()) {
+    val current = generation.get()
+    for ((id, upload) in pending.filterValues { it.generation <= ticket }) {
+      if (id in inUse) upload.generation = current else abort(id)
+    }
+    for ((id, asset) in stored.filterValues { it.generation <= ticket }) {
+      if (id in inUse) {
+        asset.generation = current
+      } else {
+        stored.remove(id)
+        files.delete(asset.info.fileName)
+      }
+    }
   }
 
   private fun write(id: String, upload: Upload, bytes: ByteArray): PrototypeMediaResult {
@@ -369,6 +432,11 @@ private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 private fun reject(reason: PrototypeMediaRejection, message: String) =
   PrototypeMediaResult.Rejected(reason, message)
 
+private fun maxBytes(limits: PrototypeMediaLimits, mimeType: String): Long =
+  if (mimeType in PrototypeMediaItemRules.IMAGE_MIME_TYPES)
+    minOf(limits.maxAssetBytes, PrototypeSpecValidator.MAX_PROTOTYPE_MEDIA_IMAGE_BYTES.toLong())
+  else limits.maxBytes(mimeType)
+
 /** Begin rules that need no store state; the receiver adds the capacity check. */
 private fun beginProblem(
   limits: PrototypeMediaLimits,
@@ -376,6 +444,7 @@ private fun beginProblem(
   mimeType: String,
   size: Long,
   sha256: String,
+  item: Boolean,
 ): Problem? =
   when {
     PrototypeAssetContract.isMediaId(id) ->
@@ -384,12 +453,13 @@ private fun beginProblem(
     id.isEmpty() || id.length > limits.maxIdLength ->
       PrototypeMediaRejection.INVALID_ID to
         "Media asset id must be 1 to ${limits.maxIdLength} characters."
-    mimeType !in PrototypeMediaContract.MIME_TYPES ->
+    mimeType !in PrototypeMediaContract.MIME_TYPES &&
+      !(item && mimeType in PrototypeMediaItemRules.IMAGE_MIME_TYPES) ->
       PrototypeMediaRejection.UNSUPPORTED_MIME_TYPE to "Unsupported media MIME type."
     size <= 0 -> PrototypeMediaRejection.EMPTY to "Media asset has no data."
-    size > limits.maxBytes(mimeType) ->
+    size > maxBytes(limits, mimeType) ->
       PrototypeMediaRejection.TOO_LARGE to
-        "Media asset is $size bytes; the limit for $mimeType is ${limits.maxBytes(mimeType)}."
+        "Media asset is $size bytes; the limit for $mimeType is ${maxBytes(limits, mimeType)}."
     !SHA256_HEX.matches(sha256) ->
       PrototypeMediaRejection.INVALID_SHA256 to "sha256 must be 64 lowercase hex characters."
     else -> null

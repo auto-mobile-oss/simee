@@ -132,6 +132,7 @@ mod popout;
 mod prefs_pane;
 mod presentation;
 mod rank;
+mod reader_controls;
 mod record;
 mod recordings;
 mod registry;
@@ -141,6 +142,7 @@ mod ripple;
 mod scan;
 mod scene;
 mod scope;
+mod service_link;
 mod settings;
 mod settings_window;
 mod share;
@@ -459,6 +461,8 @@ pub struct State {
     pub foreground: device_header::Watch,
     /// The touch ripples ([`ripple`], #3443).
     pub ripple: ripple::Ripples,
+    /// The `highlight` method's shapes over the screen ([`highlights`], #2525).
+    pub highlights: highlights::Highlights,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
     pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
@@ -624,20 +628,28 @@ impl State {
         self.devices = scan.devices;
         // A scan taken before a shutdown started here landed still says Booted (#1462).
         self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
-        self.scan_error = scan.error.is_some();
+        self.scan_error = scan.error.is_some() || scan.ios_unknown;
+        // What the last scan said is over, or said differently below.
+        let said = self.scan.error.as_ref().map(|e| e.message.clone());
+        if said.is_some() && scan.error.is_none() && self.status == said {
+            self.status = None;
+        }
+        let error_changed = self.scan.error != scan.error;
         self.scan.error = scan.error.clone();
         self.scan.sdk_missing = scan.sdk_missing;
         self.scan.sdk_root = scan.sdk_root;
-        let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers;
+        let mut changed =
+            self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before) || self.scan.blockers != scan.blockers || error_changed;
         self.scan.blockers = scan.blockers.clone();
         // A scan that listed devices is the truth about which exist: what the settings keep for
         // one that doesn't (its pop-out's frame and split) goes, so a new device of the same
         // name doesn't open with it.
-        if scan.error.is_none() && !self.devices.is_empty() {
+        if !self.scan_error && !self.devices.is_empty() {
             let devices = &self.devices;
             let open = self.popouts.hub.borrow().open_udids();
             self.prefs.current.prune_popouts(|u| devices.iter().any(|d| d.udid == u) || open.iter().any(|o| o == u));
         }
+        let waiting = scan.error.as_ref().is_some_and(|e| e.cause == scan::ScanCause::Waiting);
         if let Some(e) = scan.error {
             self.status = Some(e.message);
         }
@@ -653,7 +665,8 @@ impl State {
                     }
                     Err(_) if q == "booted" => {
                         self.selected = None;
-                        self.scan.pending_device = None;
+                        // A simulator may be the one that is booted.
+                        self.scan.pending_device = waiting.then_some(q);
                     }
                     Err(why) => {
                         self.selected = None;
@@ -751,7 +764,8 @@ impl State {
         match info.platform {
             Platform::Ios => {
                 self.screen = None;
-                if self.ctx.is_none() {
+                // One that failed is made again: the service may have answered since (#5898).
+                if !matches!(self.ctx, Some(Ok(_))) {
                     self.ctx = Some(device::open_context().map_err(|e| e.message));
                 }
                 let (Some(Ok(ctx)), Some(waker)) = (&self.ctx, self.waker.clone()) else { return };
@@ -1003,6 +1017,7 @@ fn init() -> State {
         lease: lease_notice::Watch::default(),
         foreground: device_header::Watch::default(),
         ripple: ripple::Ripples::default(),
+        highlights: highlights::Highlights::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -1411,6 +1426,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
         s.thumbs.connect(w.clone());
+        s.highlights.start(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1450,6 +1466,7 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     if let Some(live) = &s.live {
         live.set_visible(visible);
     }
+    s.highlights.set_visible(visible);
     split_view::set_visible(s, visible);
 }
 
@@ -1906,6 +1923,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         tx.wake_after(mark::FRAME);
     }
+    changed |= highlights::poll(s, tx);
     // Option held or let go with the pointer still: the two touch points show or go (#1176).
     if two_fingers::on_mods(s, tx.mods()) {
         tx.request_poll();
@@ -2710,6 +2728,7 @@ scene_sets![
     events::SCENES,
     failures_pane::SCENES,
     health::SCENES,
+    highlights::SCENES,
     host_look::PANE_SCENES,
     host_look::SCENES,
     hud::SCENES,

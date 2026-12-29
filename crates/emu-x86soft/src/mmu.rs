@@ -30,8 +30,8 @@ mod shortcuts;
 mod tlb;
 
 use known::Known;
-use shortcuts::Shortcuts;
-use tlb::Tlb;
+pub(crate) use shortcuts::Shortcuts;
+pub(crate) use tlb::Tlb;
 
 const PAGE: usize = 4096;
 /// As the guest's CPUID says, and as every x86-64 host has them.
@@ -362,6 +362,10 @@ impl<'a> Bus<'a> {
             return self.apic_read(at as u16 & 0xfff, into);
         }
         if !self.memory.read(at, into) {
+            // Nothing is where the APIC would be but for being off or in x2APIC mode, and reads of nothing are all ones.
+            if self.irq.lapic.base & emu_x86walk::ADDRESS == at & !0xfff {
+                return into.fill(0xff);
+            }
             self.on_board(|b| {
                 for (from, len) in device_parts(at, into.len()) {
                     b.board.mmio_read(b.cpu, at + from as u64, &mut into[from..from + len]);
@@ -385,6 +389,7 @@ impl<'a> Bus<'a> {
         let Some(code) = self.code else { return };
         self.counters.watched_writes += 1;
         self.counters.invalidated += removed.gone().len() as u64;
+        self.counters.after_retired += u64::from(removed.has_told() && removed.gone().is_empty());
         self.outside(|b| code.settle(removed, Some(b.cpu)));
     }
 

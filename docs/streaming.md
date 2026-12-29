@@ -35,9 +35,13 @@ publisher.send(&access_unit, pts)?; // Annex B, one picture
 Rules it enforces:
 
 - **Plaintext WHIP only to loopback.** `http://` to any other host is refused unless
-  `allow_insecure_http` is set (a trusted LAN): the bearer token and the DTLS fingerprints that
-  authenticate the media would cross the network in the clear. The `Location` and redirects are
-  held to the same rule. `https://` is refused for now (see below).
+  `allow_plaintext` is set (a trusted LAN): the DTLS fingerprints that authenticate the media would
+  cross the network in the clear, so whoever is on the way could take the stream. The bearer token
+  is never sent that way: with a token the URL is refused, `allow_plaintext` or not. The `Location`
+  and redirects are held to the same rules.
+- **`https` is always checked.** The certificate must come from a public authority (Mozilla's roots, over
+  rustls) and name the host, and nothing turns the check off. The authority isn't configurable, so a
+  server with a private one's certificate is refused. It needs the `tls` feature, which `simee` and the desktop have on.
 - **The SPS must match what was negotiated.** The offer carries the configured
   `profile-level-id` (Constrained Baseline `42e01f` by default; Main `4d001f` and any other value
   work); the answer's is the session's. Every SPS sent must have the same `profile_idc` and a level
@@ -78,11 +82,10 @@ The counts include the root package.
 ### DTLS backends
 
 str0m needs a crypto backend for DTLS. sim-rtc uses CryptoKit (`str0m-apple-crypto`) on Apple
-targets, which builds no C. On Linux the pure-Rust backend (`--features rust-crypto`) still
-generates its certificate with `rcgen`, which builds aws-lc's C; that would break
-`cargo clippy --target x86_64-unknown-linux-gnu` from macOS (no C cross toolchain), so it's
-opt-in. Without it, `Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end
-tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
+targets, which builds no C. Elsewhere it uses str0m's RustCrypto backend, in every build: behind a feature, it was missing from the
+release builds, which couldn't stream (#3657). It still generates its certificate with `rcgen`, which builds aws-lc's C, so
+the cross-lints from a host with no C compiler for the target (`--cfg simee_no_cross_c`) leave it out. There
+`Publisher::connect` is `Error::Unsupported` and the publisher's end-to-end tests print SKIP; everything else (WHIP, HTTP, H.264, RTP) builds and tests everywhere.
 
 ### Tests
 
@@ -125,15 +128,14 @@ MediaMTX's `MTX_*` environment overrides instead.
   the log path; `stop` kills the recorded PID; `status` reports it. `MEDIAMTX_STATE` moves its
   state dir. Like the Rust tests, the script exits 3 with a message when there is no binary.
 
-Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx` (on Linux add
-`--features rust-crypto`, or the publisher tests skip for lack of DTLS; the harness test still runs).
+Run it: `MEDIAMTX_BIN=/path/to/mediamtx cargo test -p simee-rtc --test mediamtx`.
 
 #### In CI
 
-CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests with
-`--features rust-crypto` against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
-the fake server, the input channel, MediaMTX) run on Linux; the `linux` job builds without a DTLS
-backend, where they skip. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
+CI's `mediamtx` job (`.github/workflows/post-merge-mediamtx.yml`, after each merge to main; and the macOS `lint-test` job for the same MediaMTX tests) runs all of `simee-rtc`'s tests
+against MediaMTX v1.19.2, so the publisher's end-to-end tests (WHIP to
+the fake server, the input channel, MediaMTX) run on Linux; the `linux` job has no MediaMTX, so the tests
+that need it skip there. `scripts/mediamtx-fetch.sh` is the one place with the pin: the version
 and the SHA-256 of each release archive, taken from the release's `checksums.sha256`.
 
 | Archive | SHA-256 |
@@ -154,7 +156,7 @@ The `mediamtx` job also runs the Chromium playback tests, with the pinned Chrome
 
 The archive is not cached with `actions/cache`: the download, check and unpack take about 1.4 s,
 a cache restore costs about that, and the repository's Actions cache is full. The job's build
-(`rust-crypto` compiles aws-lc) is cached by `rust-cache` like the others, saved from `main`.
+is cached by `rust-cache` like the others, saved from `main`.
 The macOS `lint-test` job fetches the darwin arm64 pin the same way and runs the same MediaMTX tests (simee-rtc is one of the crates it tests; on a pull request, when the change can reach it), with `SIMEE_REQUIRE_MEDIAMTX` set; no extra macOS job. The `mediamtx` job's Rust build restores the `linux` job's cache and saves none of its own (the Actions cache is over its limit).
 
 What the first real run (v1.19.2, Linux amd64) settled:
@@ -245,7 +247,7 @@ nothing stuck. `text` reaches the sink raw: a sink must never pass it to a shell
 **Coordinates.** A point is normalized to the stream frame and carries the size the viewer saw, so
 the encoder's downscale (the longest side capped, e.g. at 1280: an iPhone's 1179x2556 is streamed
 as 590x1280) and the size the page shows the video at don't matter. `DisplayMap::new(w, h)` (the
-device's framebuffer size) maps it: `to_device(&point)` is the device pixel, clamped inside the
+device's screen size, upright) maps it: `to_device(&point)` is the device pixel, clamped inside the
 display, and refuses a point from a frame of another shape (`StaleFrame`: the device rotated while
 the input was in flight) rather than stretching it, allowing the encoder's rounding (even sides,
 16-pixel minimum: 4000x20 streams as 100x16). A square display looks the same rotated, so its
@@ -281,7 +283,7 @@ whenever one is due or asked for. On macOS the encoder is VideoToolbox; on Linux
 
 ```rust
 let context = Context::new()?;
-let mut source = IosSource::new(context.device(udid)?.display()?)?; // or AndroidSource::connect(avd_dir, 0)?
+let mut source = IosSource::new(context.device(udid)?)?; // or AndroidSource::connect(avd_dir, 0)?
 let mut encoder = VtEncoder::new(EncoderConfig { fps: 30, max_size: Some(1280), ..Default::default() })?;
 let controls = Arc::new(Controls::default()); // request_keyframe(), set_bitrate(), stop() from any thread
 stream::run(&mut source, &mut encoder, Pacing::new(30, Some(Duration::from_millis(500))), &controls, |unit| {
@@ -311,7 +313,10 @@ makes a new session, which starts with an IDR.
 
 **Inputs, with no color conversion on the CPU.** iOS: the framebuffer `IOSurface` itself,
 wrapped as a `CVPixelBuffer` (`CVPixelBufferCreateWithIOSurface`, rewrapped only when the surface
-changes); VideoToolbox converts BGRA to YUV on the GPU/media engine. Android: emu's frames come
+changes); VideoToolbox converts BGRA to YUV on the GPU/media engine. The picture is upright, as
+`screenshot`'s is (#3055): where the interface is turned (a device in landscape, an iPhone Duo's inner
+screen in portrait), a `VTPixelRotationSession` (macOS 13; a copy on the CPU before) first turns the
+surface into a buffer of its own, and a turn starts a new session with an IDR, as a new size does. Android: emu's frames come
 through the shared ring (`shm`), a reader thread keeps only the newest, and the encoder takes it
 with one copy into an IOSurface-backed `CVPixelBufferPool`. CoreVideo allocates no IOSurface
 `RGBA` (or `ARGB`) buffers on this host (`kCVReturnInvalidPixelFormat`), so that copy swaps red
@@ -507,7 +512,7 @@ unless a build asks for it. Whether to ship an encoder built from source, or to 
 *Why a feature, off by default.* The OpenH264 build needs a C++ compiler for the target, and
 `scripts/check.sh` lints the Linux target from macOS with no C++ cross toolchain: with the
 feature on, `cargo clippy --target x86_64-unknown-linux-gnu` from a Mac stops in `openh264-sys2`'s
-build script (the same reason `simee-rtc`'s `rust-crypto` is opt-in). Checked here by linting
+build script. Checked here by linting
 `aarch64-unknown-linux-gnu` from an x86_64 host: it passes without the feature and fails with
 `failed to find tool "aarch64-linux-gnu-g++"` with it. So the pre-push hook doesn't build the
 Linux encoder; CI's `linux` job does: `nasm` installed, then one `cargo clippy` over the workspace
@@ -659,9 +664,9 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 `crates/sim-api/src/stream.rs` puts the encoder and the publisher behind four methods
 (docs/api.md, "Streams"), which the MCP server serves as the `stream` toolset:
 
-- `stream_start` (`device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000),
+- `stream_start` (`device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000),
   audio?(false), input?(false), own_encoder?(false)`) → `{stream_id, whip_resource, lease_ttl_s,
-  device, shared, fps, max_size}` (`max_size` is null at full size, `reason` says why `shared` is
+  device, shared, fps, max_size, bitrate}` (`max_size` is null at full size, `bitrate` is what the encoder was opened with, `reason` says why `shared` is
   false), plus `input` (boolean) and, when the server refused the channel, `input_note`, when
   `input` was asked for.
 - `stream_status` (`stream_id`): the state, the stage timeline and the stats; renews the lease.
@@ -672,8 +677,8 @@ and on x86_64 with `OPENH264_NO_ASM=1`.
 `AndroidSource` on macOS, `OpenH264Encoder` on `AndroidSource` on Linux, a 500 ms heartbeat on a still screen) and connects the publisher on the first
 access unit, offering that IDR's own `profile-level-id`, as `examples/publish_device.rs` does.
 `stream_start` waits (at most 40 s) for that connection and fails with the reason when it
-doesn't come: the URL refused before any request (as `WhipClient::new` checks it: `https`,
-plaintext to a host that isn't loopback, another scheme), a 401/403 from the WHIP server ("pass a
+doesn't come: the URL refused before any request (as `WhipClient::new` checks it: plaintext to a
+host that isn't loopback without `allow_plaintext` or with a `token`, another scheme), a 401/403 from the WHIP server ("pass a
 valid `token`"), a device that isn't booted, `audio: true` (the Opus track is #265), or a host with
 no encoder (macOS has VideoToolbox; Linux has OpenH264 in a build with `--features openh264`, and says how to get it). A failed start leaves nothing behind.
 The publisher's `KeyframeRequested` forces an IDR (counted as `pli` or `fir`), `BitrateEstimate`
@@ -693,7 +698,8 @@ never holding the others back. The merge:
   the reason that nothing shared it yet.
 - **Keyframe interval**: the smallest any attached consumer asks; a viewer's PLI or FIR makes an
   IDR for every consumer.
-- **Bitrate**: the encoder follows the highest bandwidth estimate among the streams (never below
+- **Bitrate**: opened at the opener's. A stream that joins doesn't change it: its answer has the `bitrate` the
+  encoder was opened with, and a `bitrate_note` when it asked for another. From there the encoder follows the highest bandwidth estimate among the streams (never below
   the largest floor a consumer set, which streams don't). That is a regression against one
   encoder per stream when two viewers' links differ: the slower one is sent more than its own
   estimate allows, and `own_encoder: true` keeps a private, individually adapted encode for it.
@@ -751,7 +757,9 @@ it through the method table (so the publisher's thread never waits on a device):
 | `fold` | `fold {posture}` (`half_open` → `half-opened`, `open` → `opened`) |
 | `wheel` | a `scroll` at the point by the deltas scaled to device pixels: on an iPad's main screen a trackpad scroll through the pointer service (the pointer moves to the point first; `via: wheel`), elsewhere drags held still before each lift; either way nothing flings; wheel events behind a scroll still waiting add to it, so a trackpad never fills the input queue; a merged wheel event keeps the first event's (x, y), and the sum stops at what one scroll plans (`scroll::max_delta`: half of `MAX_STROKES` strokes of a quarter side each, per axis), the excess dropped |
 
-A point from a frame of another shape (the device rotated while it was in flight) is refused
+The frames, and so the points, are upright on iOS and Android alike. When the device is turned or
+folded by anyone else, the first keyframe of the new shape has the screen size read again. A point
+from a frame of another shape (the device rotated while it was in flight) is refused
 with a `sink` error, except a lift, which lifts where the finger was. One touch at a time: a
 second pointer is refused (the device methods are single-pointer). Android refuses `rotate` to an
 orientation (its `rotate` turns 90° per call) and the assistant button. A device call that fails
@@ -930,9 +938,10 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
 | `mcp_view::the_view_decodes_the_device_with_webcodecs_and_shows_a_change` | No MediaMTX: `device_view` over `simee-mcp`'s HTTP transport gives a ticket, the view's own page (`app.html`, in a fake MCP Apps host) decodes `/stream.avcc` with WebCodecs, the canvas is the device's size and color, a color change reaches it within 5 s, and 30 more frames arrive while it animates with no screenshot polled; `latency.json` has the page's first-frame and change times |
 | `mcp_view::a_refused_stream_falls_back_to_polling_screenshots` | A forged ticket is refused (403) and the view goes back to polling `screenshot` |
+| `prototype_page` (its own file, Chromium only, no encoder) | A page `prototype_export {format: web}` writes, opened from disk: the script draws the spec's text and image in the frame, a spec full of markup stays text, rotate and the screen list work, and the page asks for nothing but itself. The live page of `prototype {action: serve}` loads it again when the revision changes |
 
 Each test prints `SKIP` without its pieces (no encoder or DTLS backend in the build, MediaMTX or
-Chromium; the `mcp_view` tests need only the encoder and Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
+Chromium; the `mcp_view` tests need only the encoder and Chromium, `prototype_page` only Chromium), unless CI says they must be there: `SIMEE_REQUIRE_CHROME` fails an `mcp_view` test that would skip,
 `SIMEE_REQUIRE_MEDIAMTX` one of the others. The `mediamtx` job and `lint-test` set both; `linux`, which has no
 MediaMTX, sets the first on a pull request (not on the Fly runners, whose image has no Chromium), so there the `mcp_view` tests can't
 pass by skipping (#4588). A test starts its own MediaMTX and Chromium (about 1 s) and runs one at a
@@ -940,12 +949,12 @@ time (a process-wide lock for `cargo test`, a test group of one in `.config/next
 
 ```bash
 export MEDIAMTX_BIN=$(scripts/mediamtx-fetch.sh) CHROME_BIN=$(scripts/chrome-fetch.sh)
-cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264 and the DTLS backend
+cargo test -p simee-whep-tests --features openh264   # Linux: OpenH264
 cargo test -p simee-whep-tests                       # macOS: VideoToolbox and CryptoKit
 ```
 
-On Linux the `openh264` feature turns on `simee-encode`'s OpenH264 and `simee-rtc`'s `rust-crypto`
-(both C builds, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
+On Linux the `openh264` feature turns on `simee-encode`'s OpenH264
+(a C++ build, off by default so the Linux target still lints from macOS; `tls` and `inspect`, aws-lc's C, are on by default, and that cross-clippy skips them with `--no-default-features`); without it the tests
 skip and the crate's unit tests (the DevTools message routing, the fake display's frames, stage
 percentiles, freeze detection) still run.
 
@@ -997,15 +1006,12 @@ observations and not [benchmarks](benchmarks.md) rows):
 
 ## Not yet
 
-- **TLS.** `https://` WHIP endpoints are refused: a TLS client (rustls) needs a crypto provider
-  of its own, which is the same C-or-pure-Rust question as DTLS. Until then, publish to a loopback
-  MediaMTX (or a LAN one with `allow_insecure_http`).
-- **STUN and TURN.** The offer has one host candidate (the address the host routes to the
+- **STUN and TURN.** A media server on another host must be reachable from this one by UDP. The offer has one host candidate (the address the host routes to the
   endpoint from, or `local_ip`); no server-reflexive or relay candidates, and the `Link` headers
   of RFC 9725 §4.6 (ICE servers) are not read. Trickle ICE is in the client but the publisher
   doesn't need it with host candidates gathered up front.
-- **Linux in CI.** The `linux` job tests without `rust-crypto`, so the publisher's end-to-end
-  tests skip there; the `mediamtx` job runs them with it, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
+- **Linux in CI.** The `linux` job runs the publisher's end-to-end tests but those that need MediaMTX;
+  the `mediamtx` job runs them all, and macOS's `lint-test` runs them with Apple's DTLS and MediaMTX.
 - **Reconnects.** A publisher reports `Disconnected`; publishing again is a new publisher with a
   new WHIP resource. A stream whose peer disconnects ends (`state: "ended"`); starting it again is
   the client's `stream_start`.

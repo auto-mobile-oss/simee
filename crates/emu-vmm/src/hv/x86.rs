@@ -18,6 +18,9 @@ use crate::vcpu::{Cpus, ForceExit};
 use crate::x86::boot::LongModeState;
 use crate::x86::inject::Inject;
 use crate::x86::pio::{ClockNanos, GuestNanos};
+/// Why simee's own CPU can't run ([`soft_usable`]).
+#[cfg(hv_kvm_x86)]
+pub use emu_x86soft::Error as SoftError;
 
 /// Names a guest's CPU on x86-64 Linux: `kvm`, as without it, `soft` for simee's own CPU, or `interpreter` for that one without
 /// translated code. `emu` and the `x86_boot` example read it.
@@ -48,8 +51,8 @@ pub fn named_cpu() -> anyhow::Result<Option<Cpu>> {
 
 /// Whether simee's own CPU can run guests on this host, with translated code. The error says what is missing.
 #[cfg(hv_kvm_x86)]
-pub fn soft_usable() -> anyhow::Result<()> {
-    Ok(emu_x86soft::usable()?)
+pub fn soft_usable() -> Result<(), SoftError> {
+    emu_x86soft::usable()
 }
 
 /// What [`CPU_VAR`]'s value `var` asks for.
@@ -156,11 +159,11 @@ impl Hypervisor {
 /// What an Android guest's machine asks for besides.
 #[cfg(hv_kvm_x86)]
 impl Hypervisor {
-    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, and its commands say so.
+    /// Lets `clock` drive the vCPUs' time. Elsewhere than on KVM it stays unbound, its commands say so, and a guest only sleeps in it.
     pub fn use_clock(&self, clock: &Arc<GuestClock>) {
         match self {
             Hypervisor::Kvm(hv) => hv.use_clock(clock),
-            Hypervisor::Soft(_) => {}
+            Hypervisor::Soft(hv) => hv.use_clock(clock),
             #[cfg(test)]
             Hypervisor::Stub(_) => {}
         }

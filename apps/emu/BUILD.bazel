@@ -1,0 +1,43 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
+load("//bazel:crate.bzl", "simee_binary")
+
+exports_files(["Cargo.toml"])
+
+simee_binary(
+    name = "simee-emu",
+    crate_name = "simee_emu",
+    cfgs = ["soft", "boots"],
+    deps = [
+        "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-ext4:simee-emu-ext4",
+        "//crates/emu-gfxstream:simee-emu-gfxstream",
+        "//crates/emu-hvf:simee-emu-hvf",
+        "//crates/emu-kvm:simee-emu-kvm",
+        "//crates/emu-proto:simee-emu-proto",
+        "//crates/emu-sdk:simee-emu-sdk",
+        "//crates/emu-vmm:simee-emu-vmm",
+        "//crates/sim-core:simee-core",
+        "//crates/sim-hostclock:simee-hostclock",
+        "//crates/sim-trace:simee-trace",
+    ],
+    dev_deps = [
+        "//crates/sim-android:simee-android",
+        "//crates/sim-apple-tooling:simee-apple-tooling",
+    ],
+    test_data = [
+        "//:simee_emu_repo_files",
+        "//crates/emu-sdk:testdata",
+    ],
+    test_skip = [
+        "args::tests::gpu_driver_names_an_existing_manifest_made_absolute",
+        "args::tests::every_emu_command_in_an_error_parses",
+    ],
+    integration = {
+        "metal_cache": "tests/metal_cache.rs",
+        "provision": "tests/provision.rs",
+        "renderer_override": "tests/renderer_override.rs",
+        "signals": "tests/signals.rs",
+    },
+    no_harness = ["signals"],
+    program = "emu",
+)

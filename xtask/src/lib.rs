@@ -8,6 +8,7 @@
 pub mod bound;
 pub mod desktop_app;
 pub mod lanes;
+pub mod prototype_models;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,8 +28,9 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}",
-        desktop_app::USAGE
+     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}\n{}",
+        desktop_app::USAGE,
+        prototype_models::USAGE
     )
 }
 
@@ -57,7 +59,15 @@ pub fn docs_command() -> (&'static str, Vec<&'static str>) {
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 4] = ["docs/api/methods", "docs/mcp.md", "clients/methods.json", "clients/python/src/simee/_methods.py"];
+const DOC_FILES: [&str; 7] = [
+    "docs/api/methods",
+    "docs/mcp.md",
+    "clients/methods.json",
+    "clients/python/src/simee/_methods.py",
+    "clients/python/src/simee/results.py",
+    "clients/go/methods.go",
+    "clients/go/results.go",
+];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
 /// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused
@@ -115,6 +125,9 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
 pub fn run(args: &[String]) -> Result<(), Failure> {
     if args.first().map(String::as_str) == Some("desktop-app") {
         return desktop_app::run(&repo_root(), std::env::consts::OS, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("prototype-models") {
+        return prototype_models::run(&repo_root(), &args[1..]);
     }
     if let [task, pid_file] = args
         && task == "bound-probe"
@@ -359,7 +372,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 23] = [
+pub const SHARED_LABELS: [&str; 25] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -376,6 +389,8 @@ pub const SHARED_LABELS: [&str; 23] = [
     "repo rules",
     "fixture provenance",
     "python client",
+    "python client lint",
+    "go client",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
@@ -536,6 +551,22 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("python client", "python3", &["-I", "-m", "unittest", "discover", "-s", "clients/python/tests"]));
     } else {
         steps.push(skip("python client", "python3 not installed"));
+    }
+    // It says so itself when uv isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("python client lint", "its virtual environment is laid out for unix; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("python client lint", "bash", &["scripts/python-client.sh"]));
+    } else {
+        steps.push(skip("python client lint", "bash not installed"));
+    }
+    // It says so itself when Go isn't installed.
+    if host.os == "windows" {
+        steps.push(skip("go client", "its fake server is a unix socket; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("go client", "bash", &["scripts/go-client.sh"]));
+    } else {
+        steps.push(skip("go client", "bash not installed"));
     }
     // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
@@ -889,7 +920,8 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
             Planned::Run(_) => {}
         }
     }
-    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let granted = std::env::var(lanes::GRANTED_CORES_VAR).ok();
+    let cpus = lanes::cores(granted.as_deref(), std::thread::available_parallelism().map_or(2, std::num::NonZero::get));
     let all_tests = std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     let outcomes = lanes::schedule(
         steps,

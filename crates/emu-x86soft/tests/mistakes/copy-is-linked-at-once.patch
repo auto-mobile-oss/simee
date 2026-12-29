@@ -1,0 +1,12 @@
+Found by: x86cache tests::nothing_is_linked_to_a_copy_before_every_cpu_serialized
+
+--- a/crates/emu-x86cache/src/cache.rs
++++ b/crates/emu-x86cache/src/cache.rs
+@@ -457,6 +457,7 @@ impl Cache {
+         let (page, source_len) = (Some(page), *source_len);
+         let new = New { key, entry, len, outer, page, beyond: None, source_len, exits: &[], points, spots: Some(spots) };
+         let id = self.add(books, new, exits, code, host);
++        self.linkable.store(books.may_be_linked(books.newest()).0, Relaxed);
+         if let Some(from) = from.at.found(&self.index) {
+             host.copied(id, from.key());
+         }

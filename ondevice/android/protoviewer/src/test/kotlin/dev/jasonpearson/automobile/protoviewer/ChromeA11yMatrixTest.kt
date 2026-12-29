@@ -306,9 +306,16 @@ class ChromeA11yMatrixTest {
 
   private fun dialogsAndImportMatrix(sizeQualifiers: String = PHONE) {
     startMatrix(sizeQualifiers)
+    val terms = bundledTerms(context.resources)
     for (cell in cells()) {
       render(cell, "reset") { ResetConfirmation({}, {}) }
       assertChrome(cell)
+      // The read button sits below the body text, inside the dialog's scrolling content.
+      render(cell, "terms-dialog") { TermsDialog({}, {}, {}) }
+      assertChrome(cell, scroll = true)
+      render(cell, "terms") { TermsScreen(terms) {} }
+      assertHeading(cell)
+      assertChrome(cell, scroll = true)
       val messages =
         listOf(R.string.loading, R.string.import_interrupted, R.string.import_unavailable)
       for (message in messages) {

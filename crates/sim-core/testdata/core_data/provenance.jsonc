@@ -1,0 +1,13 @@
+{
+  "provenance": "captured",
+  "summary": "library.modelcache: Z_MODELCACHE.Z_CONTENT of a Core Data store of two entities, Author {fullName, books} and BookEntry {title, publishedAt, isRead, writtenBy}, written by a small app made for this fixture",
+  "source": "issue #2518",
+  "capturedOn": [
+    {
+      "device": "iPhone 17 simulator",
+      "os": "iOS 27.2",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-26",
+}

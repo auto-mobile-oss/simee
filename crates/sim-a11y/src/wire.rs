@@ -468,6 +468,13 @@ pub struct Node {
     /// Platform-only fields: Android's `flags`, `text`, `desc`, `class`... (`docs/observe.md`).
     #[serde(default)]
     pub native: BTreeMap<String, Value>,
+    /// iOS, `view: automobile`: AutoMobile's attributes of the node, as its `ViewHierarchyResult` has
+    /// them ([`super::ios_automobile`]). Not hashed, as a field added after v1.
+    #[serde(rename = "$", default, skip_serializing_if = "Map::is_empty")]
+    pub automobile: Map<String, Value>,
+    /// `$`'s sibling in that shape: what AutoMobile keeps beside the attributes. Not hashed.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extras: Map<String, Value>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -806,6 +813,8 @@ impl Node {
                 order: at,
                 visible: n.visible,
                 native: n.native.clone(),
+                automobile: Map::new(),
+                extras: Map::new(),
                 children,
             }
         }

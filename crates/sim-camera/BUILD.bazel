@@ -6,10 +6,20 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-camera",
     crate_name = "sim_camera",
+    crate_features = ["av1", "hevc", "openh264", "vp9"],
+    codecs = [
+        "@codecs//:openh264",
+        "@codecs//:re_rav1d",
+        "@codecs//:rust_h265",
+        "@codecs//:rusty_vp9",
+    ],
     deps = [
         "//crates/sim-core:simee-core",
     ],
     test_data = [
         "//:simee_camera_repo_files",
     ],
+    integration = {
+        "e2e": "tests/e2e.rs",
+    },
 )

@@ -61,8 +61,8 @@ fn another_writes(newest: Option<i64>, wrote: Option<i64>, now: i64) -> bool {
     newest.is_some_and(|to| wrote.is_none_or(|w| to > w) && now - to < FRESH_MS)
 }
 
-/// Starts sampling `device` (its frames, CPU and memory, and its apps', once a second) into the
-/// host's store, on a thread of its own: nothing here waits, so the UI thread may call it. No store (no `HOME`) means the thread
+/// Starts sampling `device` (its frames, CPU and memory with the host's load, and its apps', once a second)
+/// into the host's store, on a thread of its own: nothing here waits, so the UI thread may call it. No store (no `HOME`) means the thread
 /// ends at once and nothing is recorded.
 pub fn sample_device(device: &str) -> DeviceSampler {
     let stop = Arc::new(AtomicBool::new(false));
@@ -79,7 +79,7 @@ pub fn sample_device(device: &str) -> DeviceSampler {
             let newest = store.metrics(&id).ok().and_then(|m| m.values().flatten().map(|s| s.to).max());
             if !another_writes(newest, wrote, now) {
                 let (at, live) = (now.max(0) as u64, Live(&flag, &sink));
-                crate::frames::record_devices(&mut session, at, EVERY.as_secs_f64(), &only, &live);
+                crate::frames::record_device(&mut session, at, EVERY.as_secs_f64(), &only, &live);
                 apps.record(&mut session, at, Some(&only), &live);
                 wrote = Some(now);
             }

@@ -7,7 +7,7 @@
 //! - **Port I/O and MMIO** are calls on the vCPU's thread ([`Board`]), onto the shared dispatch in [`crate::vcpu`].
 //! - **Doorbells** are looked up before the bus and rung on that thread ([`Hypervisor::serve_notifies`]).
 //! - **What devices write to RAM** reaches the machine through [`GuestRam::on_write`], for it to forget code made from
-//!   those bytes. RAM that another process writes (a vhost-user or vfio-user peer) can't be watched, and is refused.
+//!   those bytes. RAM that another process writes ([`GuestRam::map_shared`]) can't be watched, and is refused.
 //! - **Time** is the host's TSC, for the guest's and for the board's timers ([`Hypervisor::board_time`]). The guest clock and
 //!   the profiler stay unbound.
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +22,7 @@ pub use emu_x86soft::Engine;
 use emu_x86soft::{Clock, Config, End, Error, Machine, Message, host_model};
 
 use super::{ApicInfo, Eoi, QueueNotify};
+use crate::clock::GuestClock;
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{self, LongModeState};
 use crate::x86::inject::{Inject, Interrupt};
@@ -72,6 +73,8 @@ pub struct Hypervisor {
     clock: Arc<dyn Clock>,
     /// Built around the first RAM that is mapped.
     machine: OnceLock<Arc<Machine>>,
+    /// Where a vCPU waits out the guest's sleep.
+    sleeper: OnceLock<Arc<GuestClock>>,
     doorbells: Mutex<Vec<QueueNotify>>,
 }
 
@@ -125,7 +128,12 @@ impl Hypervisor {
 
     /// On another counter than the host's TSC.
     pub(crate) fn with_clock(cpus: u32, engine: Engine, clock: Arc<dyn Clock>) -> Hypervisor {
-        Hypervisor { cpus, engine, clock, machine: OnceLock::new(), doorbells: Mutex::default() }
+        Hypervisor { cpus, engine, clock, machine: OnceLock::new(), sleeper: OnceLock::new(), doorbells: Mutex::default() }
+    }
+
+    /// The clock a guest that suspends sleeps in. It doesn't drive the guest's time here.
+    pub fn use_clock(&self, clock: &Arc<GuestClock>) {
+        let _ = self.sleeper.set(clock.clone());
     }
 
     /// What the board's timers count: the guest's TSC and its HPET, PIT and PM timer have to agree.
@@ -247,6 +255,10 @@ impl ForceExit for Hypervisor {
     fn force_exit_all(&self) {
         if let Some(machine) = self.machine.get() {
             machine.stop();
+        }
+        // One that waits out the guest's sleep isn't in the machine.
+        if let Some(clock) = self.sleeper.get() {
+            clock.tell_sleeper();
         }
     }
 }

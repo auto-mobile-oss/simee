@@ -5,6 +5,7 @@
 # track no identity behave as before.
 #
 #   scripts/bench/test-lib.sh
+# needs: timeout
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-lib.XXXXXX")
@@ -235,16 +236,19 @@ printf '%s\n' "emu: gfxstream renderer from /sdk/simee/renderer-fork/simee-1/lib
   "emu: gfxstream renderer from /sdk/emulator/lib64 (r37.3.10)" "emu: boot completed in 9.1s" >"$ran"
 check "emu_not_simees_renderer: not simee's own, nor Google's asked for by name" "$(no_if emu_not_simees_renderer "$ran")"
 
-# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted.
-printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo 1 ;; esac\n' >"$BENCH_ADB"
+# A whole android_boot: a fake emu prints its line and waits; the fake adb says the device is booted
+# once emu has, or a slow machine would read the log before the line is in it.
+# shellcheck disable=SC2016 # the fake's variable expands when it runs
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) [ ! -e "%s" ] || echo 1 ;; esac\n' "$work/booted" >"$BENCH_ADB"
 BENCH_EMU="$work/emu"
 BENCH_SDK="$work"
 # shellcheck disable=SC2016 # the fake's variable expands when it runs
-printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\nexec sleep 30\n' "$work/says" >"$BENCH_EMU"
+printf '#!/bin/sh\necho "source=$SIMEE_RENDERER_SOURCE board=$EMU_X86_BOARD qemu=$EMU_QEMU"\ncat "%s"\n: >"%s"\nexec sleep 30\n' "$work/says" "$work/booted" >"$BENCH_EMU"
 chmod +x "$BENCH_EMU"
 BENCH_TRACK_WAIT=2
 boot_once() ( # [arm]: its status, in a subshell: bench_die exits
   BENCH_PIDS=()
+  rm -f "$work/booted"
   trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
   SIMEE_RENDERER_SOURCE=fork BOOT_TIMEOUT=20 android_boot "${1:-emu}" avd 5700 "$work/boot.log" 2>"$work/boot.err"
 )
@@ -255,6 +259,10 @@ EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once
 check "and EMU_X86_BOARD and EMU_QEMU" "$(grep -qx 'source=fork board=qemu qemu=/q' "$work/boot.log" && echo ok)"
 EMU_X86_BOARD=qemu EMU_QEMU=/q boot_once emu:EMU_X86_BOARD=
 check "but an arm's own settings win" "$(grep -qx 'source=fork board= qemu=/q' "$work/boot.log" && echo ok)"
+echo '{"results":[{"command":"x","median":0.002,"times":[0.001,0.002,0.009]}]}' >"$work/hf1.json"
+echo '{"schema_version":2,"results":[{"measurements":[{"time_wall_clock":{"value":0.004,"unit":"second"}},{"time_wall_clock":{"value":0.001,"unit":"second"}}]}]}' >"$work/hf2.json"
+check "hyperfine_median_ms: hyperfine 1's times" "$([ "$(hyperfine_median_ms "$work/hf1.json" 2)" = 2.00 ] && echo ok)"
+check "hyperfine_median_ms: hyperfine 2's measurements" "$([ "$(hyperfine_median_ms "$work/hf2.json" 1)" = 2.5 ] && echo ok)"
 cpu_said() { # emu's line, what guest_cpu makes of it
   printf 'emu: booting\n%s\nemu: boot completed in 9.1s\n' "$1" >"$work/cpu.log"
   [ "$(guest_cpu "$work/cpu.log")" = "$2" ] && echo ok
@@ -263,11 +271,45 @@ check "guest_cpu: KVM" "$(cpu_said "emu: guest CPU on KVM, on simee's own x86 bo
 check "guest_cpu: simee's own CPU" "$(
   cpu_said "emu: guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board" "guest CPU is simee's own x86-64 CPU, not KVM, on simee's own x86 board"
 )"
-check "guest_cpu: QEMU" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
+check "guest_cpu: QEMU (v0.6.0's emu)" "$(cpu_said "emu: software mode: QEMU 11.1 at /a, b/q, guest CPU on TCG (-accel off)" "guest CPU on TCG (-accel off)")"
 check "guest_cpu: a Mac's log says none" "$(cpu_said "emu: hello" "")"
 echo "emu: running Google's gfxstream renderer from /g (r1), because simee's own didn't load: x" >"$work/says"
 boot_once
 check "android_boot: one on Google's in its place ends the run" "$([ $? = 2 ] && grep -q "didn't run simee's renderer" "$work/boot.err" && echo ok)"
+
+# A device that adb lists and that never answers a call: each call is ended, so the boot's own limit still counts.
+echo "emu: hello from a device that hangs" >"$work/says"
+# shellcheck disable=SC2016 # the fake's variables expand when it runs
+printf '#!/bin/sh\ncase "$*" in *get-state*) echo device ;; *getprop*) echo $$ >>"%s"; exec sleep 60 ;; *) echo "asked: $*, server $ANDROID_ADB_SERVER_PORT" ;; esac\n' "$work/hung" >"$BENCH_ADB"
+hung_boot() (
+  bench_log() { echo "$*" >&2; }
+  BENCH_PIDS=()
+  trap 'kill "$BOOT_PID" 2>/dev/null' EXIT
+  BENCH_NAME=t BENCH_OUT="$work/out" BOOT_CALL_TIMEOUT=1 BOOT_TIMEOUT=3 android_boot emu avd 5700 "$work/boot.log" 2>"$work/boot.err"
+)
+t0=$SECONDS
+hung_boot
+status=$?
+took=$((SECONDS - t0))
+check "android_boot: a device that never answers adb is a failed boot" "$([ "$status" = 1 ] && grep -q 'no sys.boot_completed in 3 s' "$work/boot.err" && echo ok)"
+check "and it ends at the boot's limit, not at the call's ($took s)" "$([ "$took" -lt 20 ] && echo ok)"
+check "and it asked again after a call that got no answer" "$([ "$(wc -l <"$work/hung")" -ge 2 ] && echo ok)"
+left=0
+while read -r pid; do if alive "$pid"; then left=$((left + 1)); fi; done <"$work/hung"
+check "and leaves none of its calls running" "$([ "$left" = 0 ] && echo ok)"
+check "and shows the end of the emulator's log" "$(grep -q 'hello from a device that hangs' "$work/boot.err" && echo ok)"
+kept=$(echo "$work"/out/failed-boots/t-*-emu)
+check "and keeps its log" "$(grep -q 'hello from a device that hangs' "$kept/emulator.log" && echo ok)"
+check "and what adb and its console still answer" "$(grep -q 'asked: devices -l, server $' "$kept/adb.txt" && grep -q 'asked: -s emulator-5700 emu avd status, server $' "$kept/adb.txt" && echo ok)"
+check "and ends only an adb server of its own" "$(grep -q 'asked: kill-server, server 25700$' "$kept/new-connection.txt" && ! grep -q kill-server "$kept/adb.txt" && echo ok)"
+t0=$SECONDS
+printf '#!/bin/sh\nexec sleep 60\n' >"$BENCH_ADB"
+"$sleep_bin" 3 &
+ending=$!
+BENCH_PIDS=()
+bench_track "$ending" "$sleep_bin"
+BOOT_CALL_TIMEOUT=1 android_stop "$ending" 5700
+check "android_stop: a console kill that never answers is ended too" "$([ $((SECONDS - t0)) -lt 20 ] && no_if alive "$ending")"
 
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 exit "$([ "$fails" = 0 ] && echo 0 || echo 1)"

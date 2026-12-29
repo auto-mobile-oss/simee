@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot one x86_64 system image under simee's patched QEMU (TCG) and under uemulator, in turn.
+"""Boot one x86_64 system image under the patched QEMU simee used until v0.6.0 (TCG) and under uemulator, in turn.
 
     docs/research/uemulator/boot-bench.py <sysdir> <workdir> --qemu BIN --uemulator BIN [--boots N]
 
@@ -64,7 +64,7 @@ def steady_tsc():
 
 
 def command(a, arm, work, loud):
-    """The arm's command line, on the clock software mode gives a guest (crates/emu-vmm/src/soft.rs)."""
+    """The arm's command line, on the clock v0.6.0 gave a guest in QEMU (crates/emu-vmm/src/soft.rs there)."""
     sysfile, mine = (lambda n: os.path.join(a.sysdir, n)), (lambda n: os.path.join(work, n))
     args = tcg.qemu_args(argparse.Namespace(append='', threads='multi', tb_size=None, qemu=a.qemu, cpu=None, cores=a.cores, memory=a.memory),
                          a.sysdir, work, 'x86_64', 'unused', arm)

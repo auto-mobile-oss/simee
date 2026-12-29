@@ -190,7 +190,7 @@ install_hint() {
 
 # Docs need the linters too: before the docs-only exit. shellcheck needs shfmt to list the
 # scripts. A missing linter is a check CI will run and this push didn't. They run in one lane
-# (scripts/lint.sh puts shellcheck on every CPU itself).
+# (scripts/lint.sh puts shellcheck on every CPU, or granted core, itself).
 skipped=()
 linters=()
 for tool in shellcheck shfmt lychee typos actionlint yamllint; do
@@ -266,6 +266,10 @@ py_lane() {
   step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
   # The Python client against its fake server (#4126).
   step "python client" python3 -I -m unittest discover -s clients/python/tests
+  # Its ruff, formatting and mypy; nothing without uv.
+  step "python client lint" scripts/python-client.sh
+  # The Go client: gofmt, vet and its tests; nothing without Go (#4126).
+  step "go client" scripts/go-client.sh
 }
 lane py py_lane
 

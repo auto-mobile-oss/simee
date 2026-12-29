@@ -27,6 +27,7 @@ import dev.jasonpearson.automobile.ctrlproxy.perf.SystemTimeProvider
 import dev.jasonpearson.automobile.ctrlproxy.perf.TimeProvider
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPinnedShortcutPlatform
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeDisplays
+import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeMediaProbe
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidPrototypeScreenShapeSource
 import dev.jasonpearson.automobile.ctrlproxy.prototype.AndroidSavedPrototypeShortcuts
 import dev.jasonpearson.automobile.ctrlproxy.prototype.BitmapPrototypeImageDecoder
@@ -38,9 +39,13 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PinnedPrototypeShortcuts
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetDirectory
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAssetStore
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthModule
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeAuthSessions
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeBase64Decoder
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeChannelHostLink
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeCommerceModule
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeController
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeDeviceMedia
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeFontCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeForegroundTracker
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeForegroundWindow
@@ -48,7 +53,11 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHiddenCapture
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeHostLink
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImageCache
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeImeWindow
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaAssetSource
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaItemController
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeMediaUploadController
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypePurchases
+import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRecordingFiles
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeRefreshCoalescer
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSecureValueStores
 import dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeStoragePersistence
@@ -59,6 +68,7 @@ import dev.jasonpearson.automobile.ctrlproxy.prototype.imeLiftPx
 import dev.jasonpearson.automobile.ctrlproxy.prototype.isPrototypeWindow
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeForegroundOrUnscoped
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeIdOfTitle
+import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeMediaItemStore
 import dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeStorageRoot
 import dev.jasonpearson.automobile.ctrlproxy.storage.StorageSubscriptionManager
 import dev.jasonpearson.automobile.protocol.DirectoryPrototypeMediaFiles
@@ -239,14 +249,23 @@ class CtrlProxy : AccessibilityService() {
 
   // Kept as a Lazy so teardown closes the service-owned modules only if they were ever created.
   private val prototypePlatformDelegate = lazy {
-    dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
-      this,
-      dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
+    withDeviceMedia(
+      dev.jasonpearson.automobile.ctrlproxy.prototype.prototypeRuntimePlatform(
         this,
-        object : dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus {
-          override suspend fun <T> read(block: () -> T): T =
-            prototypeController.readClipboard(block)
+        dev.jasonpearson.automobile.prototype.AndroidPrototypeClipboard(
+          this,
+          object : dev.jasonpearson.automobile.prototype.PrototypeClipboardFocus {
+            override suspend fun <T> read(block: () -> T): T =
+              prototypeController.readClipboard(block)
+          },
+        ),
+        // Built on use: the tracker reads the package name, which the service has no context for
+        // yet.
+        object : dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeSystemSheetGate {
+          override suspend fun <T> around(block: suspend () -> T): T =
+            prototypeForeground.around(block)
         },
+        media = { id -> prototypeMediaUploadController.uri(id) },
       ),
     )
   }
@@ -480,7 +499,8 @@ class CtrlProxy : AccessibilityService() {
   }
   // Decoded bitmaps of stored assets, dropped as soon as the store replaces, removes or clears one.
   internal val prototypeImages by lazy {
-    PrototypeImageCache(prototypeAssets, BitmapPrototypeImageDecoder()).also { images ->
+    val source = PrototypeMediaAssetSource(prototypeAssets, prototypeMediaItems)
+    PrototypeImageCache(source, BitmapPrototypeImageDecoder()).also { images ->
       // The store has one listener slot, so fan a change out to both caches.
       prototypeAssets.setChangeListener { ids ->
         images.invalidate(ids)
@@ -502,10 +522,13 @@ class CtrlProxy : AccessibilityService() {
   }
 
   // Overlay shows only reconcile plain values. Secure storage belongs to Activity hosts and is
-  // touched here solely by explicit reset/removal.
+  // touched here solely by explicit reset/removal, which also ends a fake sign-in and what the fake
+  // store sold (#4094).
   internal suspend fun purgePrototypeSecureStorage(id: String): Int =
     kotlinx.coroutines.withContext(Dispatchers.IO) {
-      PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id)
+      PrototypeSecureValueStores.inDirectory(prototypeStorageRoot(filesDir)).delete(id) +
+        PrototypeAuthSessions.clear(id, PrototypeAuthModule.store(this@CtrlProxy)) +
+        PrototypePurchases.clear(id, PrototypeCommerceModule.store(this@CtrlProxy))
     }
 
   internal val savedPrototypeController by lazy {
@@ -521,6 +544,7 @@ class CtrlProxy : AccessibilityService() {
           prototypeController.clearStoredValues(id, keepSessionValues = true)
         else purgePrototypeSecureStorage(id) + prototypeStorage.clear(id)
       },
+      media = { prototypeMediaUploadController.media(it) },
     )
   }
   internal val prototypeAssetController by lazy {
@@ -540,6 +564,28 @@ class CtrlProxy : AccessibilityService() {
       ),
       prototypeResultSink,
       session = { webSocketObserverGeneration() },
+    )
+  }
+  // Device media items (#4055), in a cache directory of their own so that no upload cleanup
+  // reaches them.
+  internal val prototypeMediaItems by lazy {
+    prototypeMediaItemStore(File(cacheDir, "prototype-media-items"))
+  }
+  internal val prototypeDeviceMedia by lazy {
+    PrototypeDeviceMedia(prototypeMediaItems, AndroidPrototypeMediaProbe()) {
+      prototypeImages.invalidate(it)
+    }
+  }
+  internal val prototypeRecordingFiles by lazy {
+    PrototypeRecordingFiles(File(cacheDir, "prototype-recordings"))
+  }
+  internal val prototypeMediaItemController by lazy {
+    PrototypeMediaItemController(
+      prototypeDeviceMedia,
+      takeUpload = prototypeMediaUploadController::take,
+      shown = { id, block -> prototypeController.whileShown(id, block) },
+      prototypeResultSink,
+      encodeBase64 = { Base64.encodeToString(it, Base64.NO_WRAP) },
     )
   }
   internal lateinit var overlayManager: OverlayManager
@@ -1051,6 +1097,8 @@ class CtrlProxy : AccessibilityService() {
         prototypeController = createPrototypeController()
         // Service start: drop anything a previous process left in the cache directory.
         prototypeAssets.purgeLeftovers()
+        prototypeDeviceMedia.purgeLeftovers()
+        prototypeRecordingFiles.purgeLeftovers()
       }
       overlayManager.setPrototypeAttached(prototypeController.isShowing)
 

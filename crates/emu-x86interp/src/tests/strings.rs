@@ -59,9 +59,9 @@ fn a_page_at_a_time() {
     // 4 KiB pages from DATA, and from the middle of one: three pieces, a read and a write each.
     assert_eq!((repeats, ram.accesses.len()), (2, 6));
     assert!(ram.accesses.iter().all(|&(at, len)| at % 4096 + len as u64 <= 4096));
-    // One element at a time also comes back after a page's worth.
+    // One element at a time also comes back, long before a page's end.
     let (mut s, mut ram) = start(0x1800);
-    assert_eq!(finish(&mut s, &mut ram, &[0xf3, 0xa4]), 1);
+    assert_eq!(finish(&mut s, &mut ram, &[0xf3, 0xa4]), 0x1800 / 128 - 1);
 }
 
 #[test]

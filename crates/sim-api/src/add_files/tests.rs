@@ -135,12 +135,12 @@ impl Clock for Fake {
 }
 
 fn stock(g: &Guest, p: Value) -> Result<Value, String> {
-    add(g, Some(g.sdk), &host_documents(&p)?, location(&p)?, &Fake::default())
+    add(g, Some(g.sdk), &host_documents(&p)?, location(&p)?, crate::android_media::replace(&p)?, &Fake::default())
 }
 
 fn native(g: &Guest, p: Value) -> (Result<Value, String>, Vec<Value>) {
     let t = AgentTarget { adb: g, agent: FakeAgent { guest: g, asked: RefCell::new(Vec::new()) } };
-    let r = host_documents(&p).and_then(|files| add(&t, Some(g.sdk), &files, location(&p)?, &Fake::default()));
+    let r = host_documents(&p).and_then(|files| add(&t, Some(g.sdk), &files, location(&p)?, false, &Fake::default()));
     (r, t.agent.asked.into_inner())
 }
 
@@ -290,6 +290,25 @@ fn ios_downloads_is_on_my_iphones_downloads_folder() {
     let r = ios(data.path(), &json!({"paths": [f.put("a.pdf", PDF)]})).expect("add");
     assert_eq!(std::fs::read(storage.join("Downloads/a.pdf")).expect("copied"), PDF);
     assert!(r["note"].as_str().expect("note").contains("On My iPhone/Downloads"), "{r}");
+}
+
+#[test]
+fn ios_takes_a_photo_a_video_and_any_other_file_when_asked() {
+    let f = Files::new("ios-any");
+    let (data, storage) = ios_data("any");
+    let (jpg, mp4) = (&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10][..], &b"\0\0\0\x18ftypisom\0\0\x02\0"[..]);
+    let paths = [f.put("cat.jpg", jpg), f.put("clip.mp4", mp4), f.put("plan.sketch", &[1, 2, 3])];
+    let err = ios(data.path(), &json!({"paths": paths})).expect_err("documents only by default");
+    assert!(err.contains("add_media"), "{err}");
+    let r = ios(data.path(), &json!({"paths": paths, "any_type": true, "location": "documents"})).expect("add");
+    let mimes: Vec<_> = r["added"].as_array().expect("added").iter().map(|a| (a["mime"].clone(), a["listed"].clone())).collect();
+    let want = ["image/jpeg", "video/mp4", "application/octet-stream"].map(|m| (json!(m), json!(true)));
+    assert_eq!(mimes, want, "{r}");
+    assert_eq!(std::fs::read(storage.join("cat.jpg")).expect("copied"), jpg);
+    // One whose bytes aren't what its name says is refused before any is copied.
+    let bad = json!({"paths": [f.put("new.jpg", jpg), f.put("fake.jpg", mp4)], "any_type": true, "location": "documents"});
+    assert!(ios(data.path(), &bad).expect_err("not a photo").contains("fake.jpg"));
+    assert!(!storage.join("new.jpg").exists());
 }
 
 #[test]

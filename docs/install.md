@@ -6,9 +6,6 @@ desktop window for every host it supports. Every file has a `.sha256` beside it
 
 ## The install line
 
-Not yet available: v0.5.1, the latest release, carries no install scripts, so these URLs answer
-404 until the next release. Until then, use [the packages and downloads](#packages-and-downloads).
-
 One command per host installs the command line (`simee`, `emu`) for your user, with no sudo,
 administrator, Gatekeeper or SmartScreen step:
 
@@ -41,7 +38,7 @@ the script also clears one an archive carried and checks `emu` has the hyperviso
 | --- | --- | --- |
 | Install only, no `simee setup` | `--no-setup` | `-NoSetup` |
 | Leave `PATH` and the shell's files alone | `--no-modify-path` | `-NoModifyPath` |
-| Another folder | `--prefix DIR` | `-Prefix DIR` |
+| Another folder | `--prefix DIR` or `SIMEE_INSTALL_DIR=DIR` | `-Prefix DIR` or `$env:SIMEE_INSTALL_DIR` |
 | A given release | `--version 0.5.2` or `SIMEE_VERSION=0.5.2` | `-Version 0.5.2` or `$env:SIMEE_VERSION` |
 
 Options reach a piped script like this:
@@ -53,6 +50,8 @@ curl -fsSL https://github.com/auto-mobile-oss/simee/releases/latest/download/ins
 ```powershell
 & ([scriptblock]::Create((irm https://github.com/auto-mobile-oss/simee/releases/latest/download/install.ps1))) -NoSetup
 ```
+
+Where simee keeps its own files once it runs, and how to move each, is in [api.md](api.md#transport) under "Directories".
 
 To read a script before running it, download it and its `.sha256` from the
 [release](https://github.com/auto-mobile-oss/simee/releases), check it, then run it (`sh install.sh`,
@@ -75,10 +74,10 @@ scoop install simee && simee ui               # Windows
 
 | Host | Install (command line `simee`, `emu`; the desktop where the package has it) | Other downloads |
 | --- | --- | --- |
-| macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop), or `brew install --cask kaeawc/tap/simee-desktop` for the app in `/Applications` |
+| macOS, Apple silicon | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-apple-darwin.tar.gz` (command line), `simee-v<version>-aarch64-apple-darwin.dmg` (desktop) |
 | macOS, Intel | `simee-v<version>-x86_64-apple-darwin.tar.gz` | `simee-v<version>-x86_64-apple-darwin.dmg` (desktop) |
 | Linux x86_64 | `brew install kaeawc/tap/simee` | `simee-v<version>-x86_64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux arm64 | `brew install kaeawc/tap/simee` (the desktop: `simee ui` downloads it) | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux arm64 | `brew install kaeawc/tap/simee` | `simee-v<version>-aarch64-unknown-linux-gnu.tar.gz`, `simee-desktop-v<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | Windows x86_64 (Android only) | `scoop install simee` (and a "simee" Start menu entry) | `simee-v<version>-x86_64-pc-windows-msvc.zip`, or `simee-v<version>-x86_64-pc-windows-msvc.msi` |
 
 `simee ui` looks for the desktop beside the CLI first (where a package that includes it puts it), then in
@@ -114,8 +113,8 @@ blocked. On macOS 15 and later:
    beside the message about `simee`. Confirm with your password.
 3. Open `simee` again and choose **Open**. macOS remembers the choice.
 
-macOS 14 and earlier also accept Control-click → **Open** in Finder. A Homebrew cask install skips
-none of this while the app is unsigned; the formula's copy (`brew install kaeawc/tap/simee`, opened
+macOS 14 and earlier also accept Control-click → **Open** in Finder. Homebrew's
+copy (`brew install kaeawc/tap/simee`, opened
 with `simee ui`) is not quarantined, so it opens without asking. The command-line `emu` from a tarball can need the same
 Open Anyway the first time it runs (it is ad-hoc signed with the hypervisor entitlement), or
 `xattr -d com.apple.quarantine emu` on the extracted file. [The install line](#the-install-line)
@@ -187,9 +186,7 @@ Windows build of `emu` yet.
 ## Linux: Android with KVM
 
 On an x86_64 host whose `/dev/kvm` your user can open, `emu` runs x86_64 Android images on its own
-x86 board and **needs no QEMU**: `emu -provision` doesn't fetch one, and `EMU_QEMU` isn't used. This is
-from the release after v0.5.1, which still needs QEMU here, so until then install from main, as
-below. On Ubuntu 24.04:
+x86 board and **needs no QEMU**. v0.5.1 and older still need one here. On Ubuntu 24.04:
 
 ```sh
 sudo apt install build-essential curl \
@@ -220,17 +217,90 @@ runner (`scripts/ci/x86-user-boot.sh`), with programs built from the tree and
   isn't possible, use [software mode](#linux-android-in-software-mode).
 - `emu` moves to software mode by itself when it can't use KVM, and says why. `-accel on`
   makes that an error instead. `-accel off` picks software mode even with KVM.
-- `EMU_X86_BOARD=qemu` runs the guest in QEMU on KVM, as v0.5.1 did. It stays for one release, and needs
-  [a QEMU](#in-qemu-instead).
+- `EMU_X86_BOARD=qemu`, or anything in `EMU_QEMU`, ends the start with an error: `emu` has no QEMU
+  any more ([v0.6.0](#in-qemu-with-v060) was the last with one). Unset both.
 - Frames are drawn on the CPU by simee's lavapipe. If `emu` says a library for it is missing it uses
   SwiftShader, which is slower; the packages are in
   [android.md](android.md#rendering-modes).
 - With no display, `CI` set or `-no-window`, a phone boots at 540x960 and 30 Hz, as in software mode;
   `emu -avd NAME -profile full` keeps the AVD's own screen.
-- Images need API 35 or newer. Of API 34's, Automotive with Google APIs and google-xr boot; `emu` refuses the
-  others and says why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
+- Images need API 34 or newer. Of API 34's, `emu` refuses Automotive with the Play Store and older phone images, and says
+  why ([android.md](android.md#api-34-on-x86-64-linux)). arm64 images are refused.
 - arm64 Linux with KVM is a different board that no Android image has been booted on yet
   ([android.md](android.md#linux-hosts-with-kvm)).
+
+## Linux: a container image
+
+Each release from v0.7.0 on has an image, `ghcr.io/auto-mobile-oss/simee:VERSION` (`0.7.0`, say), which needs no
+sign-in to pull. Name a version: there is no `latest` tag. It is for x86_64 Linux hosts with KVM and holds `simee`,
+`emu` and the libraries the renderer links to, on Ubuntu 24.04. It has no QEMU: `emu` runs the guest on its own x86 board.
+
+It holds none of Google's packages either. platform-tools, the system image and Google's renderer come under the
+[Android Software Development Kit License](https://developer.android.com/studio/terms), which each user accepts
+for themselves and which doesn't let simee pass copies on, so the first start downloads them into your volume, and
+only with `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1`. Without it, that start stops and names the license.
+
+```sh
+docker run -d --name simee --device /dev/kvm --group-add "$(stat -c %g /dev/kvm)" \
+  --cap-drop ALL --security-opt no-new-privileges --stop-timeout 60 \
+  -v simee-data:/data -e SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1 \
+  ghcr.io/auto-mobile-oss/simee:VERSION
+docker logs -f simee                  # the first start downloads; then "simee API on /data/state/simee.sock"
+docker exec simee simee create Pixel --platform android --system-image 36
+docker exec simee simee boot Pixel
+docker exec simee adb devices
+```
+
+| Flag | Why |
+| --- | --- |
+| `--device /dev/kvm` | The guest's CPU. Without it devices run on simee's own x86-64 CPU, which is [much slower](#linux-android-in-software-mode), and the log says so |
+| `--group-add "$(stat -c %g /dev/kvm)"` | The image runs as uid 1000, not root, and `/dev/kvm` belongs to the host's `kvm` group |
+| `-v simee-data:/data` | The SDK (`/data/sdk`), the AVDs (`/data/avd`), and simee's state with the MCP token (`/data/state`). A bind mount works too: its folder has to be writable by uid 1000 |
+| `--stop-timeout 60` | `docker stop` ends the server, then each device in order. Docker kills whatever still runs after 10 s by default |
+
+It needs no `--privileged` and no added capability. The container's command is one of:
+
+- `serve` (the default): `simee serve`, the API on a socket inside the container, for `docker exec`.
+- `mcp` with its flags: [the MCP server](mcp.md#over-http). Its authentication is the same as outside a container: a
+  published port needs `--http 0.0.0.0:8377`, which simee refuses without TLS (or `--insecure-remote`), and refuses
+  with `--no-auth`. Every request needs the token in `/data/state/mcp-token`. Add `-p 127.0.0.1:8377:8377` to keep
+  the port on the host:
+
+  ```sh
+  docker run ... -p 127.0.0.1:8377:8377 ghcr.io/auto-mobile-oss/simee:VERSION mcp --http 0.0.0.0:8377 --tls-self-signed
+  docker exec simee cat /data/state/mcp-token              # the bearer token
+  docker exec simee cat /data/state/mcp-tls-cert.pem       # the certificate for clients to trust, for https://localhost:8377/mcp
+  ```
+
+- any other command, such as `simee doctor` or `bash`, which runs as given and downloads nothing.
+
+`SIMEE_PROVISION_API` (`36`) and `SIMEE_PROVISION_TAG` (`google_apis`) name the system image a start installs if the
+volume lacks it. With `SIMEE_PROVISION_API=none` a start downloads nothing, for a volume that has an SDK already.
+
+Limits:
+
+- x86_64 (amd64) only: there is no arm64 image, and no Android image has been booted on arm64 KVM. What
+  [KVM on Linux](#linux-android-with-kvm) says about images and rendering applies here.
+- The host's kernel has to be Linux 4.13 or newer, and 5.16 or newer for `clock` to move the guest's time.
+- Without `/dev/kvm`, simee's own CPU needs memory it can run code from (`memfd_create`, `vm.memfd_noexec` 0 or 1), and
+  a CPU with [the instructions it needs](#hosts-that-cant-run-android). Where a container policy or the host denies
+  one, `serve` and `mcp` stop at once with the reason, and download nothing. Pass `/dev/kvm`, or lift the restriction.
+- `adb` and the emulator ports listen on the container's own loopback. Use `docker exec` or MCP; a host's `adb`
+  can't reach the devices.
+- One container per volume at a time.
+- It has been run with Docker only, not with Podman or on Kubernetes.
+
+The `Container image` workflow (`.github/workflows/oci-image.yml`) boots API 36 with these flags on a KVM runner,
+for every release and every change to the image (`scripts/ci/oci-image.sh`).
+
+To build the image yourself ([packaging/oci](../packaging/oci/Dockerfile)), from the archive of v0.6.0 or newer, or one that a run
+of release.yml or a build from main made:
+
+```sh
+# In the simee source tree, with the archive and its .sha256 in ./dist. Needs BuildKit, the default since Docker 23.
+docker build -t simee:VERSION --build-context dist=dist \
+  --build-arg ARCHIVE=simee-vVERSION-x86_64-unknown-linux-gnu.tar.gz packaging/oci
+```
 
 ## Linux: Android in software mode
 
@@ -239,8 +309,8 @@ This is for x86_64 hosts without a usable `/dev/kvm`; with one, follow
 `emu -provision` picks `x86_64` on its own there.
 
 **Booting needs no KVM, no GPU and no QEMU**: a cloud VM or CI machine works, only slowly. `emu` runs the guest on
-simee's own x86-64 CPU, a translator inside its own process, and draws frames on the CPU. This is from the release
-after v0.5.1, which still needs QEMU here, so until then install from main. The steps are the ones for KVM without
+simee's own x86-64 CPU, a translator inside its own process, and draws frames on the CPU. v0.5.1 and older
+still need a QEMU here. The steps are the ones for KVM without
 the `kvm` group. On Ubuntu 24.04:
 
 ```sh
@@ -261,60 +331,51 @@ removed, through `simee tooling setup` in place of `emu -provision`. This exact 
 
 What to know before you rely on it ([all of it](android.md#limits-of-simees-own-cpu)):
 
-- **Three crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 3.2 hours of
-  continuous use the API 36 Play Store image crashed once in WebView and once in the garbage collector of Android's
-  runtime, in the Google app. KVM beside it had no crash, nor had API 36 `default` and Google TV on this CPU.
-  `system_server` crashed once after a first boot of the API 35 image with 16 KB pages, and Android restarted it.
-- **Automotive images of API 34 and 35 boot, but their launcher and other apps crashed in a second boot**
-  ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). QEMU doesn't run them at all.
-- **Some things are slower than in the QEMU that ran the guest before**: starting programs from `adb shell` (`getprop`,
-  `pm`, `am`, `dumpsys`) and the stock path of `observe`, the first run of new code, random memory loads and
-  setting memory, page faults and `mprotect`, and some Java work (maps, sorting, first runs). Boots, frames while
-  scrolling, file transfers and installs are faster, and memory and idle CPU lower. No quiet host has measured either yet
-  ([what is owed](benchmarks-pending.md)).
+- **Three crashes are unexplained** ([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)): in 345 rounds of
+  continuous use the API 36 Play Store image crashed once in WebView, once in Google Maps and once in the garbage collector of
+  Android's runtime, in the Google app. KVM beside it had no crash in 401 rounds, nor had API 36 `default` and Google TV on this CPU.
+- **The API 35 image with 16 KB pages crashes now and then, on KVM too**: Android's own programs did in 5 of 18 first boots here
+  and in 7 of 18 on KVM.
+- **Automotive images of API 34 and 35 boot and draw, but on a slow host their car and audio services can time out** and take
+  the launcher and other apps down ([#5402](https://github.com/auto-mobile-oss/simee/issues/5402)). Those limits can't be changed.
+- **Some things are slower than in the QEMU that ran the guest before v0.6.0**: code that another process has run before, in a program
+  that starts, random loads in a large area of memory, some interpreters, and starting programs from `adb shell`
+  (`getprop`, `pm`, `dumpsys`). Boots, frames while scrolling, app starts, file transfers and installs are faster, and memory and idle
+  CPU lower. The numbers are [from shared hosted machines](benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
+  a quiet host's are [owed](benchmarks-pending.md).
 - **The console's `clock` changes and `profile start` don't work** without KVM.
-- The host's CPU needs SSE4.2, POPCNT and CMPXCHG16B. On one without, `emu` says so and uses QEMU.
-- `EMU_X86_BOARD=qemu` goes back to QEMU, for one release, as below.
+- `EMU_X86_CPU=interpreter` runs the guest without translated code. It is for finding mistakes, not for use: a test kernel took
+  about 47 s to its first program's line, against 1.0 s with translated code.
 
-### In QEMU instead
+### Hosts that can't run Android
 
-For a crash or a slowdown that QEMU doesn't have. Set the variable for every command, so export it:
+Without a usable `/dev/kvm`, simee's own CPU has to be able to run on the host. Where it can't, `emu` stops with both reasons
+before it starts anything. Access to `/dev/kvm` is always a fix, and the fastest one
+([how](#linux-android-with-kvm)). The others:
+
+| What the host lacks | Without KVM, the fix |
+| --- | --- |
+| A CPU with SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT and CMPXCHG16B | In a virtual machine, another CPU type for it: `host` or `x86-64-v2-AES` in Proxmox, whose `kvm64` type lacks some of them, or `host-passthrough` in libvirt. A real CPU without them can't run it |
+| A system that lets a process run code from a memory file | `sysctl vm.memfd_noexec=0` (or 1), as root on the host. Nobody inside a container can set it. A security policy may refuse it too |
+
+A host with none of these fixes stays on v0.6.0, the last version with QEMU. That v0.6.0 runs a guest on a virtual machine
+with a CPU type such as `kvm64` follows from its code; it wasn't tried.
+
+### In QEMU, with v0.6.0
 
 ```sh
+cargo install --locked --git https://github.com/auto-mobile-oss/simee --tag v0.6.0 simee simee-emu
 export EMU_X86_BOARD=qemu
 emu -provision 36 -tag google_apis     # fetches a QEMU too
 emu -accel-check                       # says which QEMU runs the guest, and on what
 simee boot Pixel
 ```
 
-- With the variable set and no usable QEMU found, `emu -provision` fetches the prebuilt, patched QEMU 11.1.3 of
-  auto-mobile-oss/qemu's release `simee-2026.12.24.1` (about 57 MB, SHA-256 checked against
-  `crates/emu-sdk/qemu-pin.txt`) into `<sdk>/simee/qemu/`, and `emu` passes its `share/qemu` with `-L`. It needs x86_64
-  Linux and glibc 2.35 or newer (Ubuntu 22.04's); on an older or musl host provisioning says so and the build below is
-  the way. A download that fails is a warning: the image and the AVD are still made, and `emu -provision` again
-  retries. `SIMEE_QEMU_BASE_URL` mirrors the download.
-- **QEMU has to be 11.1 or newer.** Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
-  guest). To build one, run `export EMU_QEMU=$(scripts/qemu-build.sh)` in the simee source tree: it downloads the
-  pinned release (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
-  checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
-  missing.
-- `emu` takes the QEMU that `EMU_QEMU` names, then a new enough `qemu-system-x86_64` on the `PATH`, then the one
-  `emu -provision` installed. `simee` starts `emu`, so keep the variables exported in the shell that runs
-  `simee boot`. Without `EMU_X86_BOARD=qemu` none of them is used.
-- Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
-  says how to get one, or which QEMU they found and that 11.1 is the minimum.
+[That version's docs/install.md](https://github.com/auto-mobile-oss/simee/blob/v0.6.0/docs/install.md#in-qemu-instead) has what it asks of
+the host and how to build its QEMU. Unset `EMU_X86_BOARD` and `EMU_QEMU` before you go to a newer version, which refuses both.
 
-v0.5.1 always works this way without KVM, with no variable. There, build QEMU or let `emu -provision` fetch it. Build
-v0.5.1 from source on Ubuntu 24.04 (`cargo install --locked simee simee-emu`): its archive has a `simee` that needs
-glibc 2.43 and stops with ``version `GLIBC_2.43' not found``
-([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. Its `emu -provision` also needs `unzip`.
-
-QEMU was measured at 168 s for a boot to `sys.boot_completed` on an 8 GiB 4-vCPU Xeon VM (2026-11-26). The first boot of
-a walk through v0.5.1's steps, on a clean Ubuntu 24.04 with 4 vCPUs and 4 GB (2026-12-15, for orientation only), took
-7 min 34 s and left about 6.5 GB on the disk: 3.8 GB in `~/Android` (image and renderer), 1.0 GB for the AVD, 0.5 GB of
-QEMU, 1 GB of Rust. The QEMU build needs a few GB more while it runs. Numbers are in
-[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), the design in
-[android.md](android.md#in-qemu).
+QEMU was measured at 168 s for a boot to `sys.boot_completed` on an 8 GiB 4-vCPU Xeon VM (2026-11-26). Numbers are in
+[benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm).
 
 ## Linux: the desktop
 

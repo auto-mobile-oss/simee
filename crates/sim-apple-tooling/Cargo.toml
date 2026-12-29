@@ -41,6 +41,8 @@ libc.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true
+# `script::write_script`: a fake `curl`.
+sim-core = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

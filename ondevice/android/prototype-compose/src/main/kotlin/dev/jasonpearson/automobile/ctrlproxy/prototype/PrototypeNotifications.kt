@@ -44,10 +44,13 @@ sealed interface PrototypeNotificationStyle {
   ) : PrototypeNotificationStyle
 }
 
-/** A null [fraction] is indeterminate. */
-data class PrototypeNotificationProgress(val fraction: Double?)
+/**
+ * A null [fraction] is indeterminate. [promote] asks Android 16 for a live update: a chip in the
+ * status bar and a place at the top of the shade and on the lock screen.
+ */
+data class PrototypeNotificationProgress(val fraction: Double?, val promote: Boolean = false)
 
-/** One `notifications.post` with its arguments resolved. */
+/** One `notifications.post` or `.schedule` with its arguments resolved. */
 data class PrototypeNotificationRequest(
   val prototypeId: String,
   val id: String,
@@ -63,6 +66,8 @@ data class PrototypeNotificationRequest(
   val progress: PrototypeNotificationProgress? = null,
   val silent: Boolean = false,
   val ongoing: Boolean = false,
+  /** The arguments this was read from; a scheduled notification is kept as these. */
+  val args: JsonObject = JsonObject(emptyMap()),
 ) {
   /** The asset ids this notification shows. */
   val images: Set<String>
@@ -96,10 +101,17 @@ data class PrototypeNotificationRequest(
         actions = args.objects("actions").map(::action),
         progress =
           (args["progress"] as? JsonObject)?.let {
-            PrototypeNotificationProgress((it["value"] as? JsonPrimitive)?.doubleOrNull)
+            PrototypeNotificationProgress(
+              (it["value"] as? JsonPrimitive)?.doubleOrNull,
+              it.flag("promote") == true,
+            )
           },
         silent = args.flag("silent") == true,
-        ongoing = args.flag("ongoing") == true,
+        // Android promotes only what is ongoing.
+        ongoing =
+          args.flag("ongoing") == true ||
+            (args["progress"] as? JsonObject)?.flag("promote") == true,
+        args = args,
       )
 
     private fun action(entry: JsonObject) =
@@ -151,20 +163,32 @@ data class PrototypeNotificationEntry(
   val actions: List<String> = emptyList(),
   /** Milliseconds since the epoch. */
   val postedAt: Long = 0,
+  /** The system shows it as a live update. */
+  val promoted: Boolean = false,
+)
+
+/** One scheduled notification that isn't due yet. */
+data class PrototypeNotificationPending(
+  val id: String,
+  val group: String?,
+  /** Milliseconds since the epoch. */
+  val fireAt: Long,
 )
 
 data class PrototypeNotificationSnapshot(
   val permission: PrototypePermissionState = PrototypePermissionState.UNAVAILABLE,
   val blockedChannels: Set<String> = emptySet(),
   val posted: List<PrototypeNotificationEntry> = emptyList(),
+  val pending: List<PrototypeNotificationPending> = emptyList(),
 )
 
-/** What the user did with a notification. */
+/** What the user did with a notification, or that a scheduled one came. */
 enum class PrototypeNotificationOccurrence(val event: String) {
   OPENED("notifications.opened"),
   ACTION("notifications.action"),
   REPLY("notifications.reply"),
   DISMISSED("notifications.dismissed"),
+  SCHEDULED_FIRED("notifications.scheduledFired"),
 }
 
 data class PrototypeNotificationResponse(
@@ -189,9 +213,20 @@ interface PrototypeNotificationSource {
 
   fun snapshot(prototypeId: String): PrototypeNotificationSnapshot
 
-  /** [images] holds the encoded bytes of the request's assets that exist. */
+  /**
+   * [images] holds the encoded bytes of the request's assets that exist. A scheduled notification
+   * with the same id is forgotten.
+   */
   fun post(request: PrototypeNotificationRequest, images: Map<String, ByteArray>)
 
+  /** Posts [request] in [delayMs], also when the app's process has ended by then. */
+  fun schedule(
+    request: PrototypeNotificationRequest,
+    images: Map<String, ByteArray>,
+    delayMs: Long,
+  )
+
+  /** Removes posted and scheduled notifications. */
   fun cancel(prototypeId: String, ids: Set<String>)
 
   fun close()

@@ -50,6 +50,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The performance store: files on the host, keyed by device id (#664). A `device` given as a
     // name lists the simulators through the service to find its id (#4544); a UDID or none doesn't.
     "perf_series",
+    "perf_watch",
     "perf_metrics",
     "perf_records",
     "perf_record",
@@ -89,19 +90,29 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "sdk_request",
     // A prototype spec as code, on the host (#2533).
     "prototype_export",
+    // A prototype spec run in this process (#4061).
+    "prototype_run",
     // Reads clip files and the benchmarks file (#3605).
     "demo_list",
     "demo_render",
     // A build on the host; the simulator it may name is only `xcodebuild`'s destination (#4784).
     "build_app",
+    // An app on the iOS runtime's libraries, with no simulator.
+    "host_app",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
+    "session_status",
+    "session_watch",
+    "device_incidents",
     "sessions",
     // The host's inspection CA: simee's state directory (#1372).
     "inspect_ca",
@@ -121,7 +132,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
 /// names a device (`scene_set` resolves its `device` and `devices`): either way is right, as long as
 /// a connection is on the call's set.
 pub(crate) const WHEN_SIMULATORS_RUN: &[&str] =
-    &["devices_usage", "scene_set", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
+    &["devices_usage", "scene_set", "farm_status", "ready", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {

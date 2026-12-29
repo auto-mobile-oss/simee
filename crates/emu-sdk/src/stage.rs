@@ -281,7 +281,10 @@ impl Moves {
         let mut all = true;
         for (from, to) in self.0.into_iter().rev() {
             if let Err(e) = std::fs::rename(&to, &from) {
-                eprintln!("warning: could not move {} back to {} ({e}); move it by hand", to.display(), from.display());
+                sim_core::serve_log::warn(
+                    "emu_sdk",
+                    &format!("warning: could not move {} back to {} ({e}); move it by hand", to.display(), from.display()),
+                );
                 all = false;
             }
         }
@@ -531,7 +534,10 @@ impl Sdk {
         } else {
             let _ = std::fs::write(scratch.0.join(KEPT), "an undo failed: move what is here back by hand, then delete this directory\n");
             let kept = scratch.keep();
-            eprintln!("warning: {} holds what could not be moved back; it is kept until you move it by hand", kept.display());
+            sim_core::serve_log::warn(
+                "emu_sdk",
+                &format!("warning: {} holds what could not be moved back; it is kept until you move it by hand", kept.display()),
+            );
         }
         e
     }
@@ -763,11 +769,14 @@ impl Sdk {
             std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
         };
         if let Err(e) = write() {
-            eprintln!(
-                "warning: could not record the {} of {} in {} ({e})",
-                if entry.action == Action::Apply { "apply" } else { "rollback" },
-                entry.package,
-                path.display()
+            sim_core::serve_log::warn(
+                "emu_sdk",
+                &format!(
+                    "warning: could not record the {} of {} in {} ({e})",
+                    if entry.action == Action::Apply { "apply" } else { "rollback" },
+                    entry.package,
+                    path.display()
+                ),
             );
         }
     }

@@ -166,3 +166,12 @@ fn a_toggle_set_to_a_state_is_replayed_to_that_state() {
     assert!(r.warnings().is_empty(), "{:?}", r.warnings());
     assert!(matches!(&replayed(&r)[1].2, Some(Resolve::Element { checked: Some(false), .. })));
 }
+
+/// #5518: a plan file is written to be kept and shared.
+#[test]
+fn a_link_marked_secret_is_left_out_of_the_plan() {
+    let link = json!({"url": "app://login/hunter2", "secret": true});
+    let r = recorded(PlanPlatform::Android, &[("open_url", link), ("open_url", json!({"url": "app://home", "secret": false}))]);
+    assert_eq!((r.calls(), r.warnings().len()), (1, 1));
+    assert!(r.warnings()[0].contains("marked `secret`") && !r.warnings()[0].contains("hunter2"), "{:?}", r.warnings());
+}

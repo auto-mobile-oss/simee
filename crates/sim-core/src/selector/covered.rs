@@ -104,6 +104,8 @@ fn synthetic(frame: &ObserveFrame, record: &Value, e: usize) -> Option<Window> {
         actions: Vec::new(),
         order: 0,
         native: Default::default(),
+        automobile: Default::default(),
+        extras: Default::default(),
         children: nodes,
     };
     Some(Window { id: -1 - i64::try_from(e).ok()?, root: Some(root), incomplete: None, ..own.clone() })

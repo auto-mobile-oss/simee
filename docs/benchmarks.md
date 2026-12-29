@@ -43,29 +43,40 @@ emu's rows measured on a Mac (M3 Max) up to 2026-12-26 ran Google's prebuilt ren
 there. Since then emu on Apple silicon loads simee's own build of it (#2102). The two haven't been compared
 yet ([pending](benchmarks-pending.md)); `SIMEE_RENDERER_SOURCE=prebuilt` runs a script on Google's again.
 
+emu's Android rows up to 2026-12-28 ran with `-disk-cache unsafe`, the default then: a guest's flush never waited for the drive.
+Since then it does once a device's first boot is over (`auto`, #3273). The rows with a first boot, an `adb install` or a disk write in
+them are due a rerun on a quiet host ([pending](benchmarks-pending.md)): the cold boots of
+[API 36](#android-emu-against-the-sdk-emulator), [API 29 and 30's first boots](#api-29-and-30-first-boots-and-idle-host-cpu), the cold
+boot of [software mode on KVM](#android-software-mode-on-kvm-githubs-x86_64-runner), and the first boots, installs and disk writes under
+[shared hosted machines](#shared-hosted-machines). `SIMEE_DISK_CACHE=unsafe` runs a script the old way.
+
+The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which graphics it used, and most likely compare
+its software graphics with emu on the host GPU ([which rows, and why](#which-graphics-the-sdk-emulator-used)).
+
 | Benchmark | simee | Baseline (stock tool, unless it says simee) | Host, date | Reproduce |
 | --- | --- | --- | --- | --- |
-| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB | SDK emulator 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
-| [Android boot, API 29](#api-29-gles-over-the-goldfish-pipe) | 4.8 s warm | SDK emulator 6.4 s | M3 Max, 2026-11-26 | `scripts/bench/android-boot.sh --image …android-29/default…` |
-| [First boots and idle CPU, API 29/30](#api-29-and-30-first-boots-and-idle-host-cpu) | 2.9% / 2.1% of a core idle | SDK emulator 5.4% / 3.7% | M3 Max, 2026-11-26 | `scripts/bench/android-idle.sh` |
+| [Android boot, API 36](#android-emu-against-the-sdk-emulator) | 9.5 s cold, 3.5 s warm, 2.09 GB | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 22.9 s, 17.1 s, 3.78 GB | M3 Max, 2026-11-24 | `scripts/bench/android-boot.sh --snapshot` |
+| [Android boot, API 29](#api-29-gles-over-the-goldfish-pipe) | 4.8 s warm | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 6.4 s | M3 Max, 2026-11-26 | `scripts/bench/android-boot.sh --image …android-29/default…` |
+| [First boots and idle CPU, API 29/30](#api-29-and-30-first-boots-and-idle-host-cpu) | 2.9% / 2.1% of a core idle | SDK emulator, [graphics not recorded](#which-graphics-the-sdk-emulator-used), 5.4% / 3.7% | M3 Max, 2026-11-26 | `scripts/bench/android-idle.sh` |
 | [Idle host CPU, the NAT](#idle-host-cpu) | 5.9% of a core | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode idle` |
 | [NAT throughput](#idle-host-cpu) | 610 MB/s up, 2.1 GB/s down | not measured | M3 Max, 2026-11-25 | `scripts/bench/android-net.sh --mode throughput` |
-| [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
-| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320` |
-| [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"` |
-| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
-| [Software mode, `emu -avd`](#software-mode-through-emu--avd) (guest in QEMU, not today's default) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android`, with `EMU_X86_BOARD=qemu` |
-| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
+| [Frame pacing](#frame-pacing) | 0% / 0.25% janky | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), 5.6% / 6.2% | M3 Max, 2026-11-25 | `scripts/bench/android-frames.sh --device tablet\|phone` |
+| [Software mode on KVM, API 36 x86_64](#android-software-mode-on-kvm-githubs-x86_64-runner) (emu on its QEMU board, not today's default) | 28.8 s cold, 16.6 s warm, 2.27 GB | SDK emulator 37.3.10 30.3 s, 19.2 s, 3.00 GB | GitHub `ubuntu-latest` VM (4-vCPU Xeon 8573C), 2026-11-27 | `EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320`, at tag v0.6.0 |
+| [Software mode, CPU model](#android-software-mode-linux-without-kvm) (plain QEMU) | zygote 49.4 s | | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "tcg:…"`, at tag v0.6.0 |
+| [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) (guest in QEMU, not today's default) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"`, at tag v0.6.0 |
+| [Software mode, `emu -avd`](#software-mode-through-emu--avd) (guest in QEMU, not today's default) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android`, with `EMU_X86_BOARD=qemu`, at tag v0.6.0 |
+| [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) (guest in QEMU, not today's default) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --qemu <qemu-system-x86_64> --rounds 3 --arms "default lcd540 vsync30 lite shipped"`, at tag v0.6.0 (the software-lite numbers are the `shipped` arm) |
 | [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; Hive worker cold build 179 s, test run 173 s; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 and 2026-12-04 | `scripts/bench/cloud-host.sh`, `scripts/bench/cargo-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
+| [Prototype spec to first frame, host ART](#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729) | small app 730 ms, team chat 944 ms; a patch while it runs 13.7 ms, 70.4 ms | no stock tool | M3 Max, 2026-12-28 | `scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch …` |
 | [iOS boot](#ios-simee-against-simctl) | 15.5 s first, 2.3 s later | `simctl` 18.9 s, 2.3 s | M3 Max, 2026-11-24 | `scripts/bench/ios-boot.sh` |
 | [iOS farm, default and slim](#ios-simee-against-simctl) | slim: 8 of 8 in 392 s, 1158 MB | simee default profile: 5 of 8, 2176 MB | M3 Max, 2026-11-24 | `scripts/bench/ios-farm.sh` |
 | [iOS settle, slim profile](#ios-simee-against-simctl) | 4 clones in 43 s | simee before: 229 s | M3 Max, 2026-11-26/27 | `scripts/bench/ios-settle.sh`, `ios-farm.sh` |
 | [iOS slim profile, 62 or 74 jobs](#ios-the-slim-profiles-jobs-62-against-74) | 20.1 s settled | simee, 62-job profile: 33.2 s | M3 Max, 2026-11-27 | `scripts/bench/ios-settle.sh --baseline …` |
 | [Time per automation step](#ios-simee-against-simctl) | tap 63.4 ms (60 ms hold, the old default), screenshot 24.5 ms | simee before: 137.5, 99.7 ms | M3 Max, 2026-11-26 | `scripts/bench/api-steps.sh` |
 | [Screenshot as a command](#ios-simee-against-simctl) | 36 ms via `simee serve` | `simctl io screenshot` 601 ms | M3 Max, 2026-11-26 | `scripts/bench/ios-command.sh` |
-| [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
+| [Screenshot as a command, Android](#screenshot-as-a-command-android) | 20.1 ms via `simee serve`, 18.3 ms in its own process | SDK emulator, likely [software graphics](#which-graphics-the-sdk-emulator-used), `adb exec-out screencap` 562.7 ms | M3 Max, 2026-12-07 | `scripts/bench/android-command.sh --rounds 5 --calls 10` |
 | [Frame pacing, iOS](#frame-pacing-ios) | 7.5% janky (home-screen swipes, iPhone 17, iOS 27.2) | none: Xcode 27 ships no Simulator.app | M3 Max, 2026-12-07 | `scripts/bench/ios-frames.sh --rounds 5 --runs 3 --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-2` |
 | [HTTPS inspection, per request](#https-inspection-per-request) | new host, first byte 0.711 ms; open connection 40.3 us; 64 MiB at 1299 MB/s | direct 0.312 ms, 19.3 us, 4236 MB/s; tunnel (inspection off) 0.423 ms, 33.0 us, 3643 MB/s | M3 Max, 2026-12-07 | `scripts/bench/proxy-tls.sh --rounds 5` |
 | [Emulator internals](#emulator-internals) | before/after rows | | various | see the section |
@@ -77,6 +88,7 @@ yet ([pending](benchmarks-pending.md)); `SIMEE_RENDERER_SOURCE=prebuilt` runs a 
 | [iOS input defaults](#ios-input-defaults) | tap 12.6 ms (10 ms hold; the default is 40 ms since 2026-12-24, not timed again), type 20 chars 121 ms | simee before: 64.5, 749 ms | M3 Max, 2026-11-27 | `ios-api.py --suite input` (timings) |
 | [iOS app preferences](#ios-app-preferences) | read 0.11 ms | | M3 Max, 2026-11-27 | `ios-api.py --suite prefs` (reads) |
 | [iOS memory tools](#ios-memory-tools) | `mem_vmmap` 0.60 s … `mem_leaks` 2.30 s | | M3 Max, 2026-11-27 | `ios-api.py --suite mem` |
+| [An iOS app without a simulator](#ios-an-app-without-a-simulator-experimental) (`host-app`, experimental) | first frame 0.53 s, picture 2.71 s, 58 MB in all | simulator already booted (`simctl`): 0.45 s, 0.85 s, 2,745 MB | M3 Max, 2026-12-29 | `scripts/bench/ios-first-frame.sh --rounds 5` |
 | [Desktop: Metal against wgpu](#desktop-runes-native-metal-backend-against-wgpu) | | | M3 Max, 2026-11-27 | no script (below) |
 | [CLI cold start](#cli-cold-start) | forwarded `screenshot` 4.66 ms, `--version` 3.48 ms | simee before: 6.62, 3.56 ms | Linux VM (cloud), 4-vCPU Xeon, 2026-12-10 | `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline …` |
 | [MCP server](#mcp-server) | 1 crate | `rmcp`: 75 crates, 41 s build | Linux VM, 2026-11-26 | `scripts/bench/mcp-build.sh` |
@@ -92,7 +104,8 @@ These runs predate emu's Vulkan-only renderer (2026-11-25), which shortened a ph
 and lowered its peak memory on another AVD ([internals](#emulator-internals)); this table is due
 a rerun with it. It is also older than a month on 2026-12-24 (AGENTS.md's rerun rule) and than the
 stock release now in use on Linux (37.3.10); the rerun is #3271, and nothing here is re-dated until
-it runs.
+it runs. The SDK emulator ran with `-no-window` and no `-gpu`, so most likely on
+[software graphics](#which-graphics-the-sdk-emulator-used); emu used the host GPU.
 
 - **Cold:** a new AVD's first boot (no userdata yet: emu formats and encrypts `/data`).
 - **Warm:** a later boot of the same AVD. The SDK emulator runs with `-no-snapshot-load`; emu
@@ -124,11 +137,20 @@ counts each page once is `footprint`, which the farm table below is due to publi
 These replace the 2026-11-22 run, whose 1.67 GB peak memory for emu (against 5.09 GB) did not
 hold up when remeasured.
 
+### Which graphics the SDK emulator used
+
+The SDK emulator's rows measured on a Mac up to 2026-12-26 don't record which
+graphics it used, and most likely compare its software graphics with emu on the host GPU ([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+None of the recorded commands passes `-gpu`. Without it, 37.2.13.0 picks lavapipe and SwANGLE, which draw on the CPU: on
+API 36 with or without a window, and on API 30 without one (its log, one boot each on an M3 Max, 2026-12-26; API 29
+wasn't checked). With `-gpu host` it uses the Mac's GPU. No row here has been measured that way yet.
+
 ### API 29 (GLES over the goldfish pipe)
 
 One API 29 `default` arm64 AVD (2 GB, 720x1280), same host (Apple silicon Mac, 16 CPUs, macOS
 26.6), 2026-11-26, SDK emulator 37.2.13.0. Warm boots (the AVD had booted before under both),
-medians of 3, emu and stock alternating; host load average 21–30 during the runs.
+medians of 3, emu and stock alternating; host load average 21–30 during the runs. The SDK emulator had no
+`-gpu`, and [which graphics it used](#which-graphics-the-sdk-emulator-used) wasn't recorded.
 
 ```bash
 scripts/bench/android-boot.sh --image system-images/android-29/default/arm64-v8a --lcd 720x1280@320
@@ -184,7 +206,8 @@ after midnight). Every boot is a first boot (`-wipe-data`), all with `-no-window
 0.5 s). Each device then sits 120 s, and idle host CPU is the emulator's process tree's CPU time
 over the next 120 s (`ps -o time`). Other lanes' work put the 1-minute load between 5 and 48
 during the boots and idle windows (one idle window ended at 109; its numbers are in line with the
-others).
+others). The SDK emulator had no `-gpu`: on API 30 that is most likely
+[software graphics](#which-graphics-the-sdk-emulator-used), and on API 29 it wasn't checked.
 
 ```bash
 scripts/bench/android-idle.sh                                                     # API 29 default
@@ -274,6 +297,9 @@ host load average 4–7. emu with GL is the same build with `EMU_RENDERER_GL=1`,
 the Vulkan-only renderer. Host CPU is emu's process over the run; the stock emulator's runs in a
 child process the script doesn't track.
 
+Don't read the SDK emulator's rows as its best: how it was started wasn't recorded, and unless it was given
+`-gpu host` it most likely drew on the CPU ([software graphics](#which-graphics-the-sdk-emulator-used)), while emu drew on the GPU.
+
 ```bash
 scripts/bench/android-frames.sh --device tablet          # and --device phone: both tools, warm boots; 3 alternating runs each
 scripts/android-jank.sh emulator-<port> [emulator pid]     # one run on a booted device, one key=value line
@@ -286,10 +312,10 @@ need a build from before the Vulkan-only renderer (2026-11-25) as the emu arm.
 | --- | --- | --- | --- | --- |
 | Pixel Tablet, 2560×1600 | emu | 0% (0, 0.56, 0) | 5 / 6 ms | 49% of a core |
 | | emu with GL | 9.5% (9.5, 9.9, 8.7) | 22 / 48 ms | 96% |
-| | SDK emulator | 5.6% (5.9, 5.5, 5.6) | 18 / 23 ms | |
+| | SDK emulator, likely software graphics | 5.6% (5.9, 5.5, 5.6) | 18 / 23 ms | |
 | Phone, 1080×2400 | emu | 0.25% (0.25, 0.13, 0.25) | 5 / 5 ms | 33% |
 | | emu with GL | 5.0% (6.1, 5.0, 5.0) | 14 / 31 ms | 63% |
-| | SDK emulator | 6.2% (8.4, 5.7, 6.2) | 18 / 30 ms | |
+| | SDK emulator, likely software graphics | 6.2% (8.4, 5.7, 6.2) | 18 / 30 ms | |
 
 Both display at 60 Hz. The stock emulator's tablet rendered about 1350 frames over the swipes and
 emu's about 530; emu with the guest on stock's GLES driver (`EMU_GUEST_EGL=emulation`) rendered
@@ -324,7 +350,7 @@ refused as noisy (p99 spread from two early runs), and is not used.
 
 This is emu's QEMU board, not what emu runs on KVM today. Since #4826 that is simee's own x86 board,
 which has no publishable numbers yet ([benchmarks-pending.md](benchmarks-pending.md));
-`EMU_X86_BOARD=qemu` picks the board measured here.
+[v0.6.0](https://github.com/auto-mobile-oss/simee/tree/v0.6.0) was the last release with the board measured here.
 
 Software mode with QEMU on the host's KVM (`-accel kvm -cpu host`, the default there at the time)
 against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
@@ -332,7 +358,7 @@ against the SDK emulator 37.3.10 on the same KVM, on a GitHub-hosted
 (kernel 7.0, Azure), 2026-11-27, simee 4605415. API 36 `default` x86_64 image, 720x1280@320, 4
 vCPUs and 2 GB per AVD, a new AVD each round (`-no-golden`), the arms' order alternating, medians
 of 3 rounds ([run 46070750188](https://github.com/auto-mobile-oss/simee/actions/runs/46070750188), the
-`Software mode` workflow's kvm leg; a manual or main run repeats it):
+`Software mode` workflow's kvm leg, which is gone; the command repeats it at tag v0.6.0):
 
 ```bash
 EMU_X86_BOARD=qemu scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --lcd 720x1280@320
@@ -362,9 +388,9 @@ VM, so absolute times move between runs; the comparison is within one run.
 ## Android: software mode (Linux without KVM)
 
 Everything in this section ran the guest's CPU in QEMU, not what emu runs without KVM today. Since #4841
-that is simee's own x86-64 CPU, which has no publishable numbers yet
-([benchmarks-pending.md](benchmarks-pending.md)). With `EMU_X86_BOARD=qemu` in the environment, `emu` runs what was
-measured here.
+that is simee's own x86-64 CPU, whose numbers so far are [from shared hosted machines](#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841);
+a quiet host's are [owed](benchmarks-pending.md). [v0.6.0](https://github.com/auto-mobile-oss/simee/tree/v0.6.0) was the last release with a guest in QEMU, and
+every command in this section is for that tag, with `EMU_X86_BOARD=qemu` in the environment for `emu`.
 
 The CPU decision for hosts with no hardware virtualization
 ([#55](https://github.com/auto-mobile-oss/simee/issues/55)), measured on its motivating host: a
@@ -549,7 +575,7 @@ launcher swipes up and down, then the launcher's `dumpsys gfxinfo`; host CPU cov
 QEMU), and `scripts/ios-step-bench.py <socket> x86_36 20 360 600` through `simee serve` (20 calls
 of each step on an empty spot of the workspace, after a warm-up). Boot times are emu's own `boot
 completed` line. Medians of the 3 boots, the 9 jank runs, and the 3 step runs' medians.
-Reproduce on the same kind of host, with `EMU_X86_BOARD=qemu` exported: `scripts/bench/android-frames.sh --image
+Reproduce on the same kind of host, at tag v0.6.0 with `EMU_X86_BOARD=qemu` exported: `scripts/bench/android-frames.sh --image
 system-images/android-36/default/x86_64 --arms "emu stock" --runs 3` and `scripts/bench/api-steps.sh
 --android --image system-images/android-36/default/x86_64`.
 
@@ -605,7 +631,7 @@ SurfaceFlinger handles: 3.2 s of guest CPU per 14.5 s.
 frames a second, so a 30 Hz display costs no frames. But apps see a 30 Hz display, so 60 stays the
 default, and an AVD opts in with `hw.lcd.vsync=30`.
 
-On GitHub's `ubuntu-latest` (4 vCPUs, `.github/workflows/software-mode.yml`), the first boot of
+On GitHub's `ubuntu-latest` (4 vCPUs, v0.6.0's `.github/workflows/software-mode.yml`), the first boot of
 a fresh userdata reached `sys.boot_completed` in 243.9 s (one run). This host's first boot took
 381.4 s. The CI number is that workflow's own run; it has no other script.
 
@@ -695,7 +721,7 @@ five arms booted back to back.
 
 The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no
 `/dev/kvm` and no GPU, so Android ran in software mode (QEMU's TCG with emu's devices,
-`-accel off`; without `--build-qemu` the command below boots on simee's own x86-64 CPU). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
+`-accel off`). The command is for tag v0.6.0, the last with QEMU; later ones have no `--build-qemu` and boot on simee's own x86-64 CPU. These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
 one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
 fingerprint and its numbers ([#454](https://github.com/auto-mobile-oss/simee/issues/454)):
 
@@ -809,6 +835,78 @@ Messages off saves 2.5 CPU-seconds of guest work per boot and about 1.5 s of set
 each arm; the others sit within 1.2 s of the median. The first `sms` to a messages-off clone turned Messages on in
 all 8 rounds; one round took 68 ms and the other seven 575 to 590 ms. Host record:
 `android-messages-20261211-135557.host.json`.
+
+## Prototypes on host ART: from a spec to the first frame (#5729)
+
+The time from a [prototype](prototype.md) spec's arrival at simee to the first frame that shows it, rendered by
+[host ART](host-app.md): Android's runtime on the Mac, no emulator. Three specs of the benchmark's own: a small app (a few buttons, a
+bottom sheet), a team chat and a professional network. Each is stamped into the prototype template with R8 (as shipped) and into the
+same template built without `proguard_specs`. Apple M3 Max (Mac15,9, 16 CPUs, 128 GB), macOS 27.3.1, 2026-12-28, medians with the best
+run in brackets, 9 rounds (5 cold ones), the order turning with the round. Quiet gate passed (1-minute load 2.6 at the start, 1.9 at the
+end), 150 values judged and all within their noise budgets; `summarize.py check` calls the run publishable. simee e44de8a22 (its release binary
+was built at 343508a7c; only the benchmark's scripts and docs differ), both templates at 4df30b787. No stock column: no stock tool
+runs an Android app without a device.
+
+- *Validate*: the JSON, the contract, limits and capability gates.
+- *Send*: the app stamped, signed and copied, the sandbox checked, its process started.
+- *Load*: the runtime, the framework, the APK, the activity, the spec read in the app.
+- *Render*: composition, layout, drawing, pixels.
+- *Settled* is the last frame before the screen is at rest, *answered* the end of the call. A little time between the phases belongs to none.
+
+**A new spec**, as an agent's next one arrives, simee's caches filled:
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Validate | 1.9 (1.6) | 1.8 (1.7) | 20.4 (19.8) | 23.8 (21.6) | 23.2 (22.5) | 24.4 (23.2) |
+| Send | 97.2 (92.5) | 277.2 (273.9) | 92.9 (91.0) | 277.8 (275.7) | 93.8 (92.4) | 275.3 (273.7) |
+| Load | 505.7 (496.2) | 629.6 (622.9) | 594.8 (587.3) | 725.7 (722.5) | 599.3 (594.8) | 740.2 (731.7) |
+| Render | 122.4 (120.2) | 196.0 (188.2) | 228.4 (226.2) | 338.8 (337.7) | 216.5 (215.0) | 323.2 (314.9) |
+| **First frame** | 729.5 (714.8) | 1112.1 (1091.8) | 944.1 (932.6) | 1372.1 (1367.2) | 939.1 (932.7) | 1370.7 (1359.3) |
+| Settled | 779.7 (765.5) | 1163.3 (1141.5) | 1093.6 (1085.6) | 1484.5 (1474.0) | 1096.8 (1084.5) | 1535.8 (1522.2) |
+| Answered | 824.6 (800.8) | 1197.3 (1176.9) | 1129.2 (1114.2) | 1525.9 (1505.8) | 1140.0 (1116.5) | 1579.0 (1556.4) |
+
+**The same app again**, in a new process (nothing is validated or stamped):
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Send | 47.0 (44.1) | 55.9 (55.4) | 52.4 (43.8) | 56.6 (55.1) | 51.8 (44.4) | 56.7 (55.6) |
+| Load | 509.8 (499.0) | 631.5 (622.5) | 592.0 (587.6) | 723.9 (721.5) | 600.3 (596.3) | 739.4 (730.7) |
+| Render | 124.5 (119.2) | 190.5 (188.1) | 227.3 (225.1) | 340.2 (337.1) | 216.4 (215.5) | 321.2 (315.8) |
+| **First frame** | 683.6 (667.9) | 884.9 (873.5) | 875.7 (871.7) | 1130.2 (1122.1) | 874.5 (864.6) | 1123.2 (1113.1) |
+| Settled | 740.7 (718.4) | 934.8 (923.3) | 1025.0 (1021.7) | 1246.3 (1228.1) | 1028.8 (1020.3) | 1289.1 (1278.6) |
+| Answered | 782.8 (742.6) | 973.9 (951.3) | 1058.4 (1048.7) | 1283.0 (1272.8) | 1064.8 (1054.7) | 1329.1 (1311.6) |
+
+**Cold**, with none of simee's caches. The first start with a new Android runtime or a new simee build pays this once:
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Validate | 1.7 (1.6) | 1.7 (1.6) | 19.2 (18.7) | 20.5 (20.3) | 21.9 (21.1) | 22.4 (22.1) |
+| Send | 2313.3 (2302.8) | 2511.6 (2496.7) | 2352.6 (2307.8) | 2514.4 (2484.4) | 2333.5 (2301.1) | 2498.9 (2480.7) |
+| Load | 506.1 (498.6) | 626.4 (623.5) | 592.1 (579.5) | 724.3 (721.8) | 606.7 (595.7) | 735.4 (730.2) |
+| Render | 123.1 (119.1) | 192.5 (188.4) | 228.9 (227.5) | 337.8 (337.2) | 221.0 (214.9) | 316.5 (313.5) |
+| **First frame** | 2955.9 (2933.6) | 3330.6 (3320.0) | 3195.4 (3155.0) | 3601.9 (3572.3) | 3178.2 (3160.5) | 3576.4 (3569.3) |
+| Settled | 3005.1 (2982.6) | 3388.0 (3369.8) | 3341.4 (3306.5) | 3708.9 (3687.4) | 3332.7 (3308.3) | 3742.3 (3738.4) |
+| Answered | 3032.3 (3021.4) | 3430.5 (3399.3) | 3364.9 (3331.4) | 3749.7 (3728.2) | 3378.5 (3343.6) | 3800.8 (3789.4) |
+
+**A patch to the running app**, one text on the first screen: the third patch after the app starts.
+
+| ms, median (best) | Small, R8 | Small, no R8 | Team chat, R8 | Team chat, no R8 | Network, R8 | Network, no R8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **First frame with the change** | 13.7 (13.3) | 22.4 (18.4) | 70.4 (69.9) | 80.8 (78.7) | 76.5 (75.6) | 87.3 (84.7) |
+| Last frame with the change | 13.7 (13.3) | 22.4 (18.4) | 73.5 (73.1) | 85.3 (83.1) | 81.0 (79.5) | 92.7 (89.0) |
+| Patch checked in simee | 0.7 (0.7) | 0.9 (0.7) | 9.1 (9.0) | 9.1 (9.0) | 10.6 (10.5) | 10.6 (10.5) |
+| The app's answer | 14.8 (14.5) | 23.4 (19.5) | 40.0 (39.3) | 41.2 (40.9) | 45.2 (44.3) | 47.2 (46.5) |
+| Whole call, the screen at rest | 28.3 (27.9) | 36.6 (32.6) | 107.4 (105.5) | 123.1 (118.9) | 112.1 (108.5) | 125.9 (121.2) |
+
+A first run the same evening was rejected and none of its values are here. It sent all nine counted patches to one running app, which got
+faster with each, so 12 of its patch values were over their noise budget. Each round now patches a newly started app.
+
+Reproduce, with an SDK that has host ART's runtime:
+
+```bash
+python3 -I scripts/bench/prototype-frame.py --rounds 9 --cold-rounds 5 --patch \
+  --template r8=<template.apk> --template unshrunk=<template without proguard_specs.apk>
+```
 
 ## Android: device bundles
 
@@ -934,7 +1032,8 @@ One screenshot as a command (a new process per call, timed from spawn to exit wi
 to a file) on one API 36 `google_apis` AVD (1080x2400@420, 4 vCPUs, 2 GB, created fresh with
 `-no-golden`), warm-booted under each tool in turn and given 30 s to settle. M3 Max (Mac15,9),
 macOS 26.6.2, simee ac2a535b, 2026-12-07, quiet gate passed (1-minute load 5.9 to 8.0), AC power.
-Median of 50 calls (5 rounds of 10); the SDK emulator booted with `-no-snapshot-load`:
+Median of 50 calls (5 rounds of 10); the SDK emulator booted with `-no-snapshot-load` and no `-gpu`, so most likely
+on [software graphics](#which-graphics-the-sdk-emulator-used):
 
 | Command | Median |
 | --- | --- |
@@ -1445,6 +1544,24 @@ arguments, 2.73 ms and 366. `--version`, `help` and any command with a flag stil
 their rows don't move. Reproduce: `scripts/bench/cli-start.sh --rounds 5 --runs 30 --baseline
 <before>/simee`, then `python3 -I scripts/bench/summarize.py check <result.json>` (publishable).
 
+## Prototypes: stamping an app
+
+The time `prototype_stamp` takes to turn a spec into a signed Android app (#4050). Apple M3 Max, 16 CPUs,
+128 GB, macOS 27.3.1, 2026-12-28, release build of simee f014ba054, quiet gate passed (1-minute load 7.79 to
+6.98). Medians of 3 rounds, each the median of 20 runs after 3 warm-ups (hyperfine `-N`), forwarded to a
+`simee serve`. A run is one CLI process: the spec's checks, the app written with its icon, signed and saved over
+the last one. The spec is one small screen without images. No device is used, so installing isn't included.
+
+| Template | Its APK | `prototype_stamp` | Rounds |
+| --- | ---: | ---: | --- |
+| `base` | 5,532,170 B | 20.2 ms | 20.2, 19.9, 20.2 |
+| `map` | 23,896,342 B | 47.3 ms | 47.3, 47.5, 47.2 |
+| none: `simee call help`, the process and the socket alone | | 7.0 ms | 7.1, 7.0, 7.0 |
+
+The stock tools have no such command. The signing key was made before the first run. Reproduce:
+`scripts/bench/prototype-stamp.sh --template <base.apk> --map-template <map.apk>`, then
+`python3 -I scripts/bench/summarize.py check <result.json>`.
+
 ## MCP server
 
 What the MCP server's protocol layer costs to build, against the official Rust SDK. Linux VM,
@@ -1710,6 +1827,36 @@ The time grows with the app's heap. Reproduce on Settings (a bigger heap than th
 slower): `python3 -I scripts/bench/ios-api.py --suite mem`; `mem_history` needs a leaked address
 from the test app and has no script.
 
+## iOS: an app without a simulator (experimental)
+
+`simee host-app` ([host-app.md](host-app.md)) starts an app built for the simulator on the installed iOS runtime's libraries, in a
+sandbox, with no simulator booted. It is experimental. Beside it, the same app started with `simctl launch` on a simulator that is
+already booted and calm. Apple M3 Max, 16 CPUs, 128 GB, macOS 27.3.1 with System Integrity Protection off, iOS 27.2, iPhone 17 Pro,
+2026-12-29, simee ad2c03a66; quiet gate passed; medians of 5 rounds, with the lowest and highest:
+
+| Measure | `simee host-app` | Simulator, already booted |
+| --- | --- | --- |
+| Command to the app's first frame | 0.526 s (0.496–0.557) | 0.448 s (0.429–0.467) |
+| App process to its first frame | 0.358 s (0.340–0.370) | 0.335 s (0.322–0.353) |
+| Command to a picture of the app on the disk | 2.709 s (2.667–2.830) | 0.853 s (0.838–0.924) |
+| Memory of the app's process | 21 MB | 13 MB |
+| Memory of all it runs on | 58 MB | 2,745 MB (2,744–2,745) |
+| Processes | 4 | 313 |
+
+**The simulator's boot is in none of its times.** Its first boot took 15.6 s, and it was calm (under 25% of a core) another 90 s later,
+both seen once. host-app has no boot. On a simulator that is already running, the app shows its first frame sooner and a picture of it
+is there three times as fast.
+
+host-app's picture comes late because it waits until the screen stands still and until iOS has loaded the libraries that list the
+screen's elements, which every step answers with. `simctl io screenshot` does neither. Those libraries are also in the memory of
+host-app's app: the simulator's app hasn't loaded them, as nothing asked for its elements.
+
+The app is `scripts/bench/ios-first-frame-app`: one screen with a Metal layer and labels. The simulator stays booted during host-app's
+rounds. Memory is each process's `footprint` 4 s after the command; the Mac's services that simulators share aren't in it. The first
+`host-app` after an install or an Xcode change also builds a small library, which isn't in these times.
+
+Reproduce: `scripts/bench/ios-first-frame.sh --rounds 5`.
+
 ## Methods: app-start timing
 
 `startup_time` (#166) times `runs` starts of one kind and reports the median and the p90
@@ -1855,6 +2002,798 @@ else running on the VM; the GPU time p50's IQR/p50 reached 0.35 against a budget
 almost nothing next to lavapipe's rasterizing of the 3D scene itself, and frames there are about a
 second apart, so the interval is empty and the governor is never fed (#1520). That is why no row
 comes from it.
+
+## Shared hosted machines
+
+These numbers come from GitHub's hosted runners: virtual machines that share their host with other work and are never quiet, so none
+of them passed the [quiet-host protocol](research/bench-protocol.md). They are kept in this section only. Compare the two columns of a
+row with each other, never with another row or section: absolute times move between runners. What a run needs to be listed here is in
+[Shared hosted machines](research/bench-protocol.md#shared-hosted-machines).
+
+"Change" is the mean of the paired changes, with its 95% interval; the values are medians, so the two can differ a little.
+
+### Linux with KVM: lavapipe before and after its drawing patches
+
+simee's lavapipe release `lavapipe-26.2.8-3` against `lavapipe-26.2.8-12`, under one build of emu (7144ef000) on its own x86 board. This compares
+simee with an earlier simee; the SDK emulator was not in the run. API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, warm boots, 2026-12-26.
+18 pairs: 3 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 4 with an EPYC 7763, 1 EPYC 9V45, 1 Xeon 6975P-C), the order alternating.
+[Run 51879110256](https://github.com/auto-mobile-oss/simee/actions/runs/51879110256), by `scripts/bench/hot-shaders.sh --rounds 3 --no-quiet-gate`
+on branch `bench/hot-shaders-native`, which is not merged.
+
+| Measure | `-3` | `-12` | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: emu CPU per frame, without the guest, ms | 14.43 | 5.11 | -64% (-65 to -62) | 18 |
+| Settings scroll: all cores | 1.16 | 0.58 | -49% (-51 to -47) | 18 |
+| Settings scroll: frame time p90, ms | 8 | 5 | -31% (-41 to -19) | 18 |
+| Settings: start, ms | 422 | 389 | -11% (-15 to -8) | 18 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 25.1 | 8.09 | -65% (-68 to -63) | 18 |
+| Launcher swipes: all cores | 0.87 | 0.50 | -41% (-43 to -39) | 18 |
+| Launcher swipes: frame time p90, ms | 48 | 9 | -79% (-81 to -75) | 18 |
+| Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
+| RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
+
+### Linux with KVM: the guest's log through a port (#2720)
+
+One build of emu (9cc65a896) on its own x86 board: the guest's log through its terminal, as the image has it (`EMU_GUEST_LOG=stock`), against the default, a
+virtio port. What the default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36
+`google_apis` x86_64, 720x1280@320, 4 vCPUs and 2 GB, no GPU, each boot the first of a new clone of a golden, 2026-12-29 UTC. 92 pairs: 15 or 16 on each of 6
+`ubuntu-24.04` runners (4 vCPUs; 3 with an EPYC 7763, 2 Xeon 6975P-C, 1 EPYC 9V74), the order rotating with a third arm that keeps no log. No boot failed and no
+pair was dropped. "Quiet" is when emu uses under half a core over the next 4 s.
+[Run 52421030032](https://github.com/auto-mobile-oss/simee/actions/runs/52421030032), by `scripts/ci/post-boot-arms.sh` on branch `bench/log-port`, which is not
+merged.
+
+| Measure | Terminal, mean | Port, mean | Change (95% interval) | Medians | Pairs |
+| --- | --- | --- | --- | --- | --- |
+| Start to `boot_completed`, s | 6.82 | 6.69 | -1.8% (-2.2 to -1.4) | 6.20, 6.10 | 92 |
+| `boot_completed` to quiet, s | 15.46 | 14.30 | -7.4% (-9.1 to -5.8) | 16.55, 13.96 | 92 |
+| emu's CPU, first 40 s after the boot, CPU-s | 63.5 | 59.0 | -7.0% (-8.3 to -5.7) | 61.4, 54.6 | 92 |
+| The guest's processes, same 40 s, CPU-s | 50.1 | 45.9 | -8.3% (-9.7 to -6.8) | 48.1, 43.2 | 92 |
+| The guest's `logcat`, same 40 s, CPU-s | 3.78 | 0.22 | -94% (-94.3 to -93.9) | 3.60, 0.22 | 92 |
+| lavapipe's drawing threads, same 40 s, CPU-s | 6.77 | 6.81 | no clear change (-2.0 to +6.5) | 6.04, 5.80 | 92 |
+
+The change is the mean of the 92 changes, each between two boots of the same round on the same runner. Don't work it out from the medians, which are each
+column's own: the runners are of a slower and a faster kind (quiet after about 17 to 18 s or 12 to 13 s), and a median over both falls in the gap between them,
+where a small change moves it far. The means don't have that problem and agree with the change. On each runner alone, the port was quiet sooner by 0.6 to 2.0 s
+on average, and used 3.4 to 5.8 CPU-s less.
+
+With no log at all, by the same calculation, the time to quiet changed by -8.8% (-10.4 to -7.3; means 15.46 and 14.09 s) and emu's CPU by -7.9% (-9.0 to -6.8;
+63.5 and 58.4 CPU-s).
+
+### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
+
+One build of emu (dd99aad09) on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`), against the default. What the
+default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36 `default` x86_64,
+720x1280@320, 4 vCPUs and 2 GB, `lavapipe-26.2.8-12`, warm boots, 2026-12-26. 36 pairs: 6 on each of 6 `ubuntu-24.04` runners (4 vCPUs; 3 with a Xeon
+6975P-C, 1 EPYC 7763, 1 EPYC 9V45, 1 EPYC 9V74), the order alternating. No boot failed and no pair was dropped.
+[Run 52031366510](https://github.com/auto-mobile-oss/simee/actions/runs/52031366510), by `scripts/bench/hot-shaders.sh --rounds 6 --no-quiet-gate` on
+branch `bench/hot-shaders-waits`, which is not merged.
+
+| Measure | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.532 | 0.451 | -13% (-15 to -10) | 36 |
+| Settings scroll: the guest's cores | 0.339 | 0.250 | -23% (-25 to -20) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 4.73 | 4.93 | +5% (+2 to +8) | 36 |
+| Settings scroll: frames per second | 41.30 | 41.14 | -0.3% (-0.6 to -0.0) | 36 |
+| Settings: start, ms | 312 | 298 | -3% (-6 to -0.3) | 36 |
+| Launcher swipes: all cores | 0.456 | 0.385 | -14% (-17 to -11) | 36 |
+| Launcher swipes: the guest's cores | 0.307 | 0.230 | -24% (-27 to -21) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 7.71 | 8.09 | +7% (+3 to +11) | 36 |
+| Launcher swipes: frame time p90, ms | 8.5 | 7 | -18% (-24 to -13) | 36 |
+| Idle: all cores | 0.044 | 0.042 | -4% (-8 to -0.8) | 36 |
+| Warm boot, s | 4.95 | 4.96 | no clear change (-1.5 to +1.4) | 36 |
+| RSS of the process tree, MB | 2397 | 2400 | no clear change (-0.1 to +0.2) | 36 |
+
+**API 35**, the same comparison and settings, with its own builds of the driver (acb2a78b2, 2026-12-27 UTC). `default`: 36 pairs, 6 on each of 6
+`ubuntu-24.04` runners (4 with a Xeon 6975P-C, 1 Xeon 8573C, 1 EPYC 9V74, so AMD is one runner of the six),
+[run 52031420228](https://github.com/auto-mobile-oss/simee/actions/runs/52031420228), branch `bench/hot-shaders-api35`, which is not merged. No boot
+failed and no pair was dropped.
+
+| Measure, API 35 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.677 | 0.617 | -8% (-11 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.390 | 0.311 | -18% (-20 to -15) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.59 | 6.83 | +4% (+2 to +7) | 36 |
+| Settings scroll: frames per second | 43.70 | 43.61 | no clear change (-0.9 to +2.1) | 36 |
+| Settings: start, ms | 385 | 346 | -6% (-9 to -2) | 36 |
+| Launcher swipes: all cores | 0.705 | 0.635 | -9% (-11 to -7) | 36 |
+| Launcher swipes: the guest's cores | 0.386 | 0.294 | -22% (-25 to -19) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 14.05 | 14.54 | +3% (+1 to +5) | 36 |
+| Launcher swipes: frame time p90, ms | 23 | 17 | -25% (-30 to -19) | 36 |
+| Idle: all cores | 0.043 | 0.042 | no clear change (-9.1 to +1.5) | 36 |
+| Warm boot, s | 5.20 | 5.18 | -2% (-4 to -0.6) | 36 |
+| RSS of the process tree, MB | 2528 | 2528 | no clear change (-0.3 to +0.3) | 36 |
+
+`google_apis`: the same settings, 36 pairs on 6 other runners (1 with a Xeon 8370C, 1 Xeon 8573C, 1 EPYC 9V45, 1 EPYC 9V74, 2 EPYC 7763), 2026-12-27 UTC,
+[run 52041552915](https://github.com/auto-mobile-oss/simee/actions/runs/52041552915), same branch. No boot failed and no pair was dropped.
+
+| Measure, API 35 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.899 | 0.846 | -8% (-10 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.549 | 0.479 | -14% (-18 to -11) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.64 | 7.94 | +4% (+2 to +6) | 36 |
+| Settings scroll: frames per second | 43.84 | 43.70 | no clear change (-1.8 to +1.0) | 36 |
+| Settings: start, ms | 535 | 547 | no clear change (-3.0 to +4.9) | 36 |
+| Launcher swipes: all cores | 1.043 | 0.974 | -9% (-12 to -5) | 36 |
+| Launcher swipes: the guest's cores | 0.593 | 0.483 | -21% (-26 to -15) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 17.92 | 18.42 | +3% (+0.5 to +5) | 36 |
+| Launcher swipes: frame time p90, ms | 44 | 36 | -22% (-27 to -17) | 36 |
+| Idle: all cores | 0.077 | 0.078 | no clear change (-11.2 to +16.3) | 36 |
+| Warm boot, s | 7.51 | 7.29 | no clear change (-2.4 to +0.8) | 36 |
+| RSS of the process tree, MB | 2758 | 2757 | no clear change (-0.2 to +0.1) | 36 |
+
+**API 34**, the same comparison and settings, with its own build of the driver. `default`: 36 pairs, 6 on each of 6 `ubuntu-24.04` runners (1 with an
+EPYC 9V74, 2 EPYC 7763, 2 EPYC 9V45, 1 Xeon 8573C, so Intel is one runner of the six), 2026-12-27 UTC,
+[run 52064360194](https://github.com/auto-mobile-oss/simee/actions/runs/52064360194), branch `bench/hot-shaders-api34`, which is not merged. No boot
+failed and no pair was dropped.
+
+| Measure, API 34 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.724 | 0.636 | -8% (-12 to -5) | 36 |
+| Settings scroll: the guest's cores | 0.421 | 0.325 | -19% (-23 to -15) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.84 | 7.25 | +7% (+5 to +11) | 36 |
+| Settings scroll: frames per second | 43.51 | 43.48 | no clear change (-1.4 to +2.1) | 36 |
+| Settings: start, ms | 403 | 407 | no clear change (-3.4 to +5.2) | 36 |
+| Launcher swipes: all cores | 0.742 | 0.661 | -10% (-12 to -7) | 36 |
+| Launcher swipes: the guest's cores | 0.386 | 0.277 | -26% (-29 to -23) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 25.69 | 26.77 | +7% (+4 to +9) | 36 |
+| Launcher swipes: frame time p90, ms | 33 | 28 | -15% (-20 to -10) | 36 |
+| Idle: all cores | 0.029 | 0.029 | no clear change (-6.3 to +4.4) | 36 |
+| Warm boot, s | 6.66 | 6.63 | no clear change (-4.6 to +1.7) | 36 |
+| RSS of the process tree, MB | 2348 | 2347 | no clear change (-0.3 to +0.4) | 36 |
+
+`google_apis`: the same settings, 36 pairs on 6 other runners (3 with a Xeon 6975P-C, 1 EPYC 9V74, 1 EPYC 9V45, 1 EPYC 7763), 2026-12-27 UTC,
+[run 52068705582](https://github.com/auto-mobile-oss/simee/actions/runs/52068705582), same branch. No boot failed and no pair was dropped.
+
+| Measure, API 34 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.741 | 0.649 | -11% (-14 to -7) | 36 |
+| Settings scroll: the guest's cores | 0.460 | 0.364 | -21% (-24 to -17) | 36 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.39 | 6.85 | +6% (+3 to +9) | 36 |
+| Settings scroll: frames per second | 43.33 | 43.00 | no clear change (-1.5 to +1.7) | 36 |
+| Settings: start, ms | 620 | 598 | no clear change (-6.9 to +2.7) | 36 |
+| Launcher swipes: all cores | 1.312 | 1.173 | -11% (-13 to -8) | 36 |
+| Launcher swipes: the guest's cores | 0.804 | 0.616 | -24% (-26 to -21) | 36 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 36.75 | 39.73 | no clear change (-3.9 to +7.9) | 36 |
+| Launcher swipes: frame time p90, ms | 32 | 26 | -19% (-22 to -15) | 36 |
+| Idle: all cores | 0.058 | 0.053 | no clear change (-21.7 to +6.9) | 36 |
+| Warm boot, s | 6.50 | 6.58 | no clear change (-3.7 to +2.8) | 36 |
+| RSS of the process tree, MB | 2660 | 2662 | no clear change (-0.6 to +0.2) | 36 |
+
+### Linux with KVM: longer sleeps in the graphics driver's waits (#5582)
+
+One build of emu on its own x86 board: the driver's sleeps of 1 and then 2 µs, as [above](#linux-with-kvm-androids-graphics-driver-sleeps-while-it-waits-5470)
+(a switch only the bench branch has), against the default of 50 and then 100 µs. These changes come on top of that section's. The SDK emulator was not in the run. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
+`lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating. No boot failed and no pair was dropped.
+[Run 52110304082](https://github.com/auto-mobile-oss/simee/actions/runs/52110304082), by `scripts/bench/hot-shaders.sh --rounds 4 --no-quiet-gate` on
+branch `bench/hot-shaders-waits` (fadf46ae1), which is not merged.
+
+**API 36 `default`**, whose two libraries `google_apis` has too: 2 runners with a Xeon 6975P-C, 1 EPYC 7763, 1 EPYC 9V74, 2 EPYC 9V45.
+
+| Measure, API 36 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.473 | 0.435 | -6.8% (-10.0 to -3.0) | 24 |
+| Settings scroll: the guest's cores | 0.2625 | 0.2235 | -13.0% (-16.3 to -9.5) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 5.11 | 5.125 | no clear change (-2.0 to +4.9) | 24 |
+| Settings scroll: frames per second | 41.34 | 41.23 | no clear change (-0.6 to +0.2) | 24 |
+| Settings: start, ms | 306 | 273.5 | -8.8% (-13.5 to -3.5) | 24 |
+| Launcher swipes: all cores | 0.396 | 0.3585 | -9.0% (-11.4 to -6.3) | 24 |
+| Launcher swipes: the guest's cores | 0.237 | 0.1985 | -15.9% (-18.3 to -13.1) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 8.24 | 8.305 | no clear change (-1.5 to +4.3) | 24 |
+| Launcher swipes: frame time p90, ms | 7 | 6 | -12.5% (-19.6 to -5.5) | 24 |
+| Idle: all cores | 0.041 | 0.042 | no clear change (-2.7 to +7.7) | 24 |
+| Warm boot, s | 4.925 | 4.92 | no clear change (-2.8 to +1.0) | 24 |
+| RSS of the process tree, MB | 2403 | 2402 | no clear change (-0.2 to +0.1) | 24 |
+
+**API 35 `default`**, which gains the least: 1 runner with a Xeon 6975P-C, 2 Xeon 6973P-C, 2 EPYC 7763, 1 EPYC 9V74.
+
+| Measure, API 35 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.691 | 0.676 | no clear change (-8.2 to +0.2) | 24 |
+| Settings scroll: the guest's cores | 0.4 | 0.352 | -10.7% (-15.6 to -5.1) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.96 | 7.265 | no clear change (-0.6 to +4.8) | 24 |
+| Settings scroll: frames per second | 43.34 | 43.69 | no clear change (-0.9 to +3.6) | 24 |
+| Settings: start, ms | 409.5 | 400 | -5.6% (-10.1 to -0.8) | 24 |
+| Launcher swipes: all cores | 0.715 | 0.7065 | -2.6% (-4.5 to -0.6) | 24 |
+| Launcher swipes: the guest's cores | 0.3575 | 0.3255 | -8.3% (-11.6 to -4.7) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 15.88 | 16.02 | +2.2% (+0.3 to +4.3) | 24 |
+| Launcher swipes: frame time p90, ms | 24 | 24 | no clear change (-7.0 to +6.2) | 24 |
+| Idle: all cores | 0.043 | 0.0415 | no clear change (-9.5 to +4.5) | 24 |
+| Warm boot, s | 5.825 | 5.815 | no clear change (-3.3 to +0.3) | 24 |
+| RSS of the process tree, MB | 2526 | 2529 | no clear change (-0.3 to +0.3) | 24 |
+
+**API 35 `google_apis`**: 2 runners with a Xeon 6975P-C, 1 EPYC 7763, 3 EPYC 9V74.
+
+| Measure, API 35 `google_apis` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.6455 | 0.6015 | -5.6% (-8.1 to -2.8) | 24 |
+| Settings scroll: the guest's cores | 0.3575 | 0.3115 | -12.4% (-14.4 to -10.2) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 6.68 | 6.745 | no clear change (-0.3 to +4.1) | 24 |
+| Settings scroll: frames per second | 43.06 | 43.58 | no clear change (-0.3 to +2.8) | 24 |
+| Settings: start, ms | 472.5 | 463.5 | no clear change (-7.7 to +6.0) | 24 |
+| Launcher swipes: all cores | 0.8145 | 0.7745 | -4.6% (-6.6 to -2.8) | 24 |
+| Launcher swipes: the guest's cores | 0.372 | 0.334 | -11.1% (-13.8 to -8.5) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 16.2 | 16.56 | no clear change (-0.2 to +3.4) | 24 |
+| Launcher swipes: frame time p90, ms | 24.5 | 23.5 | -5.4% (-9.8 to -0.0) | 24 |
+| Idle: all cores | 0.065 | 0.071 | no clear change (-15.7 to +25.6) | 24 |
+| Warm boot, s | 6.43 | 6.165 | no clear change (-2.9 to +0.4) | 24 |
+| RSS of the process tree, MB | 2759 | 2762 | no clear change (-0.1 to +0.3) | 24 |
+
+**API 34 `default`**: 1 runner with a Xeon 6975P-C, 2 Xeon 8573C, 1 EPYC 9V74, 2 EPYC 7763.
+
+| Measure, API 34 `default` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.68 | 0.6655 | no clear change (-9.7 to +1.7) | 24 |
+| Settings scroll: the guest's cores | 0.341 | 0.31 | -11.5% (-17.8 to -5.2) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.63 | 7.995 | no clear change (-1.4 to +6.2) | 24 |
+| Settings scroll: frames per second | 42.86 | 43.74 | no clear change (-0.2 to +4.0) | 24 |
+| Settings: start, ms | 450 | 411 | -7.2% (-12.6 to -2.4) | 24 |
+| Launcher swipes: all cores | 0.7065 | 0.6815 | -5.2% (-6.4 to -4.0) | 24 |
+| Launcher swipes: the guest's cores | 0.3 | 0.2585 | -12.7% (-15.4 to -10.1) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 29.62 | 29.26 | no clear change (-1.5 to +1.5) | 24 |
+| Launcher swipes: frame time p90, ms | 32 | 30 | -8.7% (-12.9 to -4.7) | 24 |
+| Idle: all cores | 0.033 | 0.034 | no clear change (-3.3 to +6.2) | 24 |
+| Warm boot, s | 7.51 | 7.425 | no clear change (-2.6 to +0.2) | 24 |
+| RSS of the process tree, MB | 2354 | 2344 | no clear change (-0.5 to +0.5) | 24 |
+
+**API 34 `google_apis`**: 3 runners with an EPYC 7763, 1 EPYC 9V74, 2 Xeon 8573C. SystemUI crashed once in two of the 24 boots with the longer sleeps and in none
+without them, each time with `subscriptionId 1 is not in the list of valid subscriptions`. The same crash came in boots with the driver as shipped in the runs of the section above.
+
+| Measure, API 34 `google_apis` | 1 and 2 µs | 50 and 100 µs | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.834 | 0.7805 | -6.3% (-10.5 to -2.9) | 24 |
+| Settings scroll: the guest's cores | 0.4665 | 0.386 | -12.1% (-17.0 to -7.4) | 24 |
+| Settings scroll: emu CPU per frame, without the guest, ms | 7.53 | 7.575 | no clear change (-2.9 to +2.8) | 24 |
+| Settings scroll: frames per second | 43.3 | 43.53 | no clear change (-0.8 to +3.0) | 24 |
+| Settings: start, ms | 626 | 648 | no clear change (-3.9 to +10.9) | 24 |
+| Launcher swipes: all cores | 1.421 | 1.312 | -8.0% (-10.9 to -5.2) | 24 |
+| Launcher swipes: the guest's cores | 0.7755 | 0.641 | -14.8% (-18.6 to -10.4) | 24 |
+| Launcher swipes: emu CPU per frame, without the guest, ms | 48.81 | 45.76 | no clear change (-9.9 to +0.2) | 24 |
+| Launcher swipes: frame time p90, ms | 38 | 34 | -12.5% (-15.9 to -8.9) | 24 |
+| Idle: all cores | 0.072 | 0.068 | no clear change (-39.5 to +3.4) | 24 |
+| Warm boot, s | 8.005 | 7.935 | no clear change (-2.7 to +9.8) | 24 |
+| RSS of the process tree, MB | 2675 | 2680 | -0.4% (-0.8 to -0.1) | 24 |
+
+### Linux with KVM: the graphics driver's sleeps on API 37 and 36.1 (#5623)
+
+One build of emu on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`) against the default, which has the 50 and 100 µs sleeps of
+[the section above](#linux-with-kvm-longer-sleeps-in-the-graphics-drivers-waits-5582). The SDK emulator was not in the runs. x86_64 images, 720x1280@320, 4 vCPUs and 2 GB,
+`lavapipe-26.2.8-12`, warm boots, 2026-12-27. 24 pairs an image: 4 on each of 6 `ubuntu-24.04` runners (4 vCPUs), the order alternating, by
+`scripts/bench/hot-shaders.sh --rounds 4 --no-quiet-gate` on branch `bench/hot-shaders-waits`, which is not merged. All devices booted.
+
+The launcher drew about 80 to 200 frames in some boots and 270 to 1350 in others, on both sides, and why is not known. So its rows are CPU over the same swipes, not the same frames, and its
+per-frame numbers and frame times are left out.
+
+**API 37.2 `default`**: 2 runners with an EPYC 9V45, 2 Xeon 6975P-C, 1 EPYC 7763, 1 EPYC 9V74,
+[run 52164458201](https://github.com/auto-mobile-oss/simee/actions/runs/52164458201). An earlier run
+([52149669337](https://github.com/auto-mobile-oss/simee/actions/runs/52149669337)) had only 14 usable Settings pairs, because Settings drew no frames in 16 of its 48 boots, as when Android has no touchscreen (#5643); it said
+-7.8% for all cores in the Settings scroll and -6.5% in launcher swipes.
+
+| Measure, API 37.2 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.7895 | 0.704 | -10.0% (-12.0 to -8.3) | 24 |
+| Settings scroll: the guest's cores | 0.4415 | 0.3515 | -18.4% (-20.5 to -16.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.3335 | 0.348 | no clear change (-1.5 to +3.9) | 24 |
+| Settings scroll: frames per second | 42.56 | 42.59 | no clear change (-0.7 to +0.7) | 24 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -15.9% (-21.9 to -9.8) | 24 |
+| Settings: start, ms | 422.5 | 347 | -13.1% (-18.2 to -8.8) | 24 |
+| Launcher swipes: all cores | 1.693 | 1.716 | -3.7% (-7.6 to -0.2) | 24 |
+| Launcher swipes: the guest's cores | 0.861 | 0.783 | -14.0% (-23.4 to -4.9) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.8615 | 0.932 | +6.0% (+1.9 to +11.1) | 24 |
+| Idle: all cores | 0.0765 | 0.068 | no clear change (-25.4 to +10.0) | 24 |
+| Warm boot, s | 5.71 | 5.675 | no clear change (-3.0 to +0.1) | 24 |
+| The guest's CPUs started, ms | 168 | 181 | +9.3% (+6.1 to +12.0) | 24 |
+| CPU to boot, s | 20.7 | 20.54 | -2.2% (-4.0 to -0.5) | 24 |
+| RSS of the process tree, MB | 2382 | 2367 | no clear change (-1.1 to +0.1) | 24 |
+
+**API 37.0 `default`**: 3 runners with an EPYC 9V74, 2 Xeon 6975P-C, 1 Xeon 8573C, run 52149669337. The Settings scroll has 21 pairs, as Settings drew no frames in 3 boots (#5643).
+
+| Measure, API 37.0 `default` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.765 | 0.696 | -7.5% (-10.2 to -4.9) | 21 |
+| Settings scroll: the guest's cores | 0.413 | 0.334 | -16.3% (-19.6 to -12.2) | 21 |
+| Settings scroll: emu's cores, without the guest | 0.352 | 0.361 | +3.0% (+0.6 to +5.9) | 21 |
+| Settings scroll: frames per second | 42.44 | 42.71 | no clear change (-0.4 to +1.3) | 21 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -11.8% (-17.0 to -5.6) | 21 |
+| Settings: start, ms | 425.5 | 372 | -10.8% (-13.9 to -7.5) | 24 |
+| Launcher swipes: all cores | 1.86 | 1.625 | -8.9% (-12.6 to -4.6) | 24 |
+| Launcher swipes: the guest's cores | 0.9615 | 0.737 | -22.6% (-31.3 to -12.9) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.881 | 0.9245 | +5.3% (+0.9 to +10.0) | 24 |
+| Idle: all cores | 0.0525 | 0.0495 | -8.7% (-21.4 to -2.0) | 24 |
+| Warm boot, s | 5.945 | 5.945 | no clear change (-1.7 to +0.9) | 24 |
+| The guest's CPUs started, ms | 195.5 | 206 | +5.6% (+4.5 to +6.6) | 24 |
+| CPU to boot, s | 21.77 | 21.46 | -1.3% (-2.5 to -0.2) | 24 |
+| RSS of the process tree, MB | 2327 | 2342 | +0.6% (+0.1 to +1.1) | 24 |
+
+**API 36.1 `google_apis`**: 1 runner with an EPYC 9V45, 1 Xeon 6975P-C, 2 Xeon 8573C, 2 EPYC 9V74, run 52149669337. The Settings scroll has 19 pairs, as Settings drew no frames in 5 boots
+(#5643), and the launcher 23, as its script failed once.
+
+| Measure, API 36.1 `google_apis` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.699 | 0.58 | -13.5% (-20.8 to -6.7) | 19 |
+| Settings scroll: the guest's cores | 0.446 | 0.29 | -24.3% (-35.3 to -12.2) | 19 |
+| Settings scroll: emu's cores, without the guest | 0.262 | 0.279 | no clear change (-2.1 to +9.0) | 19 |
+| Settings scroll: frames per second | 42.13 | 42.06 | no clear change (-0.6 to +0.4) | 19 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-12.0 to +3.7) | 19 |
+| Settings: start, ms | 356 | 350.5 | -9.3% (-13.6 to -4.6) | 24 |
+| Launcher swipes: all cores | 1.879 | 1.66 | -10.8% (-14.0 to -7.1) | 23 |
+| Launcher swipes: the guest's cores | 1.003 | 0.545 | -39.2% (-47.7 to -28.5) | 23 |
+| Launcher swipes: emu's cores, without the guest | 0.86 | 1.021 | +21.8% (+17.7 to +27.0) | 23 |
+| Idle: all cores | 0.1025 | 0.0975 | no clear change (-14.2 to +0.2) | 24 |
+| Warm boot, s | 8.495 | 8.15 | -3.4% (-5.8 to -0.7) | 24 |
+| The guest's CPUs started, ms | 191 | 201.5 | +4.7% (+3.3 to +6.1) | 24 |
+| CPU to boot, s | 24.58 | 23.31 | -5.6% (-8.3 to -2.6) | 24 |
+| RSS of the process tree, MB | 2518 | 2513 | no clear change (-0.5 to +0.1) | 24 |
+
+### Linux with KVM: the graphics driver's sleeps with 16 KiB pages (#5623)
+
+[The section above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)'s comparison and method on the `google_apis_ps16k` images, whose guests have 16 KiB pages: 24 pairs an image, 4 on each of 6 `ubuntu-24.04`
+runners, 2026-12-27 to 28 (UTC), [run 52186037237](https://github.com/auto-mobile-oss/simee/actions/runs/52186037237). All devices booted and no pair was dropped. The SDK emulator was not in the run.
+On API 35 the launcher drew nearly the same number of frames in every boot (medians 748 and 758.5). On the other three the number changed a lot from boot to boot, on both sides, as in the section above,
+so their launcher rows are CPU over the same swipes, not the same frames.
+
+**API 37.2 `google_apis_ps16k`**: 3 runners with an EPYC 9V74, 1 Xeon 6973P-C, 1 Xeon 6975P-C, 1 Xeon 8370C.
+
+| Measure, API 37.2 `google_apis_ps16k` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.782 | 0.7175 | -7.9% (-12.2 to -3.1) | 24 |
+| Settings scroll: the guest's cores | 0.5245 | 0.4345 | -13.9% (-19.2 to -7.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.257 | 0.2705 | +3.7% (+0.1 to +7.4) | 24 |
+| Settings scroll: frames per second | 42.03 | 42.17 | no clear change (-0.5 to +0.6) | 24 |
+| Settings scroll: frame time p90, ms | 6 | 5 | no clear change (-11.7 to +3.9) | 24 |
+| Settings: start, ms | 523 | 483 | -6.7% (-13.6 to -0.6) | 24 |
+| Launcher swipes: all cores | 2.061 | 1.793 | -8.9% (-13.5 to -4.6) | 24 |
+| Launcher swipes: the guest's cores | 1.116 | 0.9145 | -19.6% (-27.6 to -11.9) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.9125 | 0.93 | +4.2% (+0.4 to +8.0) | 24 |
+| Idle: all cores | 0.182 | 0.19 | no clear change (-10.1 to +64.3) | 24 |
+| Warm boot, s | 7.645 | 7.455 | no clear change (-3.8 to +0.9) | 24 |
+| The guest's CPUs started, ms | 189.5 | 198 | +5.8% (+4.5 to +7.7) | 24 |
+| CPU to boot, s | 23.88 | 23.01 | no clear change (-4.7 to +0.8) | 24 |
+| RSS of the process tree, MB | 2584 | 2592 | no clear change (-0.9 to +1.1) | 24 |
+
+**API 36.1 `google_apis_ps16k`**: 3 runners with an EPYC 9V45, 2 EPYC 7763, 1 Xeon 6975P-C.
+
+| Measure, API 36.1 `google_apis_ps16k` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.6545 | 0.5555 | -14.1% (-20.1 to -3.3) | 24 |
+| Settings scroll: the guest's cores | 0.415 | 0.304 | -26.9% (-33.6 to -12.8) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2455 | 0.254 | +6.9% (+1.9 to +12.1) | 24 |
+| Settings scroll: frames per second | 42.02 | 42.07 | no clear change (-0.7 to +0.7) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-10.0 to +10.4) | 24 |
+| Settings: start, ms | 589.5 | 524.5 | -13.8% (-25.3 to -1.1) | 24 |
+| Launcher swipes: all cores | 1.845 | 1.718 | no clear change (-10.3 to +5.4) | 24 |
+| Launcher swipes: the guest's cores | 0.9865 | 0.7285 | -27.2% (-39.4 to -10.8) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.8645 | 1.083 | +19.6% (+12.7 to +24.5) | 24 |
+| Idle: all cores | 0.0865 | 0.1005 | no clear change (-22.9 to +40.8) | 24 |
+| Warm boot, s | 6.98 | 6.71 | -2.8% (-5.7 to -0.1) | 24 |
+| The guest's CPUs started, ms | 163.5 | 167 | +2.1% (+0.7 to +3.9) | 24 |
+| CPU to boot, s | 21.05 | 19.54 | -5.6% (-8.5 to -2.7) | 24 |
+| RSS of the process tree, MB | 2546 | 2546 | no clear change (-0.4 to +1.1) | 24 |
+
+**API 36 `google_apis_ps16k`**: 3 runners with an EPYC 9V74, 3 EPYC 7763.
+
+| Measure, API 36 `google_apis_ps16k` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.6405 | 0.557 | -15.6% (-29.5 to -0.0) | 24 |
+| Settings scroll: the guest's cores | 0.42 | 0.3145 | -27.1% (-43.2 to -5.9) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.221 | 0.238 | +6.9% (+3.4 to +11.0) | 24 |
+| Settings scroll: frames per second | 41.28 | 41.33 | no clear change (-0.8 to +0.5) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-11.5 to +7.8) | 24 |
+| Settings: start, ms | 447 | 410 | -9.2% (-15.7 to -1.7) | 24 |
+| Launcher swipes: all cores | 0.6995 | 0.5845 | -20.6% (-28.8 to -11.9) | 24 |
+| Launcher swipes: the guest's cores | 0.4835 | 0.353 | -33.0% (-42.4 to -21.6) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.2115 | 0.2295 | +7.3% (+4.2 to +10.4) | 24 |
+| Idle: all cores | 0.1135 | 0.112 | no clear change (-32.9 to +45.8) | 24 |
+| Warm boot, s | 7.91 | 8.285 | no clear change (-3.2 to +2.5) | 24 |
+| The guest's CPUs started, ms | 242 | 250.5 | +2.3% (+1.2 to +3.3) | 24 |
+| CPU to boot, s | 23.06 | 23.64 | no clear change (-5.8 to +2.3) | 24 |
+| RSS of the process tree, MB | 2512 | 2500 | no clear change (-0.9 to +0.4) | 24 |
+
+**API 35 `google_apis_ps16k`**: 2 runners with a Xeon 6975P-C, 1 Xeon 8370C, 1 EPYC 9V74, 1 EPYC 7763, 1 EPYC 9V45.
+
+| Measure, API 35 `google_apis_ps16k` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Settings scroll: all cores | 0.764 | 0.6285 | -15.8% (-19.7 to -10.8) | 24 |
+| Settings scroll: the guest's cores | 0.4715 | 0.3225 | -28.3% (-33.1 to -21.6) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2975 | 0.304 | +4.5% (+0.0 to +9.3) | 24 |
+| Settings scroll: frames per second | 43.33 | 43.64 | no clear change (-1.1 to +6.0) | 24 |
+| Settings scroll: frame time p90, ms | 5.5 | 5 | no clear change (-13.5 to +1.1) | 24 |
+| Settings: start, ms | 518 | 464 | no clear change (-14.0 to +6.3) | 24 |
+| Launcher swipes: all cores | 0.9745 | 0.828 | -15.8% (-19.2 to -12.0) | 24 |
+| Launcher swipes: the guest's cores | 0.5345 | 0.3575 | -33.0% (-37.4 to -27.5) | 24 |
+| Launcher swipes: emu's cores, without the guest | 0.423 | 0.4765 | +6.0% (+3.3 to +8.9) | 24 |
+| Idle: all cores | 0.092 | 0.0825 | no clear change (-35.1 to +21.6) | 24 |
+| Warm boot, s | 6.13 | 6.085 | -3.7% (-8.8 to -0.7) | 24 |
+| The guest's CPUs started, ms | 200 | 210.5 | +4.7% (+3.3 to +5.8) | 24 |
+| CPU to boot, s | 24.47 | 23.08 | no clear change (-13.2 to +2.4) | 24 |
+| RSS of the process tree, MB | 2768 | 2784 | no clear change (-0.4 to +0.7) | 24 |
+
+### Linux with KVM: the graphics driver's sleeps on watches and TV (#5623)
+
+[The sections above](#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623)' comparison and method, with scenes for these devices: 24 pairs an image, 4 on each of 6 `ubuntu-24.04` runners, 2026-12-28 (UTC). All devices booted and no pair was dropped.
+The SDK emulator was not in the runs.
+
+Watches: 454x454@320, off the charger (`power ac off`) and kept awake, [run 52197118771](https://github.com/auto-mobile-oss/simee/actions/runs/52197118771). Each scene is 10 swipes there and back with `adb shell input`:
+in the app list, sideways between the tiles, and in Settings. The API 37.2 watch's UWB service aborts every few seconds on both sides (#5676), which is in its numbers.
+
+**API 37.2 `android-wear-signed`**: 2 runners with a Xeon 6975P-C, 1 Xeon 8573C, 2 EPYC 9V74, 1 EPYC 7763.
+
+| Measure, API 37.2 `android-wear-signed` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.4705 | 0.431 | -7.3% (-9.8 to -4.9) | 24 |
+| App list scroll: the guest's cores | 0.3285 | 0.285 | -11.8% (-14.8 to -8.8) | 24 |
+| App list scroll: emu's cores, without the guest | 0.142 | 0.1455 | +3.3% (+1.2 to +5.0) | 24 |
+| App list scroll: frames per second | 30.57 | 30.6 | no clear change (-0.2 to +0.2) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | no clear change (-4.5 to +4.0) | 24 |
+| Side swipes: all cores | 0.822 | 0.787 | no clear change (-21.1 to +3.3) | 24 |
+| Side swipes: the guest's cores | 0.5855 | 0.534 | no clear change (-28.3 to +0.8) | 24 |
+| Side swipes: emu's cores, without the guest | 0.2385 | 0.2505 | +3.2% (+0.5 to +6.5) | 24 |
+| Side swipes: frames per second | 36.42 | 36.5 | no clear change (-2.2 to +0.7) | 24 |
+| Side swipes: frame time p90, ms | 7 | 6 | -16.4% (-22.3 to -10.8) | 24 |
+| Settings scroll: all cores | 0.655 | 0.604 | -6.8% (-9.3 to -4.2) | 24 |
+| Settings scroll: the guest's cores | 0.437 | 0.373 | -11.8% (-14.9 to -8.2) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2255 | 0.231 | +2.8% (+1.3 to +4.2) | 24 |
+| Settings scroll: frames per second | 45.53 | 45.2 | no clear change (-1.6 to +0.5) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-2.3 to +6.0) | 24 |
+| Settings: start, ms | 237 | 229 | no clear change (-6.3 to +0.6) | 24 |
+| Idle: all cores | 0.0725 | 0.066 | -8.6% (-13.1 to -3.9) | 24 |
+| Warm boot, s | 6.495 | 6.47 | no clear change (-3.6 to +0.9) | 24 |
+| The guest's CPUs started, ms | 180.5 | 188 | +4.9% (+3.4 to +6.4) | 24 |
+| CPU to boot, s | 16.8 | 16.42 | no clear change (-4.0 to +0.4) | 24 |
+| RSS of the process tree, MB | 2351 | 2356 | no clear change (-0.3 to +0.4) | 24 |
+
+**API 36 `android-wear-signed`**: 2 runners with an EPYC 9V45, 2 Xeon 8573C, 2 EPYC 9V74.
+
+| Measure, API 36 `android-wear-signed` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.6255 | 0.5105 | -14.2% (-18.3 to -9.9) | 24 |
+| App list scroll: the guest's cores | 0.4055 | 0.286 | -24.8% (-31.2 to -18.0) | 24 |
+| App list scroll: emu's cores, without the guest | 0.2175 | 0.2235 | +5.9% (+4.0 to +8.3) | 24 |
+| App list scroll: frames per second | 39.51 | 39.49 | no clear change (-0.8 to +0.2) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | no clear change (-7.3 to +4.3) | 24 |
+| Side swipes: all cores | 1.304 | 0.9475 | -23.8% (-29.5 to -17.8) | 24 |
+| Side swipes: the guest's cores | 0.8465 | 0.4755 | -39.5% (-47.4 to -30.3) | 24 |
+| Side swipes: emu's cores, without the guest | 0.457 | 0.472 | +6.5% (+4.2 to +9.4) | 24 |
+| Side swipes: frames per second | 36.39 | 36.67 | no clear change (-0.7 to +1.8) | 24 |
+| Side swipes: frame time p90, ms | 10 | 7 | -28.5% (-34.1 to -22.4) | 24 |
+| Settings scroll: all cores | 0.3245 | 0.257 | -15.3% (-22.7 to -7.6) | 24 |
+| Settings scroll: the guest's cores | 0.226 | 0.1525 | -24.9% (-33.4 to -15.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.0995 | 0.1025 | no clear change (-1.9 to +13.2) | 24 |
+| Settings scroll: frames per second | 20.38 | 20.39 | no clear change (-7.1 to +3.9) | 24 |
+| Settings scroll: frame time p90, ms | 5 | 5 | no clear change (-1.5 to +4.7) | 24 |
+| Settings: start, ms | 236.5 | 215.5 | no clear change (-12.3 to +4.7) | 24 |
+| Idle: all cores | 0.027 | 0.0285 | no clear change (-12.5 to +15.8) | 24 |
+| Warm boot, s | 6.245 | 6.13 | no clear change (-2.0 to +1.0) | 24 |
+| The guest's CPUs started, ms | 214 | 219.5 | +3.8% (+2.6 to +5.5) | 24 |
+| CPU to boot, s | 15.54 | 15.37 | no clear change (-2.8 to +0.8) | 24 |
+| RSS of the process tree, MB | 2308 | 2306 | no clear change (-0.3 to +0.3) | 24 |
+
+**API 34 `android-wear`**: 1 runner with an EPYC 9V45, 1 EPYC 9V74, 2 EPYC 7763, 1 Xeon 8573C, 1 Xeon 6975P-C.
+
+| Measure, API 34 `android-wear` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| App list scroll: all cores | 0.551 | 0.503 | -11.4% (-15.3 to -8.3) | 24 |
+| App list scroll: the guest's cores | 0.3515 | 0.298 | -19.6% (-24.5 to -15.2) | 24 |
+| App list scroll: emu's cores, without the guest | 0.195 | 0.202 | no clear change (-2.3 to +7.8) | 24 |
+| App list scroll: frames per second | 26.06 | 25.79 | no clear change (-3.2 to +0.6) | 24 |
+| App list scroll: frame time p90, ms | 6 | 5 | -11.9% (-17.2 to -6.3) | 24 |
+| Side swipes: all cores | 1.24 | 1.11 | -13.8% (-19.8 to -9.0) | 24 |
+| Side swipes: the guest's cores | 0.701 | 0.5575 | -25.5% (-32.8 to -18.6) | 24 |
+| Side swipes: emu's cores, without the guest | 0.5235 | 0.5285 | no clear change (-1.0 to +5.1) | 24 |
+| Side swipes: frames per second | 17.63 | 17.78 | no clear change (-0.4 to +0.5) | 24 |
+| Side swipes: frame time p90, ms | 12 | 9 | -27.8% (-33.2 to -22.1) | 24 |
+| Settings scroll: all cores | 0.635 | 0.576 | -12.8% (-17.0 to -9.1) | 24 |
+| Settings scroll: the guest's cores | 0.395 | 0.314 | -21.4% (-26.0 to -17.3) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.2405 | 0.244 | no clear change (-4.7 to +6.2) | 24 |
+| Settings scroll: frames per second | 32.45 | 31.22 | no clear change (-7.1 to +2.7) | 24 |
+| Settings scroll: frame time p90, ms | 6 | 5 | -10.7% (-16.1 to -4.5) | 24 |
+| Settings: start, ms | 400.5 | 365.5 | -10.1% (-13.3 to -6.7) | 24 |
+| Idle: all cores | 0.026 | 0.0245 | no clear change (-15.2 to +36.2) | 24 |
+| Warm boot, s | 10.16 | 10 | no clear change (-2.1 to +0.3) | 24 |
+| The guest's CPUs started, ms | 291 | 306.5 | +3.2% (+1.5 to +5.0) | 24 |
+| CPU to boot, s | 22.62 | 21.84 | -1.7% (-3.3 to -0.1) | 24 |
+| RSS of the process tree, MB | 2334 | 2340 | no clear change (-0.3 to +0.6) | 24 |
+
+TV: 1920x1080@320, driven by arrow keys (`adb shell input keyevent`), [run 52269821569](https://github.com/auto-mobile-oss/simee/actions/runs/52269821569). Its DNS server was an address that doesn't answer
+(`-dns-server 192.0.2.1`), so that the home screen stayed plain. With a network it streams trailers and tips, others in every boot, and an earlier run with them (52197118771) gave no clear change on the home screen and is not used.
+
+**API 36 `android-tv`**, runners: 1 EPYC 9V45, 1 Xeon 8573C, 1 EPYC 7763, 1 EPYC 9V74, 2 Xeon 6975P-C.
+
+| Measure, API 36 `android-tv` | As shipped | Default | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Home screen: all cores | 0.672 | 0.568 | -14.3% (-17.9 to -10.5) | 24 |
+| Home screen: the guest's cores | 0.4635 | 0.3215 | -27.5% (-32.1 to -21.6) | 24 |
+| Home screen: emu's cores, without the guest | 0.2095 | 0.2495 | +15.6% (+13.0 to +18.0) | 24 |
+| Home screen: frames per second | 46.95 | 46.94 | no clear change (-0.1 to +0.1) | 24 |
+| Home screen: frame time p90, ms | 5 | 5 | no clear change (-8.7 to +0.0) | 24 |
+| Settings scroll: all cores | 0.975 | 0.7415 | -22.1% (-25.0 to -19.0) | 24 |
+| Settings scroll: the guest's cores | 0.543 | 0.2855 | -44.7% (-48.7 to -39.8) | 24 |
+| Settings scroll: emu's cores, without the guest | 0.432 | 0.4595 | +6.4% (+4.9 to +7.5) | 24 |
+| Settings scroll: frames per second | 25.23 | 25.27 | no clear change (-0.4 to +0.3) | 24 |
+| Settings scroll: frame time p90, ms | 10 | 7 | -24.9% (-29.0 to -20.5) | 24 |
+| Settings: start, ms | 182 | 174.5 | no clear change (-7.1 to +1.0) | 24 |
+| Idle: all cores | 0.055 | 0.054 | no clear change (-3.8 to +50.1) | 24 |
+| Warm boot, s | 4.96 | 4.95 | no clear change (-1.7 to +2.0) | 24 |
+| The guest's CPUs started, ms | 174.5 | 178.5 | +2.1% (+0.1 to +4.1) | 24 |
+| CPU to boot, s | 12.62 | 12.65 | no clear change (-2.3 to +2.1) | 24 |
+| RSS of the process tree, MB | 2429 | 2428 | no clear change (-0.4 to +0.3) | 24 |
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, one device
+
+emu on its own x86 board (its default), emu with QEMU's board on KVM (`EMU_X86_BOARD=qemu`, QEMU 11.1.3), and the SDK emulator 37.3.10, all with
+`-accel on`. simee 54bbeb957. API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB (the SDK emulator raises its guest to 2560 MB), a new AVD for
+every arm and round, 60 s to settle and a 60 s idle window, 2026-12-26. 18 pairs: 3 rounds on each of 6 GitHub-hosted runners (shared VMs, 4 vCPUs,
+`ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 7763, 1 EPYC 9V74, 1 EPYC 9V45 and 1 Xeon 6975P-C, so Intel is one runner of the
+six. The first arm changes with the round and the runner.
+[Run 51964939820](https://github.com/auto-mobile-oss/simee/actions/runs/51964939820), by
+`gh workflow run bench-linux.yml -f suite=one-device -f runners=6 -f rounds=3`, which runs
+at tag v0.6.0 (later ones have no `emu` arm) `scripts/bench/linux-kvm.sh --arms native emu stock --scroll-apk APK --taps 60 --io --rounds 3 --no-quiet-gate`; the changes are from
+`scripts/bench/paired.py`. No boot failed and no pair was dropped.
+
+**The frame rows compare two software renderers more than two boards.** These runners have no GPU, so every arm draws on the CPU. The SDK emulator's
+own choice is `lavapipe` for Vulkan and `swangle` for GLES, and Android's UI there draws with GLES, so its frames come from ANGLE on SwiftShader. emu's
+guest draws its UI with Vulkan, on simee's lavapipe (`lavapipe-26.2.8-12`), on both of its boards. With a GPU the frame rows may look different, and with
+both on SwiftShader most of the lead is gone ([below](#both-on-swiftshader)).
+The renderers are from the logs of [run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), with the same releases and
+image; this run kept none.
+
+The memory rows aren't like for like against the SDK emulator either: its guest has 512 MB more RAM.
+
+A change is simee's board against the other column: minus is lower on simee's board.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: until booted, s | 18.5 | 27.8 | 31.8 | -36% (-40 to -32) | -46% (-54 to -38) | 18 |
+| Cold boot: until adb lists the device, s | 10.5 | 17.9 | 20.6 | -42% (-46 to -38) | -52% (-61 to -42) | 18 |
+| Cold boot: peak RSS, MB | 2,314 | 2,413 | 3,002 | -4% (-5 to -2) | -23% (-23 to -22) | 18 |
+| Warm boot: until booted, s | 8.12 | 13.3 | 20.3 | -41% (-45 to -37) | -64% (-69 to -57) | 18 |
+| Warm boot: until adb lists the device, s | 3.67 | 5.89 | 11.5 | -40% (-46 to -32) | -72% (-79 to -62) | 18 |
+| Warm boot: peak RSS, MB | 1,831 | 1,978 | 2,024 | -7% (-10 to -4) | -9% (-13 to -6) | 18 |
+| Memory: RSS, MB | 2,326 | 2,436 | 2,646 | -4% (-5 to -4) | -12% (-13 to -11) | 18 |
+| Memory: PSS, MB | 2,304 | 2,365 | 2,640 | -2% (-3 to -2) | -13% (-13 to -12) | 18 |
+| Idle: KVM exits per second, all | 1,086 | 1,071 | 1,180 | no clear change (-6 to +8) | -10% (-15 to -5) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 13 | +8.0 per second (+2.2 to +14) | -11 per second (-19 to -2.5) | 18 |
+| Idle: KVM exits per second, MMIO | 17 | 1 | 32 | +1566% (+1542 to +1591) | -48% (-54 to -42) | 18 |
+| Idle: KVM exits per second, halt | 260 | 257 | 298 | no clear change (-3 to +8) | -15% (-18 to -10) | 18 |
+| Idle: KVM exits per second, host interrupt | 37 | 39 | 36 | no clear change (-17 to +4) | no clear change (-23 to +4) | 18 |
+| Idle host CPU over 60 s, % of one core | 3.65 | 5.4 | 5.7 | -36% (-40 to -31) | -40% (-43 to -36) | 18 |
+| Screenshot via simee: p50, ms | 16.5 | 17 | not measured | -2% (-4 to -0.05) | not measured | 18 |
+| Screenshot via simee: p95, ms | 18.8 | 19.3 | not measured | no clear change (-35 to +33) | not measured | 18 |
+| Screenshot via adb: p50, ms | 481 | 737 | 485 | -35% (-37 to -33) | no clear change (-8 to +1) | 18 |
+| Screenshot via adb: p95, ms | 489 | 762 | 491 | -35% (-41 to -29) | no clear change (-7 to +4) | 18 |
+| Launcher swipes: janky frames, % | 1.04 | 1.59 | 94.4 | -40% (-58 to -13) | -99% (-100 to -97) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 5 | 99 | no clear change (-14 to +2) | -95% (-96 to -93) | 18 |
+| Launcher swipes: frame time p90, ms | 9.5 | 11 | 175 | -13% (-19 to -7) | -95% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 22 | 29 | 300 | no clear change (-46 to +30) | -91% (-94 to -87) | 18 |
+| Launcher swipes: frames rendered | 536 | 532 | 272 | no clear change (-0.9 to +2) | +94% (+77 to +114) | 18 |
+| Compose scroll: KVM exits per second, all | 6,638 | 8,093 | 17,420 | -17% (-19 to -15) | -64% (-69 to -58) | 18 |
+| Compose scroll: KVM exits per second, port I/O | 0 | 0 | 32 | +8.0 per second (+2.2 to +14) | -30 per second (-38 to -21) | 18 |
+| Compose scroll: KVM exits per second, MMIO | 498 | 787 | 12,658 | -35% (-40 to -30) | -96% (-97 to -95) | 18 |
+| Compose scroll: KVM exits per second, halt | 1,748 | 1,612 | 1,132 | +8% (+8 to +9) | +46% (+31 to +63) | 18 |
+| Compose scroll: KVM exits per second, host interrupt | 802 | 820 | 552 | no clear change (-6 to +1.0) | no clear change (-3 to +81) | 18 |
+| Compose scroll: janky frames, % | 0 | 0 | 85.7 | no clear change (-0.02 to +0.03) | -71 points (-104 to -37) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 5 | 67 | no change | -91% (-94 to -88) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 5 | 79 | no clear change (-11 to +4) | -93% (-94 to -91) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 8 | 91 | -12% (-15 to -8) | -93% (-94 to -91) | 18 |
+| Compose scroll: frames rendered | 1,204 | 1,210 | 648 | no clear change (-0.9 to +0.6) | +65% (+26 to +117) | 18 |
+| Tap to the first changed frame: median, ms | 33.1 | 50 | not measured | -34% (-34 to -34) | not measured | 18 |
+| Tap to the first changed frame: p90, ms | 33.5 | 51.7 | not measured | -35% (-35 to -35) | not measured | 18 |
+| Taps with no changed frame | 0 | 0 | not measured | no change | not measured | 18 |
+| Disk read, MiB/s | 1,016 | 640 | 905 | +51% (+38 to +65) | +20% (+5 to +37) | 18 |
+| Disk write with fsync, MiB/s | 798 | 688 | 1,007 | +19% (+14 to +24) | no clear change (-33 to +12) | 18 |
+| 4 KiB write and fsync, ms | 7.61 | 9.14 | 6.5 | -15% (-19 to -11) | no clear change (-17 to +35) | 18 |
+| Network to the guest, MiB/s | 607 | 229 | 77.3 | +196% (+171 to +225) | +746% (+548 to +1004) | 18 |
+| Network from the guest, MiB/s | 138 | 158 | 53.5 | no clear change (-22 to +14) | +141% (+56 to +270) | 18 |
+
+Worse on simee's board: more halt exits during the Compose scroll than either, and a few more port I/O exits than QEMU, both inside a lower total. KVM's
+MMIO count leaves out doorbells the kernel completes itself, so the idle MMIO row doesn't compare simee's board with QEMU's; the totals do. Two medians
+are better on the SDK emulator without a clear change: writing 256 MiB with fsync, and a 4 KiB write and fsync. The SDK emulator has no row for
+simee's screenshots and taps, which need emu's display socket.
+
+#### The SDK emulator with `-gpu lavapipe`
+
+The same comparison with the SDK emulator asked for the renderer nearest to simee's. `-gpu lavapipe` is what it picks by itself: its log names the same
+two renderers either way (`vulkan_mode_selected:lavapipe gles_mode_selected:swangle`), so its UI is still drawn by SwiftShader and the two SDK columns
+are one configuration measured twice. 2026-12-26, simee 4a5d33d, 18 pairs on 6 other runners of the same image (3 EPYC 7763, 2 EPYC 9V74, 1 Xeon Platinum
+8573C), the image, AVD and method above, no failed boot and no dropped pair.
+[Run 51981992441](https://github.com/auto-mobile-oss/simee/actions/runs/51981992441), by
+`gh workflow run bench-linux.yml -f suite=one-device-lavapipe -f runners=6 -f rounds=3`. Only the frame rows are listed.
+
+| Measure | simee's board | SDK emulator, `-gpu lavapipe` | SDK emulator | Against `-gpu lavapipe` (95% interval) | Against its default (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Launcher swipes: janky frames, % | 1.13 | 94.6 | 95.1 | -99% (-99 to -98) | -99% (-99 to -98) | 18 |
+| Launcher swipes: frame time p50, ms | 5 | 105 | 109 | -95% (-96 to -95) | -95% (-96 to -95) | 18 |
+| Launcher swipes: frame time p90, ms | 11 | 200 | 200 | -94% (-95 to -94) | -94% (-95 to -94) | 18 |
+| Launcher swipes: frame time p99, ms | 25.5 | 300 | 300 | -91% (-93 to -88) | -91% (-93 to -88) | 18 |
+| Launcher swipes: frames rendered | 532 | 268 | 270 | +97% (+89 to +104) | +96% (+89 to +104) | 18 |
+| Compose scroll: janky frames, % | 0 | 91.4 | 90.2 | -87 points (-98 to -77) | -86 points (-97 to -75) | 18 |
+| Compose scroll: frame time p50, ms | 5 | 71 | 71 | -93% (-93 to -92) | -93% (-93 to -92) | 18 |
+| Compose scroll: frame time p90, ms | 5 | 85 | 81 | -94% (-94 to -93) | -94% (-94 to -93) | 18 |
+| Compose scroll: frame time p99, ms | 7 | 121 | 105 | -94% (-95 to -94) | -94% (-95 to -93) | 18 |
+| Compose scroll: frames rendered | 1,215 | 630 | 647 | +89% (+70 to +110) | +86% (+65 to +110) | 18 |
+
+Worse on simee's board: about half again as many halt and host interrupt exits during the Compose scroll, inside a total that is 62% lower.
+
+#### Both on SwiftShader
+
+The same comparison with both emulators told to draw with SwiftShader (`-gpu swiftshader_indirect`), so that the renderer is no longer what differs most
+([#3286](https://github.com/auto-mobile-oss/simee/issues/3286)). simee 0c1837b (main's e056f46dd and this suite) and the SDK emulator 37.3.10, 2026-12-29,
+36 pairs: 3 rounds on each of 12 other runners of the same image (shared VMs, 4 vCPUs): 5 EPYC 9V45, 2 EPYC 9V74, 2 EPYC 7763, 2 Xeon Platinum 8370C and
+1 Xeon Platinum 8573C. The Android image, AVD and method are those above. No boot failed. In two rounds the SDK emulator's app drew no frame in the Compose
+scroll, so those two pairs are dropped from its rows. The second run was started because the first had only 17 pairs for them; the table is both together.
+Runs [52571015959](https://github.com/auto-mobile-oss/simee/actions/runs/52571015959) and
+[52579133962](https://github.com/auto-mobile-oss/simee/actions/runs/52579133962), each by
+`gh workflow run bench-linux.yml -f suite=one-device-swiftshader -f runners=6 -f rounds=3`; the changes are from `scripts/bench/paired.py`.
+
+**On one renderer simee's large lead in frame times is gone**, so it came from the renderer, simee's lavapipe, and not from the board. What is left goes both
+ways: a shorter median frame in the Compose scroll, a longer 90th percentile frame in the launcher. Boot times, memory and idle CPU stay lower on simee's
+board. Two differences remain. Android's UI still draws with Vulkan on simee's board and with GLES on the SDK emulator, as each sets its guest up, so
+SwiftShader's Vulkan driver is compared with its GLES one. And the SDK emulator raises its guest to 2560 MB, 512 MB more, which its memory rows include.
+
+| Measure | simee's board | SDK emulator | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Cold boot: until booted, s | 15.4 | 37.9 | -64% (-66 to -60) | 36 |
+| Cold boot: until adb lists the device, s | 8.88 | 18.9 | -59% (-64 to -54) | 36 |
+| Cold boot: peak RSS, MB | 2,182 | 3,185 | -32% (-33 to -32) | 36 |
+| Warm boot: until booted, s | 8.12 | 30 | -76% (-78 to -74) | 36 |
+| Warm boot: until adb lists the device, s | 2.96 | 11.4 | -76% (-80 to -72) | 36 |
+| Warm boot: peak RSS, MB | 1,744 | 2,289 | -25% (-26 to -24) | 36 |
+| Memory: RSS, MB | 2,212 | 2,927 | -24% (-25 to -24) | 36 |
+| Memory: PSS, MB | 2,189 | 2,921 | -25% (-25 to -25) | 36 |
+| Idle: KVM exits per second, all | 1,088 | 1,220 | -12% (-15 to -9) | 36 |
+| Idle: KVM exits per second, port I/O | 0 | 13 | -12 per second (-16 to -9.1) | 36 |
+| Idle: KVM exits per second, MMIO | 17 | 36 | -55% (-57 to -52) | 36 |
+| Idle: KVM exits per second, halt | 266 | 308 | -15% (-18 to -12) | 36 |
+| Idle: KVM exits per second, host interrupt | 33.5 | 35.5 | -19% (-27 to -9) | 36 |
+| Idle host CPU over 60 s, % of one core | 3.1 | 4.8 | -40% (-45 to -35) | 36 |
+| Screenshot via adb: p50, ms | 454 | 393 | no clear change (-2 to +23) | 36 |
+| Screenshot via adb: p95, ms | 467 | 408 | no clear change (-2 to +23) | 36 |
+| Launcher swipes: janky frames, % | 63.2 | 57 | +7% (+3 to +11) | 36 |
+| Launcher swipes: frame time p50, ms | 50.5 | 44 | no clear change (-2 to +38) | 36 |
+| Launcher swipes: frame time p90, ms | 113 | 95 | +22% (+10 to +35) | 36 |
+| Launcher swipes: frame time p99, ms | 150 | 175 | -17% (-23 to -10) | 36 |
+| Launcher swipes: frames rendered | 338 | 344 | no clear change (-10 to +17) | 36 |
+| Compose scroll: KVM exits per second, all | 20,453 | 19,158 | +9% (+0.04 to +20) | 34 |
+| Compose scroll: KVM exits per second, port I/O | 0 | 32.5 | -32 per second (-35 to -28) | 34 |
+| Compose scroll: KVM exits per second, MMIO | 792 | 13,483 | -94% (-95 to -94) | 34 |
+| Compose scroll: KVM exits per second, halt | 5,524 | 1,565 | +259% (+240 to +282) | 34 |
+| Compose scroll: KVM exits per second, host interrupt | 952 | 642 | +39% (+31 to +48) | 34 |
+| Compose scroll: janky frames, % | 1.33 | 3.42 | no clear change (-82 to +58) | 34 |
+| Compose scroll: frame time p50, ms | 11 | 16 | -26% (-40 to -5) | 34 |
+| Compose scroll: frame time p90, ms | 13 | 16 | no clear change (-29 to +39) | 34 |
+| Compose scroll: frame time p99, ms | 35 | 30 | no clear change (-17 to +46) | 34 |
+| Compose scroll: frames rendered | 1,198 | 1,198 | no clear change (-10 to +2) | 34 |
+
+Worse on simee's board: more janky frames and a longer 90th percentile frame in the launcher, and during the Compose scroll 9% more KVM exits, with about 3.6
+times the halt exits and 39% more host interrupt exits. The median screenshot through adb is slower too, without a clear change.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, two devices at once
+
+The same arms, AVDs and method as for one device, but two of each arm's devices start together and share the runner's 4 vCPUs; each value is for both
+devices. The SDK emulator's guests have 512 MB more RAM each. simee a00b66a22, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
+(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with a Xeon 6975P-C, 1 Xeon Platinum 8573C and 2 EPYC 9V45.
+[Run 51989766911](https://github.com/auto-mobile-oss/simee/actions/runs/51989766911), by
+`gh workflow run bench-linux.yml -f suite=two-devices -f runners=6 -f rounds=3`, which runs
+at tag v0.6.0 `scripts/bench/linux-kvm.sh --arms native emu stock --devices 2 --rounds 3 --no-quiet-gate`. No boot failed and no pair was dropped.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 25.9 | 37 | 50.3 | -39% (-51 to -22) | -48% (-58 to -36) | 18 |
+| Cold boot: launch until the median device booted, s | 25 | 36.4 | 49.2 | -39% (-52 to -23) | -49% (-58 to -38) | 18 |
+| Warm boot: launch until all booted, s | 14.1 | 21.3 | 32.8 | -42% (-53 to -29) | -60% (-67 to -51) | 18 |
+| Warm boot: launch until the median device booted, s | 13.6 | 20.6 | 32.4 | -42% (-54 to -28) | -60% (-68 to -52) | 18 |
+| Memory: RSS of all, MB | 4,674 | 4,822 | 5,108 | -3% (-4 to -3) | -8% (-9 to -7) | 18 |
+| Memory: PSS of all, MB | 4,574 | 4,618 | 4,985 | -1.0% (-2 to -0.4) | -8% (-9 to -7) | 18 |
+| Idle: KVM exits per second, all | 2,146 | 2,406 | 2,615 | -12% (-20 to -4) | -18% (-21 to -15) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 58 | +8.0 per second (+0.5 to +16) | -53 per second (-67 to -39) | 18 |
+| Idle: KVM exits per second, MMIO | 33 | 2.5 | 85.5 | +1032% (+681 to +1542) | -61% (-62 to -59) | 18 |
+| Idle: KVM exits per second, halt | 521 | 522 | 641 | no clear change (-4 to +3) | -20% (-22 to -17) | 18 |
+| Idle: KVM exits per second, host interrupt | 60.5 | 83.5 | 91.5 | no clear change (-51 to +12) | -31% (-44 to -15) | 18 |
+| Idle host CPU over 60 s, % of one core | 6.6 | 10.6 | 11.3 | -44% (-59 to -24) | -45% (-54 to -34) | 18 |
+
+Worse on simee's board: a few more port I/O exits than QEMU, inside a lower total. As with one device, the MMIO row doesn't compare it with QEMU's board.
+
+### Linux with KVM: simee's x86 board, QEMU and the SDK emulator, four devices at once
+
+The same arms, AVDs and method as for one device, but four of each arm's devices start together and share the runner's 4 vCPUs; each value is for all
+four. The SDK emulator's guests have 512 MB more RAM each. simee 702193225, 2026-12-26, 18 pairs: 3 rounds on each of 6 GitHub-hosted runners
+(shared VMs, 4 vCPUs, `ubuntu-latest`, Ubuntu 26.04 image 20261214.36.1): 3 with an EPYC 9V74, 1 EPYC 9V45, 1 Xeon Platinum 8573C and 1 Xeon 6975P-C.
+[Run 52014372390](https://github.com/auto-mobile-oss/simee/actions/runs/52014372390), by
+`gh workflow run bench-linux.yml -f suite=four-devices -f runners=6 -f rounds=3`, which runs
+at tag v0.6.0 `scripts/bench/linux-kvm.sh --arms native emu stock --devices 4 --rounds 3 --no-quiet-gate`. No boot failed, of 72 cold and 72 warm ones of each
+arm, and no pair was dropped. It needs a build with the fix for [#5423](https://github.com/auto-mobile-oss/simee/issues/5423), merged on the same day:
+before it, some warm boots of four devices never finished on emu.
+
+| Measure | simee's board | QEMU | SDK emulator | Against QEMU (95% interval) | Against the SDK emulator (95% interval) | Pairs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cold boot: launch until all booted, s | 60.4 | 85.8 | 104 | -34% (-39 to -29) | -42% (-48 to -35) | 18 |
+| Cold boot: launch until the median device booted, s | 57.2 | 81.4 | 96.2 | -36% (-42 to -29) | -43% (-50 to -35) | 18 |
+| Warm boot: launch until all booted, s | 28.5 | 41.4 | 58.6 | -33% (-37 to -29) | -52% (-58 to -45) | 18 |
+| Warm boot: launch until the median device booted, s | 26.4 | 39.6 | 55.7 | -35% (-38 to -31) | -52% (-57 to -47) | 18 |
+| Memory: RSS of all, MB | 9,227 | 9,454 | 9,890 | -2% (-3 to -2) | -7% (-7 to -6) | 18 |
+| Memory: PSS of all, MB | 8,973 | 8,981 | 9,537 | no clear change (-0.5 to +0.3) | -6% (-6 to -5) | 18 |
+| Idle: KVM exits per second, all | 4,187 | 4,784 | 5,403 | no clear change (-36 to +2) | -26% (-34 to -18) | 18 |
+| Idle: KVM exits per second, port I/O | 0 | 0 | 95.5 | no clear change (-3.0 to +11) | -95 per second (-113 to -77) | 18 |
+| Idle: KVM exits per second, MMIO | 67 | 5 | 185 | +1073% (+750 to +1518) | -69% (-79 to -55) | 18 |
+| Idle: KVM exits per second, halt | 1,012 | 1,012 | 1,348 | no clear change (-9 to +6) | -28% (-35 to -20) | 18 |
+| Idle: KVM exits per second, host interrupt | 140 | 171 | 208 | no clear change (-70 to +23) | -41% (-52 to -27) | 18 |
+| Idle host CPU over 60 s, % of one core | 11.2 | 18.4 | 21 | -52% (-72 to -16) | -50% (-56 to -43) | 18 |
+
+Worse on simee's board: only the idle MMIO exits, and as with one device that row doesn't compare it with QEMU's board. The total of the exits and the PSS
+have no clear change against QEMU.
+
+Not measured with two or four devices: the time until adb lists each device, peak memory, screenshots, swipes, the Compose scroll, taps, disk and network. The
+benchmark measures those on one device only.
+
+### Linux without KVM: simee's own x86-64 CPU and patched QEMU (#4841)
+
+One build of emu (a6bcd51aa) as a user without KVM gets it, on [simee's own x86-64 CPU](android.md#software-mode-linux-without-kvm), against the same
+build with the guest in QEMU 11.1.3 with simee's patches (`EMU_X86_BOARD=qemu`, release `simee-2026.12.24.1`), the default until then; v0.6.0 was the last release that has both. The SDK emulator was not in the run.
+API 36 `default` x86_64, 720x1280@320, 4 vCPUs and 2 GB, 2026-12-26. `/dev/kvm` was closed to both. 18 pairs for each row: 3 on each of 6 `ubuntu-24.04`
+runners (4 vCPUs, 16 GB), the order alternating.
+
+- Boots, idle and memory: 3 runners with a Xeon Platinum 8573C, 1 EPYC 7763, 1 Xeon 6975P-C, 1 EPYC 9V45.
+- Frames, app starts and the API: 4 with an EPYC 9V74, 1 Xeon 6975P-C, 1 Xeon 6973P-C.
+- The rest: 2 with a Xeon Platinum 8573C, 2 EPYC 7763, 1 Xeon Platinum 8370C, 1 Xeon 6975P-C.
+
+No boot failed and no pair was dropped. A first start of the run was cancelled after 9 minutes, before it had a result, and all of it ran again.
+[Run 52013430529](https://github.com/auto-mobile-oss/simee/actions/runs/52013430529), by `.github/x86-use/hive.sh boot`, `ui` and `work`, and the table by
+`.github/x86-use/shared.py`, on branch `x86-use/shared` (66ee10357), which is not merged.
+
+| Measure | Patched QEMU | simee's own CPU | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| First boot, s | 130 | 81.0 | -39% (-40 to -37) | 18 |
+| First boot, host CPU seconds | 335 | 215 | -36% (-37 to -35) | 18 |
+| Second boot, s | 71.1 | 43.4 | -40% (-42 to -38) | 18 |
+| Second boot, host CPU seconds | 192 | 122 | -37% (-40 to -34) | 18 |
+| Host CPU 60 to 120 s after a boot, cores | 0.186 | 0.0875 | -54% (-66 to -42) | 18 |
+| Idle: host CPU 240 to 300 s after a boot, cores | 0.133 | 0.0807 | -43% (-47 to -38) | 18 |
+| Memory: proportional set of all processes, MB | 3,461 | 2,716 | -22% (-22 to -21) | 18 |
+| Launcher swipes: frames a second | 21.2 | 27.3 | +28% (+21 to +36) | 18 |
+| Launcher swipes: frame time p50, ms | 30.0 | 17.0 | -43% (-50 to -36) | 18 |
+| Launcher swipes: frame time p90, ms | 81.0 | 42.0 | -48% (-51 to -45) | 18 |
+| Launcher swipes: janky frames, % | 39.5 | 15.9 | -59% (-62 to -56) | 18 |
+| Launcher swipes: host CPU, cores | 1.48 | 1.14 | -25% (-27 to -22) | 18 |
+| Settings scroll: frames a second | 38.5 | 38.8 | no clear change (-1 to +2) | 18 |
+| Settings scroll: frame time p50, ms | 16.0 | 7.00 | -54% (-59 to -50) | 18 |
+| Settings scroll: janky frames, % | 2.89 | 0.1 | -95% (-99 to -91) | 18 |
+| Settings: cold start, ms | 1,974 | 1,426 | -28% (-30 to -25) | 18 |
+| The Playground app (Compose): cold start, ms | 7,746 | 4,959 | -37% (-39 to -35) | 18 |
+| The Playground app: start from the background, ms | 338 | 239 | -30% (-35 to -25) | 18 |
+| A tap to the first changed frame, ms | 34.3 | 33.2 | no clear change (-19 to +4) | 18 |
+| API: a tap, then a screenshot, ms | 14.1 | 13.3 | -6% (-7 to -5) | 18 |
+| API: `observe`, ms | 150 | 120 | -23% (-26 to -19) | 18 |
+| `adb shell echo`, ms | 63.4 | 83.1 | +30% (+20 to +40) | 18 |
+| `adb shell pm list packages`, ms | 199 | 262 | +30% (+21 to +39) | 18 |
+| `adb push`, MiB/s | 53.1 | 93.5 | +84% (+66 to +103) | 18 |
+| `adb pull`, MiB/s | 118 | 211 | +78% (+40 to +116) | 18 |
+| `adb install` of a 39 MB app, s | 1.84 | 0.964 | -47% (-50 to -44) | 18 |
+| `dex2oat`: the launcher to `speed`, s | 20.5 | 14.5 | -28% (-30 to -25) | 18 |
+| A shell loop of 100,000 steps, ms | 5,425 | 2,308 | -60% (-69 to -51) | 18 |
+| 4 `md5sum` of 64 MiB at once, ms | 1,307 | 1,229 | -5% (-9 to -1) | 18 |
+| A bytecode interpreter's step, ns | 13.5 | 60.1 | +346% (+300 to +393) | 18 |
+| A SHA-256 round in C, ns | 6.16 | 4.16 | -26% (-44 to -7) | 18 |
+| SSE matrix product: a multiply-add, ns | 12.7 | 0.279 | -97% (-98 to -96) | 18 |
+| libm's `sin`, `exp` and `pow`, ns | 858 | 84.6 | -90% (-91 to -89) | 18 |
+| A random load in 64 MiB, ns | 138 | 200 | +39% (+32 to +46) | 18 |
+| A system call, ns | 436 | 263 | -39% (-43 to -35) | 18 |
+| A page fault, new page, µs | 8.57 | 6.64 | -23% (-31 to -14) | 18 |
+| `fork` and `exec` of `true`, ms | 65.5 | 76.9 | +19% (+14 to +25) | 18 |
+| A function that another process has run: its first run in a new process, µs | 0.996 | 21.2 | +1854% (+1339 to +2369) | 18 |
+| Java: arithmetic on arrays, first pass, ms | 49.0 | 33.0 | -32% (-42 to -22) | 18 |
+| Java: arithmetic on arrays, later passes, ms | 17.6 | 4.23 | -77% (-79 to -75) | 18 |
+| Java: hash maps and strings, later passes, ms | 25.4 | 16.5 | -28% (-45 to -10) | 18 |
+
+**Slower than in QEMU:** starting programs, from `adb shell` too; the first run of code that another process has run before; random loads in a large area of
+memory; a bytecode interpreter whose operations are close together. On one of the six runners, the Xeon Platinum 8370C, the SHA-256 round was slower too (6.19 ns against
+5.75). An earlier run with 5 rounds on one EPYC 9V74 ([51993431363](https://github.com/auto-mobile-oss/simee/actions/runs/51993431363)) had the SHA-256 round
+45% slower and the 4 `md5sum` 17% slower; all its other rows with a clear change went the way they go here.
+
+This build doesn't have copied blocks ([#5526](https://github.com/auto-mobile-oss/simee/pull/5526)), which came after it and are about the first two of those, nor
+the larger table of pages for programs that use much memory (#4835), about the third: random loads in 64 MiB took 0.56 of the time before it
+([run 52555752370](https://github.com/auto-mobile-oss/simee/actions/runs/52555752370), a Xeon 6975P-C, medians of 3 alternated rounds), nor
+the second line that an address has in the jump cache (#4837), about the fourth: a call to one of 8 addresses in the same 64 bytes took 15 ns in place of 109
+([run 52571411833](https://github.com/auto-mobile-oss/simee/actions/runs/52571411833), a Xeon 6975P-C, medians of 7 alternated rounds). None of them has
+been measured against QEMU by these rules.
 
 ## Not yet measured
 

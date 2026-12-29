@@ -1,5 +1,5 @@
 //! `cargo xtask <task>`: repository automation that must run on every host, Windows included.
-//! Tasks: `check` and `docs`; see [`xtask::usage`].
+//! Tasks: `check`, `docs`, `desktop-app` and `prototype-models`; see [`xtask::usage`].
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

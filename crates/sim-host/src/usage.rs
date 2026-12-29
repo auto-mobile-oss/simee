@@ -14,7 +14,7 @@
 //! - iOS: a device is its `launchd_sim` and every descendant; the UDID is the path segment its
 //!   arguments name before `/data` (`.../Devices/<UDID>/data/var/run/launchd_bootstrap.plist`).
 //! - simee's emulator: an `emu` started for an AVD (`-avd <name>`, `-avd=<name>` or `@<name>`) and
-//!   its descendants (a software-mode qemu, helpers).
+//!   its descendants (helpers; up to v0.6.0 a qemu).
 //! - The stock emulator: a `qemu-system-*` outside those trees that names an AVD, runs from the
 //!   SDK's `emulator/qemu/` directory or has an `emulator` launcher ancestor (a bare qemu also
 //!   backs colima, lima and podman machines, which aren't devices), with its descendants and its
@@ -558,13 +558,10 @@ impl Tracker {
         self.series.retain(|k, _| seen.contains(k));
         if let Some(d) = dur {
             push(&mut self.clock, Step { dur_ns: d, ..Step::default() });
-            if let (Some(a), Some(b)) = (self.host_ticks, o.host_ticks) {
-                let dt: Vec<u64> = (0..4).map(|i| u64::from(b[i].wrapping_sub(a[i]))).collect();
-                let total: u64 = dt.iter().sum();
-                if total > 0 {
-                    let busy = (total - dt[2]) as f64 / total as f64;
-                    push(&mut self.host, Step { dur_ns: d, cpu_ns: (busy * d as f64 * self.cpus as f64) as u64, ..Step::default() });
-                }
+            if let (Some(a), Some(b)) = (self.host_ticks, o.host_ticks)
+                && let Some(busy) = crate::parse::busy(a, b)
+            {
+                push(&mut self.host, Step { dur_ns: d, cpu_ns: (busy * d as f64 * self.cpus as f64) as u64, ..Step::default() });
             }
         }
         self.host_ticks = o.host_ticks.or(self.host_ticks);

@@ -17,7 +17,8 @@ struct PrototypeLibraryExporter {
         let bytes = try PrototypeBundle.export(.init(
             spec: content.spec,
             assets: { id in try Self.asset(content.assets.images[id], font: false, id: id) },
-            fonts: { id in try Self.asset(content.assets.fonts[id], font: true, id: id) }
+            fonts: { id in try Self.asset(content.assets.fonts[id], font: true, id: id) },
+            media: { content.bundle.media[PrototypeBundleID($0)] }
         ))
         try files.createDirectory(temporaryRoot)
         let directory = try files.makeStagingDirectory(parent: temporaryRoot, mode: 0o700)

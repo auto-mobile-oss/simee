@@ -254,6 +254,7 @@ fn app(rows: Vec<A11yNode>, tabs: bool) -> Observation {
         helper_ms: 1.0,
         turn: None,
         card_hits: vec![],
+        scale: None,
     }
 }
 
@@ -393,6 +394,65 @@ fn a_floating_bars_host_view_covers_nothing_but_its_search_field_does() {
     assert_eq!((c.role, c.label.as_deref(), c.at), (Role::TextField, Some("Search"), (603, 2467)), "named at the center");
 }
 
+#[test]
+fn an_ipad_columns_floating_bar_covers_nothing_but_what_is_on_it() {
+    // Contacts on an 11-inch iPad, iOS 27.2: the list's column (1180 of 2360 pixels) has a floating
+    // bar's container of its own, as large as the column, labeled and after what it lies over.
+    let screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
+    let page = |class: &str, on_it: Vec<A11yNode>| {
+        let mut o = landscape(vec![]);
+        let w = &mut o.windows[0];
+        w.bounds = Some(Bounds { x: 0, y: 0, width: 2360, height: 1640 });
+        w.root.bounds = w.bounds;
+        let add = boxed(Role::Button, "Add", "app/UIWindow[0]/column/button[1]", (1080, 72, 72, 72), vec![]);
+        let host = boxed(Role::Group, "", "app/UIWindow[0]/column/bar/host", (0, 0, 1180, 1640), on_it);
+        let mut bar = boxed(Role::Group, "Toolbar", "app/UIWindow[0]/column/bar", (0, 0, 1180, 1640), vec![host]);
+        bar.native.insert("class".into(), class.into());
+        w.root.children = vec![boxed(Role::Group, "", "app/UIWindow[0]/column", (0, 0, 1180, 1640), vec![add, bar])];
+        o
+    };
+    let press =
+        |o: &Observation| press_point(o, crate::ios_wire::window_ids(o)[0].1, &o.windows[0].root.children[0].children[0], screen, 1);
+    assert_eq!(press(&page("_UIFloatingBarContainerView", vec![])), Ok((1116, 108)));
+    let field = boxed(Role::TextField, "Search", "app/UIWindow[0]/column/bar/host/text_field[0]", (900, 40, 280, 120), vec![]);
+    assert_eq!(
+        covered_by(press(&page("_UIFloatingBarContainerView", vec![field]))).label.as_deref(),
+        Some("Search"),
+        "what is on the bar covers"
+    );
+    assert_eq!(covered_by(press(&page("UIView", vec![]))).label.as_deref(), Some("Toolbar"), "another labeled view does");
+}
+
+#[test]
+fn an_ipad_columns_navigation_bar_is_above_its_page() {
+    // Contacts on an 11-inch iPad, iOS 27.2: a column's navigation controller lists its bar before
+    // its page, whose list runs under the bar, and neither is as large as the window.
+    let screen = Screen { scale: 2.0, width_px: 1640, height_px: 2360 };
+    let classed = |class: &str, mut n: A11yNode| {
+        n.native.insert("base_class".into(), class.into());
+        n
+    };
+    let mut o = landscape(vec![]);
+    let w = &mut o.windows[0];
+    w.bounds = Some(Bounds { x: 0, y: 0, width: 2360, height: 1640 });
+    w.root.bounds = w.bounds;
+    let add = boxed(Role::Button, "Add", "app/bar/button[0]", (1080, 72, 72, 72), vec![]);
+    let bar = classed("UINavigationBar", boxed(Role::Group, "", "app/bar", (0, 64, 1180, 216), vec![add]));
+    // One row is scrolled under the button, one under the bar beside it.
+    let under = boxed(Role::ListItem, "under", "app/page/list/row[0]", (1084, 76, 64, 64), vec![]);
+    let beside = boxed(Role::ListItem, "beside", "app/page/list/row[1]", (100, 60, 600, 96), vec![]);
+    let list = boxed(Role::List, "", "app/page/list", (0, 0, 1180, 1640), vec![under, beside]);
+    let page = classed("UINavigationTransitionView", boxed(Role::Group, "", "app/page", (0, 0, 1180, 1640), vec![list]));
+    w.root.children = vec![boxed(Role::Group, "", "app/column", (0, 0, 1180, 1640), vec![bar, page])];
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let column = &o.windows[0].root.children[0];
+    let press = |n: &A11yNode| press_point(&o, id, n, screen, 1);
+    let rows = &column.children[1].children[0].children;
+    assert_eq!(press(&column.children[0].children[0]), Ok((1116, 108)), "the bar's button");
+    assert_eq!(covered_by(press(&rows[0])).label.as_deref(), Some("Add"), "a row under the button");
+    assert_eq!(press(&rows[1]), Ok((400, 108)), "a row that shows through the bar's empty part");
+}
+
 /// An app's window turned to landscape on the 1206x2622 screen: 2622x1206, as the helper reads it
 /// (#2822), with `rows` in its list.
 fn landscape(rows: Vec<A11yNode>) -> Observation {
@@ -481,6 +541,21 @@ fn springboards_status_bar_and_island_cover_an_apps_node() {
     assert_eq!(press_point(&o, id, &rows[2], IPHONE_17, 0), Ok((603, 900)));
 }
 
+/// Under Display Zoom the screen recording indicator's full-screen view reads a pixel short (iOS
+/// 27.2: 2621 of 2622). It covers nothing; a view that is really smaller still does.
+#[test]
+fn a_full_screen_view_rounded_a_pixel_short_covers_nothing() {
+    for (height, covers) in [(2621, false), (2620, false), (2600, true)] {
+        let mut o = with_springboard(app(vec![row(0, 800, 200)], false));
+        let view = &mut o.windows.last_mut().expect("the aperture window").root.children[0];
+        view.children.clear();
+        view.bounds = Some(Bounds { x: 0, y: 0, width: 1206, height });
+        let id = crate::ios_wire::window_ids(&o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+        let pressed = press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0);
+        assert_eq!(matches!(pressed, Err(Blocked::Covered(_))), covers, "{height}: {pressed:?}");
+    }
+}
+
 /// Once a keyboard has been up, SpringBoard keeps the view it stood in at the bottom of the screen
 /// (iOS 27.2: y 1638 to 2622, `inputView`), which draws nothing.
 #[test]
@@ -493,6 +568,39 @@ fn the_place_a_keyboard_had_covers_nothing() {
     assert_eq!(covered_by(at(&o)).kind, WindowKind::System, "any other view there does");
     o.windows[2].root.children[0].children[0].native.insert("class".into(), "_UIRemoteKeyboardPlaceholderView".into());
     assert_eq!(at(&o), Ok((603, 2400)));
+}
+
+/// An unfolded iPhone Duo's SpringBoard still lists the outer screen's home screen window, icons
+/// and all, and that screen is dark (iOS 27.2: UIKit's display 1, the inner screen its display 3).
+#[test]
+fn a_duos_dark_home_screen_covers_nothing() {
+    let inner = Screen { scale: 3.0, width_px: 2007, height_px: 2853 };
+    let mut o = app(vec![row(0, 1151, 156)], false);
+    let full = Some(Bounds { x: 0, y: 0, width: 2007, height: 2853 });
+    (o.windows[0].bounds, o.windows[0].root.bounds) = (full, full);
+    let icon = boxed(Role::Button, "Health", "sb/home/health", (0, 1000, 1206, 400), vec![]);
+    o.windows.push(Window {
+        pid: 1,
+        bundle_id: Some("com.apple.springboard".into()),
+        kind: WindowKind::System,
+        class: Some("SBHomeScreenWindow".into()),
+        bounds: Some(Bounds { x: 0, y: 0, width: 1398, height: 2034 }),
+        focused: false,
+        root: boxed(Role::Group, "", "com.apple.springboard/SBHomeScreenWindow[0]", (0, 0, 1398, 2034), vec![icon]),
+    });
+    let press = |o: &Observation| {
+        let id = crate::ios_wire::window_ids(o).into_iter().find(|&(i, _)| o.windows[i].kind == WindowKind::Application).expect("app").1;
+        press_point(o, id, &o.windows[0].root.children[0].children[0], inner, 0)
+    };
+    let on = |o: &mut Observation, app: i64, home: i64| {
+        o.windows[0].root.native.insert("window_display".into(), json!(app));
+        o.windows[1].root.native.insert("window_display".into(), json!(home));
+    };
+    assert_eq!(covered_by(press(&o)).label.as_deref(), Some("Health"), "a read that names no displays");
+    on(&mut o, 3, 1);
+    assert_eq!(press(&o), Ok((603, 1229)));
+    on(&mut o, 3, 3);
+    assert_eq!(covered_by(press(&o)).label.as_deref(), Some("Health"), "the same screen");
 }
 
 #[test]
@@ -1019,4 +1127,191 @@ fn control_center_is_above_the_app_and_covers_it() {
     let c = covered_by(press_point(&o, id, &o.windows[0].root.children[0].children[0], IPHONE_17, 0));
     assert_eq!(c.label.as_deref(), Some("Power"), "{c:?}");
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
+}
+
+/// An open cover sheet over an app iOS 26.5 still lists (#5850): above the app, under the keyboard a
+/// reply is typed on. One that shows nothing of its own is closed, and changes nothing.
+#[test]
+fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
+    let with_sheet = |marker: &str, editing: bool| {
+        let mut o = with_springboard(app(vec![row(0, 800, 200)], true));
+        let mut cell = boxed(Role::Button, "Order, Ready", "sheet/cell", (24, 900, 1158, 220), vec![]);
+        cell.identifier = Some(marker.into());
+        cell.focused = Some(editing);
+        let root = boxed(Role::Group, "", "com.apple.springboard/SBCoverSheetWindow[0]", (0, 0, 1206, 2622), vec![cell]);
+        let sheet = o.windows.last().expect("a window").clone();
+        o.windows.push(Window { class: Some("SBCoverSheetWindow".into()), root, ..sheet });
+        o
+    };
+    let id = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).into_iter().find(|w| w.0 == i).expect("listed").1;
+    let press = |o: &Observation, i: usize, n: &A11yNode| press_point(o, id(o, i), n, IPHONE_17, 0);
+
+    let mut o = with_sheet("ListCell", false);
+    let sheet = o.windows.len() - 1;
+    let place = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).iter().position(|w| w.0 == i).expect("listed");
+    assert!(place(&o, sheet) < place(&o, 0), "above the app");
+    assert_eq!(press(&o, sheet, &o.windows[sheet].root.children[0]), Ok((603, 1010)));
+    let c = covered_by(press(&o, 0, &o.windows[0].root.children[0].children[0]));
+    assert_eq!(c.label.as_deref(), Some("Order, Ready"), "{c:?}");
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(sheet));
+
+    let keyboard = Window { kind: WindowKind::Keyboard, ..o.windows[0].clone() };
+    o.windows.push(keyboard);
+    assert!(place(&o, sheet + 1) < place(&o, sheet), "under the keyboard");
+
+    let mut o = with_sheet("ListCell", true);
+    assert!(crate::ios_ax::focus(&mut o.windows).is_some_and(|f| f.window == sheet && f.key.is_some()), "the reply's field");
+
+    let mut o = with_sheet("", false);
+    assert!(place(&o, 0) < place(&o, sheet), "a closed one is under the app");
+    assert!(press(&o, 0, &o.windows[0].root.children[0].children[0]).is_ok());
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));
+}
+
+/// A notification banner over the home screen (#5989), whose window SpringBoard lists after the home screen's: it
+/// is above it, and takes the press. The window without a banner covers nothing.
+#[test]
+fn a_notification_banner_is_above_the_home_screen() {
+    let home = |banner: &str| {
+        let mut o = with_springboard(app(vec![], false));
+        o.windows.retain(|w| w.kind != WindowKind::Application);
+        let any = o.windows.last().expect("a window").clone();
+        let window = |class: &str, children| Window {
+            class: Some(class.into()),
+            root: boxed(Role::Group, "", &format!("com.apple.springboard/{class}[0]"), (0, 0, 1206, 2622), children),
+            ..any.clone()
+        };
+        let icons = boxed(Role::Group, "", "home/icons", (60, 200, 1086, 1900), vec![]);
+        let fitness = boxed(Role::Button, "Fitness", "home/fitness", (90, 270, 190, 190), vec![]);
+        let short_look = boxed(Role::Button, banner, "banner/look", (24, 176, 1158, 198), vec![]);
+        let shown = if banner.is_empty() { vec![] } else { vec![short_look] };
+        o.windows = vec![window("SBHomeScreenWindow", vec![icons, fitness]), window("SBBannerWindow", shown)];
+        o
+    };
+    let ids = crate::ios_wire::window_ids;
+    let press =
+        |o: &Observation, i: usize, n: &A11yNode| press_point(o, ids(o).into_iter().find(|w| w.0 == i).expect("listed").1, n, IPHONE_17, 0);
+    let mut o = home("now, Later title");
+    assert_eq!(ids(&o)[0].0, 1, "topmost");
+    assert_eq!(press(&o, 1, &o.windows[1].root.children[0]), Ok((603, 275)));
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0), "the home screen keeps the focus");
+
+    let o = home("");
+    assert_eq!(ids(&o)[0].0, 0);
+    assert_eq!(press(&o, 0, &o.windows[0].root.children[1]), Ok((185, 365)));
+}
+
+/// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.
+#[test]
+fn a_menus_glass_covers_none_of_its_entries() {
+    let menu = |interactive: bool| {
+        let shine = boxed(Role::Group, "", "shine", (40, 391, 448, 88), Vec::new());
+        let mut glass = boxed(Role::Group, "", "glass", (40, 391, 448, 250), vec![shine]);
+        glass.native.insert("user_interaction_enabled".into(), json!(interactive));
+        let mut icon = boxed(Role::Image, "Share", "icon", (89, 437, 34, 42), Vec::new());
+        icon.native.insert("user_interaction_enabled".into(), json!(false));
+        let entry = boxed(Role::Button, "Share, Send", "entry", (40, 407, 448, 108), vec![icon]);
+        let list = boxed(Role::List, "", "list", (40, 391, 448, 250), vec![entry]);
+        app(vec![boxed(Role::Group, "", "menu", (40, 391, 448, 250), vec![list, glass])], false)
+    };
+    let press = |o: &Observation, role: Role| {
+        let (id, n) = find(o, "UIWindow", &|n| n.role == role);
+        press_point(o, id, n, IPHONE_17, 0)
+    };
+    let o = menu(false);
+    assert_eq!(press(&o, Role::Button), Ok((264, 461)), "at its center");
+    assert_eq!(press(&o, Role::Image), Ok((106, 458)), "its icon takes no touches either, but is what was asked for");
+    let o = menu(true);
+    assert_eq!(covered_by(press(&o, Role::Button)).key.as_deref(), Some("shine"), "a view that takes touches still covers");
+}
+
+/// A prototype's tappable row on iOS 27.2 (#5847): SwiftUI lists the row's title three times inside the
+/// row's button, in one box, and only the middle one has its text. `change` alters the last of them.
+#[test]
+fn a_text_in_a_tappable_row_is_not_covered_by_its_nameless_echo() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |holder: Role, change: Change| {
+        let part = |label: &str, key: &str| {
+            let mut n = boxed(Role::Button, label, key, (208, 2150, 719, 51), vec![]);
+            n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+            n
+        };
+        let mut last = part("", "button[10]");
+        change(&mut last);
+        let parts = vec![part("", "button[8]"), part("Song 0", "button[9]"), last];
+        let o = app(vec![boxed(holder, "", "player", (63, 2103, 1080, 144), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.label.as_deref() == Some("Song 0"));
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped(Role::Button, |_| {}), Ok((567, 2175)), "the title's own center");
+    let covers: [(&str, Change); 6] = [
+        ("a name", |n| n.label = Some("Delete".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("an identifier", |n| n.identifier = Some("delete".into())),
+        ("a box of its own", |n| n.bounds = Some(Bounds { x: 200, y: 2140, width: 740, height: 70 })),
+        ("another role", |n| n.role = Role::Image),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIButton")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped(Role::Button, change)).key.as_deref(), Some("button[10]"), "{what}");
+    }
+    assert_eq!(covered_by(tapped(Role::Group, |_| {})).key.as_deref(), Some("button[10]"), "beside each other in no button");
+}
+
+/// An icon button of a prototype on iOS 27.2: SwiftUI lists the view around it before and after it, as
+/// groups with the button's label and identifier. `change` alters the last of the three.
+#[test]
+fn a_swiftui_button_is_not_covered_by_its_own_container() {
+    type Change = fn(&mut A11yNode);
+    let tapped = |change: Change| {
+        let part = |role: Role, key: &str| {
+            let mut n = boxed(role, "Add", key, (180, 1377, 132, 132), vec![]);
+            n.identifier = Some("add".into());
+            n.native.insert("class".into(), json!("SwiftUI.AccessibilityNode"));
+            n
+        };
+        let mut last = part(Role::Group, "group[34]");
+        change(&mut last);
+        let parts = vec![part(Role::Group, "group[33]"), part(Role::Button, "button#add"), last];
+        let o = app(vec![boxed(Role::Group, "", "content", (0, 0, 1206, 2622), parts)], false);
+        let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::Button);
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(tapped(|_| {}), Ok((246, 1443)), "the button's own center");
+    let covers: [(&str, Change); 6] = [
+        ("another name", |n| n.label = Some("Busy".into())),
+        ("another identifier", |n| n.identifier = Some("busy".into())),
+        ("a value", |n| n.value = Some("on".into())),
+        ("a box of its own", |n| n.bounds = Some(Bounds { x: 170, y: 1370, width: 150, height: 150 })),
+        ("something to press", |n| n.actions = vec!["click".into()]),
+        ("a UIKit class", |n| drop(n.native.insert("class".into(), json!("UIView")))),
+    ];
+    for (what, change) in covers {
+        assert_eq!(covered_by(tapped(change)).key.as_deref(), Some("group[34]"), "{what}");
+    }
+}
+
+/// The keyboard's window on iOS 27.2 with a view behind its predictions that starts 1800 pixels above
+/// the keyboard: it covers only where the keyboard is, and nothing once that slid off the screen.
+#[test]
+fn a_keyboard_covers_nothing_outside_its_box() {
+    let at = |top: i32, button: i32| {
+        let mut o = app(vec![boxed(Role::Button, "Clear", "clear", (1014, button, 144, 144), vec![])], false);
+        let class = |mut n: A11yNode, class: &str| {
+            n.native.insert("class".into(), json!(class));
+            n
+        };
+        let behind = boxed(Role::Group, "", "behind", (0, top - 1800, 1206, 3630), vec![]);
+        let host = class(boxed(Role::Group, "", "host", (0, top, 1206, 810), vec![behind]), "UIInputSetHostView");
+        let mut keyboard = o.windows[0].clone();
+        keyboard.kind = WindowKind::Keyboard;
+        keyboard.class = Some("UIRemoteKeyboardWindow".into());
+        keyboard.root = class(boxed(Role::Group, "", "keyboard", (0, 0, 1206, 2622), vec![host]), "UIRemoteKeyboardWindow");
+        o.windows.insert(0, keyboard);
+        let (id, n) = find(&o, "UIWindow", &|n| n.role == Role::Button);
+        press_point(&o, id, n, IPHONE_17, 0)
+    };
+    assert_eq!(at(2622, 1191), Ok((1086, 1263)), "slid off the screen");
+    assert_eq!(at(1812, 1191), Ok((1086, 1263)), "above a keyboard that shows");
+    assert_eq!(covered_by(at(1812, 1900)).key.as_deref(), Some("behind"), "under a keyboard that shows");
 }

@@ -544,7 +544,7 @@ impl Store {
     pub fn commit_record(&self, m: super::record::Manifest) -> io::Result<super::record::Manifest> {
         let m = self.records().commit_within(m, self.retention().records_bytes())?;
         if let Err(e) = self.prune_records(self.now()) {
-            eprintln!("simee: perf: pruning the records after adding {}: {e}", m.id);
+            crate::serve_log::warn("sim_core", &format!("simee: perf: pruning the records after adding {}: {e}", m.id));
         }
         Ok(m)
     }
@@ -653,7 +653,7 @@ impl Writer {
     fn prune(&self) {
         let now = self.store.now();
         if let Err(e) = self.store.prune_series(&self.device, now).and_then(|_| self.store.prune_records(now)) {
-            eprintln!("simee: perf: pruning {}'s series: {e}", self.device);
+            crate::serve_log::warn("sim_core", &format!("simee: perf: pruning {}'s series: {e}", self.device));
         }
     }
 

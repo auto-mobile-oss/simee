@@ -8,9 +8,9 @@ use crate::alu::{Decoded, READ, Raw, SPILL, TOP, WRITE};
 use crate::emit::{A, Alu, Bytes, E, NE, Opcode, Rm};
 use crate::flags::{Flags, needed};
 use crate::link::Go;
-use crate::mem::{Miss, Place};
+use crate::mem::{GroupMiss, Miss, Place};
 use crate::regs::{Home, RCX, RSP, SCRATCH, SCRATCH2, bit, home};
-use crate::{Gen, Tally, area};
+use crate::{ALONE_EXIT, ExitKind, Gen, Tally, area};
 
 /// Where a block goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,7 @@ impl Flow {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Cold {
     Miss(Miss),
+    Group(GroupMiss),
     /// A poll whose word wasn't 0. `at` is the displacement of the jump that comes here, `on` where the
     /// block goes on, and `spared` says that guest rcx is in [`SCRATCH2`].
     Poll {
@@ -135,6 +136,7 @@ impl Gen<'_> {
                     self.recorded_point();
                     self.missed(&m);
                 }
+                Cold::Group(m) => self.group_missed(&m),
                 Cold::Poll { at, on, spared } => {
                     self.asm.land(at);
                     if spared {
@@ -151,8 +153,9 @@ impl Gen<'_> {
                 Cold::Landing(number) => {
                     let exit = self.exits[usize::from(number)];
                     self.asm.land(exit.at);
-                    self.asm.constant(SCRATCH2, exit.target);
-                    self.asm.constant(SCRATCH, number.into());
+                    self.asm.own_address(SCRATCH2, exit.target);
+                    let alone = if exit.kind == ExitKind::Alone { ALONE_EXIT } else { 0 };
+                    self.asm.constant(SCRATCH, (u32::from(number) | alone).into());
                     self.call(area::stub::EXIT);
                 }
                 Cold::Interpret(at) => {
@@ -161,7 +164,7 @@ impl Gen<'_> {
                 }
                 Cold::Away(at, target) => {
                     self.asm.land(at);
-                    self.asm.constant(SCRATCH2, target);
+                    self.asm.own_address(SCRATCH2, target);
                     self.indirect();
                 }
                 Cold::String { at, on, moves, size } => {
@@ -181,7 +184,7 @@ impl Gen<'_> {
     }
 
     /// A point here, whose flags are brought to the host's when there is no name for where they are.
-    fn recorded_point(&mut self) {
+    pub fn recorded_point(&mut self) {
         // In line this would be one of the ways that are counted.
         let mut uncounted = crate::Counts::default();
         self.flags.recorded(&mut self.asm, &mut uncounted);
@@ -195,10 +198,14 @@ impl Gen<'_> {
 
     /// The instruction being translated is the interpreter's.
     pub fn interpret(&mut self) {
+        self.bring_back_uncounted();
+        self.asm.own_address(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
+        self.jump(area::stub::LEAVE);
+    }
+
+    pub fn bring_back_uncounted(&mut self) {
         let mut uncounted = crate::Counts::default();
         self.flags.bring_back(&mut self.asm, &mut uncounted);
-        self.asm.constant(SCRATCH2, self.key.pc.wrapping_add(self.guest.into()));
-        self.jump(area::stub::LEAVE);
     }
 
     pub fn bring_back(&mut self) {
@@ -265,6 +272,7 @@ impl Gen<'_> {
                 self.tally(Tally::Return, 1);
                 self.poll(true);
                 let from = self.check(Place::Stack(0), READ);
+                self.free_flags();
                 self.touch();
                 self.asm.load(SCRATCH2, from, 8);
                 self.canonical();
@@ -280,6 +288,7 @@ impl Gen<'_> {
                 let memory = d.shape.memory;
                 if let Some((place, access)) = memory {
                     let from = self.check(place, access);
+                    self.free_flags();
                     self.touch();
                     self.asm.load(SCRATCH2, from, 8);
                 } else {
@@ -315,7 +324,7 @@ impl Gen<'_> {
                 // jrcxz
                 self.asm.bytes(&[0xe3, 0]);
                 let refused = self.asm.here() - 1;
-                self.asm.constant(RCX, next);
+                self.asm.own_address(RCX, next);
                 self.jump(area::stub::SYSCALL);
                 self.asm.land_short(refused);
                 self.asm.mov(RCX, SCRATCH2);
@@ -369,7 +378,7 @@ impl Gen<'_> {
             self.touch();
             self.asm.modrm(Opcode::sized(0xc7, 8), 0, to, Bytes::None, &short.to_le_bytes());
         } else {
-            self.asm.constant(SCRATCH2, next);
+            self.asm.own_address(SCRATCH2, next);
             self.touch();
             self.asm.store(to, SCRATCH2);
         }

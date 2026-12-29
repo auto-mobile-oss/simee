@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use emu_x86cache::Block;
 use emu_x86cpu::{CpuState, Msrs, offset, rflags, seg};
-use emu_x86gen::area;
+use emu_x86gen::{ALONE_EXIT, area};
 use emu_x86walk::{Access, By, Operation};
 
 use crate::area::{Area, Resume, own};
@@ -28,7 +28,7 @@ pub(crate) mod reason {
     pub const INDIRECT_POLL: u32 = 6;
     /// An exception of the host's CPU.
     pub const FAULT: u32 = 7;
-    /// An access through a kept entry that holds nothing.
+    /// An access through a kept entry that holds nothing, or by a difference that was taken away, or to a misaligned operand.
     pub const KEPT: u32 = 8;
     /// The interpreter's turn, at the address in r11.
     pub const LEAVE: u32 = 9;
@@ -86,7 +86,7 @@ pub(crate) fn landing() -> usize {
     (&raw const simee_x86run_landing).addr()
 }
 
-// Everything in here addresses the area through GS. The first byte of `STATE` is the area's.
+// Everything in here addresses the area through GS.
 std::arch::global_asm!(
     ".pushsection .text.simee_x86run,\"ax\",@progbits",
     ".p2align 6",
@@ -176,7 +176,7 @@ std::arch::global_asm!(
     "or rax, gs:[{SPACE}]",
     "mov ecx, r10d",
     "shr ecx, 5",
-    "and ecx, 0x1ff80",
+    "and ecx, gs:[{SETS}]",
     "test r10, r10",
     "js 21f",
     "xor rcx, gs:[{TURN}]",
@@ -227,10 +227,11 @@ std::arch::global_asm!(
     // Which table: by what the code may use, not by the page.
     "test r11d, {ACCESS_USER}",
     "jz 40f",
-    "add eax, {USER_TLB} - {KERNEL_TLB}",
+    // 64 bits: the user's is below the kernel's.
+    "add rax, {USER_TLB} - {KERNEL_TLB}",
     "test r11d, {ACCESS_KERNEL}",
     "jz 40f",
-    "add eax, {BOTH_TLB} - {USER_TLB}",
+    "add rax, {BOTH_TLB} - {USER_TLB}",
     "mov byte ptr gs:[{BOTH}], 1",
     "40:",
     "mov gs:[rax + {KERNEL_TLB}], rsi",
@@ -258,6 +259,10 @@ std::arch::global_asm!(
     "mov gs:[{STACK_KERNEL}], rsi",
     "mov gs:[{STACK_KERNEL} + 8], rsi",
     "mov gs:[{STACK_KERNEL} + 16], rcx",
+    // For the accesses that one through the entry checks for: the host's page less the guest's.
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_KERNEL} + 24], rdx",
     "jmp 50b",
     "61:",
     "test r11d, {ACCESS_KERNEL}",
@@ -265,6 +270,9 @@ std::arch::global_asm!(
     "mov gs:[{STACK_USER}], rsi",
     "mov gs:[{STACK_USER} + 8], rsi",
     "mov gs:[{STACK_USER} + 16], rcx",
+    "mov rdx, rcx",
+    "sub rdx, rsi",
+    "mov gs:[{STACK_USER} + 24], rdx",
     "jmp 50b",
     "80:",
     "mov dword ptr gs:[{REASON}], {INTERPRET}",
@@ -412,7 +420,7 @@ std::arch::global_asm!(
     "and ecx, 12",
     "cmp ecx, 12",
     "jne 72f",
-    "add eax, {USER_JUMPS} - {KERNEL_JUMPS}",
+    "add rax, {USER_JUMPS} - {KERNEL_JUMPS}",
     "72:",
     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
@@ -429,21 +437,41 @@ std::arch::global_asm!(
     "sahf",
     "mov rax, gs:[{GPR}]",
     "jmp r10",
-    // Another address is in its first place. It may be in the others of that line.
+    // Another address is in its first place. It may be in the others of that line. All 64 bits: for a program's rax is negative,
+    // its table is below the kernel's.
     "65:",
-    "xor eax, 16",
+    "xor rax, 16",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
     "je 66f",
-    "xor eax, 48",
+    "xor rax, 48",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
     "je 66f",
-    "xor eax, 16",
+    "xor rax, 16",
     "cmp gs:[rax + {KERNEL_JUMPS}], r11",
-    "jne 70f",
+    "jne 67f",
     "66:",
     "mov rcx, gs:[rax + {KERNEL_JUMPS} + 8]",
     "cmp ecx, r10d",
     "je 64b",
+    "jmp 70f",
+    // Nor there. area::jump_other leads to the other line it may be in.
+    "67:",
+    "mov ecx, r11d",
+    "and ecx, 63",
+    "or ecx, 1",
+    "shl ecx, 6",
+    "xor rax, rcx",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 16",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 48",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
+    "xor rax, 16",
+    "cmp gs:[rax + {KERNEL_JUMPS}], r11",
+    "je 66b",
     "70:",
     "mov rcx, gs:[{SAVE} + 8]",
     "mov dword ptr gs:[{REASON}], {INDIRECT}",
@@ -780,6 +808,7 @@ std::arch::global_asm!(
     SECOND = const own::SECOND,
     SPACE = const own::SPACE,
     TURN = const own::TURN,
+    SETS = const own::SETS,
     SAVE = const own::SAVE,
     ENTER_AT = const own::ENTER_AT,
     X87 = const own::X87,
@@ -838,7 +867,7 @@ std::arch::global_asm!(
 
 const _: () = {
     assert!(second::flag::KERNEL == (area::ACCESS_KERNEL >> 16) as u64 && second::flag::USER == (area::ACCESS_USER >> 16) as u64);
-    assert!(second::SETS == 1024 && second::WAYS == 4, "the miss stub has these built in");
+    assert!(second::WAYS == 4, "the miss stub has this built in");
 };
 
 /// arch_prctl(2)'s operation, which the libc crate doesn't have.
@@ -881,17 +910,18 @@ impl Area {
     /// Runs from `at` until generated code needs something. The state is exact when it returns, and every register is the host's
     /// again but GS base.
     ///
-    /// Panics when a stub was called or a fault happened where `blocks` has no point: that is a mistake of the generator, and
-    /// the guest's state is lost.
+    /// Panics when `at` is another code memory's, and when a stub was called or a fault happened where `blocks` has no point:
+    /// that is a mistake of the generator, and the guest's state is lost.
     pub fn run(&mut self, code: &CodeMemory, memory: &Memory, blocks: &dyn Blocks, at: Block) -> Left {
+        assert!(at.of() == code.id(), "a block of another cache");
         self.adopt_code(code);
-        self.mark.found(at.id);
+        self.mark.found(at.id());
         self.resume = None;
         let ax = flags::to_ax(self.registers().rflags);
         self.put(own::FLAGS, ax.into());
         self.learn_calls();
         self.obey(memory);
-        self.go(code, memory, blocks, code.address(at.entry), false, simee_x86run_enter)
+        self.go(code, memory, blocks, code.address(at.entry()), false, simee_x86run_enter)
     }
 
     /// [`Area::run`] from the block that the jump cache has for RIP. `None` when it has none, or somebody wants the vCPU.
@@ -949,9 +979,10 @@ impl Area {
             code.entering(&self.pages, &mut self.mark);
             fault::guarded(&self.here, || {
                 // SAFETY: GS base is this area's current view, which `ready` set, and the entry keeps the ABI's registers. The
-                // rest nothing here checks, and is the promise of whoever wrote the code (`CodeMemory::write`) and named the
-                // block: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code reaches only
-                // the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
+                // rest nothing here checks: that `at` is a block's entry (or one of the stubs, which are ours), and that translated code
+                // reaches only the area, the return stack and host pages a `HostPage` named, whose owner is still there (`Memory::unmap`).
+                // Code gets here in a `NewCode` and blocks are named by a `Block`, both of this memory's cache, and safe code
+                // outside `emu_x86cache` and `emu_x86gen` can make neither.
                 unsafe { enter() }
             });
             enter = simee_x86run_enter;
@@ -1035,7 +1066,7 @@ impl Area {
             reason::EXIT => {
                 jump(self);
                 let from = code.offset(site - 1).and_then(|o| blocks.block(o)).map(|id| (id, r10 as u16));
-                return Left::NoBlock { from };
+                return if r10 as u32 & ALONE_EXIT != 0 { Left::Alone { from } } else { Left::NoBlock { from } };
             }
             reason::INDIRECT => {
                 jump(self);
@@ -1067,6 +1098,10 @@ impl Area {
                 Left::Miss { va, access }
             }
             reason::POLL => Left::Request,
+            reason::KEPT => {
+                self.unmade += 1;
+                Left::Interpret
+            }
             reason::FAULT => Left::Exception(fault::exception(self.get(own::TRAP), self.registers())),
             _ => Left::Interpret,
         }
@@ -1074,11 +1109,11 @@ impl Area {
 
     /// Forgets the code memory it ran from before, if this is another.
     fn adopt_code(&mut self, code: &CodeMemory) {
-        if self.code == code.stamp() {
+        if self.code == Some(code.id()) {
             return;
         }
         self.forget_code();
-        self.code = code.stamp();
+        self.code = Some(code.id());
         let done = self.mark.done;
         self.mark = Mark::new();
         self.mark.done = done;

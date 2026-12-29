@@ -8,6 +8,7 @@ use emu_hvf::GuestRam;
 
 use crate::config::MachineConfig;
 use crate::disk::DiskMode;
+use crate::guest_kernel::{Release, vsock_window};
 use crate::layout::{VIRTIO_MMIO_SLOTS, slots};
 use crate::virtio::input::Inputs;
 use crate::{devices, disk, pipe, virtio};
@@ -23,15 +24,15 @@ pub(crate) fn empty() -> Slots {
 pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
     for d in &cfg.disks {
         let disk = match d.mode {
-            DiskMode::Persistent => disk::Disk::persistent(&d.path).and_then(|mut disk| {
-                disk.set_fsync(cfg.disk_fsync);
+            DiskMode::Persistent => disk::Disk::persistent(d.file()).and_then(|mut disk| {
+                disk.set_fsync(cfg.disk_fsync.clone());
                 // `-writable-system`'s copy (#3593): the patch reads over it, never written to it.
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
                     disk.shadow(*offset, data)?;
                 }
                 Ok(disk)
             }),
-            DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
+            DiskMode::Ephemeral => disk::Disk::ephemeral(d.file()).and_then(|mut disk| {
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
                     disk.preload(*offset, data)?;
                 }
@@ -40,19 +41,19 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
         }
         .with_context(|| format!("opening {}", d.path.display()))?;
         let slot = slots.get_mut(d.slot as usize).with_context(|| format!("virtio slot {} out of range", d.slot))?;
-        *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone())));
+        *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone()).report(&d.path, cfg.disk_waits.clone())));
     }
     crate::launch::mark("disks opened");
     {
         // Port 0 is the console port (hvc0); named ports follow (qemu-props publishes them as
         // vendor.qemu.vport.<name>); the unnamed port 2 becomes hvc1, logcat's (init.ranchu.rc's
         // goldfish-logcat runs `logcat -f /dev/hvc1` and restarted every ~5 s without it).
-        use virtio::console::{Console, PortBackend, PortSpec, Sink, Writer};
+        use virtio::console::{Console, LogPort, PortBackend, PortSpec, Sink, Writer};
         let logcat: Box<dyn PortBackend> = match cfg.logcat.clone() {
             Some(w) => Box::new(Writer(w)),
             None => Box::new(Sink),
         };
-        let (vcon, handles) = Console::new(vec![
+        let ports = vec![
             PortSpec { name: String::new(), backend: Box::new(Sink) },
             PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
             PortSpec { name: String::new(), backend: logcat },
@@ -67,7 +68,9 @@ pub(crate) fn virtio(cfg: &MachineConfig, slots: &mut Slots) -> Result<()> {
                     crate::bt::address_for_disks(cfg.disks.iter().map(|d| d.path.as_path())),
                 ),
             },
-        ]);
+        ];
+        let log = cfg.log_port.zip(cfg.logcat.clone()).map(|(number, out)| (number, LogPort(out)));
+        let (vcon, handles) = Console::with_log_port(ports, log);
         if let Some(h) = handles.get(1) {
             cfg.telephony.attach(h.clone());
         }
@@ -145,7 +148,7 @@ pub(crate) fn input(cfg: &MachineConfig, slots: &mut Slots) {
         let th = cfg.touch_screen.then(|| {
             let (touch, th) = Input::new(Kind::Touch { width: w, height: h, screen: true }, "virtio_input_multi_touch_1");
             slots[slots::TOUCH as usize] = Some(Box::new(touch));
-            th
+            th.waking(&cfg.clock)
         });
         let (kbd, kh) = Input::new(Kind::Keyboard, virtio::input::KEYBOARD_NAME);
         let (rot, rh) = Input::new(Kind::Rotary, "virtio_input_rotary");
@@ -154,29 +157,38 @@ pub(crate) fn input(cfg: &MachineConfig, slots: &mut Slots) {
         let mouse = cfg.dual_mode_mouse.then(|| {
             let (mouse, mh) = Input::new(Kind::DualModeMouse, virtio::input::DUAL_MODE_MOUSE_NAME);
             slots[slots::MOUSE as usize] = Some(Box::new(mouse));
-            mh
+            mh.waking(&cfg.clock)
         });
         let touchpad = cfg.touchpad.map(|(tw, th)| {
             let (pad, ph) = Input::new(Kind::Touch { width: tw, height: th, screen: false }, virtio::input::TOUCHPAD_NAME);
             slots[slots::TOUCHPAD as usize] = Some(Box::new(pad));
-            ph
+            ph.waking(&cfg.clock)
         });
         let stylus = cfg.stylus.then(|| {
             let (pen, sh) = Input::new(Kind::Stylus { width: w, height: h }, virtio::input::STYLUS_NAME);
             slots[slots::STYLUS as usize] = Some(Box::new(pen));
-            sh
+            sh.waking(&cfg.clock)
         });
         if let Some(cb) = &cfg.on_input {
-            cb(Inputs { screen: (w, h), touch: th, keyboard: kh, rotary: rh, mouse, touchpad, stylus });
+            cb(Inputs {
+                screen: (w, h),
+                touch: th,
+                keyboard: kh.waking(&cfg.clock),
+                rotary: rh.waking(&cfg.clock),
+                mouse,
+                touchpad,
+                stylus,
+            });
         }
     }
 }
 
-/// The pipe services and the vsock device that carries them, with adb; `None` without adb. The
+/// The pipe services and the vsock device that carries them, with adb, for a guest with this `kernel`; `None` without adb. The
 /// board also puts them behind a goldfish pipe where the guest looks for one, and announces adb's
 /// port once its devices are in place.
 pub(crate) fn pipes(
     cfg: &MachineConfig,
+    kernel: Option<Release>,
     slots: &mut Slots,
     as_area: Option<&Arc<GuestRam>>,
     on_last_ref: Option<devices::goldfish_pipe::OnLastRef>,
@@ -212,7 +224,7 @@ pub(crate) fn pipes(
     registry.register("qemud:gsm", Box::new(pipe::gsm::GsmService { telephony: cfg.telephony.clone() }));
     registry.register("logcat", Box::new(pipe::logcat::LogcatService { out: cfg.logcat.clone() }));
     let registry = Arc::new(registry);
-    slots[slots::VSOCK as usize] = Some(Box::new(virtio::vsock::Vsock::new(3, registry.clone(), events, rx)));
+    slots[slots::VSOCK as usize] = Some(Box::new(virtio::vsock::Vsock::new(3, vsock_window(kernel), registry.clone(), events, rx)));
     Some(registry)
 }
 
@@ -257,7 +269,8 @@ mod tests {
             initrd: None,
             cmdline: String::new(),
             disks: Vec::new(),
-            disk_fsync: false,
+            disk_fsync: Default::default(),
+            disk_waits: Default::default(),
             rng: false,
             balloon: None,
             ram_advice: Default::default(),
@@ -297,6 +310,7 @@ mod tests {
             console: Box::new(std::io::sink()),
             console_in: None,
             logcat: None,
+            log_port: None,
             launched: None,
         }
     }
@@ -306,7 +320,7 @@ mod tests {
         let mut slots = empty();
         virtio(cfg, &mut slots).expect("devices");
         input(cfg, &mut slots);
-        assert_eq!(pipes(cfg, &mut slots, None, None, None).is_some(), cfg.adb.is_some());
+        assert_eq!(pipes(cfg, None, &mut slots, None, None, None).is_some(), cfg.adb.is_some());
         slots.iter().zip(0..).filter_map(|(d, n)| Some((n, d.as_ref()?.device_id()))).collect()
     }
 
@@ -334,8 +348,14 @@ mod tests {
     fn each_device_is_in_its_own_slot() {
         let image = std::env::temp_dir().join(format!("simee-guest-devices-{}.img", std::process::id()));
         std::fs::write(&image, vec![0u8; 1 << 20]).expect("image");
-        let disk =
-            |slot, serial: &str| DiskSpec { slot, path: image.clone(), serial: serial.into(), mode: DiskMode::Ephemeral, patch: None };
+        let disk = |slot, serial: &str| DiskSpec {
+            slot,
+            path: image.clone(),
+            made_at: None,
+            serial: serial.into(),
+            mode: DiskMode::Ephemeral,
+            patch: None,
+        };
         let handles = Arc::new(Mutex::new(None));
         let seen = handles.clone();
         let cfg = MachineConfig {

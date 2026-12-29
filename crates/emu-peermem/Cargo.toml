@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-peermem"
-description = "vhost-user and vfio-user peers' memory tables, ring translation and region accesses, proved in Lean with Aeneas."
+description = "Whether a mapping fits the file behind it, and a vhost-user or vfio-user peer's memory regions, rings and accesses, proved in Lean with Aeneas."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

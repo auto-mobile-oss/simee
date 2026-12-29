@@ -1,20 +1,23 @@
 //! From a device a session leased to one it can use (#2465): created if nothing matched, booted,
-//! answering, its baseline recorded when the broker made it, the requirement's apps on it. Every
+//! answering, the requirement's `state` restored, a `reset` baseline recorded when it has none, the
+//! requirement's apps on it. Every
 //! step gets what is left of one [`Deadline`], and an open that passes it is refused, never
 //! finished late. A device that can't be made ready is given back as it was found.
 
+use std::path::Path;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
-use sim_core::broker::receipt::AcquisitionPhases;
-use sim_core::broker::requirement::{self, Requirement};
+use sim_core::broker::disposition::Outcome;
+use sim_core::broker::receipt::{AcquisitionPhases, Baseline, ResetBaseline, ResetBaselineKind};
+use sim_core::broker::requirement::{self, Provision, Requirement};
 use sim_core::device::{DeviceTypeInfo, RuntimeInfo};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
-use super::{Listed, lease, refuse};
+use super::{Listed, lease, refuse, state};
 
 /// `create`'s `created_by` for a device a session made: `reclaim {created_by: "broker"}` finds them.
 pub(super) const CREATED_BY: &str = "broker";
@@ -36,16 +39,16 @@ impl Deadline<'_> {
         (self.clock)()
     }
 
-    fn left_ms(&self) -> u64 {
+    pub fn left_ms(&self) -> u64 {
         self.at_ms.saturating_sub(self.now())
     }
 
     /// The whole seconds left, at least 1, for a step that takes a timeout.
-    fn left_s(&self, step: &str) -> Result<u64, Fail> {
+    pub fn left_s(&self, step: &str) -> Result<u64, Fail> {
         self.check(step).map(|()| self.left_ms().div_ceil(1000).max(1))
     }
 
-    fn check(&self, step: &str) -> Result<(), Fail> {
+    pub fn check(&self, step: &str) -> Result<(), Fail> {
         if self.left_ms() == 0 { Err(Fail::Late(step.to_owned())) } else { Ok(()) }
     }
 
@@ -66,6 +69,8 @@ pub(super) enum Fail {
     MissingApp(String),
     /// An app file that didn't install.
     Install(String),
+    /// The requirement's state couldn't be restored.
+    State(String),
 }
 
 /// A device under the session's lease, and what an undo needs to know about it.
@@ -77,18 +82,27 @@ pub(super) struct Target<'a> {
     pub booted: bool,
     /// The broker made it for this session.
     pub created: bool,
+    /// The device type or AVD profile it is of, and on Android its image's API level.
+    pub device_type: Option<&'a str>,
+    pub api_level: Option<u64>,
+    /// The state directory its pool and baseline are in; `None` for a hosted device.
+    pub pools: Option<&'a Path>,
 }
 
 /// What making a device ready did.
 #[derive(Debug, Default)]
 pub(super) struct Ready {
     pub phases: AcquisitionPhases,
+    /// What the device is put at first; a device made for the session is at it already.
+    pub baseline: Option<Baseline>,
+    /// What the session's end puts the device back to.
+    pub reset_baseline: Option<ResetBaseline>,
     /// The apps on the device that weren't before: removed when the session ends.
     pub installed: Vec<String>,
 }
 
 /// Whether an entry of `apps` is a file to install rather than an id that must be installed.
-fn is_file(app: &str) -> bool {
+pub(super) fn is_file(app: &str) -> bool {
     app.contains(['/', '\\'])
 }
 
@@ -98,9 +112,9 @@ pub(super) fn check_apps(req: &Requirement) -> Result<(), String> {
     for app in &req.apps {
         let why = if app.trim().is_empty() {
             "is empty: give a bundle or package id, or the absolute path of an app to install"
-        } else if is_file(app) && !std::path::Path::new(app).is_absolute() {
+        } else if is_file(app) && !Path::new(app).is_absolute() {
             "is a relative path: give the app's absolute path"
-        } else if is_file(app) && !std::path::Path::new(app).exists() {
+        } else if is_file(app) && !Path::new(app).exists() {
             "doesn't exist"
         } else {
             continue;
@@ -123,17 +137,38 @@ fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, platf
     serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
 }
 
-/// Creates the device `req` asks for, named after the session, and returns its `devices` row.
-pub(super) fn create(t: &mut dyn Methods, req: &Requirement, session: &str) -> Result<Listed, String> {
+/// The installed runtimes that run what [`plan`] would create for `req`, whatever its `os` (#5919).
+pub(super) fn runtimes_for(t: &mut dyn Methods, req: &Requirement) -> Result<Value, String> {
     let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
-    let plan = requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi())
-        .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))?;
-    let mut p = json!({"name": session, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
-    let (hardware, runtime) = match req.platform {
+    let found = requirement::runtimes_for(req, &runtimes, &types, sim_core::form_factor::host_abi(), super::ios_push());
+    let row = |r: &RuntimeInfo| {
+        let mut row = json!({"runtime": r.identifier});
+        if let Some((release, _)) = requirement::release(r) {
+            row["release"] = json!(release);
+        }
+        if let Some(api) = requirement::api_of(&r.identifier) {
+            row["api_level"] = json!(api);
+        }
+        row
+    };
+    Ok(found.into_iter().map(row).collect())
+}
+
+/// What to create for `req` when no device matches it.
+pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, String> {
+    let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
+    requirement::provision(req, &runtimes, &types, sim_core::form_factor::host_abi(), super::ios_push())
+        .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))
+}
+
+/// Creates the device `plan` says, named after the session, and returns its `devices` row.
+pub(super) fn create(t: &mut dyn Methods, platform: Platform, plan: &Provision, session: &str) -> Result<Listed, String> {
+    let mut p = json!({"name": session, "platform": platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
+    let (hardware, runtime) = match platform {
         Platform::Ios => ("device_type", "runtime"),
         Platform::Android => ("device", "system_image"),
     };
-    if let Some(h) = plan.hardware {
+    if let Some(h) = &plan.hardware {
         p[hardware] = json!(h);
     }
     p[runtime] = json!(plan.runtime);
@@ -148,8 +183,35 @@ fn apps(t: &mut dyn Methods, id: &str) -> Result<Vec<String>, String> {
     Ok(v.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect())
 }
 
-/// Boots the device if it is off, waits until it answers, records a new device's baseline and
-/// puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
+/// The `reset` baseline the session ends at (#5570): the one the device has, else one taken now,
+/// before any app of the session's. An existing device that can't be captured is admitted with
+/// none, since it can still be used; a device just made that can't be is a broken one.
+fn reset_baseline(
+    t: &mut dyn Methods,
+    target: &Target<'_>,
+    state: &Path,
+    restored: bool,
+    deadline: &Deadline<'_>,
+) -> Result<ResetBaseline, Fail> {
+    let is = |kind| ResetBaseline { kind, unverified: false, error: None };
+    if !target.created && crate::device_reset::recorded(state, target.platform.as_str(), target.id) {
+        let lacks = crate::device_reset::lacks_files(state, target.platform.as_str(), target.id);
+        let error = lacks.then(|| "it holds no names of the files in shared storage, so a reset leaves those: capture it again".to_owned());
+        return Ok(ResetBaseline { error, ..is(ResetBaselineKind::Recorded) });
+    }
+    let taken = t.call("reset", &json!({"device": target.id, "action": "capture", "owner": target.owner}));
+    deadline.check("recording the device's baseline")?;
+    let files_error = |v: &serde_json::Value| v["files_error"].as_str().map(str::to_owned);
+    match taken {
+        Ok(v) if target.created => Ok(ResetBaseline { error: files_error(&v), ..is(ResetBaselineKind::Created) }),
+        Ok(v) => Ok(ResetBaseline { unverified: !restored, error: files_error(&v), ..is(ResetBaselineKind::Admission) }),
+        Err(e) if target.created => Err(Fail::Device(format!("recording its baseline: {e}"))),
+        Err(e) => Ok(ResetBaseline { error: Some(e), ..is(ResetBaselineKind::NoBaseline) }),
+    }
+}
+
+/// Boots the device if it is off, waits until it answers, puts it at the requirement's `state`,
+/// records its `reset` baseline when it has none, and puts `wanted` on it. On a failure `ready` still says what was installed, for [`give_back`].
 pub(super) fn prepare(
     t: &mut dyn Methods,
     target: &Target<'_>,
@@ -178,7 +240,7 @@ pub(super) fn prepare(
     // A list of apps needs the package manager (installd on iOS): a device that is on and still
     // coming up doesn't answer it.
     let started = deadline.now();
-    let before = loop {
+    let mut before = loop {
         match apps(t, id) {
             Ok(list) => break list,
             Err(e) => {
@@ -191,11 +253,17 @@ pub(super) fn prepare(
         }
     };
     ready.phases.ready_ms = Some(deadline.now().saturating_sub(started));
-    if target.created {
-        // Before any app, so the close's `reset` has the new device to go back to.
-        t.call("reset", &json!({"device": id, "action": "capture", "owner": owner}))
-            .map_err(|e| Fail::Device(format!("recording its baseline: {e}")))?;
-        deadline.check("recording the device's baseline")?;
+    // A device made for the session is at its `state` already.
+    if let Some(baseline) = ready.baseline.as_ref().filter(|_| !target.created) {
+        let started = deadline.now();
+        state::restore(t, id, owner, baseline, deadline)?;
+        ready.phases.restore_ms = Some(deadline.now().saturating_sub(started));
+        // The restore may have brought apps back: they aren't the session's.
+        before = apps(t, id).map_err(|e| Fail::Device(format!("apps: {e}")))?;
+    }
+    // A hosted device isn't reset: its provider takes it back.
+    if let Some(state) = target.pools {
+        ready.reset_baseline = Some(reset_baseline(t, target, state, ready.baseline.is_some(), deadline)?);
     }
     if wanted.is_empty() {
         return deadline.check("the last step");
@@ -225,29 +293,33 @@ pub(super) fn prepare(
     deadline.check("installing the apps")
 }
 
-/// Uninstalls the apps a session put on the device that are still there; what failed.
-pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, installed: &[String]) -> Vec<String> {
+/// Uninstalls the apps a session put on the device that are still there: those that went, and what failed.
+pub(super) fn remove_apps(t: &mut dyn Methods, device: &str, owner: &str, installed: &[String]) -> (Vec<String>, Vec<String>) {
     if installed.is_empty() {
-        return Vec::new();
+        return Default::default();
     }
     let there = match apps(t, device) {
         Ok(list) => list,
-        Err(e) => return vec![format!("apps: {e}")],
+        Err(e) => return (Vec::new(), vec![format!("apps: {e}")]),
     };
-    installed
-        .iter()
-        .filter(|a| there.contains(a))
-        .filter_map(|a| t.call("uninstall", &json!({"device": device, "bundle_id": a, "owner": owner})).err().map(|e| format!("{a}: {e}")))
-        .collect()
+    let (mut gone, mut left) = (Vec::new(), Vec::new());
+    for app in installed.iter().filter(|a| there.contains(a)) {
+        match t.call("uninstall", &json!({"device": device, "bundle_id": app, "owner": owner})) {
+            Ok(_) => gone.push(app.clone()),
+            Err(e) => left.push(format!("{app}: {e}")),
+        }
+    }
+    (gone, left)
 }
 
 /// Undoes [`prepare`] on a device the session won't use: a created one is deleted, one it booted
-/// is shut down, one that ran keeps running without the apps. The lease goes last. What couldn't be undone.
-pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String]) -> Vec<String> {
+/// is shut down, one that ran keeps running without the apps, and a pool's goes back to its pool, which
+/// counts it when the device is at `fault`. The lease goes last. What couldn't be undone.
+pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[String], fault: bool) -> Vec<String> {
     let mut left = Vec::new();
     let p = json!({"device": target.id, "owner": target.owner});
     if !target.created {
-        left.extend(remove_apps(t, target.id, target.owner, installed));
+        left.extend(remove_apps(t, target.id, target.owner, installed).1);
     }
     if !target.booted
         && let Err(e) = t.call("shutdown", &p)
@@ -259,6 +331,15 @@ pub(super) fn give_back(t: &mut dyn Methods, target: &Target<'_>, installed: &[S
         && let Err(e) = t.call("delete", &p)
     {
         left.push(format!("the device made for it is still there: delete {}: {e}", target.id));
+    }
+    if let Some(state) = target.pools.filter(|_| !target.created) {
+        let outcome = match (fault, left.is_empty()) {
+            (true, _) => Outcome::Failed,
+            (false, true) => Outcome::Clean,
+            (false, false) => Outcome::Dirty,
+        };
+        let now_s = super::unix_now_ms() / 1000;
+        left.extend(crate::pool_runner::release(t, state, target.id, target.owner, outcome, now_s).err());
     }
     let _ = lease(t, target.id, "release", target.owner, 1);
     left

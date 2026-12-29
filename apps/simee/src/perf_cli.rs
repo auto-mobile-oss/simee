@@ -20,6 +20,9 @@ pub enum PerfCmd {
     /// A device's recorded metrics over a window, and the records that overlap it. Raw samples
     /// print as `metric time value`; rollups as `metric time mean min max p95 count`.
     Series(SeriesArgs),
+    /// Follow a device's samples as they are recorded, sampling it once a second, until interrupted.
+    /// Each prints as `metric time value`.
+    Watch(WatchArgs),
     /// What each device has recorded, and the span of each tier.
     Metrics(MetricsArgs),
     /// Performance records (traces, heap dumps, hangs, audits): one line each.
@@ -116,6 +119,20 @@ pub struct SeriesArgs {
     /// Seconds per point (default: about 600 points over the window).
     #[arg(long, value_name = "SECONDS")]
     pub step: Option<i64>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee perf watch`'s arguments.
+#[derive(clap::Args)]
+pub struct WatchArgs {
+    pub device: String,
+    /// Metric names (default: frame rate, CPU, memory and the others both platforms share).
+    pub metrics: Vec<String>,
+    /// Follow this app's `cpu.pct`, `mem.footprint` and `energy.w` instead of the device's.
+    #[arg(long, value_name = "APP")]
+    pub app: Option<String>,
+    /// Print each sample as a line of JSON: `{t, values}`.
     #[arg(long)]
     pub json: bool,
 }
@@ -323,6 +340,7 @@ fn cli_terms(msg: &str) -> String {
         ("perf_metrics", "simee perf metrics"),
         ("perf_records", "simee perf records"),
         ("perf_series", "simee perf series"),
+        ("perf_watch", "simee perf watch"),
     ] {
         s = s.replace(api, cli);
     }
@@ -438,6 +456,25 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             }
             for rec in r["records"].as_array().unwrap_or(&empty) {
                 writeln!(out, "record {}", record_line(rec))?;
+            }
+        }
+        PerfCmd::Watch(WatchArgs { device, metrics, app, json }) => {
+            let metrics = (!metrics.is_empty()).then_some(metrics);
+            let mut cursor = Value::Null;
+            loop {
+                let ask = json!({"device": device, "metrics": metrics, "app": app, "cursor": cursor, "wait_ms": 30_000});
+                let r = call("perf_watch", ask)?;
+                for s in r["samples"].as_array().unwrap_or(&empty) {
+                    if json {
+                        writeln!(out, "{s}")?;
+                        continue;
+                    }
+                    for (metric, value) in s["values"].as_object().into_iter().flatten() {
+                        writeln!(out, "{metric} {} {value}", s["t"])?;
+                    }
+                }
+                out.flush()?;
+                cursor = r["cursor"].clone();
             }
         }
         PerfCmd::Metrics(MetricsArgs { device, json }) => {
@@ -675,6 +712,24 @@ mod tests {
         assert_eq!(calls[0].1["last_s"], 60);
         assert_eq!(calls[0].1["app"], "com.x");
         assert_eq!(calls[0].1["metrics"], json!(["cpu.pct", "frames.fps"]));
+    }
+
+    #[test]
+    fn watch_prints_each_sample_and_goes_on_from_its_cursor() {
+        let (mut asked, mut out) = (Vec::new(), Vec::new());
+        let cmd = PerfCmd::Watch(WatchArgs { device: "pixel".into(), metrics: Vec::new(), app: None, json: false });
+        let mut api = |method: &str, p: Value| {
+            assert_eq!(method, "perf_watch");
+            asked.push(p["cursor"].clone());
+            match asked.len() {
+                1 => Ok(json!({"cursor": "c0", "samples": []})),
+                2 => Ok(json!({"cursor": "c1", "samples": [{"t": 1000, "values": {"cpu.pct": 12.5, "frames.fps": 60.0}}]})),
+                _ => Err(anyhow::anyhow!("the server stopped")),
+            }
+        };
+        assert!(run(cmd, &mut api, &mut out).is_err(), "it ends with the server");
+        assert_eq!(String::from_utf8(out).expect("utf8"), "cpu.pct 1000 12.5\nframes.fps 1000 60.0\n");
+        assert_eq!(asked, [Value::Null, json!("c0"), json!("c1")]);
     }
 
     fn check_cmd(budget: Option<String>, json: bool) -> PerfCmd {

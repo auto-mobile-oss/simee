@@ -154,6 +154,9 @@ pub struct Manifest {
     pub files: Vec<File>,
     /// Crashes, ANRs and device losses seen during the session.
     pub incidents: Vec<Value>,
+    /// What `capture` asked for and couldn't be had, or not in full.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Lists the files under `dir` (not `manifest.json`, not symlinks), sorted by path.
@@ -161,7 +164,16 @@ pub fn build(dir: &Path, session: &str, device: &str, opened_at: u64, closed_at:
     let mut files = Vec::new();
     walk(dir, "", device, &mut files)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Manifest { version: VERSION, session: session.into(), device: device.into(), opened_at, closed_at, files, incidents })
+    Ok(Manifest {
+        version: VERSION,
+        session: session.into(),
+        device: device.into(),
+        opened_at,
+        closed_at,
+        files,
+        incidents,
+        warnings: Vec::new(),
+    })
 }
 
 fn walk(dir: &Path, prefix: &str, device: &str, out: &mut Vec<File>) -> Result<(), String> {

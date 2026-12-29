@@ -34,6 +34,8 @@ const EC_DABT_LOWER: u64 = 0x24;
 /// EL1h with D, A, I and F masked: the state the arm64 boot protocol requires.
 const CPSR_EL1H_DAIF: u64 = 0x3c5;
 const VTIMER_PPI: u32 = 27;
+/// The board's shared peripheral interrupts, with room for more.
+const SPIS: std::ops::Range<u32> = 32..256;
 
 mod psci {
     pub const VERSION: u32 = 0x8400_0000;
@@ -47,10 +49,18 @@ mod psci {
     pub const MIGRATE_INFO_TYPE: u32 = 0x8400_0006;
     pub const SYSTEM_OFF: u32 = 0x8400_0008;
     pub const SYSTEM_RESET: u32 = 0x8400_0009;
+    /// From PSCI 1.0 on, as [`SYSTEM_SUSPEND_32`].
+    pub const FEATURES: u32 = 0x8400_000a;
+    pub const SYSTEM_SUSPEND_32: u32 = 0x8400_000e;
+    pub const SYSTEM_SUSPEND_64: u32 = 0xc400_000e;
+
+    pub const V0_2: i64 = 0x2;
+    pub const V1_0: i64 = 0x1_0000;
 
     pub const SUCCESS: i64 = 0;
     pub const NOT_SUPPORTED: i64 = -1;
     pub const INVALID_PARAMS: i64 = -2;
+    pub const DENIED: i64 = -3;
     pub const ALREADY_ON: i64 = -4;
     pub const ON_PENDING: i64 = -5;
 }
@@ -303,6 +313,11 @@ impl IrqLine for GicSpi {
 
 enum Flow {
     CpuOff,
+    /// Suspend to RAM: this vCPU, the last one on, starts again at `entry` once something wakes the guest.
+    Suspend {
+        entry: u64,
+        ctx: u64,
+    },
     Stop,
 }
 
@@ -364,11 +379,19 @@ impl VcpuThread<'_> {
             if let Some(p) = profiler {
                 p.away(idx, false);
             }
-            let flow = self.run(&vcpu);
+            let mut flow = self.run(&vcpu);
             if let Some(p) = profiler {
                 p.away(idx, true);
             }
+            if let Ok(Flow::Suspend { .. }) = flow
+                && let Err(e) = self.asleep(&vcpu)
+            {
+                flow = Err(e);
+            }
             match flow? {
+                Flow::Suspend { entry, ctx } => {
+                    *slot.power.lock().unwrap_or_else(|e| e.into_inner()) = Power::Pending { entry, ctx };
+                }
                 Flow::CpuOff => {
                     self.hv.wakers.offline(idx);
                     *slot.power.lock().unwrap_or_else(|e| e.into_inner()) = Power::Off;
@@ -438,6 +461,35 @@ impl VcpuThread<'_> {
                 }
             }
         }
+    }
+
+    /// The guest sleeps: waits until an interrupt it left enabled comes, or someone rouses it ([`GuestClock::rouse`]), or the machine
+    /// stops. The guest clock moves meanwhile as it does for a running guest.
+    fn asleep(&self, vcpu: &Vcpu) -> Result<(), Error> {
+        /// Wakes come as kicks; this only bounds what a lost one costs.
+        const LOOK: Duration = Duration::from_secs(1);
+        let Some((clock, gate)) = self.hv.clock.get() else { return Ok(()) };
+        let _leave = gate.leave_on_drop(self.idx);
+        let mut seen = Seen::default();
+        clock.fell_asleep();
+        let woken = loop {
+            if let Some(offset) = gate.pass(self.idx, &mut seen, || None) {
+                vcpu.set_vtimer_offset(offset)?;
+                self.vtimer_offset.set(offset);
+            }
+            if self.cpus.is_stopping() || clock.take_rouse() {
+                break Ok(());
+            }
+            match Vm::spi_waits(SPIS) {
+                Ok(false) => {}
+                Ok(true) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+            gate.publish(self.idx, None);
+            self.cpus.parked(self.idx, || self.hv.wakers.park(self.idx, Some(LOOK)));
+        };
+        clock.woke();
+        woken
     }
 
     /// Answers the profiler's `round`: this vCPU's registers, read here (the framework reads them
@@ -594,12 +646,42 @@ impl VcpuThread<'_> {
         Ok(())
     }
 
+    /// Whether the guest may suspend to RAM ([`GuestClock::allow_sleep`]).
+    fn may_sleep(&self) -> bool {
+        self.hv.clock.get().is_some_and(|(clock, _)| clock.may_sleep())
+    }
+
     fn psci(&self, vcpu: &Vcpu) -> Result<Option<Flow>, Error> {
         let func = vcpu.reg(Reg::x(0))? as u32;
         let arg = |n| vcpu.reg(Reg::x(n));
         let slots = &self.hv.slots;
         let ret: i64 = match func {
-            psci::VERSION => 0x2, // PSCI 0.2, matching the device tree
+            // PSCI 0.2, matching the device tree. Linux looks for the calls of 1.0, suspend among them, only when it reads 1.0.
+            psci::VERSION if !self.may_sleep() => psci::V0_2,
+            psci::VERSION => psci::V1_0,
+            psci::FEATURES if self.may_sleep() => match arg(1)? as u32 {
+                psci::CPU_SUSPEND_32
+                | psci::CPU_SUSPEND_64
+                | psci::CPU_OFF
+                | psci::CPU_ON_32
+                | psci::CPU_ON_64
+                | psci::AFFINITY_INFO_32
+                | psci::AFFINITY_INFO_64
+                | psci::MIGRATE_INFO_TYPE
+                | psci::SYSTEM_OFF
+                | psci::SYSTEM_RESET
+                | psci::FEATURES
+                | psci::SYSTEM_SUSPEND_32
+                | psci::SYSTEM_SUSPEND_64 => psci::SUCCESS,
+                _ => psci::NOT_SUPPORTED,
+            },
+            psci::SYSTEM_SUSPEND_32 | psci::SYSTEM_SUSPEND_64 if self.may_sleep() => {
+                let off = |s: &CpuSlot| *s.power.lock().unwrap_or_else(|e| e.into_inner()) == Power::Off;
+                if slots.iter().enumerate().all(|(i, s)| i == self.idx || off(s)) {
+                    return Ok(Some(Flow::Suspend { entry: arg(1)?, ctx: arg(2)? }));
+                }
+                psci::DENIED
+            }
             psci::CPU_SUSPEND_32 | psci::CPU_SUSPEND_64 => {
                 self.wfi(vcpu)?;
                 psci::SUCCESS

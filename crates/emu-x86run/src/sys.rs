@@ -49,6 +49,14 @@ impl Mapping {
         Ok(std::mem::ManuallyDrop::into_inner(all))
     }
 
+    /// Has the kernel put memory behind the page at `at`, if there is none, and changes nothing that is there (Linux 5.14). False when it
+    /// doesn't.
+    pub fn populate(&self, at: usize) -> bool {
+        assert!(at.is_multiple_of(PAGE) && PAGE <= self.len && at <= self.len - PAGE, "outside the mapping");
+        // SAFETY: a page of this mapping, whose content stays what it is.
+        unsafe { libc::madvise(self.ptr.add(at).cast(), PAGE, libc::MADV_POPULATE_WRITE) == 0 }
+    }
+
     /// Has the kernel put the large page at `at` in one piece, whatever its settings for large pages say (Linux 6.1). It keeps what
     /// is there, and an access meanwhile waits. False when it doesn't, and then the pages stay as they are.
     pub fn collapse(&self, at: usize) -> bool {
@@ -163,14 +171,12 @@ pub(crate) fn has(feature: Feature) -> bool {
     }
 }
 
-/// An error if a host with the extensions that `has` says can't run what a guest is offered.
+/// An error that names all it lacks if a host with the extensions that `has` says can't run what a guest is offered.
 pub(crate) fn can_run(offered: &Model, has: impl Fn(Feature) -> bool) -> Result<(), Error> {
     use Feature as F;
     let asked = [F::SSE3, F::SSSE3, F::SSE4_1, F::SSE4_2, F::POPCNT, F::CMPXCHG16B, F::AES, F::SHA, F::RDRAND, F::RDSEED];
-    match asked.into_iter().find(|&f| offered.has(f) && !has(f)) {
-        Some(f) => Err(Error::Unavailable(format!("simee's own x86-64 CPU offers the guest {f:?}, which this host's CPU lacks"))),
-        None => Ok(()),
-    }
+    let lacks: Vec<String> = asked.into_iter().filter(|&f| offered.has(f) && !has(f)).map(|f| format!("{f:?}")).collect();
+    if lacks.is_empty() { Ok(()) } else { Err(Error::Lacks(lacks.join(", "))) }
 }
 
 /// Where a thread's `struct rseq` is, from its thread pointer. `None` if the C library registers none: it isn't glibc 2.35 or later,

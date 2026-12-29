@@ -1,0 +1,35 @@
+{
+  "spec": {
+    "id": "b",
+    "window": {
+      "placement": {
+        "type": "fullscreen"
+      }
+    },
+    "requires": {
+      "platform": ["ble"],
+      "permissions": [
+        {
+          "name": "bluetooth",
+          "purpose": "Find your heart rate strap"
+        }
+      ]
+    },
+    "root": {
+      "type": "button",
+      "label": "Go",
+      "onTap": [
+        {
+          "type": "platform",
+          "call": "ble.scan",
+          "args": {
+            "durationMs": {
+              "value": 8001
+            }
+          }
+        }
+      ]
+    }
+  },
+  "expectedPath": "root.onTap[0].args.durationMs.value"
+}

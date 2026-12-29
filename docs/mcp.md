@@ -48,8 +48,19 @@ Logs: `simee mcp` (and `simee serve`) take `--log-format text|json`, `--log-sink
 `--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) and `--log-dir`,
 or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL` and `SIMEE_LOG_DIR`. The default is the
 text on stderr it always was. With `json`, every line on stderr is one object with `time`, `level`,
-`target` and `message`. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
+`target` and `message`, a panic and the error the server ends with included. An API call that fails
+is logged as a warning, and each one's start and success at `debug`, from `sim_api::call`
+(`--log-level info,sim_api::call=debug` keeps them, `info,sim_api::call=off` drops them all) with `method`, `device` as the call gave it, `session` or `lease`
+when the call names its `owner`, and at its end `code` (the error's, [api.md](api.md)) and `elapsed_ms`; never a
+parameter's value or the error's text, which can hold what was typed. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
 directory (default `<state dir>/serve`).
+
+With any of the four given (a flag or its variable), the server also logs `simee: heartbeat` at
+`info` from `sim_api::heartbeat` as it starts and every 30 seconds after, with `in_flight` (the API
+calls running) and `oldest_ms` (the oldest one's age, 0 with none). It has a thread of its own, so a
+stuck call doesn't stop it: no heartbeat for three intervals means a dead or hung process, and an
+`oldest_ms` that keeps growing a stuck call (a long poll or a boot is a long call too). Plain defaults
+log none; `--log-level info,sim_api::heartbeat=off` turns it off.
 
 A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
 its calls stay out of the user's own log.
@@ -188,9 +199,9 @@ crate:
   `exec`, `launch`, `prototype_launch`, `startup_time`, `push`, `notify`, `intent`, `network_shape`, `network_mock`, `network_breakpoints`, `network_release`, `network_inspect`, `network_replay`, `cert_install`, `console`, `kill`, `background_app` and `crash_app` (an app's unsaved state can go with its process), `ctrlproxy` (installs and runs an XCTest runner that drives the device), `fault`, `integrity`, `manufacturer_profile`, `locale` (an Android language change restarts the framework), `export`, `app_export` and `app_import` (an app's files, signed-in state included, written to a host file or over what is on the device),
   `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
-  `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
-  `reset_keychain`, `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_test`, `build_app`, `sdk_request`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `delete`, `erase`, `reset`, `device_snapshot`, `shutdown`, `shutdown_all`, `rm`, `uninstall`, `terminate`, `clear_container`, `push_file`, `pull_file`,
+  `reset_keychain`, `keychain_items` (`action: list`, its default, only reads), `keystore`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`, `db_exec`, `plan_run`, `plan_suite`, `host_app`, `host_test`, `build_app`, `sdk_request`,
+  `unlink`, `perf_baseline`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `recording_export`, `recording_delete`, `pool_drain`, `pool_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_images` (it installs or removes system images), `relocate` (the original goes once its copy is checked), `tooling_setup`, `tooling_xcode` (`action: remove` moves an Xcode to the Trash; a pin, a list and a dry run don't), `reclaim` (`perf_retention`: a shorter retention deletes history, so a call that names a limit confirms; one that only reads doesn't). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
@@ -212,7 +223,8 @@ crate:
   recommends `max_size: 1024` and `format: "jpeg"` for reading the screen, a small fraction of the
   PNG's bytes; the block's `mimeType` follows the format, and a resized image's structure adds
   `image_width` and `image_height` beside the screen's `width` and `height` (coordinates stay in
-  the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
+  the screen's units; docs/api.md "screenshot"). The structure also has `captured_ns` and a `uri` that reads the
+  image again ([Large results and host files](#large-results-and-host-files)). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent` (the text a summary line with `SIMEE_MCP_SHORT_TEXT=1`, for a big result).
@@ -339,7 +351,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (40,200 bytes, about 10,000 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (41,000 bytes, about 10,000 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -367,7 +379,9 @@ fails on either rule:
   and by 900 for `set_tool_enabled` (#4773): with it an agent starts on `core` and turns on a toolset when it needs one,
   where the choice was a restart or every tool on every turn;
   and by 300 for `backend` on the core tools that work on iOS through `simctl` too, #2451, after what `auto` means moved
-  from each tool's schema to the server's instructions);
+  from each tool's schema to the server's instructions;
+  and by 800 for `cpu_idle_pct` in the admission prediction, #5479, which passed it by 34 bytes; the rest is room for
+  the next small additions);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
@@ -386,7 +400,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `ready`, `farm_ceiling`, `scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_locate`, `scene_tap`, `scene_play`, `scene_record`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `safe_area`, `screenshot`, `thumbnail`, `contrast_check`, `a11y_tree`, `a11y_element`, `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `startup_time`, `terminate`, `apps`, `app_info`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `logs`, `crash_reports`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `location_route` | Android, iOS (a GPX or KML route, or points, played as timed location updates at a speed or by the route's own timestamps: iOS through `location`, Android through the console's `geo fix` with altitude and speed; the route plays in the server after `start` returns, and `pause`, `resume`, `stop` and `status` reach it by device; `wait: true` plays it in the call) |
 | `motion_trace` | Android (the console's motion sensors recorded over time, or a recorded trace or CSV replayed at its times over one console session, at most 60 s, and the sensors put back; iOS has no motion-sensor injection) |
 | `console`, `xr`, `vehicle`, `touchpad` | Android |
@@ -438,7 +452,9 @@ reverse):
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
 | `intent` | Android (`am start\|broadcast\|startservice` with typed extras, flags and user; stock over adb, native through simee's guest agent's binder calls from API 30, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617)) |
 | `app_links` | Android, iOS (Android: `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links` and `reset-app-links` on API 31+, stock over adb, native through `DomainVerificationManager` for get and set to verified, [#2617](https://github.com/auto-mobile-oss/simee/issues/2617); iOS: swcd's associations read and overridden in its database, so a universal link opens the app with no apple-app-site-association fetch, [#3052](https://github.com/auto-mobile-oss/simee/issues/3052)) |
-| `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
+| `push_readiness` | Android, iOS simulators (read-only: whether a real push from FCM or APNs can reach an app, check by check, with what to do about each; [push.md](push.md)) |
+| `notification_post` | Android, iOS simulators (injection: posts a notification on the device itself; it can't show what a server sent, [push.md](push.md)) |
+| `push`, `notify`, `biometric` | Android, iOS (`push` is injection too: simee hands the payload to the device and no server is involved, so it can't show what a backend sent, or that it sent nothing; [push.md](push.md) is about real pushes. Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
 | `memory_sample`, `dynamic_island`, `backlight`, `keyboard_language`, `keyboard_layout`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `defaults_read`, `defaults_write`, `network_env`, `audio_route`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `wait_idle` | Android, iOS (a still screen: no frame for `quiet_ms`. iOS follows the display's frame callback. Android reads a frame count on a short poll, by `backend`: native is emu's count of the frames the guest posts, every window, over its console (simee's emu only); stock is the app's own `dumpsys gfxinfo` count for `bundle_id` or the app in front, one adb shell a read, so another process's animation isn't seen; auto prefers native and says `fallback_reason` when it falls back; within 500 ms of an input simee sent, it first waits for that input's first frame (`after_input=false` skips it, `first_frame_ms` says when it came); a task) |
 | `device_resources` | Android, iOS (background work on or off in named groups, read back: launchd jobs on iOS, optional system apps, animations, screensavers and backup on Android; `restore` puts back what it turned off; see [api.md](api.md)) |
@@ -451,12 +467,14 @@ reverse):
 | `system`, `clock` | Android (`system`: do not disturb, the animation scales, brightness and the screen-off timeout, each set over the settings provider and `cmd notification` and read back; `clock`: the guest's wall clock and zone, set by `cmd alarm set-time` or `date`, `host: true` back to the host's time; `backend: native` (API 30+, `auto`'s choice) is simee's guest agent, the same service commands and provider calls with no shell; iOS has none) |
 | `clipboard_get`, `clipboard_set` | Android, iOS (the clipboard's plain text, exact: iOS natively in process through CoreSimulator or stock through `simctl pbpaste` and `pbcopy`, a set read back; Android through emu's clipboard pipe on its console, no adb, a set waiting for the guest to take it; a device the stock emulator runs is refused) |
 | `locale` | Android, iOS (the device's languages, region format, one app's languages, time zone and forced right-to-left, each set, read back and reset: iOS through the device's own `defaults` and `launchctl`, apps relaunching to pick each up; Android over adb, the device's locales applied by a framework restart only when they aren't already in force, its cost in `restart_ms`; see [api.md](api.md)) |
-| `add_media` | Android, iOS (photos and videos from absolute host paths into the device's library, each checked on the host first: iOS natively through CoreSimulator or stock through `simctl addmedia`; Android through `adb push` to `/sdcard/DCIM/<album>` under names that replace nothing, a media scan, and the media store read until it lists each file; a task; see [api.md](api.md)) |
+| `add_media` | Android, iOS (photos and videos from absolute host paths into the device's library, each checked on the host first: iOS natively through CoreSimulator or stock through `simctl addmedia`, and the Photos library read until it lists each file; Android through `adb push` to `/sdcard/DCIM/<album>` under names that replace nothing, a media scan, and the media store read until it lists each file; a task; see [api.md](api.md)) |
 | `seed` | Android (made-up contacts, calendar events, call log entries and received messages from one plan, tagged by namespace so `reset` removes only them; messages and contact photos need root; a task; see [api.md](api.md)) |
-| `add_files` | Android, iOS (documents (PDF, text, Office, OpenDocument, EPUB, archives) from absolute host paths where the system file picker and Files app list them, each checked on the host first: Android through `add_media`'s push, media scan and media store read into `/sdcard/Download` or `/sdcard/Documents` (stock `content` or simee's guest agent); iOS a copy into the Files app's On My iPhone, the local File Provider's storage (no stock path); a task; see [api.md](api.md)) |
+| `add_files` | Android, iOS (documents (PDF, text, Office, OpenDocument, EPUB, archives) from absolute host paths where the system file picker and Files app list them, each checked on the host first: Android through `add_media`'s push, media scan and media store read into `/sdcard/Download` or `/sdcard/Documents` (stock `content` or simee's guest agent); iOS a copy into the Files app's On My iPhone, the local File Provider's storage (no stock path), of any file type with `any_type`; a task; see [api.md](api.md)) |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
 | `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`, the group admitted as one with refuse or wait (all or none); the result's `companions` lists each with `booted` or its `error`, and a client limited to some devices is refused unless every linked device is allowed; and a companion that fails doesn't fail the call; it is the same task as `boot`) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_query`, `perf_record_compare`, `perf_record_delete`, `perf_retention`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` | Android, iOS (`mem_artifact*` are the memory tools' kept heap dumps and reports: `mem_artifact_delete` always confirms; the performance store in `~/.simee/perf` (`%LOCALAPPDATA%\simee\perf` on Windows), by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` always confirms, and `perf_retention` confirms a change (a shorter retention deletes what it drops) but not a read with no limit named; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_watch` | Android, iOS (the device's samples as they are recorded, a long poll by cursor; the device is sampled once a second from the first call until 90 s after the last; a task) |
+| `device_incidents` | Android, iOS (the emulators simee booted that went away without `shutdown`, newest first: exit code or signal, the end of `emu.log`, the last kept frame; a simulator has none until a broker session records its loss) |
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` folds a window into an unexpired baseline of the same name at `weight`, and refuses one otherwise unless `replace: true` starts it over; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
 | `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
@@ -494,10 +512,15 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://device-types` | iOS device types |
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
+| `simee://sessions`, `simee://sessions/{session}` | The broker's open sessions, or one of them, open or ended (`sessions`); a subscription follows `session_watch` |
 | `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
 | `simee://prototype/guide` | What a prototype spec can say: fields, nodes, actions, events, platform modules with the runtimes that serve each, limits; printed from the validator's contract, so a test fails when it drifts (`prototype`) |
 | `simee://prototype/starters/{chat,ride,band}` | Valid starter specs (a messaging app, ride-hailing, a fitness-band companion) to show with `prototype` and edit (#4062) |
 | `simee://prototype/icons{?query}` | The icon names a spec can use that contain `query`, at most 100, with how many there are in all; also read as `automobile:prototype/icons?query=…`, which the validator's unknown icon error names (`prototype`) |
+| `simee://prototype/{id}/web{?device,frame,revision}` | A prototype shown from this server, as one HTML page in a device frame (`text/html`): `frame` a frame's id (default `pixel-9`, or `iphone-16` for one shown on iOS), `revision` a kept revision (default the latest), `device` the one meant when it was shown on several (`prototype_export`, #2533) |
+| `simee://prototype/{id}/embed{?device,revision}` | The same prototype as the JSON envelope AutoMobile's web library mounts (`application/json`) |
+| `simee://prototype/{id}/compose{?device,revision}` | The same as one Kotlin file with Jetpack Compose (`text/x-kotlin`) |
+| `simee://prototype/{id}/swiftui{?device,revision}` | The same as one Swift file with SwiftUI (`text/x-swift`) |
 | `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
@@ -509,6 +532,9 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/apps/{bundle_id}` | One app's version and build, signing, entry points and deep links (`app_info`) |
 | `simee://devices/{device}/tree` | Every window's accessibility tree now (`observe`; a booted device); a subscription says when what is on the screen changed |
 | `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; a booted device) |
+| `simee://devices/{device}/failures` | The device's 20 newest crash reports (`crash_reports`; a booted device); a subscription follows `failures_watch` |
+| `simee://devices/{device}/perf` | The last minute of its recorded frame rate, CPU and memory (`perf_series`); a subscription samples the device and follows `perf_watch` |
+| `simee://devices/{device}/incidents` | The times its emulator went away without simee stopping it (`device_incidents`); a subscription says when it is lost again |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
@@ -531,13 +557,13 @@ not a space. `simee://device/{device}…` is read as
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
-toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
+toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide, starters and exports the `debug` toolset's, since `prototype` and `prototype_export` are there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
 `resources/list` includes each device's resources that apply to it (screens for a booted device,
-its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
+its tree, logs, processes, failures, performance and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
 templates. Preferences, database queries and an app's details are templates only, since every app
-has some. (An emulator's console is the `console` tool.) A device that doesn't exist is the
+has some, and so are a device's losses, which most never have. (An emulator's console is the `console` tool.) A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
 ones); one that isn't running is an internal error that says so.
 
@@ -549,7 +575,12 @@ ones); one that isn't running is an internal error that says so.
 A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
 a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
 output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
-size; `0` sends every result inline. An answer with a picture is always sent whole.
+size; `0` sends every result inline. An answer that is a picture is always sent whole.
+
+A picture is kept as a file too (#5507): beside its image block, `structuredContent` of `screenshot`,
+`recording_frame`, `thumbnail`, `wait_idle` and `scene_render`, and `screenshot` in that of `observe` and
+`watch` with `screenshot: true`, has `uri` (a `simee://outputs/{id}` that reads as the image),
+`mime_type` and `bytes`. A client that passes on only the structure still has the picture.
 
 A result that names a file on simee's host carries a link to that file too: an exported recording, a
 crash report, a HAR, a performance record, a pulled file. A client on another machine reads it over
@@ -560,8 +591,10 @@ the connection it already has.
   never cut inside a character; anything that isn't text is base64 in `blob`.
 - An output can be read for an hour, by the client that made the call (its bearer token over HTTP),
   while the device policy still allows that call. After that, or once the file is gone, the read says
-  it expired. The newest 256 are kept.
+  it expired. The newest 256 are kept, at most 64 of them pictures kept this way.
 - Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
+- In a broker session opened with `artifacts`, a kept result goes to `outputs/` in the session's directory
+  instead, and stays there.
 - Kept results are files only their owner can read, under `<state dir>/mcp-outputs/`, deleted after
   they expire or when the server ends. A file a tool wrote stays where it is.
 
@@ -578,6 +611,8 @@ state at that moment:
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `network/errors`, `network/slow`, `network/stats` | 1 s | Another request failed, another took 2 s or more, or any was logged; a proxy restart asks you to read again, as for `network` |
+| `perf` | 1 s, a poll of `perf_watch` | Samples were recorded |
+| `failures` | 2 s, a poll of `failures_watch` | A failure was filed, also one filed while the device couldn't be read |
 | `tree` | 1 s | A window, a node or the focus differs; when the tree was read and how long it took don't count |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
@@ -839,6 +874,24 @@ CI job) need no agreed ports. The TLS and non-loopback rules apply to every port
 `simee mcp install --http URL` writes one fixed URL, so a range there is refused: give it the URL
 the server printed.
 
+### One process for the socket and MCP
+
+`simee serve --mcp-http ADDR` serves the [JSON socket](api.md) and this transport from one process: `ADDR` and every flag of
+`simee mcp --http` for the bind, TLS, tokens, OAuth, policy, audit log and tools mean the same, with the same refusals (the
+flags that limit clients limit MCP's, not the socket's, and are refused without `--mcp-http`). With no `ADDR` it is the host config's
+`mcp.http`, else 127.0.0.1:8377. `session_open {mcp: {}}` on the socket then answers a session's own
+endpoint ([mcp-safety.md](mcp-safety.md) "A token for one session's device"), and `session_close` on either front ends it.
+A session that another process ends loses its token within 2 seconds. A SIGTERM waits for the calls of both. `--pid-file`,
+`--launcher-pid` and `--orphan-idle` are `simee serve`'s own ([api.md](api.md) "Private server"): the file names the socket, the log
+names the MCP address, and an open MCP session keeps an orphaned server up as a connection does.
+
+### Readiness
+
+`GET /readyz` says whether this host can take work: 200 or 503, with `ready`'s answer (`{ready, reasons,
+capacity: {ios: {free, max}, android: {free, max}}}`) as JSON. It needs no token, so a load balancer can poll it
+every few seconds: it starts no process, and its reasons name pools and goldens but no path. On a loopback
+bind it answers loopback host names only, as `/mcp` does. [farm.md](farm.md#a-host-service) says what `ready` checks.
+
 ### Private daemon
 
 A harness that starts `simee mcp --http` for its own use can have it clean up after itself
@@ -848,8 +901,10 @@ A harness that starts `simee mcp --http` for its own use can have it clean up af
 simee mcp --http 127.0.0.1:8377-8387 --pid-file "$RUN/mcp.pid" --launcher-pid $$ --orphan-idle 60
 ```
 
-- `--pid-file PATH` writes `{"pid", "addr", "version", "token_file"}` once the server listens, so a
-  harness reads the port that was bound (the one a range chose) and the token file from it. The file is
+- `--pid-file PATH` writes `{"pid", "addr", "url", "version", "token_file", "state_dir"}` once the server
+  listens, so a harness reads the port that was bound (the one a range chose) and the token file from it.
+  `url` is the endpoint, `http://127.0.0.1:8379/mcp` or `https://` with TLS, the same as the `listening on`
+  line's; `addr` is its `host:port` only, with no scheme or path. The file is
   written under a temporary name and renamed (atomic), mode 0600. A file left by a process that is gone
   is replaced; one naming a running process is refused: the server binds, then exits with an error. The server
   removes it on a clean exit and on the SIGINT/SIGTERM drain (not on a second signal or `SIGKILL`;
@@ -1019,13 +1074,16 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 
 ### Security
 
+- A client that spawns `simee mcp` for an agent that has one broker session starts it with `--session <id>`: calls need no
+  `device` or `owner`, and another's is refused ([mcp-safety.md](mcp-safety.md) "A token for one session's device").
 - The server heartbeats the broker sessions a client opens (`session_heartbeat` every 2 s) until `session_close` or the
   client's connection ends; then the device is released about 10 s later. A session is also released 2 minutes after
   the last call that carries its `owner`, so pass `owner` with each call ([session-broker.md](design/session-broker.md)
   "When a session is released").
 - `session_open` with `mcp` over HTTP mints a bearer token for one session's device only, with no fleet
   tools, that dies at `session_close` or the session's end ([mcp-safety.md](mcp-safety.md) "A token for one
-  session's device").
+  session's device"). The client sends it to the answered `mcp.url` as `Authorization: Bearer <token>`: the
+  token is the line in the file `mcp.token_file` names, or `mcp.token` when `inline_token: true` asked for it.
 - A `--no-default-features` build has no TLS and no OAuth. Over HTTPS the token is protected from the
   network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,

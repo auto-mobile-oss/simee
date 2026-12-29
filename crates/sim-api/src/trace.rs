@@ -180,6 +180,8 @@ struct Perfetto {
     recording: Option<sim_android::perfetto::Recording>,
     /// The app's process when the trace began.
     pid: Option<u32>,
+    /// The display's refresh rate, what the frames are judged against.
+    refresh_hz: f64,
 }
 
 impl Recorder for Perfetto {
@@ -220,7 +222,7 @@ impl Recorder for Perfetto {
             match (read, app, pid) {
                 (Err(e), ..) => Summary::none(format!("the trace can't be read: {e}")),
                 (Ok(_), Some(app), None) => Summary::none(format!("{app} wasn't running, so none of the trace is its own")),
-                (Ok(trace), ..) => capture::perfetto_summary(&task.options.what, &trace, pid),
+                (Ok(trace), ..) => capture::perfetto_summary(&task.options.what, &trace, pid, self.refresh_hz),
             }
         };
         Ok(Finished { tool_version, summary })
@@ -628,7 +630,18 @@ fn android(
     let d = android.device(udid)?;
     let act = |adb: Adb, backend| {
         let task = Task::new(udid, Platform::Android, o.clone(), backend);
-        go(traces, store.clone(), method, task, Box::new(Perfetto { adb, recording: None, pid: None }))
+        go(
+            traces,
+            store.clone(),
+            method,
+            task,
+            Box::new(Perfetto {
+                adb,
+                recording: None,
+                pid: None,
+                refresh_hz: d.refresh_hz().unwrap_or(sim_trace::frames::DEFAULT_VSYNC_HZ),
+            }),
+        )
     };
     crate::backend::run(
         method,

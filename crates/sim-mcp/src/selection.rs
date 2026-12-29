@@ -73,7 +73,7 @@ impl Ask {
 }
 
 /// The tools a client with this policy is listed out of `sets`, in the table's order.
-fn listed(policy: &ClientPolicy, sets: &Toolsets) -> Vec<&'static str> {
+pub(crate) fn listed(policy: &ClientPolicy, sets: &Toolsets) -> Vec<&'static str> {
     let sets = policy.toolsets(sets);
     tools::all_tools()
         .filter(|t| sets.contains(t) && !(policy.read_only && !tools::read_only(t)) && !policy.tools_disabled.contains(*t))

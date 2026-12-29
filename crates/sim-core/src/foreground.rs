@@ -289,7 +289,7 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
 /// `a11y_tree`'s iOS tree from observe's helper (#2746), shaped as the host's accessibility
 /// translator reads the frontmost app: one application node the size of `screen` (pixels), with
 /// the front app's windows ([`ios_front`]: its own, its keyboard and its alerts, as the helper
-/// listed them) as its children, then SpringBoard's alerts and Control Center over it, last because they are on top.
+/// listed them) as its children, then SpringBoard's alerts, Control Center and open cover sheet over it, last because they are on top.
 /// SpringBoard in front brings the windows it hosts (the home screen's widgets). The application
 /// node carries `native.bundle_id` and `native.pid`; each window's root its `native.window_kind`
 /// (and `window_class`). Empty layout views and windows are dropped (`drop_empty`). The tree is numbered
@@ -712,6 +712,7 @@ mod tests {
             helper_ms: 0.0,
             turn: None,
             card_hits: vec![],
+            scale: None,
         }
     }
 

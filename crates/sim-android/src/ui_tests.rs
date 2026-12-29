@@ -529,7 +529,7 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
-    hash.update(tools.javac.to_string_lossy().as_bytes());
+    hash.update(tools.jdk.javac.to_string_lossy().as_bytes());
     let key: String = hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
     let tmp = std::env::temp_dir();
     let done = tmp.join(format!("simee-ui-classes-{key}"));
@@ -553,7 +553,7 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("classes")).expect("dir");
     std::fs::write(dir.join("SimeeUi.java"), SOURCE).expect("source");
-    let mut cmd = Command::new(&tools.javac);
+    let mut cmd = Command::new(&tools.jdk.javac);
     cmd.args(["-nowarn", "-Xlint:-options", "--release", "8", "-encoding", "UTF-8", "-cp"])
         .arg(&tools.android_jar)
         .arg("-d")
@@ -880,6 +880,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 
 public final class SimeeUiBudgetHarness {
     static Map<String, String> extras(String... kv) {
@@ -942,11 +943,13 @@ public final class SimeeUiBudgetHarness {
         String guard = "";
         try {
             guard += SimeeUi.guarded(7, 2000, 5000, () -> "ok").value + " ";
+            CountDownLatch slow = new CountDownLatch(1);
             guard += (SimeeUi.guarded(8, 50, 5000, () -> {
-                Thread.sleep(600);
+                slow.await();
                 return "late";
             }).skipped ? "slow-skipped" : "slow-read") + " ";
             guard += (SimeeUi.guarded(8, 2000, 5000, () -> "again").skipped ? "stuck-skipped" : "stuck-read") + " ";
+            slow.countDown();
             guard += "other-" + SimeeUi.guarded(9, 2000, 5000, () -> "ok").value;
         } catch (Exception e) {
             guard = "error " + e;
@@ -965,14 +968,20 @@ public final class SimeeUiBudgetHarness {
             SimeeUi.guarded(21, 2000, 5000, () -> "b");
             awaitIdle();
             pool = before > 0 && SimeeUi.POOL.getPoolSize() == before ? "reused" : "new-thread";
-            pool += SimeeUi.guarded(22, 50, 600, () -> {
-                Thread.sleep(150);
-                return "late";
-            }).skipped ? "" : " not-skipped";
-            Thread.sleep(300);
+            // A late read ends only once its miss is seen, so a busy host can't let it finish in time. One
+            // key stays quarantined for a minute, the other for less than the sleep.
+            CountDownLatch late = new CountDownLatch(1);
+            for (int key = 22; key <= 23; key++) {
+                pool += SimeeUi.guarded(key, 50, key == 22 ? 60_000 : 100, () -> {
+                    late.await();
+                    return "late";
+                }).skipped ? "" : " not-skipped";
+            }
+            late.countDown();
+            awaitIdle();
+            Thread.sleep(200);
             pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " quarantined-after-done" : " read-too-soon";
-            Thread.sleep(500);
-            pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " still-skipped" : " read-after-quarantine";
+            pool += SimeeUi.guarded(23, 2000, 600, () -> "x").skipped ? " still-skipped" : " read-after-quarantine";
         } catch (Exception e) {
             pool = "error " + e;
         }
@@ -1017,19 +1026,21 @@ public final class SimeeUiBudgetHarness {
         }
     }
 
-    /** Every worker stuck: the next read is `rejected` (it never started), not a timeout. Leaves the pool full. */
+    /** Every worker stuck: the next read is `rejected` (it never started), not a timeout. */
     static String full() {
         try {
             awaitIdle();
             String out = "";
+            CountDownLatch stuck = new CountDownLatch(1);
             for (int i = 0; i < SimeeUi.POOL.getMaximumPoolSize(); i++) {
                 SimeeUi.Read<String> r = SimeeUi.guarded(100 + i, 20, 5000, () -> {
-                    Thread.sleep(1500);
+                    stuck.await();
                     return "late";
                 });
                 out += r.skipped && !r.rejected ? "t" : "?";
             }
             SimeeUi.Read<String> over = SimeeUi.guarded(200, 20, 5000, () -> "x");
+            stuck.countDown();
             return out + " " + (over.skipped ? "skipped" : "read") + (over.rejected ? "-rejected" : "-started");
         } catch (Exception e) {
             return "error " + e;
@@ -1043,29 +1054,33 @@ public final class SimeeUiBudgetHarness {
      */
     static String lateReads() {
         try {
-            // The pool is full of the workers `full` left stuck: wait for them.
+            // The workers `full` held may still be ending: wait for them.
             awaitIdle();
             java.util.List<Object> windows = new java.util.ArrayList<>();
             SimeeUi.windowRecycler = windows::add;
             Object first = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            CountDownLatch before = new CountDownLatch(1);
             SimeeUi.afterTimeout = () -> {
+                before.countDown();
                 try {
-                    Thread.sleep(400);
+                    awaitIdle();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             };
             SimeeUi.Read<Object> r = SimeeUi.guarded(30, 50, 5000, () -> {
-                Thread.sleep(150);
+                before.await();
                 return first;
             });
             String out = (r.skipped ? "skipped " : "read ") + windows.size();
             SimeeUi.afterTimeout = () -> {};
             Object second = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            CountDownLatch after = new CountDownLatch(1);
             SimeeUi.guarded(31, 50, 5000, () -> {
-                Thread.sleep(150);
+                after.await();
                 return second;
             });
+            after.countDown();
             for (int i = 0; i < 100 && windows.size() < 2; i++) {
                 Thread.sleep(20);
             }
@@ -1195,9 +1210,7 @@ fn host_jdk() -> Option<(Toolchain, PathBuf)> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Android/sdk")))
         .filter(|p| p.is_dir());
     let tools = Toolchain::find(sdk.as_deref()).ok()?;
-    let beside = tools.javac.with_file_name(exe("java"));
-    let java = if beside.is_file() { beside } else { PathBuf::from(exe("java")) };
-    Command::new(&java).arg("-version").output().ok().filter(|o| o.status.success())?;
+    let java = tools.jdk.java.clone();
     Some((tools, java))
 }
 
@@ -1427,6 +1440,25 @@ fn the_server_builds_with_javac_and_d8() {
     assert_eq!(left, [dex_name()], "no build directory is left");
     assert_eq!(dex_in(&dir, None).expect("cached"), dex, "a second call reuses it without a toolchain");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `java` that does nothing exits 0, and so does the `d8` script around it: the error names both,
+/// not the dex that isn't there (#5575).
+#[cfg(unix)]
+#[test]
+fn a_d8_that_writes_nothing_is_named_with_its_java() {
+    let d = sim_core::scratch::Scratch::new("simee-ui-no-dex");
+    std::fs::create_dir(d.join("bin")).expect("bin");
+    let (java, javac, d8) = (d.join("bin/java"), d.join("bin/javac"), d.join("d8"));
+    sim_core::script::write_script(&java, "echo \"$JAVA_HOME\" > \"$(dirname \"$0\")/ran\"\n");
+    sim_core::script::write_script(&javac, "exit 0\n");
+    sim_core::script::write_script(&d8, "exec java \"$@\"\n");
+    let home = Some(d.to_path_buf());
+    let jdk = Jdk { java: java.clone(), javac, from: "JAVA_HOME", version: "21".into(), home };
+    let tools = Toolchain { jdk, d8: d8.clone(), android_jar: d.join("android.jar") };
+    let e = build_cached(&d.join("out"), &tools).expect_err("no dex");
+    assert!(e.contains(&format!("d8 ({}) exited 0", d8.display())) && e.contains(&format!("Java 21 at {}", java.display())), "{e}");
+    assert_eq!(std::fs::read_to_string(d.join("bin/ran")).expect("ran").trim(), d.to_string_lossy(), "d8 ran this JDK's java");
 }
 
 /// A device behind a fake adb, for `ui_start`: the n-th probe answers `probe.<n>` (or `probe`), a
@@ -2976,7 +3008,8 @@ fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_re
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
     let shown = dir.join("dumpsys-window-displays-nocutout-api36.txt");
     let shown = shown.to_str().expect("utf-8 path");
-    let hidden = hidden_status_bar_dump(&dir);
+    let scratch = sim_core::scratch::Scratch::new("simee-insets");
+    let hidden = hidden_status_bar_dump(&dir, &scratch);
     let hidden = hidden.to_str().expect("utf-8 path");
     let out = run_harness_with(&tools, &java, "SimeeUiInsetsReadHarness", &[shown, hidden, shown, "throw", shown, "garbage"]);
     let frames: Vec<Value> = out.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).expect("json")).collect();
@@ -2999,13 +3032,13 @@ fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_re
 /// The recorded no-cutout dump with the status bar hidden, as an immersive app leaves it: the three
 /// status bar sources (`4c6a....`: the bar, its mandatory gesture area and its tappable element)
 /// not visible. Edited from the recording, not recorded.
-fn hidden_status_bar_dump(dir: &Path) -> PathBuf {
-    hide(dir, &["id=4c6a"], "hidden-status")
+fn hidden_status_bar_dump(dir: &Path, scratch: &Path) -> PathBuf {
+    hide(dir, &["id=4c6a"], &scratch.join("hidden-status.txt"))
 }
 
 /// The recorded no-cutout dump with the sources whose line has any of `ids` not visible, written
-/// to a file of the test's own.
-fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
+/// to `path`.
+fn hide(dir: &Path, ids: &[&str], path: &Path) -> PathBuf {
     let text = std::fs::read_to_string(dir.join("dumpsys-window-displays-nocutout-api36.txt")).expect("recorded dump");
     let edited: Vec<String> = text
         .lines()
@@ -3018,9 +3051,8 @@ fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
         })
         .collect();
     assert_ne!(edited.join("\n"), text.trim_end(), "the recorded dump has no source with {ids:?}");
-    let path = std::env::temp_dir().join(format!("simee-insets-{name}-{}.txt", std::process::id()));
-    std::fs::write(&path, edited.join("\n")).expect("edited dump");
-    path
+    std::fs::write(path, edited.join("\n")).expect("edited dump");
+    path.to_owned()
 }
 
 /// A hidden bar is not in `system_bars.visible`, `tappable_element` or `mandatory_system_gestures`,
@@ -3056,8 +3088,9 @@ fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
             }),
         ),
     ];
+    let scratch = sim_core::scratch::Scratch::new("simee-insets");
     for (name, ids, expected) in cases {
-        let path = hide(&dir, &ids, name);
+        let path = hide(&dir, &ids, &scratch.join(name));
         let out =
             run_harness_with(&tools, &java, "SimeeUiInsetsHarness", &[path.to_str().expect("utf-8 path"), "0", "720", "1280", "none"]);
         let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {out}"));
@@ -3066,7 +3099,6 @@ fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
         }
         // What is hidden for the bars is not for the gesture areas or the cutout.
         assert_eq!(got["system_gestures"], edges(0, 0, 60, 60), "{name}");
-        let _ = std::fs::remove_file(path);
     }
 }
 

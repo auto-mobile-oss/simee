@@ -18,7 +18,7 @@ use super::{Edit, Scene, Studio};
 /// Most frames one take renders.
 pub const MAX_FRAMES: u64 = 36_000;
 /// The highest frame rate.
-pub const MAX_FPS: u32 = 60;
+pub const MAX_FPS: u32 = 120;
 /// The default.
 pub const DEFAULT_FPS: u32 = 30;
 

@@ -288,7 +288,7 @@ class PrototypeImageCacheTest {
           FakePrototypeHost(),
           sink,
           lifecycle = PrototypeLifecycle(FakePrototypeTimer()),
-          clearAssets = { sessionStore.clear() },
+          retireAssets = { sessionStore.release() },
           hasAsset = { sessionStore.lookup(it) != null },
           images = cache,
         )

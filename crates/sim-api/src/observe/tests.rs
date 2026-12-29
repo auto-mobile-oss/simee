@@ -823,6 +823,42 @@ fn events_outlive_a_reset_and_a_caller_behind_the_kept_ones_is_told() {
 }
 
 #[test]
+fn a_feed_that_ends_with_unread_events_says_they_were_dropped() {
+    let mut fake = Fake::default();
+    let dev = device("ended-events");
+    let c0 = cursor(&watch(&mut fake, &dev, json!({})));
+    fake.send(Step::Event(ui_event(Kind::Toast, "read", 10)));
+    let read = watch(&mut fake, &dev, json!({"cursor": c0, "wait_ms": 10_000}));
+    assert_eq!(read["events"][0]["text"], "read", "{read}");
+    let c1 = cursor(&read);
+    fake.send(Step::Event(ui_event(Kind::Toast, "unread", 9000)));
+    fake.send(Step::Fail("extract: gone".into()));
+    // c1's caller comes back once the feed has ended.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        let a = watch(&mut fake, &dev, json!({"cursor": c1}));
+        if a["ended"] == true || Instant::now() > deadline {
+            break a;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((&end["ended"], &end["events_dropped"], &end["events"]), (&json!(true), &json!(true), &json!([])), "{end}");
+    assert_eq!(watch(&mut fake, &dev, json!({"cursor": c1}))["events_dropped"], true, "from then on");
+
+    // The feed itself, for a caller that waited on it, and one that had read them all.
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = cursor(&feed.poll(None, Duration::ZERO, &Kind::ALL));
+    feed.state().event(ui_event(Kind::Toast, "one", 10));
+    let c1 = cursor(&feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL));
+    let end = feed.end(None);
+    let behind = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    assert_eq!((&behind["ended"], &behind["events_dropped"]), (&json!(true), &json!(true)), "{behind}");
+    let level = feed.poll(Some(&c1), Duration::ZERO, &Kind::ALL);
+    assert_eq!((&level["ended"], level.get("events_dropped")), (&json!(true), None), "{level}");
+    assert!(end.lost_events(Some(&c0)) && !end.lost_events(Some(&c1)) && !end.lost_events(None));
+}
+
+#[test]
 fn a_cursor_the_feed_no_longer_holds_is_reset_with_the_whole_frame() {
     let mut fake = Fake::default();
     let dev = device("reset");
@@ -1352,12 +1388,41 @@ fn the_automobile_view_of_every_display_is_a_frame_for_each() {
     assert_eq!(observe(&mut fake, json!({"view": "automobile", "display": "all"}))["other_displays"], json!([]));
 }
 
+/// #5457: on iOS, AutoMobile's iOS hierarchy, on `observe` and as a feed of its own; `raw` stays the default.
+#[test]
+fn ios_answers_the_automobile_view_on_observe_and_watch() {
+    let of = |text: &str| serde_json::from_str::<Value>(text).expect("json");
+    let before = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5.json"));
+    let after = of(include_str!("../../../sim-core/testdata/observe/ios-settings-26.5-search.json"));
+    let mut fake = Fake::default();
+    let dev = device("ios-view");
+    let view = json!({"view": "automobile"});
+    let ask = |fake: &mut Fake, method: &str, p: Value| call(fake, Platform::Ios, &dev, method, &p).unwrap_or_else(|e| panic!("{e}"));
+    *fake.screen.lock().expect("lock") = Some(before.clone());
+    let raw = ask(&mut fake, "observe", json!({}));
+    assert!(raw.get("view").is_none() && !raw.to_string().contains("\"$\""), "the frame as read");
+    let seen = ask(&mut fake, "observe", view.clone());
+    assert_eq!(seen["view"], json!({"name": "automobile", "display": 0, "api": null}));
+    let text = seen["windows"].to_string();
+    assert!(text.contains(r#""class":"UISearchBar""#), "{text}");
+
+    *fake.first.lock().expect("lock") = Some(before);
+    let started = ask(&mut fake, "watch", view.clone());
+    let mut held = sim_a11y::wire::Frame::new(&started["frames"][0]).expect("a frame");
+    fake.send(Step::Diff(diff(2), after.clone()));
+    let next = ask(&mut fake, "watch", json!({"view": "automobile", "cursor": cursor(&started), "wait_ms": 5000}));
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(next["frames"][0].clone()).expect("a diff");
+    held.apply(&d).expect("leads from the view held");
+    held.verify().expect("and its hashes hold");
+    assert_eq!(held.to_value()["windows"], sim_a11y::ios_automobile::view(&after).expect("view")["windows"]);
+    ask(&mut fake, "observe_stop", json!({}));
+}
+
 #[test]
 fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     let mut fake = Fake::default();
     for (platform, method, params, says) in [
         (Platform::Android, "observe", json!({"view": "tree"}), "`raw` or `automobile`"),
-        (Platform::Ios, "observe", json!({"view": "automobile"}), "Android's"),
         (Platform::Ios, "observe", json!({"display": 0}), "`display` is Android's"),
         (Platform::Ios, "watch", json!({"display": "all"}), "`display` is Android's"),
         (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),

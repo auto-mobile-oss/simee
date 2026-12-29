@@ -188,16 +188,16 @@ impl Adb {
         Ok(package)
     }
 
-    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
-    /// app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
+    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B) with its last frames' times (`framestats`), by default the
+    /// foreground app's: one shell, run only when asked. With `reset`, a second shell then zeroes the app's
     /// stats (`dumpsys gfxinfo <package> reset`); the report returned is the one read before it.
-    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_trace::frames::AppFrameStats, String> {
+    pub fn app_frame_stats(&self, package: Option<&str>, reset: bool) -> Result<sim_trace::frames::AppFrames, String> {
         let package = match package {
             Some(p) => package_name(p)?.to_owned(),
             None => self.foreground_package()?,
         };
-        let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
-        let stats = sim_trace::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+        let out = self.shell(&format!("dumpsys gfxinfo {package} framestats"), self.deadlines.query)?;
+        let stats = sim_trace::frames::AppFrames::parse(&package, &out)
             .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))?;
         if reset {
             self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query)?;
@@ -290,6 +290,8 @@ impl Android {
         if !emu_avd::try_lock_within(&lock, SETTLE) {
             return Err(format!("{name} is running (its instance lock is held); shut it down before erasing it"));
         }
+        // A clone that never got its names goes first: with the mark there and no user data, it would come back.
+        emu_avd::golden_clone::discard(&disks).map_err(|e| e.to_string())?;
         for f in emu_avd::CLONED_DISKS {
             for p in [disks.join(f), disks.join(format!(".{f}.partial"))] {
                 match std::fs::remove_file(&p) {
@@ -302,15 +304,9 @@ impl Android {
         let Some(golden) = self.env.golden_key(avd).ok().and_then(|key| self.env.find_golden(&key)) else {
             return Ok(None);
         };
-        for (f, _) in &golden.disks {
-            if let Err(e) = emu_avd::golden::clone_file_atomic(&golden.dir.join(f), &disks.join(f)) {
-                // Half a golden is neither state: leave none of it, so the next boot is a first one.
-                for f in emu_avd::CLONED_DISKS {
-                    let _ = std::fs::remove_file(disks.join(f));
-                }
-                return Err(format!("restoring {name}'s user data from golden {}: {e}", golden.key.name));
-            }
-        }
+        // Half a golden is neither state: a failure leaves none of it, so the next boot is a first one.
+        emu_avd::golden_clone::fill(&golden, &disks)
+            .map_err(|e| format!("restoring {name}'s user data from golden {}: {e}", golden.key.name))?;
         drop(lock);
         Ok(Some(golden.key.name))
     }
@@ -334,6 +330,8 @@ case "$2" in
     [ -e "$(dirname "$0")/nofg" ] || echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
   "dumpsys gfxinfo com.example.app")
     printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+  "dumpsys gfxinfo com.example.app framestats")
+    printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n---PROFILEDATA---\nFlags,FrameCompleted,\n0,1000000000,\n0,1008000000,\n0,1016000000,\n0,2000000000,\n0,2008000000,\n---PROFILEDATA---\n';;
   "dumpsys gfxinfo com.example.app reset") ;;
   "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
@@ -538,7 +536,11 @@ esac
         let f = fixture("gfxinfo", 36, true);
         let adb = f.adb();
         let s = adb.app_frame_stats(None, false).expect("the foreground app's");
-        assert_eq!((s.package.as_str(), s.total_frames, s.janky_frames, s.p95_ms), ("com.example.app", 120, 6, Some(19.0)));
+        assert_eq!(
+            (s.stats.package.as_str(), s.stats.total_frames, s.stats.janky_frames, s.stats.p95_ms),
+            ("com.example.app", 120, 6, Some(19.0))
+        );
+        assert_eq!((s.moving.fps_moving, s.moving.idle_gaps), (Some(125.0), 1), "8 ms a frame, and a pause between two swipes");
         let gone = adb.app_frame_stats(Some("com.example.gone"), false).expect_err("not running");
         assert!(gone.contains("has no frame report"), "{gone}");
         assert!(adb.app_frame_stats(Some("a;reboot"), true).is_err());
@@ -546,8 +548,8 @@ esac
             f.shells(),
             [
                 "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
-                "dumpsys gfxinfo com.example.app",
-                "dumpsys gfxinfo com.example.gone",
+                "dumpsys gfxinfo com.example.app framestats",
+                "dumpsys gfxinfo com.example.gone framestats",
             ]
         );
     }
@@ -557,11 +559,15 @@ esac
         let f = fixture("gfxreset", 36, true);
         let adb = f.adb();
         let s = adb.app_frame_stats(Some("com.example.app"), true).expect("read, then reset");
-        assert_eq!(s.total_frames, 120, "the report is the one before the reset");
+        assert_eq!(s.stats.total_frames, 120, "the report is the one before the reset");
         adb.app_frame_stats(Some("com.example.gone"), true).expect_err("nothing to reset");
         assert_eq!(
             f.shells(),
-            ["dumpsys gfxinfo com.example.app", "dumpsys gfxinfo com.example.app reset", "dumpsys gfxinfo com.example.gone"]
+            [
+                "dumpsys gfxinfo com.example.app framestats",
+                "dumpsys gfxinfo com.example.app reset",
+                "dumpsys gfxinfo com.example.gone framestats"
+            ]
         );
     }
 
@@ -615,6 +621,7 @@ esac
         std::fs::write(dir.join("userdata-qemu.img"), "stock's").expect("stock's own");
         let config = std::fs::read_to_string(dir.join("config.ini")).expect("config");
         assert_eq!(f.android.erase(&device), Ok(Some(golden)));
+        f.android.env.finish_clone(device.avd.as_ref().expect("avd")).expect("its disks under their names");
         for d in emu_avd::CLONED_DISKS {
             assert_eq!(disk(&dir, d), Some(format!("settled {d}")), "{d} is the golden's");
         }
@@ -696,8 +703,8 @@ esac
         let held = File::create(dir.join("multiinstance.lock")).expect("lock");
         held.lock().expect("hold it");
         refused(&f, &dir, "multiinstance.lock");
-        // A PID lock whose process is alive.
-        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
+        // A PID lock whose process is alive, and a qemu.
+        std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", crate::testing::stock_stand_in("phone"))).expect("pid lock");
         refused(&f, &dir, "hardware-qemu.ini.lock");
     }
 

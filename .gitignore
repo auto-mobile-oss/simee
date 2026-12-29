@@ -14,6 +14,7 @@ junit.xml
 !ondevice/ios/**/*.png
 !ondevice/samples/**/*.png
 !ondevice/test/fixtures/**/*.png
+!ondevice/goldens/**/*.png
 /desktop/target
 /tear/target
 /scratch
@@ -26,6 +27,7 @@ __pycache__/
 /ondevice/ios/*/*.xcodeproj
 /ondevice/ios/*/.build
 /ondevice/ios/*/.swiftpm
+/ondevice/ios/prototype-agent/Sources/AutoMobilePrototypeAgentCore/PrototypeContractData.swift
 /ondevice/ios/DerivedData
 /ondevice/ios/build
 *.xcuserstate
@@ -35,3 +37,8 @@ xcuserdata/
 /bazel-*
 /user.bazelrc
 /MODULE.bazel.lock
+
+# What building the Python client leaves behind.
+/clients/python/src/simee.egg-info/
+/clients/python/build/
+/clients/python/dist/

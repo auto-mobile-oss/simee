@@ -7,10 +7,11 @@
 use emu_x86gen::area;
 use emu_x86walk::Size;
 
-use crate::second::{PAGE_MASK, SLOTS, flag};
+use crate::second::{PAGE_MASK, flag};
 
+const SLOTS: usize = area::PAGES;
 const WORDS: usize = SLOTS / 64;
-const _: () = assert!(SLOTS == area::PAGES && WORDS == 64);
+const _: () = assert!(WORDS == 64);
 
 /// Some of a table's 4,096 slots.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub(crate) struct Slots {
 }
 
 impl Slots {
+    pub const ROOM: usize = SLOTS;
     pub const NONE: Slots = Slots { words: [0; WORDS], some: 0 };
 
     pub fn is_empty(&self) -> bool {
@@ -37,6 +39,10 @@ impl Slots {
         if self.words[i / 64] == 0 {
             self.some &= !(1 << (i / 64));
         }
+    }
+
+    pub fn has(&self, i: usize) -> bool {
+        self.words[i / 64] >> (i % 64) & 1 != 0
     }
 
     /// The first from `from` on. The set may change between two calls.
@@ -111,11 +117,16 @@ impl Owners {
 
 /// The page numbers in one table and the jump cache beside it, with what an invalidation has to know about each.
 ///
-/// Every jump in the jump cache is to a page that has a number here, and its place is one of the page's `lines`.
+/// Every jump in the jump cache is to a page that has a number here or is aside, and its place is one of the page's `lines`.
 #[derive(Debug)]
 pub(crate) struct CodePages {
     page: Box<[Numbered; area::PAGES]>,
     filled: Slots,
+    /// The page that was last in each slot before the one that is, with its number: it keeps its jumps. Where a program and a library
+    /// have busy pages with the same slots, each change between them would take all of the other's jumps otherwise. A slot that is
+    /// empty has none, and it is never the same page as the slot's.
+    aside: Box<[(Numbered, u32); area::PAGES]>,
+    has_aside: Slots,
     /// Where pieces of 2 MiB pages have been since all was cleared, by a few bits of the page's number, the halves of the address
     /// space apart as in [`Pieces`].
     large: u64,
@@ -140,6 +151,11 @@ pub(crate) const JUMPS_IN_LINE: usize = 4;
 /// What of an address says which line of the jump cache, of those its page has, it is in.
 const _: () = assert!(area::JUMPS_IN_PAGE == 64 * JUMPS_IN_LINE && area::jump_offset(0x3f) == 0x30 && area::jump_offset(0x40) == 0x40);
 
+/// The bit in [`Numbered`]'s `lines` for the line that [`area::jump_other`] leads to from the first one of `va`.
+fn other_line(va: u64) -> u64 {
+    1 << ((va >> 6 & 63) ^ (area::jump_other(va) >> 6) as u64)
+}
+
 impl Numbered {
     /// Where the lines of the jump cache are that may have jumps to it.
     pub fn lines(self) -> impl Iterator<Item = usize> {
@@ -156,7 +172,8 @@ impl Numbered {
 impl CodePages {
     pub fn new() -> CodePages {
         let page = Box::new([Numbered::default(); area::PAGES]);
-        CodePages { page, filled: Slots::NONE, large: 0, huge: false, global: false, local: false }
+        let aside = Box::new([(Numbered::default(), 0); area::PAGES]);
+        CodePages { page, filled: Slots::NONE, aside, has_aside: Slots::NONE, large: 0, huge: false, global: false, local: false }
     }
 
     pub fn at(&self, slot: usize) -> Numbered {
@@ -177,7 +194,33 @@ impl CodePages {
         self.local |= !global;
     }
 
-    /// Notes that the jump cache has an entry for `va` now. False, and then it may not, when its page has no number.
+    /// The page that is aside in `slot`, and its number.
+    pub fn aside(&self, slot: usize) -> Option<(Numbered, u32)> {
+        self.has_aside.has(slot).then(|| self.aside[slot])
+    }
+
+    /// Takes out what is aside in `slot`.
+    pub fn take_aside(&mut self, slot: usize) -> Option<(Numbered, u32)> {
+        let was = self.aside(slot)?;
+        self.has_aside.remove(slot);
+        Some(was)
+    }
+
+    /// Puts the page in `slot`, which is numbered `number`, aside with its jumps. Another one is put in the slot next.
+    pub fn put_aside(&mut self, slot: usize, number: u32) {
+        debug_assert!(self.filled.has(slot) && !self.has_aside.has(slot));
+        self.aside[slot] = (self.page[slot], number);
+        self.has_aside.add(slot);
+    }
+
+    /// Puts `it` back in `slot` with the jumps it kept.
+    pub fn put_back(&mut self, slot: usize, it: Numbered) {
+        self.put(slot, it.page);
+        self.page[slot].lines = it.lines;
+    }
+
+    /// Notes that the jump cache has an entry for `va` now, in its first line or in the other one if that is noted already. False, and then
+    /// it may not, when its page has no number.
     pub fn note_jump(&mut self, va: u64) -> bool {
         let it = &mut self.page[area::page_offset(va) / 4];
         let here = it.page != 0 && (it.page ^ va) & PAGE_MASK == 0;
@@ -187,6 +230,19 @@ impl CodePages {
         here
     }
 
+    /// Whether the jump cache may have the entry for `va`, whose page has a number, in the other of its lines.
+    pub fn may_be_in_other_line(&self, va: u64) -> bool {
+        self.page[area::page_offset(va) / 4].lines & other_line(va) != 0
+    }
+
+    /// Notes that the entry for `va` moves to the other of its lines. Its page may be aside.
+    pub fn note_move(&mut self, va: u64) {
+        let slot = area::page_offset(va) / 4;
+        let it = if (self.page[slot].page ^ va) & PAGE_MASK == 0 { &mut self.page[slot] } else { &mut self.aside[slot].0 };
+        debug_assert!(it.page != 0 && (it.page ^ va) & PAGE_MASK == 0, "a jump to {va:#x}, whose page has no number");
+        it.lines |= other_line(va);
+    }
+
     /// Takes note that the jumps to the page in `slot` are gone.
     pub fn without_jumps(&mut self, slot: usize) -> Numbered {
         let was = self.page[slot];
@@ -194,8 +250,9 @@ impl CodePages {
         was
     }
 
-    /// Empties `slot`. What was in it.
+    /// Empties `slot`, which has nothing aside. What was in it.
     pub fn remove(&mut self, slot: usize) -> Numbered {
+        debug_assert!(!self.has_aside.has(slot));
         self.filled.remove(slot);
         std::mem::take(&mut self.page[slot])
     }
@@ -207,7 +264,7 @@ impl CodePages {
 
     /// After the last slot was emptied.
     pub fn emptied(&mut self) {
-        debug_assert!(self.filled.is_empty());
+        debug_assert!(self.filled.is_empty() && self.has_aside.is_empty());
         (self.large, self.huge, self.global, self.local) = (0, false, false, false);
     }
 
@@ -265,6 +322,7 @@ mod tests {
             let from = (x >> 20) as usize % (SLOTS + 2);
             assert_eq!(set.next(from), plain.range(from..).next().copied());
             assert_eq!(set.is_empty(), plain.is_empty());
+            assert_eq!(set.has(i), plain.contains(&i));
         }
         for i in 0..SLOTS {
             set.remove(i);

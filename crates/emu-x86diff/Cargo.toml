@@ -24,7 +24,7 @@ emu-x86run.workspace = true
 emu-x86walk.workspace = true
 
 [dev-dependencies]
-emu-x86gen.workspace = true
+emu-x86gen = { workspace = true, features = ["forge"] }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 emu-hvf.workspace = true
@@ -32,7 +32,7 @@ emu-kvm.workspace = true
 vmm-sys-util.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
-emu-x86cache.workspace = true
+emu-x86cache = { workspace = true, features = ["forge"] }
 
 [lints]
 workspace = true

@@ -68,5 +68,19 @@
       "mcp__hive__hive_list_questions",
       "Bash(sysctl -n vm.swapusage)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|WebFetch|mcp__.*(navigate|browser_batch|preview_start|open_url)|mcp__.*github.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x \"$CLAUDE_PROJECT_DIR/scripts/issue-gate.sh\" ] || \"$CLAUDE_PROJECT_DIR/scripts/issue-gate.sh\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
   }
 }

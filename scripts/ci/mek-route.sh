@@ -10,38 +10,50 @@
 #   scripts/ci/mek-route.sh --verify    ci-ok, on every pull request: each routed job passed here or is in `done`
 #                                       (NEEDS_JSON). It doesn't read MEK_JOBS, which may have changed since mek-route ran
 #
+# `checks` and `script-tests` have a route of their own, ci.yml's `checks-host` (MEK_ROUTE=checks): `mek-route` ends with mek's slowest
+# test, and a job that needs it starts after that even when MEK_JOBS doesn't name the job. `checks-host` starts only when
+# MEK_JOBS names one of the two, and runs what mek can't of them (checks.sh's `repo` and `dex` lanes, the links) before it waits.
+#
 # A job is done when the change doesn't reach it (scripts/ci/job-scope.sh, the same rule the job itself uses) or
 # when every check that stands for it passed. mek decides on its own what a change reaches, so a check mek
 # skipped (`neutral`) where job-scope.sh says the job has work counts as no answer. A check that failed because
 # the command did ("Failed with exit code N") is red, with no second try here; any other failure (no machine,
 # a machine that never reported, a timeout, the limit) is no answer.
 #
-# Env: MEK_JOBS, GITHUB_EVENT_NAME, GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), GITHUB_OUTPUT,
+# Env: MEK_ROUTE (`checks` for that route, else the Rust jobs'), MEK_JOBS, GITHUB_EVENT_NAME, GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), GITHUB_OUTPUT,
 #      MEK_APP_ID, MEK_ROUTE_WAIT (seconds for all checks, default 600), MEK_ALIVE_WAIT (seconds for the first
 #      check of any kind, default 150: `mek / repo-rules` needs no machine and comes at once),
 #      MEK_ROUTE_POLL (seconds between reads, default 20: the token of a
 #      repository's runs has 1,000 requests an hour for all of them), JOB_SCOPE (default scripts/ci/job-scope.sh).
 set -uo pipefail
 
-routed=(linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
+routed=(linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm)
+routed_checks=(checks script-tests)
 
 # The checks (`report:` names in mek/pull-request.js) that stand for JOB. `name` has to pass whenever the job has
 # work; `name:scope` only when that scope of ci-scope.py is true; `name?` may be skipped by mek: it runs again,
-# with other features, crates the job's other checks cover.
+# with other features, crates the job's other checks cover. `linux-tls-off` has no other check, and its tests read
+# files that aren't Rust (docs/, ondevice/), which mek doesn't count for it, so a skip sends it to GitHub. So it is for `linux`,
+# whose tests that mek's machines can't run are ci.yml's `linux-host`: --verify wants that job green when mek answered `linux`.
 checks() {
   case $1 in
+    linux) echo "linux-tests" ;;
     linux-lint) echo "linux-lint linux-doc linux-lint-codecs?" ;;
-    linux-tls-off) echo "linux-tls-off?" ;;
+    linux-tls-off) echo "linux-tls-off" ;;
     mac-cross-lint) echo "mac-lint:lint mac-doc:lint mac-lint-desktop:desktop" ;;
     windows-cross-lint) echo "windows-cross-lint" ;;
     wasm) echo "wasm" ;;
+    checks) echo "checks-text checks-shell checks-fmt checks-fmt-files checks-lock-desktop checks-lock-website checks-lock-tear checks-python-tests checks-python-lint checks-go-fmt checks-go-test" ;;
+    script-tests) echo "script-tests" ;;
     *) ;;
   esac
 }
 
 owned() { [[ ${GITHUB_EVENT_NAME:-} == pull_request && (",${MEK_JOBS:-}," == *",$1,"* || ",${MEK_JOBS:-}," == *",all,"*) ]]; }
+group=("${routed[@]}")
+[[ ${MEK_ROUTE:-} != checks ]] || group=("${routed_checks[@]}")
 mine=()
-for job in "${routed[@]}"; do
+for job in "${group[@]}"; do
   if owned "$job"; then mine+=("$job"); fi
 done
 
@@ -52,20 +64,27 @@ case ${1:-} in
     ;;
   --verify)
     needs=${NEEDS_JSON:?NEEDS_JSON is needed}
-    done_jobs=$(jq -r '."mek-route".outputs.done // ""' <<<"$needs") || exit 1
-    route=$(jq -r '."mek-route".result // "missing"' <<<"$needs") || exit 1
     rc=0
-    for job in "${routed[@]}"; do
+    for job in "${routed[@]}" "${routed_checks[@]}"; do
+      router=mek-route
+      [[ " ${routed_checks[*]} " != *" $job "* ]] || router=checks-host
+      done_jobs=$(jq -r --arg r "$router" '.[$r].outputs.done // ""' <<<"$needs") || exit 1
+      route=$(jq -r --arg r "$router" '.[$r].result // "missing"' <<<"$needs") || exit 1
       result=$(jq -r --arg j "$job" '.[$j].result // "missing"' <<<"$needs") || exit 1
       if [[ $result == success ]]; then
         echo "$job: ran on GitHub"
       elif [[ $result == skipped && $route == success && $done_jobs == *",$job,"* ]]; then
         echo "$job: mek answered it, or the change doesn't reach it"
       else
-        echo "::error::$job is $result, and mek-route ($route) doesn't say that mek answered it"
+        echo "::error::$job is $result, and $router ($route) doesn't say that mek answered it"
         rc=1
       fi
     done
+    host=$(jq -r '."linux-host".result // "missing"' <<<"$needs") || exit 1
+    if [[ $(jq -r '.linux.result // "missing"' <<<"$needs") == skipped && $host != success ]]; then
+      echo "::error::mek answered linux, and linux-host, which runs the tests mek can't, is $host"
+      rc=1
+    fi
     exit "$rc"
     ;;
   "") ;;

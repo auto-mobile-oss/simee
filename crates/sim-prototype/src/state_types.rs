@@ -43,8 +43,8 @@ pub(crate) fn state_type_errors(spec: &Value, ctx: &Ctx<'_>, data: &RepeatData<'
         .or_else(|| check_errors(&nodes, &actions, state))
 }
 
-/// The walked nodes and actions less those under an iOS `bottomAccessory`, which is validated
-/// structurally but never drawn (`excludeAccessoryReferences`).
+/// The walked nodes and actions less those under an iOS `bottomAccessory` that is never drawn: one
+/// on anything but a bar (`excludeAccessoryReferences`).
 fn rendered<'c, 'a>(ctx: &'c Ctx<'a>) -> (Vec<&'c Located<'a>>, Vec<&'c Located<'a>>) {
     let ignored: Vec<String> = ctx
         .nodes
@@ -348,6 +348,7 @@ fn modal_name(kind: &str) -> Option<&'static str> {
         "bottomSheet" => "Sheet",
         "dialog" => "Dialog",
         "menu" => "Menu",
+        "popover" => "Popover",
         "snackbar" => "Snackbar",
         _ => return None,
     })
@@ -822,7 +823,7 @@ impl Keys {
                 self.object(node, "confirm", Self::part);
                 self.object(node, "dismiss", Self::part);
             }
-            "menu" => self.list(node, "items", Self::part),
+            "menu" | "contextMenu" => self.list(node, "items", Self::part),
             "snackbar" => self.object(node, "action", Self::part),
             "map" => self.list(node, "onMarkerTap", Self::action),
             "webView" => {

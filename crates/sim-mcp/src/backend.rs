@@ -11,6 +11,12 @@ use serde_json::Value;
 pub trait Backend: Send + Sync + 'static {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String>;
 
+    /// `session_open` or `session_token` for `client`, whose rules bound the token they make
+    /// ([`crate::scope`]). A backend that makes no token just calls it.
+    fn call_for(&self, _client: &str, method: &str, params: &Value) -> Result<Value, String> {
+        self.call(method, params)
+    }
+
     /// Whether the call `method` with `params` would be allowed now, without making it: what a
     /// policy's backend asks again before it shows more of a result it already read (the next page
     /// of a list). Everything is, unless a policy says otherwise.

@@ -19,6 +19,8 @@ doctest = false
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler). Off by default; macOS has VideoToolbox without it.
 openh264 = ["sim-encode/openh264"]
+# `https` WHIP endpoints (`simee-rtc`'s `tls`: aws-lc's C).
+tls = ["sim-rtc/tls"]
 # The fakes `simee-api`'s shutdown tests start in a child process (`src/testing.rs`, unix).
 testing = []
 
@@ -30,6 +32,8 @@ sim-api-core.workspace = true
 # The encoder and the WHIP publisher.
 sim-encode.workspace = true
 sim-rtc.workspace = true
+# The size an SPS gives: the shape of the frames a stream sends.
+sim-recording.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # An iOS device's display, read on the encode thread.

@@ -16,17 +16,20 @@ Android / iOS: Android against the SDK emulator (QEMU), iOS against Simulator.ap
 row's benchmark, Android's first; its tooltip names the host, date and script, which creates and
 deletes its own devices.
 
-| Measure | simee, Android / iOS | Android emulator (QEMU) | Simulator.app | Source |
+| Measure | simee, Android / iOS | Android emulator (QEMU), software graphics | Simulator.app | Source |
 | --- | --- | --- | --- | --- |
 | Cold boot, a new device | **9.5 s** / 18.6 s | 22.9 s | 18.5 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Warm boot | **3.5 s** / 6.6 s | 17.1 s | 6.6 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
-| Janky frames swiping the launcher, phone | **0.25%** / n/m | 6.2% | n/m | [↗](docs/benchmarks.md#frame-pacing "Android: M3 Max, 2026-11-25, scripts/bench/android-frames.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Warm boot, Linux without KVM (emu's guest in QEMU) | **168 s** / n/a | 2302 s | n/a | [↗](docs/benchmarks.md#boot-to-sysboot_completed-with-emus-devices "Android: 4-vCPU Xeon VM, 2026-11-26, scripts/bench/software-mode.sh") |
 
-n/m: not measured. n/a: nothing to compare; iOS devices need a Mac. Bold marks the better of a
+Software graphics: the SDK emulator ran with no window and its default graphics. In 37.2.13.0 that
+is drawing on the CPU, while emu drew on the Mac's GPU. The runs kept no log of the renderer, so this
+is the likely case, not a recorded one; a rerun with `-gpu host` is due
+([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
+
+n/m: not measured. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
 command returns on iOS. Android's peak is the largest sum of resident sizes (RSS) over the process tree while
 the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
@@ -42,10 +45,7 @@ idle CPU was measured under high host load (1-minute load 28-60): read it as ind
 iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
 173 ms, against 601 ms for `simctl io screenshot`.
 
-Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. On the Pixel Tablet 0% of
-frames were janky against 5.6%: emu drew about 530 frames to stock's 1350, and on the phone both
-drew about 790. The Linux row ran on a 4-vCPU Xeon VM with the stock emulator under `-accel off`,
-where 1 of 3 boots never finished in 40 minutes; emu ran its guest in QEMU then, no longer the default. Every other row ran on an M3 Max: Android
+Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. Every row ran on an M3 Max: Android
 2026-11-24 to 26, iOS 2026-11-27. `scripts/bench/run-all.sh --list` names the scripted benchmarks behind
 the numbers on this page; the iOS boot, memory and idle rows have no script yet. The Android
 comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](https://github.com/auto-mobile-oss/simee/issues/3271)).
@@ -56,27 +56,29 @@ comparison below is from SDK emulator 37.2.13.0 and is due a rerun ([#3271](http
 
 The same API 36 `google_apis` AVD (4 vCPU, 2 GB) under both, on one M3 Max, 2026-11-24, median
 of 3 boots each. A cold boot is a new AVD's first; a warm boot is any later one, without a snapshot.
+The SDK emulator's renderer wasn't recorded; by default 37.2.13.0 draws on the CPU
+([#5426](https://github.com/auto-mobile-oss/simee/issues/5426)).
 
-| | emu | SDK emulator |
+| | emu, on the Mac's GPU | SDK emulator, software graphics (likely) |
 | --- | --- | --- |
 | Cold boot, until `sys.boot_completed` | **9.5 s** | 22.9 s |
 | Warm boot, until `sys.boot_completed` | **3.5 s** | 17.1 s |
 | Warm boot, until `adb` sees the device | **1.6 s** | 8.5 s |
 | Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** | 3.78 GB |
-| Janky frames swiping the launcher, Pixel Tablet / phone | **0% / 0.25%** | 5.6% / 6.2% |
 | Java needed to provision an image | no | yes (`sdkmanager`) |
 
 The SDK emulator restores a snapshot in 2.8 s; emu has no snapshots yet, and its warm boot is
 within a second of that restore.
 
-Guest code runs natively under both. The gap is the emulator itself: an
-in-kernel interrupt controller, zero-copy disk and adb paths, and memory that is committed only
+Guest code runs natively under both. Part of the gap may be the SDK emulator drawing on the CPU. The
+rest is the emulator itself: an in-kernel interrupt controller, zero-copy disk and adb paths, and
+memory that is committed only
 when the guest touches it.
 
 ### Android on Linux with KVM
 
 On an x86_64 Linux host with a usable `/dev/kvm`, emu runs x86_64 images on its own x86 board, in one
-process, with no QEMU (from the release after v0.5.1; v0.5.1 runs them in QEMU on KVM). Its boot time
+process, with no QEMU. Its boot time
 and memory have no published numbers yet: only shared CI runners have measured them, which the
 benchmark rules don't accept ([what is owed](docs/benchmarks-pending.md)).
 Steps: [docs/install.md](docs/install.md#linux-android-with-kvm).
@@ -87,17 +89,18 @@ To boot x86_64 images faster, emu changes two bytes of Android's `/init`, in mem
 ### Android on Linux without KVM
 
 Software mode, for cloud and CI machines with no `/dev/kvm` and no GPU: emu runs the guest on simee's own
-x86-64 CPU, a translator in its own process, with no QEMU (from the release after v0.5.1; v0.5.1 uses QEMU).
-It is new. Three crashes in guests are unexplained, one of them of Android's `system_server`
-([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as starting programs from
-`adb shell`, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
-`EMU_X86_BOARD=qemu` goes back to QEMU for one release.
+x86-64 CPU, a translator in its own process, with no QEMU.
+It is new. Three crashes of apps in guests are unexplained
+([#5377](https://github.com/auto-mobile-oss/simee/issues/5377)), and some work, such as random loads in a
+large area of memory, is slower than in QEMU: [the limits](docs/android.md#limits-of-simees-own-cpu).
+v0.6.0 was the last release that could run the guest in QEMU.
 
-It has no published numbers yet ([what is owed](docs/benchmarks-pending.md)). These are QEMU's, with emu's
+Its numbers against QEMU are [from shared hosted machines](docs/benchmarks.md#linux-without-kvm-simees-own-x86-64-cpu-and-patched-qemu-4841) only; a quiet host's are
+[owed](docs/benchmarks-pending.md). These are QEMU's, with emu's
 devices: the API 36 x86_64 image on a 4-vCPU Xeon VM with 8 GiB, 2026-11-26
 ([benchmarks](docs/benchmarks.md#android-software-mode-linux-without-kvm)).
 
-| | emu, guest in QEMU | SDK emulator, `-accel off` |
+| | v0.6.0's `emu`, guest in QEMU (since removed) | SDK emulator, `-accel off` |
 | --- | --- | --- |
 | Warm boot, until `sys.boot_completed`, median of 3 or more | **168 s** | 2302 s (1 of 3 never finished in 40 minutes) |
 | Host CPU once idle | **0.75 cores** | 1.09 cores |
@@ -140,7 +143,7 @@ scoop bucket add simee https://github.com/kaeawc/scoop-simee
 scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
-From the release after v0.5.1 there is also one install line per host, for your user, with no sudo
+There is also one install line per host, for your user, with no sudo
 or administrator; each checks the download's SHA-256, then runs `simee setup`
 ([docs/install.md](docs/install.md#the-install-line)):
 
@@ -193,13 +196,13 @@ simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
 
-On x86_64 Linux the image is x86_64, and `emu -provision` needs `curl` and `tar` (v0.5.1 also `unzip`).
-v0.5.1's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the `PATH`.
+On x86_64 Linux the image is x86_64, and `emu -provision` needs `curl` and `tar`.
+adb isn't put on the `PATH`.
 
 - With a usable `/dev/kvm`, the renderer's host libraries are all that is left to install:
   [the steps](docs/install.md#linux-android-with-kvm).
-- Without one the guest runs in software mode, on simee's own CPU, and needs the same libraries. (v0.5.1
-  needs QEMU 11.1 or newer, which its `emu -provision` fetches.) Boots take minutes, and
+- Without one the guest runs in software mode, on simee's own CPU, and needs the same libraries. A few hosts can do
+  neither: [which, and what to do](docs/install.md#hosts-that-cant-run-android). Boots take minutes, and
   `simee boot` waits up to 900 s: [the steps](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
@@ -237,7 +240,11 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   effect back ([the score and the gaps](docs/automobile-tool-matrix.md#harness-score)).
 - iOS is tested on 27.2 only. Older versions worked when they were last run
   ([dates and results](docs/ios-versions.md)).
-- Automotive and Android XR images have their devices implemented but have not been booted.
+- Automotive images boot, but the car's cameras (EVS) and cluster display aren't modeled, and its microphone is untested. Without
+  KVM, on a slow host, the car and audio services of the API 34 and 35 images can time out and take apps down
+  ([details](docs/android.md#limits-of-simees-own-cpu)).
+- Android XR headset images boot, but some of the SDK emulator's XR features have no equivalent
+  ([which](docs/form-factors.md#known-gaps)).
 - iOS microphone injection still needs a loopback audio device.
 - Android system images below API 29 are refused with the reason; emu hasn't been brought up on
   them.
@@ -253,19 +260,19 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Benchmarks](docs/benchmarks.md) | every published number and the command behind it |
 | [CLI](docs/cli.md) and [API](docs/api.md) | commands and methods for both platforms |
 | [MCP server](docs/mcp.md) | `simee mcp`: every method as a tool for an agent, with resources, tasks and a device view |
-| [Client libraries](docs/clients.md) | a typed Python client generated from the method table |
+| [Client libraries](docs/clients.md) | typed Python and Go clients generated from the method table |
 | [Debugging](docs/debugging.md) | the iOS debug surface, network shaping, audio, Android counters |
 | [Desktop window](docs/desktop.md) | the window, its shortcuts and per-device controls |
 | [Android backend](docs/android.md) | emu status, provisioning, performance notes |
+| [Apps checked to launch](docs/launched-apps.md) | public Android apps, with version, image and command |
 | [Architecture](docs/architecture.md) | layers, process model, design decisions |
 | [Development](docs/development.md) | requirements, checks against real devices |
 
 ## Contributing
 
-We don't take pull requests. Have your agent
-[open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose) describing the bug or
-idea, and our agents pick it up from there. [CONTRIBUTING.md](CONTRIBUTING.md) says what makes an
-issue quick to act on.
+We don't take pull requests. [Open an issue](https://github.com/auto-mobile-oss/simee/issues/new/choose)
+that describes the bug or idea; a maintainer reads it and decides. [CONTRIBUTING.md](CONTRIBUTING.md)
+says what makes an issue quick to act on. Report a security problem privately: [SECURITY.md](SECURITY.md).
 
 ## License
 

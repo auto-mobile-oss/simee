@@ -28,7 +28,24 @@
 		respond "ok" 200
 	}
 
-	file_server
+	# The Go client's import path, simee.dev/go: the module is clients/go of the repository. `go`
+	# (1.25 or newer, for the subdirectory) asks for the package's own path, so subpackages get the
+	# same answer.
+	@go path /go /go/*
+	handle @go {
+		@get query go-get=1
+		handle @get {
+			header Content-Type "text/html; charset=utf-8"
+			respond `<!doctype html><html lang="en"><head><meta name="go-import" content="simee.dev/go git https://github.com/auto-mobile-oss/simee clients/go"><title>simee.dev/go</title></head><body>go get simee.dev/go</body></html>` 200
+		}
+		handle {
+			redir https://github.com/auto-mobile-oss/simee/tree/main/clients/go 302
+		}
+	}
+
+	handle {
+		file_server
+	}
 
 	handle_errors 404 {
 		rewrite * /404.html

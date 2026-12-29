@@ -6,7 +6,8 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-api",
     crate_name = "sim_api",
-    crate_features = ["inspect"],
+    crate_features = ["av1", "hevc", "inspect", "openh264", "tls", "vp9"],
+    ffmpeg = True,
     deps = [
         "//crates/emu-avd:simee-emu-avd",
         "//crates/emu-hostart:simee-emu-hostart",
@@ -17,6 +18,7 @@ simee_library(
         "//crates/sim-android:simee-android",
         "//crates/sim-api-camera:simee-api-camera",
         "//crates/sim-api-core:simee-api-core",
+        "//crates/sim-api-record:simee-api-record",
         "//crates/sim-api-stream:simee-api-stream",
         "//crates/sim-api-tooling:simee-api-tooling",
         "//crates/sim-apple-tooling:simee-apple-tooling",
@@ -29,6 +31,7 @@ simee_library(
         "//crates/sim-debug:simee-debug",
         "//crates/sim-encode:simee-encode",
         "//crates/sim-host:simee-host",
+        "//crates/sim-hostapp:simee-hostapp",
         "//crates/sim-hostclock:simee-hostclock",
         "//crates/sim-netshape:simee-netshape",
         "//crates/sim-plan:simee-plan",
@@ -37,15 +40,11 @@ simee_library(
         "//crates/sim-recording:simee-recording",
         "//crates/sim-trace:simee-trace",
     ],
-    dev_deps = [
-        "//crates/sim-rtc:simee-rtc",
-    ],
     test_data = [
         "//:simee_api_repo_files",
         "//crates/emu-sdk:testdata",
         "//crates/sim-a11y:testdata",
         "//crates/sim-android:testdata",
-        "//crates/sim-camera:testdata",
         "//crates/sim-core:testdata",
         "//crates/sim-trace:testdata",
     ],
@@ -56,4 +55,7 @@ simee_library(
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
         "host_test::tests::install_fetches_the_pinned_runtime_once_and_runs_on_it",
     ],
+    integration = {
+        "app_shim": "tests/app_shim.rs",
+    },
 )

@@ -10,4 +10,7 @@ simee_library(
         "//crates/sim-apple-tooling:simee-apple-tooling",
         "//crates/sim-core:simee-core",
     ],
+    integration = {
+        "policy": "tests/policy.rs",
+    },
 )

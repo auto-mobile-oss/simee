@@ -136,6 +136,8 @@ pub struct Settings {
     pub filter: Filter,
     /// The directory of the log file; the caller's default when `None` and the sink needs one.
     pub dir: Option<PathBuf>,
+    /// Whether a flag or variable gave any of them: somebody keeps this log.
+    pub chosen: bool,
 }
 
 impl Settings {
@@ -165,29 +167,44 @@ impl Settings {
             s.filter = Filter::parse(&v).map_err(|e| format!("{from}: {e}"))?;
         }
         s.dir = flags.dir.clone().or_else(|| env(DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from));
+        let given = |flag: &Option<String>, var: &str| flag.is_some() || env(var).is_some_and(|v| !v.is_empty());
+        s.chosen = s.dir.is_some() || given(&flags.format, FORMAT_ENV) || given(&flags.sink, SINK_ENV) || given(&flags.level, LEVEL_ENV);
         Ok(s)
     }
 }
 
 /// One line to write.
+#[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub unix_ms: u64,
     pub level: Level,
     pub target: &'a str,
     pub message: &'a str,
     /// `device`, `method`, `session`, `lease` and the like; a JSON line carries those given.
-    pub fields: &'a [(&'a str, &'a str)],
+    pub fields: &'a [(&'a str, Value)],
 }
 
-/// The line, without its newline. Text is the message as the servers always printed it (a
-/// `debug` or `trace` line is marked); JSON is one object with `time`, `level`, `target`,
-/// `message` and the fields.
+/// The line, without its newline. Text is the message as the servers always printed it, then the
+/// fields as `key=value` (a `debug` or `trace` line is marked); JSON is one object with `time`,
+/// `level`, `target`, `message` and the fields.
 pub fn render(format: Format, e: &Entry) -> String {
     match format {
-        Format::Text => match e.level {
-            Level::Debug | Level::Trace => format!("{}: {}", e.level.name(), e.message),
-            _ => e.message.to_owned(),
-        },
+        Format::Text => {
+            let mut line = match e.level {
+                Level::Debug | Level::Trace => format!("{}: {}", e.level.name(), e.message),
+                _ => e.message.to_owned(),
+            };
+            for (k, v) in e.fields {
+                let _ = match v.as_str() {
+                    // A name that would break the line, or run into the next field, is quoted.
+                    Some(s) if !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"') => {
+                        write!(line, " {k}={s}")
+                    }
+                    _ => write!(line, " {k}={v}"),
+                };
+            }
+            line
+        }
         Format::Json => {
             let mut o = Map::new();
             o.insert("time".into(), Value::from(crate::clock::iso8601(e.unix_ms)));
@@ -197,7 +214,7 @@ pub fn render(format: Format, e: &Entry) -> String {
             for (k, v) in e.fields {
                 // The fixed keys stay what they say.
                 if !matches!(*k, "time" | "level" | "target" | "message") {
-                    o.insert((*k).to_owned(), Value::from(*v));
+                    o.insert((*k).to_owned(), v.clone());
                 }
             }
             Value::Object(o).to_string()
@@ -237,8 +254,46 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Whether this process set a logger up (a server) and it keeps `target`'s lines of `level`: for a
+/// line only servers write, or one that costs something to make.
+pub fn on(level: Level, target: &str) -> bool {
+    LOGGER.get().is_some_and(|l| l.settings.filter.allows(level, target))
+}
+
+/// Whether this process's log settings were chosen, not all left at their defaults.
+pub fn chosen() -> bool {
+    LOGGER.get().is_some_and(|l| l.settings.chosen)
+}
+
+/// Whether the process's logger writes JSON lines, so nothing else may go to stderr.
+pub fn is_json() -> bool {
+    LOGGER.get().is_some_and(|l| l.settings.format == Format::Json)
+}
+
+/// Logs a panic, for the process's panic hook. False when the default hook should print it: no
+/// logger, or one that writes text to stderr, where the default's text is as good.
+pub fn log_panic(info: &std::panic::PanicHookInfo) -> bool {
+    if !LOGGER.get().is_some_and(|l| l.settings.format == Format::Json || l.settings.sink == Sink::File) {
+        return false;
+    }
+    let payload = info.payload();
+    let said = payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied());
+    let thread = std::thread::current();
+    let mut fields = vec![("thread", Value::from(thread.name().unwrap_or("<unnamed>")))];
+    if let Some(at) = info.location() {
+        fields.push(("location", Value::from(at.to_string())));
+    }
+    // Only with `RUST_BACKTRACE` set, as the default hook does.
+    let trace = std::backtrace::Backtrace::capture();
+    if trace.status() == std::backtrace::BacktraceStatus::Captured {
+        fields.push(("backtrace", Value::from(trace.to_string())));
+    }
+    emit(Level::Error, "panic", &format!("panicked: {}", said.unwrap_or("Box<dyn Any>")), &fields);
+    true
+}
+
 /// Writes one line if the filter lets it through. Never panics and never touches stdout.
-pub fn emit(level: Level, target: &str, message: &str, fields: &[(&str, &str)]) {
+pub fn emit(level: Level, target: &str, message: &str, fields: &[(&str, Value)]) {
     let fallback;
     let logger = match LOGGER.get() {
         Some(l) => l,
@@ -270,18 +325,6 @@ pub fn info(target: &str, message: &str) {
     emit(Level::Info, target, message, &[]);
 }
 
-/// `key=value` pairs as one text, for a caller that logs fields in a text message.
-pub fn fields_text(fields: &[(&str, &str)]) -> String {
-    let mut s = String::new();
-    for (k, v) in fields {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        let _ = write!(s, "{k}={v}");
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,7 +336,7 @@ mod tests {
     #[test]
     fn defaults_are_todays_text_on_stderr_at_info() {
         let s = Settings::resolve(&Flags::default(), env(&[])).expect("ok");
-        assert_eq!((s.format, s.sink, s.dir), (Format::Text, Sink::Stderr, None));
+        assert_eq!((s.format, s.sink, s.dir, s.chosen), (Format::Text, Sink::Stderr, None, false));
         assert!(s.filter.allows(Level::Info, "x") && !s.filter.allows(Level::Debug, "x"));
     }
 
@@ -309,6 +352,22 @@ mod tests {
     }
 
     #[test]
+    fn any_setting_given_is_a_choice_even_the_default_one() {
+        for var in [FORMAT_ENV, SINK_ENV, LEVEL_ENV, DIR_ENV] {
+            let value = if var == FORMAT_ENV {
+                "text"
+            } else if var == SINK_ENV {
+                "stderr"
+            } else {
+                "info"
+            };
+            assert!(Settings::resolve(&Flags::default(), |k| (k == var).then(|| value.to_owned())).expect("ok").chosen, "{var}");
+            assert!(!Settings::resolve(&Flags::default(), |k| (k == var).then(String::new)).expect("ok").chosen, "{var} empty");
+        }
+        assert!(Settings::resolve(&Flags { level: Some("info".into()), ..Flags::default() }, env(&[])).expect("ok").chosen);
+    }
+
+    #[test]
     fn filter_reads_rust_log_directives() {
         let f = Filter::parse("warn,sim_mcp=debug,sim-mcp::http=off").expect("ok");
         assert!(f.allows(Level::Warn, "sim_api") && !f.allows(Level::Info, "sim_api"));
@@ -321,7 +380,12 @@ mod tests {
 
     #[test]
     fn text_is_the_message_and_json_is_one_object() {
-        let fields = [("device", "emulator-5554"), ("method", "tap"), ("session", "s1"), ("level", "spoofed")];
+        let fields = [
+            ("device", Value::from("Pixel 9")),
+            ("method", Value::from("tap")),
+            ("elapsed_ms", Value::from(12)),
+            ("level", Value::from("spoofed")),
+        ];
         let e = Entry {
             unix_ms: 1_700_000_000_123,
             level: Level::Warn,
@@ -329,11 +393,16 @@ mod tests {
             message: "simee: it \"broke\"\nbadly",
             fields: &fields,
         };
-        assert_eq!(render(Format::Text, &e), e.message);
+        assert_eq!(render(Format::Text, &Entry { fields: &[], ..e }), e.message);
+        assert_eq!(
+            render(Format::Text, &Entry { message: "m", ..e }),
+            "m device=\"Pixel 9\" method=tap elapsed_ms=12 level=spoofed",
+            "a name with a space is quoted"
+        );
         let v: Value = serde_json::from_str(&render(Format::Json, &e)).expect("ok");
         assert_eq!(v["time"], "2023-11-14T22:13:20.123Z");
         assert_eq!((v["level"].as_str(), v["target"].as_str(), v["message"].as_str()), (Some("warn"), Some("sim_api"), Some(e.message)));
-        assert_eq!((v["device"].as_str(), v["method"].as_str(), v["session"].as_str()), (Some("emulator-5554"), Some("tap"), Some("s1")));
+        assert_eq!((v["device"].as_str(), v["method"].as_str(), v["elapsed_ms"].as_u64()), (Some("Pixel 9"), Some("tap"), Some(12)));
         assert!(!render(Format::Json, &e).contains('\n'), "one line");
         let d = Entry { level: Level::Debug, ..e };
         assert!(render(Format::Text, &d).starts_with("debug: "));
@@ -342,7 +411,6 @@ mod tests {
     #[test]
     fn sink_choices() {
         assert!(Sink::Both.stderr() && Sink::Both.file() && !Sink::File.stderr() && !Sink::Stderr.file());
-        assert_eq!(fields_text(&[("a", "1"), ("b", "2")]), "a=1 b=2");
         assert_eq!(file_in(Path::new("/d"), "serve.log"), Path::new("/d/serve.log"));
     }
 }

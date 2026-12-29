@@ -90,8 +90,8 @@ const ENVIRONMENT: &[&str] = &["DEVELOPER_DIR", "HOME", "TMPDIR"];
 const ENVIRONMENT_PREFIXES: &[&str] = &["ANDROID_", "EMU_", "SIMEE_"];
 
 /// `SIMEE_*` variables that only steer the client (where and whether to forward, test targets), or
-/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738): no result depends on them, so
-/// they don't keep a client from using a server.
+/// only observe calls (`SIMEE_CALL_TRACE`, a server's trace, #2738, `SIMEE_CALL_SPANS`, where a call's time goes, and
+/// `SIMEE_LOG_*`, its logs, #4242): no result depends on them, so they don't keep a client from using a server.
 const CLIENT_ONLY: &[&str] = &[
     "SIMEE_SOCKET",
     "SIMEE_IN_PROCESS",
@@ -100,6 +100,9 @@ const CLIENT_ONLY: &[&str] = &[
     "SIMEE_VERBOSE",
     "SIMEE_LEASE_OWNER",
     "SIMEE_CALL_TRACE",
+    "SIMEE_CALL_SPANS",
+    "SIMEE_CALL_SPANS_TEXT",
+    "SIMEE_LOG_",
     "SIMEE_E2E_",
 ];
 
@@ -252,8 +255,21 @@ fn environment() -> String {
 /// rebuild of its executable afterwards is seen as a different build).
 pub fn identity() -> &'static Value {
     static IDENTITY: OnceLock<Value> = OnceLock::new();
-    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment(), "app": APP.get()}))
+    IDENTITY.get_or_init(|| {
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "build": build(),
+            "exe": executable(),
+            "env": environment(),
+            "app": APP.get().unwrap_or(&CLI_APP),
+            "state_dir": crate::state_dir().map(|d| d.display().to_string()),
+            "directories": crate::doctor::directories(),
+        })
+    })
 }
+
+/// What a program that names none with [`set_app`] is: the `simee` command, `serve` and `mcp` included.
+const CLI_APP: &str = "simee";
 
 /// What the desktop window names itself ([`set_app`]).
 pub const DESKTOP_APP: &str = "simee-desktop";
@@ -320,6 +336,15 @@ impl Client {
     }
 }
 
+/// Whether two identities are one build, executable and environment. Not their `directories`: those
+/// that change what a call does are in `env` already, and the rest (a server's own log directory)
+/// may differ. Nor `table_hash`, which only a server's answer has ([`crate::table_hash::identity`]) and `build` implies.
+fn same_process(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return false };
+    let compared = |(key, _): &(&String, &Value)| *key != "directories" && *key != "table_hash";
+    a.iter().filter(compared).eq(b.iter().filter(compared))
+}
+
 /// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
 fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
     let start = Instant::now();
@@ -340,7 +365,7 @@ fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Cl
     let same = if peer {
         theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
     } else {
-        theirs == *identity()
+        same_process(&theirs, identity())
     };
     if !same {
         return Err(format!("the server is another build or environment: {theirs}"));
@@ -438,12 +463,17 @@ mod tests {
     #[test]
     fn identity_names_this_build_executable_and_environment() {
         let id = identity();
-        assert!(id["build"].as_str().is_some_and(|b| b.starts_with(env!("CARGO_PKG_VERSION"))));
+        assert_eq!(id["version"], env!("CARGO_PKG_VERSION"));
+        assert!(id["build"].as_str().is_some_and(|b| b.starts_with(concat!(env!("CARGO_PKG_VERSION"), "+"))));
+        assert_eq!(id["app"], "simee", "never null");
+        assert_eq!(id["state_dir"].as_str().map(std::path::PathBuf::from), crate::state_dir());
         assert!(id["exe"].as_str().is_some_and(|e| e.contains(':')));
         assert_eq!(id["env"].as_str().map(str::len), Some(16));
         assert_ne!(fnv(["a", "b"]), fnv(["ab"]), "parts are delimited");
         let mut s = crate::Session::default();
-        assert_eq!(crate::call_method(&mut s, "identity", &Value::Null).as_ref(), Ok(id));
+        let mut answer = crate::call_method(&mut s, "identity", &Value::Null).expect("identity");
+        assert_eq!(answer.as_object_mut().and_then(|a| a.remove("table_hash")), Some(json!(crate::table_hash::table_hash())));
+        assert_eq!(answer, *id);
     }
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -468,6 +498,10 @@ mod tests {
             ("SIMEE_E2E_UDID", "U"),
             // A trace of the server's calls only observes them (#2738).
             ("SIMEE_CALL_TRACE", "/tmp/calls.jsonl"),
+            ("SIMEE_CALL_SPANS", "/tmp/spans.jsonl"),
+            ("SIMEE_CALL_SPANS_TEXT", "Home"),
+            // So do its logs (#4242).
+            ("SIMEE_LOG_DIR", "/var/log/simee"),
             ("PYENV", "1"),
         ]));
         assert_eq!(environment_of(with_client, Some(&path(&[&shim, &empty]))), ours);
@@ -588,8 +622,19 @@ mod handshake_tests {
         let path = socket("match");
         crate::serve_in_background(path.clone()).expect("serve");
         let mut client = Client::handshake(&path, HANDSHAKE_TIMEOUT).expect("same build");
-        assert_eq!(client.call("identity", &Value::Null).as_ref(), Ok(identity()));
+        assert_eq!(client.call("identity", &Value::Null), Ok(crate::table_hash::identity()));
         std::fs::remove_file(path).ok();
+    }
+
+    /// `--log-dir` gives an auto-started server a log directory its clients don't name.
+    #[test]
+    fn a_server_whose_logs_are_elsewhere_is_used() {
+        let ours = identity();
+        let mut theirs = ours.clone();
+        theirs["directories"].as_array_mut().expect("rows").push(json!({"name": "logs", "path": "/l", "set_by": "SIMEE_LOG_DIR"}));
+        assert!(same_process(&theirs, ours));
+        theirs["env"] = json!("another");
+        assert!(!same_process(&theirs, ours));
     }
 
     #[test]

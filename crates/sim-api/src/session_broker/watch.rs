@@ -82,11 +82,10 @@ impl Scans {
 
     /// Reads the store only when it changed since the last scan.
     fn open_sessions(&mut self, store: &Store) -> Result<&[Record], String> {
-        let Ok(meta) = std::fs::metadata(&store.path) else {
+        let Some(stamp) = store.stamp() else {
             self.known = None;
             return Ok(&[]);
         };
-        let stamp = (meta.modified().map_err(|e| e.to_string())?, meta.len());
         if self.known.as_ref().is_none_or(|(at, _)| *at != stamp) {
             let open = store.read()?.into_iter().filter(|r| r.state == State::Open).collect();
             self.known = Some((stamp, open));

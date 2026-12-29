@@ -48,6 +48,11 @@ pub struct McpSafety {
 }
 
 impl McpSafety {
+    /// `--read-only`, asked for by the host config.
+    pub fn set_read_only(&mut self) {
+        self.read_only = true;
+    }
+
     /// The policy: the file's, with the flags over its default.
     fn policy(&self) -> Result<Policy> {
         let mut policy = match &self.policy {
@@ -238,6 +243,7 @@ mod tests {
                 duration_ms: 5,
                 detail: None,
                 admission: None,
+                preauthorized: None,
             });
         }
         let read = |extra: &[&str], json: bool| {

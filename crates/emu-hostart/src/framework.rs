@@ -18,7 +18,7 @@ use std::time::Duration;
 use sim_core::dex_critical;
 use sim_core::host_art::{self, ApiProfile, Framework};
 
-use crate::{Error, Result, lock};
+use crate::{Error, Result, lock, mapped};
 
 /// The file that marks an extraction as finished, holding what it was made for.
 const DONE: &str = ".complete";
@@ -107,10 +107,17 @@ fn image_id(build_prop: &str, api: u32) -> String {
     )
 }
 
-/// What an extraction was made for: the profile it patched for and the layoutlib it matches.
+/// What an extraction was made for: the profile it patched for, the layoutlib it matches, and that ART can map its dex:
+/// one made before that (#5610) is made again.
 fn stamp(profile: &ApiProfile) -> String {
     let real: Vec<String> = profile.real_critical.iter().map(|(c, m)| format!("{c}.{m}")).collect();
-    format!("api={} layoutlib={} critical={} real={}\n", profile.api, profile.layoutlib, rewritten(profile).join(","), real.join(","))
+    format!(
+        "api={} layoutlib={} dex=mapped critical={} real={}\n",
+        profile.api,
+        profile.layoutlib,
+        rewritten(profile).join(","),
+        real.join(",")
+    )
 }
 
 /// The classes [`patch_jars`] rewrites.
@@ -136,6 +143,45 @@ pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfil
     let dir = cache_dir(cache, image, profile.api)?;
     kept(&dir, profile, canceled, |tmp| extract(image, tmp).and_then(|()| patch_jars(tmp, profile)))?;
     assemble(&dir, layoutlib, profile)
+}
+
+/// What [`resources`] takes from the image, by directory and name.
+const RESOURCES: [(&str, &str); 5] = [
+    ("/system/framework", "framework-res.apk"),
+    ("/system/etc/permissions", "platform.xml"),
+    ("/system/etc/compatconfig", "framework-platform-compat-config.xml"),
+    ("/system/etc/compatconfig", "framework-location-compat-config.xml"),
+    ("/system/etc/compatconfig", "icu4j-platform-compat-config.xml"),
+];
+
+/// The files beside `framework-res.apk` that a run reads: [`resources`] put them there.
+pub fn beside(resources: &Path) -> impl Iterator<Item = PathBuf> {
+    RESOURCES[1..].iter().map(|(_, name)| resources.with_file_name(name))
+}
+
+/// The image's `framework-res.apk`, the system's own resources, beside the boot jars [`prepare`] keeps: a run of an
+/// app needs it, a test doesn't. `platform.xml` is put next to it, which permissions bring others with them, and the changes in
+/// behavior each version of Android brought, by the version an app is built for.
+pub fn resources(image: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let dir = cache_dir(cache, image, profile.api)?.join("system/framework");
+    let apk = dir.join(RESOURCES[0].1);
+    let missing = || RESOURCES.iter().any(|(_, name)| !dir.join(name).is_file());
+    if !missing() {
+        return Ok(apk);
+    }
+    let _lock = lock::take(&dir.join(".resources.lock"), EXTRACT_WAIT, &|| {}, canceled)?;
+    if !missing() {
+        return Ok(apk);
+    }
+    let tmp = dir.join(".resources");
+    let file = File::open(image).map_err(Error::io(image))?;
+    let name = image.display().to_string();
+    with_fs(&file, &name, |fs| RESOURCES.iter().try_for_each(|(from, file)| fs.copy_files(from, file, &tmp)))?;
+    for (from, file) in RESOURCES {
+        std::fs::rename(tmp.join(file), dir.join(file)).map_err(|e| Error::Setup(format!("{name}: no {from}/{file}: {e}")))?;
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(apk)
 }
 
 /// How long a call waits for another to finish an extraction, which takes seconds.
@@ -270,14 +316,15 @@ fn image_jars(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     }
 }
 
-/// Rewrites each boot jar's dex so the classes layoutlib registers with plain JNI are called that way
+/// Rewrites each boot jar so ART can map its dex, and so the classes layoutlib registers with plain JNI are called that way
 /// ([`sim_core::dex_critical`]).
 fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
     let prefixes = rewritten(profile);
     for (_, jar) in image_jars(dir)? {
         let bytes = std::fs::read(&jar).map_err(Error::io(&jar))?;
         let mut zin = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
-        let mut changed = false;
+        // Stored and aligned, so ART maps the dex from the file: an image's own are stored on any address.
+        let mut changed = !mapped::mappable(&mut zin);
         let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for i in 0..zin.len() {
             let entry = zin.by_index(i).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
@@ -294,9 +341,7 @@ fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
                     changed = true;
                 }
             }
-            // Stored, so ART maps the dex from the file.
-            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))
-                .map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
+            out.start_file(name, mapped::stored()).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
             out.write_all(&data).map_err(Error::io(&jar))?;
         }
         if changed {
@@ -380,7 +425,7 @@ mod tests {
     #[test]
     fn the_stamp_names_what_the_extraction_was_patched_for() {
         let a = stamp(host_art::LINUX_X86_64.api_profile(35).expect("35"));
-        assert!(a.starts_with("api=35 layoutlib=15.0.1 critical=android.graphics.Bitmap"), "{a}");
+        assert!(a.starts_with("api=35 layoutlib=15.0.1 dex=mapped critical=android.graphics.Bitmap"), "{a}");
         assert!(a.contains(",android.view.MotionEvent real=android.view.MotionEvent.nativeGetSurfaceRotation"), "{a}");
     }
 
@@ -448,6 +493,10 @@ mod tests {
         extract(Path::new(&image), &dir).expect("extracts");
         patch_jars(&dir, host_art::LINUX_X86_64.api_profile(35).expect("35")).expect("patches");
         let jars = image_jars(&dir).expect("every jar is there");
+        for (_, jar) in &jars {
+            let mut zip = zip::ZipArchive::new(File::open(jar).expect("jar")).expect("zip");
+            assert!(mapped::mappable(&mut zip), "{}", jar.display());
+        }
         assert!(jars.len() > 30 && jars.iter().any(|(d, _)| d == "/system/framework/framework.jar"), "{jars:#?}");
     }
 }

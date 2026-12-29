@@ -750,6 +750,66 @@ fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
     assert_eq!(answer(&mut host, "db_query", &check).expect("check")["rows"], json!([["fourth", "00FF"]]));
 }
 
+/// A store as Core Data writes one (#2518), its model cache from a real one, read by the model's names.
+#[cfg(unix)]
+#[test]
+fn a_core_data_store_reads_by_its_entities_names() {
+    if !sqlite3() {
+        return;
+    }
+    let dir = Dir::new("core-data");
+    ios_tree(&dir.0);
+    let db = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support/Library.sqlite");
+    let model: String = sim_core::core_data::LIBRARY_MODEL.iter().map(|b| format!("{b:02x}")).collect();
+    sql(
+        &db,
+        &format!(
+            "CREATE TABLE ZAUTHOR (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZFULLNAME VARCHAR); \
+             CREATE TABLE ZBOOKENTRY (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZISREAD INTEGER, ZWRITTENBY INTEGER, \
+             ZPUBLISHEDAT TIMESTAMP, ZTITLE VARCHAR); \
+             CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER); \
+             CREATE TABLE Z_MODELCACHE (Z_CONTENT BLOB); \
+             INSERT INTO Z_PRIMARYKEY VALUES (1, 'Author', 0, 1), (2, 'BookEntry', 0, 2); INSERT INTO Z_MODELCACHE VALUES (X'{model}'); \
+             INSERT INTO ZAUTHOR VALUES (1, 1, 1, 'Ada'); \
+             INSERT INTO ZBOOKENTRY VALUES (1, 2, 1, 0, 1, 0.5, 'Notes'), (2, 2, 1, 1, NULL, NULL, 'Other');"
+        ),
+    );
+    let mut host = IosHost::new(dir.0.to_path_buf());
+    let ask = |extra: Value| {
+        let mut p =
+            json!({"bundle_id": "com.example.app", "path": "Containers/Data/Application/AAAA/Library/Application Support/Library.sqlite"});
+        p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        p
+    };
+    let tables = answer(&mut host, "db_tables", &ask(json!({}))).expect("tables");
+    let book = tables.as_array().expect("tables").iter().find(|t| t["name"] == "ZBOOKENTRY").expect("the table");
+    assert_eq!(book["entities"], json!(["BookEntry"]));
+    let column = |name: &str| book["columns"].as_array().expect("columns").iter().find(|c| c["name"] == name).expect("column").clone();
+    assert_eq!((&column("ZPUBLISHEDAT")["attribute"], &column("ZPUBLISHEDAT")["attribute_type"]), (&json!("publishedAt"), &json!("date")));
+    assert_eq!((&column("ZWRITTENBY")["attribute"], &column("ZWRITTENBY")["relationship"]), (&json!("writtenBy"), &json!("Author")));
+    assert_eq!(column("Z_OPT").get("attribute"), None);
+
+    for snapshot in [false, true] {
+        let q = ask(json!({"core_data": true, "snapshot": snapshot, "params": {"read": 0},
+            "sql": "SELECT b.title, b.publishedAt, a.fullName FROM BookEntry b LEFT JOIN Author a ON a.Z_PK = b.writtenBy WHERE b.isRead = :read"}));
+        let out = answer(&mut host, "db_query", &q).expect("query");
+        assert_eq!(out["columns"], json!(["title", "publishedAt", "fullName"]), "snapshot {snapshot}");
+        assert_eq!(out["rows"], json!([["Notes", "2001-01-01T00:00:00.500Z", "Ada"]]), "snapshot {snapshot}");
+    }
+    let raw = answer(&mut host, "db_query", &ask(json!({"core_data": true, "sql": "SELECT count(*) FROM ZBOOKENTRY"}))).expect("raw");
+    assert_eq!(raw["rows"], json!([[2]]));
+    let write = ask(json!({"core_data": true, "sql": "DELETE FROM ZAUTHOR"}));
+    assert!(answer(&mut host, "db_query", &write).expect_err("read-only").contains("readonly"));
+
+    let plain = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support/Plain.sqlite");
+    sql(&plain, "CREATE TABLE note(id INTEGER);");
+    let q = json!({"bundle_id": "com.example.app", "core_data": true, "sql": "SELECT 1",
+        "path": "Containers/Data/Application/AAAA/Library/Application Support/Plain.sqlite"});
+    assert!(answer(&mut host, "db_query", &q).expect_err("not a store").contains("isn't a Core Data store"));
+    let q = json!({"bundle_id": "a.b", "path": "x", "sql": "SELECT 1", "core_data": true});
+    assert!(request(Platform::Android, "db_query", &q).err().is_some_and(|e| e.contains("iOS's")));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_android_scripts_run_under_a_posix_shell() {

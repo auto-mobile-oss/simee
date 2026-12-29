@@ -12,7 +12,12 @@
 //! - [`launch`]: one child process, its timeout and its bounded output.
 //! - [`framework`]: an API 35 system image's boot jars and layoutlib's natives as a
 //!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
+//! - [`app`]: `host_app`'s program: the checked-in `HostApp.dex` and the native library it needs, built here on first use.
+//! - `app_code`: the compiled code of an app of simee's own, from a recording like that (unix only).
+//! - `boot_profile`: makes one, from a recording of a run of simee's own sample screen (unix only).
+//! - `image`: boot images made on this machine, whole and unchanged or not used (unix only).
 //! - [`inputs`]: the input files checked: dex, or a jar or APK holding dex.
+//! - [`mapped`]: jars whose dex ART maps instead of copying, and the vdex that says not to check each byte at each start.
 //! - [`prepare`]: a Gradle module's tests made into those files, by the `test-dex.py` this crate carries.
 //! - [`run`]: a test run: input files checked, classes listed and sharded over processes,
 //!   shards run, results merged.
@@ -20,14 +25,30 @@
 //! Safe Rust throughout. The runner dex is a build product of `runner/SimeeRunner.java`
 //! (`runner/build.sh`), and a test fails while the two disagree.
 
+pub mod app;
+#[cfg(unix)]
+pub mod app_code;
+#[cfg(unix)]
+pub mod boot_profile;
 pub mod framework;
+#[cfg(unix)]
+pub mod image;
 pub mod inputs;
 pub mod launch;
 pub mod lock;
+pub mod mapped;
 pub mod prepare;
 pub mod run;
 pub mod runner;
 pub mod runtime;
+pub mod sandbox;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_filter;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_linux;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sandbox_plan;
+pub mod stubs;
 
 use std::path::PathBuf;
 
@@ -40,6 +61,9 @@ pub enum Error {
     /// The runtime or an input isn't what a run needs; the text says what to do.
     #[error("{0}")]
     Setup(String),
+    /// Something outside ended a process of ours, which says nothing about what it was doing.
+    #[error("{0}")]
+    Killed(String),
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: std::io::Error },
 }

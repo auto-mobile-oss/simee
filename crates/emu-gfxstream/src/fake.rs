@@ -140,6 +140,7 @@ pub fn renderer() -> Renderer {
         metal: OnceLock::new(),
         post: metal::LastPost::default(),
         revision: None,
+        fork_release: None,
     }
 }
 

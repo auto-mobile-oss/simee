@@ -18,8 +18,8 @@
 # system-images/android-36/google_apis/arm64-v8a, --port 5720. --quick: one round, 5 calls.
 # Reproduces docs/benchmarks.md "iOS: simee against simctl" (time per automation step) and
 # "Software mode through emu -avd" (tap and screenshot, --android on Linux without KVM). That table ran
-# in QEMU, which now takes EMU_X86_BOARD=qemu in the environment (with EMU_QEMU, or a QEMU emu finds);
-# without it a host with no KVM measures simee's own x86-64 CPU. The result's note says which.
+# in QEMU, which v0.6.0's emu was the last to have (BENCH_EMU=<its path> EMU_X86_BOARD=qemu); this
+# checkout's measures simee's own x86-64 CPU on a host with no KVM. The result's note says which.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 type="iPhone 17"

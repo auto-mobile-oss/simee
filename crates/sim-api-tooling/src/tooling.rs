@@ -365,7 +365,9 @@ fn apple_view<'a>(state: &'a Path, fetch: &'a dyn sim_apple_tooling::runtime_fet
                 .ok()
                 .filter(|u| !u.trim().is_empty())
                 .unwrap_or_else(|| sim_apple_tooling::runtime_fetch::CATALOG_URL.to_owned()),
-            cache_default: std::env::var("SIMEE_RUNTIME_CACHE").ok(),
+            cache_default: std::env::var("SIMEE_RUNTIME_CACHE")
+                .ok()
+                .or_else(|| sim_core::dirs::download_dir("runtimes").map(|d| d.display().to_string())),
             arch: sim_apple_tooling::runtime_catalog::Arch::host(),
         },
     }

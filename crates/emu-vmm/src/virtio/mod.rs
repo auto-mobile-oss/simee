@@ -6,7 +6,7 @@ pub mod blob_window;
 pub mod console;
 pub mod deferred;
 mod doorbell;
-// Wherever the renderer loads: emu's own machine on Apple silicon, and vhost-user on Linux. In tests
+// Wherever the renderer loads: Apple silicon and Linux. In tests
 // wherever [`blob_window`] is built, which implements its `ShmWindow`: on Intel Macs too.
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux", all(test, unix)))]
 pub mod gpu;
@@ -75,6 +75,18 @@ pub trait VirtioDevice: Send {
     }
     /// Driver reset: stop workers and forget queue state.
     fn reset(&mut self);
+    /// The driver reset the device while it ran, and may only be resuming. Linux resets every virtio device when the
+    /// guest wakes, and a driver without `freeze` and `restore` then goes on as if nothing happened, with the queues
+    /// and the state it had. A device with such a driver stops touching guest memory, keeps its state and answers true:
+    /// either [`VirtioDevice::go_on`] or [`VirtioDevice::reset`] follows (the transport decides which).
+    fn keep(&mut self) -> bool {
+        false
+    }
+    /// The driver did only resume: go on from where [`VirtioDevice::keep`] stopped.
+    fn go_on(&mut self) {}
+    /// The driver takes `queue` away from a running device, as Linux's drivers do when the guest suspends: the device leaves it alone
+    /// from now on. The reset and the next bring-up come when the guest resumes.
+    fn taken_down(&mut self, _queue: usize) {}
     /// Shared memory region `id` as (guest physical base, length), if the device has one.
     fn shm_region(&self, _id: u8) -> Option<(u64, u64)> {
         None
@@ -98,8 +110,6 @@ pub struct Interrupt {
     /// The level last driven on the line; held while driving it.
     level: Mutex<bool>,
     line: Arc<dyn IrqLine>,
-    /// Every used-ring raise signals the line and nothing is held ([`Interrupt::edge`]).
-    edge: bool,
     /// Every raise goes here with its bits, and nothing is held ([`Interrupt::message`]).
     message: Option<Arc<dyn InterruptMessage>>,
 }
@@ -129,22 +139,13 @@ pub const fn queue_bit(index: usize) -> u64 {
 
 impl Interrupt {
     pub fn new(line: Arc<dyn IrqLine>) -> Interrupt {
-        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: false, message: None }
-    }
-
-    /// For a transport whose interrupt is a message with no status for the driver to read and
-    /// acknowledge (a vhost-user call eventfd, which the frontend turns into the queue's MSI):
-    /// every used-ring raise signals the line, which coalesces signals itself, and no status is
-    /// kept, since nothing would clear it. Config-change raises are dropped: they'd need a
-    /// backend message, and no device served this way changes its config.
-    pub fn edge(line: Arc<dyn IrqLine>) -> Interrupt {
-        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, edge: true, message: None }
+        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line, message: None }
     }
 
     /// For a transport that routes interrupts itself: every raise is handed to `to` with its
     /// bits (used ring, config change) and no status is kept here; `ack` does nothing.
     pub fn message(to: Arc<dyn InterruptMessage>) -> Interrupt {
-        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line: Arc::new(NoLine), edge: false, message: Some(to) }
+        Interrupt { status: AtomicU32::new(0), level: Mutex::new(false), line: Arc::new(NoLine), message: Some(to) }
     }
 
     pub fn status(&self) -> u32 {
@@ -168,12 +169,6 @@ impl Interrupt {
         if let Some(m) = &self.message {
             if bits != 0 {
                 m.signal(bits, u64::MAX);
-            }
-            return;
-        }
-        if self.edge {
-            if bits & INT_USED_RING != 0 {
-                self.line.set(true);
             }
             return;
         }
@@ -317,18 +312,6 @@ mod tests {
         });
         assert_eq!((irq.status(), line.level()), (0, false), "quiescent: line follows the status");
         assert_eq!(line.calls(), line.transitions(), "only edges reach the controller");
-    }
-
-    #[test]
-    fn an_edge_interrupt_signals_every_used_ring_raise_and_holds_nothing() {
-        let line = Arc::new(CountLine::default());
-        let irq = Interrupt::edge(line.clone());
-        for _ in 0..3 {
-            irq.raise(INT_USED_RING);
-        }
-        irq.raise(INT_CONFIG);
-        irq.ack(INT_USED_RING);
-        assert_eq!((line.calls(), irq.status()), (3, 0), "one signal per used-ring raise, no status kept");
     }
 
     #[test]

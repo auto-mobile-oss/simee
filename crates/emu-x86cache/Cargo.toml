@@ -23,6 +23,11 @@ emu-x86math.workspace = true
 [features]
 # Seams the Tear models (`tear/`) drive: an exclusive step in pieces, and the planted bugs. Nothing else turns it on.
 tear = []
+# Tests make up what only this crate may make: blocks, patches and code of any cache. Never in a build that ships.
+forge = ["emu-x86gen/forge"]
+
+[dev-dependencies]
+emu-x86gen = { workspace = true, features = ["forge"] }
 
 [lints]
 workspace = true

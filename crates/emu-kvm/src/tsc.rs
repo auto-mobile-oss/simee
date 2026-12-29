@@ -97,6 +97,12 @@ impl Vm {
         Ok(self.fd.get_clock().map_err(kvm_err("KVM_GET_CLOCK"))?.clock)
     }
 
+    /// Whether the guest can read kvm-clock from its TSC alone: the host's TSC is good for it and all vCPUs' agree.
+    #[cfg(test)]
+    pub(crate) fn clock_is_steady(&self) -> bool {
+        self.fd.get_clock().expect("KVM_GET_CLOCK").flags & kvm_bindings::KVM_CLOCK_TSC_STABLE != 0
+    }
+
     /// Has kvm-clock go on from `ns`. Each vCPU sees it at its next run.
     pub fn set_clock_ns(&self, ns: u64) -> Result<()> {
         self.fd.set_clock(&kvm_clock_data { clock: ns, ..Default::default() }).map_err(kvm_err("KVM_SET_CLOCK"))

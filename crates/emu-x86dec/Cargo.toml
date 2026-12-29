@@ -15,18 +15,16 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 [lib]
 doctest = false
 
+[features]
+# `SOURCES`, this crate's own files as text: `emu-elfload`'s build script compiles them into the library it embeds.
+source = []
+
 [dependencies]
 iced-x86.workspace = true
 
 [dev-dependencies]
 yaxpeax-arch.workspace = true
 yaxpeax-x86.workspace = true
-
-# Its unit tests run with the crate's.
-[[example]]
-name = "x86_coverage"
-path = "examples/x86_coverage/main.rs"
-test = true
 
 [lints]
 workspace = true

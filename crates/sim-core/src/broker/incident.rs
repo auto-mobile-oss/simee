@@ -4,8 +4,8 @@
 //! Ported from AutoMobile's emulator-loss incident model and its ledger rules. The record says how
 //! the loss was detected, the exit code and signal, a bounded tail of the emulator's output, the
 //! last adb state, the session it belonged to, and the recovery attempts and their outcome. The
-//! "last frame" of #2469 is a path the caller fills in (a screenshot taken at detection); it is
-//! stored here and never taken here.
+//! "last frame" of #2469 is a path the caller fills in: the device's last kept frame, copied beside
+//! the store by `incident_store`.
 //!
 //! `recovery::IncidentKind` names why the recovery pass raised an incident (`resume_budget`,
 //! `device_lost`). It doesn't say how a loss was seen, so [`Detection`] sits beside it.
@@ -116,7 +116,7 @@ pub struct DeviceIncident {
     pub output_unavailable: Option<OutputUnavailable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_adb_state: Option<String>,
-    /// A screenshot taken at detection, by the caller.
+    /// A PNG of the device's screen from before the loss, on the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_frame: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,8 +152,8 @@ fn non_empty(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
-/// The newest incidents, oldest evicted first.
-#[derive(Clone, Debug)]
+/// The newest incidents, oldest evicted first. `incident_store` keeps one on disk.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Store {
     incidents: VecDeque<DeviceIncident>,
     max_retained: usize,
@@ -171,9 +171,14 @@ impl Store {
         Self { incidents: VecDeque::new(), max_retained, next_id: 1 }
     }
 
+    /// The id the next incident gets.
+    pub fn next_id(&self) -> String {
+        format!("emulator-loss-{}", self.next_id)
+    }
+
     pub fn open(&mut self, input: Open, now_ms: u64) -> DeviceIncident {
         let incident = DeviceIncident {
-            id: format!("emulator-loss-{}", self.next_id),
+            id: self.next_id(),
             observed_at_ms: now_ms,
             updated_at_ms: now_ms,
             device: input.device,
@@ -220,6 +225,18 @@ impl Store {
             }
             i.updated_at_ms = now_ms;
         }
+    }
+
+    /// Names the session that held `device` on the device's newest incident since `since_ms` that
+    /// names none.
+    pub fn attach_session(&mut self, device: &str, session: SessionSnapshot, since_ms: u64, now_ms: u64) -> Option<DeviceIncident> {
+        let i = self.incidents.iter_mut().rev().find(|i| i.device == device && i.observed_at_ms >= since_ms)?;
+        if i.session.is_some() {
+            return None;
+        }
+        i.session = Some(session);
+        i.updated_at_ms = now_ms;
+        Some(i.clone())
     }
 
     pub fn get(&self, id: &str) -> Option<DeviceIncident> {

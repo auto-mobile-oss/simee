@@ -42,7 +42,7 @@ reset() {
 route() { # MEK_JOBS: sets out and rc
   rc=0
   out=$(PATH="$work/bin:$PATH" STUB=$work/s REAL_SCOPE=$here/job-scope.sh JOB_SCOPE=$work/scope.sh GITHUB_OUTPUT='' MEK_JOBS=$1 \
-    GITHUB_EVENT_NAME=${EVENT:-pull_request} GITHUB_REPOSITORY=o/r HEAD_SHA=abc MEK_ROUTE_POLL=0.1 MEK_ALIVE_WAIT=${ALIVE:-1} \
+    GITHUB_EVENT_NAME=${EVENT:-pull_request} GITHUB_REPOSITORY=o/r HEAD_SHA=abc MEK_ROUTE_POLL=0.1 MEK_ROUTE=${ROUTE:-} MEK_ALIVE_WAIT=${ALIVE:-1} \
     MEK_ROUTE_WAIT=${WAIT:-2} bash "$here/mek-route.sh" 2>&1) || rc=$?
 }
 want() { # description, exit code, done list[, text in the output]
@@ -64,7 +64,7 @@ route ''
 want "MEK_JOBS empty waits for nothing" 0 ,
 EVENT=push route linux-lint
 want "a push waits for nothing" 0 ,
-route linux
+route ondevice-android
 want "a job that isn't routed here is left alone" 0 ,
 
 reset
@@ -139,7 +139,7 @@ want "GitHub's API refuses: the jobs run here, and it says so" 0 , "refused the 
 # ci-ok's check of the skips.
 verify() { # wasm's result, mek-route's result, its done list (the other jobs passed here)
   local j others=
-  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint; do others+="\"$j\":{\"result\":\"success\"},"; done
+  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint checks script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
   rc=0
   out=$(MEK_JOBS=${JOBS-wasm} GITHUB_EVENT_NAME=pull_request NEEDS_JSON="{$others\"wasm\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}}}" \
     bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
@@ -167,14 +167,104 @@ want "verify: MEK_JOBS set after mek-route was skipped" 0 ""
 rc=0
 out=$(NEEDS_JSON='{"mek-route":{"result":"success","outputs":{"done":",wasm,"}}}' bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
 want "verify: a job missing from the needs is red" 1 "" "::error::linux-lint is missing"
+linux_verify() { # linux-host's result, linux's (default: mek answered it)
+  local j others=
+  for j in linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm checks script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
+  rc=0
+  out=$(NEEDS_JSON="{$others\"linux\":{\"result\":\"${2:-skipped}\"},\"linux-host\":{\"result\":\"$1\"},\"mek-route\":{\"result\":\"success\",\"outputs\":{\"done\":\",linux,\"}}}" \
+    bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
+}
+linux_verify success
+want "verify: linux on mek, the rest of its tests here" 0 ""
+for result in skipped failure cancelled; do
+  linux_verify "$result"
+  want "verify: linux on mek with linux-host $result is red" 1 "" "::error::mek answered linux"
+done
+linux_verify skipped success
+want "verify: linux ran here, so linux-host needn't" 0 ""
 
-# The map and mek's pipeline name the same reports.
+reset
+c "mek / linux-tls-off" success Passed | answer
+route linux-tls-off
+want "linux-tls-off: mek passed it" 0 ,linux-tls-off,
+c "mek / linux-tls-off" neutral Skipped | answer
+route linux-tls-off
+want "linux-tls-off: a skip by mek runs it on GitHub" 0 , "no answer"
+
+c "mek / linux-tests" "" | answer answer.1
+c "mek / linux-tests" success Passed | answer
+rm -f "$work/s/reads"
+route linux
+want "linux: waits for its tests, then takes them" 0 ,linux,
+c "mek / linux-tests" failure "Failed with exit code 100" | answer
+rm -f "$work/s/answer.1"
+route linux
+want "linux: failed tests are red" 1 ,linux, "::error::linux"
+c "mek / linux-tests" failure "No machine" | answer
+route linux
+want "linux: tests without a machine run the job on GitHub" 0 , "runs here"
+
+# The route of `checks` and `script-tests` (ci.yml's checks-host).
+reset
+checks_ok() { for n in $(bash "$here/mek-route.sh" --checks checks); do c "mek / $n" success Passed; done; }
+{ checks_ok && c "mek / script-tests" success Passed; } | answer
+ROUTE=checks route checks,script-tests,linux
+want "checks-host: mek passed both, and linux isn't its job" 0 ,checks,script-tests,
+route checks,script-tests
+want "mek-route leaves the two to checks-host" 0 ,
+ROUTE=checks route linux
+want "checks-host waits for nothing when neither is named" 0 ,
+{ checks_ok | sed '1d' && c "mek / checks-text" failure "Timed out" && c "mek / script-tests" success Passed; } | answer
+ROUTE=checks route checks,script-tests
+want "one check of checks without an answer: checks runs here, script-tests doesn't" 0 ,script-tests, "checks: mek has no answer"
+{ checks_ok | sed '1d' && c "mek / checks-text" failure "Failed with exit code 2" && c "mek / script-tests" success Passed; } | answer
+ROUTE=checks route checks,script-tests
+want "one failed check of checks is red" 1 ,checks,script-tests, "::error::checks"
+{ checks_ok && c "mek / script-tests" ""; } | answer
+ROUTE=checks route checks,script-tests
+want "script-tests stalls on mek: it runs here after the long wait" 0 ,checks, "didn't finish in 2 s"
+{ c "mek / repo-rules" success && c mek success Passed; } | answer
+ROUTE=checks route checks,script-tests
+want "named in MEK_JOBS but not in mek's pipeline: both run here" 0 , "script-tests: mek has no answer"
+reset
+ROUTE=checks route checks,script-tests
+want "mek is down: both run here after the short wait" 0 , "No check from mek in 1 s"
+checks_verify() { # checks' result, checks-host's result, its done list
+  local j others=
+  for j in linux linux-lint linux-tls-off mac-cross-lint windows-cross-lint wasm script-tests; do others+="\"$j\":{\"result\":\"success\"},"; done
+  rc=0
+  out=$(NEEDS_JSON="{$others\"checks\":{\"result\":\"$1\"},\"checks-host\":{\"result\":\"$2\",\"outputs\":{\"done\":\"$3\"}},\"mek-route\":{\"result\":\"success\",\"outputs\":{\"done\":\",checks,\"}}}" \
+    bash "$here/mek-route.sh" --verify 2>&1) || rc=$?
+}
+checks_verify success skipped ""
+want "verify: checks ran here, checks-host skipped" 0 ""
+checks_verify skipped success ,checks,
+want "verify: checks on mek, the rest of it here" 0 ""
+checks_verify skipped success ,
+want "verify: checks skipped, and only mek-route lists it, is red" 1 "" "checks-host (success) doesn't say"
+for result in skipped failure cancelled; do
+  checks_verify skipped "$result" ,checks,
+  want "verify: checks on mek with checks-host $result is red" 1 "" "::error::checks is skipped"
+done
+
+# The map and mek's pipeline name the same reports, less the ones a job reads on its own (job-scope.sh's `report`).
+# The reports of `checks` and `script-tests` are in mek's pipeline all together or not at all.
+own_reports=$(sed -n '/^report() {/,/^}/s/^ *[a-z-]*) echo \([a-z-]*\) ;;$/\1/p' "$here/job-scope.sh")
 want_reports=$(sed -n 's/^routed=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
   bash "$here/mek-route.sh" --checks "$j" | tr ' ' '\n'
 done | sed 's/[:?].*//' | sort)
-got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vx repo-rules | sort)
+got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -vxF -e repo-rules -e "${own_reports:-repo-rules}" | grep -vxE 'checks-[a-z-]+|script-tests' | sort)
 if [[ -n $want_reports && $want_reports == "$got_reports" ]]; then echo "ok   mek/pull-request.js reports what mek-route waits for"; else
   echo "FAIL mek/pull-request.js reports [$(tr '\n' ' ' <<<"$got_reports")], mek-route waits for [$(tr '\n' ' ' <<<"$want_reports")]"
+  fails=$((fails + 1))
+fi
+
+want_reports=$(sed -n 's/^routed_checks=(\(.*\))$/\1/p' "$here/mek-route.sh" | tr ' ' '\n' | while read -r j; do
+  bash "$here/mek-route.sh" --checks "$j" | tr ' ' '\n'
+done | sort)
+got_reports=$(grep -oE 'report: "[^"]+"' "$root/mek/pull-request.js" | sed 's/report: "//; s/"//' | grep -xE 'checks-[a-z-]+|script-tests' | sort)
+if [[ -n $want_reports && (-z $got_reports || $want_reports == "$got_reports") ]]; then echo "ok   mek/pull-request.js reports all of checks and script-tests, or none"; else
+  echo "FAIL mek/pull-request.js reports [$(tr '\n' ' ' <<<"$got_reports")] of checks and script-tests, checks-host waits for [$(tr '\n' ' ' <<<"$want_reports")]"
   fails=$((fails + 1))
 fi
 

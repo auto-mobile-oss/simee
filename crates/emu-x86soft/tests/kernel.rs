@@ -132,8 +132,8 @@ fn boot(engine: Engine, cpus: usize, expect: &[&str], patience: Duration) -> (Ve
     let regions = ram_regions(RAM).expect("a size the board takes");
     assert_eq!(regions.len(), 1, "all below the hole");
     let ram = Arc::new(GuestRam::new(0, RAM).expect("RAM"));
-    let loaded =
-        load(&kernel, Some(&initrd), &cmdline, RAM, &AcpiConfig { cpus: cpus as u32, high: None, extra: vec![] }).expect("a kernel");
+    let loaded = load(&kernel, Some(&initrd), &cmdline, RAM, &AcpiConfig { cpus: cpus as u32, high: None, sleep: false, extra: vec![] })
+        .expect("a kernel");
     for c in &loaded.chunks {
         ram.write(c.gpa, &c.bytes).expect("in RAM");
     }

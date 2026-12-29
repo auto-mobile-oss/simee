@@ -736,8 +736,16 @@ impl Gen<'_> {
                 // The frame's end is where rbp points, and rsp goes above what is popped there.
                 let from = self.check(Place::FRAME, READ);
                 self.before(d);
-                self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
-                self.asm.load(RBP, from, 8);
+                if self.kept {
+                    // It may fault, and then rsp is the one before.
+                    self.touch();
+                    self.asm.load(SCRATCH2, from, 8);
+                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
+                    self.asm.mov(RBP, SCRATCH2);
+                } else {
+                    self.asm.lea(STACK, Address { base: Some(RBP), index: None, disp: 8 }, 8);
+                    self.asm.load(RBP, from, 8);
+                }
                 self.after(d, None);
             }
             Kind::Fixed => {
@@ -778,6 +786,14 @@ impl Gen<'_> {
         }
         if reads || s.flags == Effect::Part && d.flags_wanted {
             needed(&self.asm);
+        }
+    }
+
+    /// Between a check and an access after which the translator's own code changes the host's flags: a check that an earlier one stands in for
+    /// has left them alone. May change [`SCRATCH2`].
+    pub fn free_flags(&mut self) {
+        if self.flags.only_host() {
+            self.flags.clobber(true, &mut self.asm, self.counts);
         }
     }
 

@@ -282,7 +282,11 @@ mod tests {
     fn a_long_wait_is_looked_at_again() {
         let s = source(1_000_000_000);
         assert_eq!(s.until(u64::MAX - 1), Some(LONGEST));
-        assert!(s.until(s.now() + 500_000_000).is_some_and(|left| left < LONGEST));
+        // However long the host takes in between, no more than what was left is still left.
+        let half = Duration::from_millis(500);
+        assert!(s.until(s.now() + 500_000_000).is_some_and(|left| left <= half));
+        let moment = s.moment(s.now() + 500_000_000).expect("a moment");
+        assert!(moment <= Instant::now() + half);
         assert_eq!(s.until(NEVER), None);
     }
 

@@ -19,8 +19,8 @@ protocol PrototypePinnedConnection: AnyObject, Sendable {
 }
 
 struct PrototypePinnedHttpClient: PrototypeHttpClient {
-    private let policy: PrototypeEgressPolicy
-    private let resolver: any HostResolving
+    let policy: PrototypeEgressPolicy
+    let resolver: any HostResolving
     private let connector: any PrototypePinnedConnecting
     private let deadlines: any PrototypeDNSDeadlineScheduling
     private let allowsCleartext: Bool
@@ -178,7 +178,7 @@ struct PrototypePinnedHttpClient: PrototypeHttpClient {
         return url
     }
 
-    private func checkedAddresses(_ url: URL, egress: PrototypeRequestEgressCheck) async throws -> [String] {
+    func checkedAddresses(_ url: URL, egress: PrototypeRequestEgressCheck) async throws -> [String] {
         let host = Self.host(url)
         let port = PrototypeRequestEgressCheck.port(url)
         guard egress.isImageLoopback(url) || policy.checkHost(host: host, port: port) == .allow else {
@@ -199,7 +199,7 @@ struct PrototypePinnedHttpClient: PrototypeHttpClient {
         return literals
     }
 
-    private func connect(
+    func connect(
         _ addresses: [String], url: URL, egress: PrototypeRequestEgressCheck
     )
         async throws -> any PrototypePinnedConnection

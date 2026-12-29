@@ -236,6 +236,30 @@ check "no session: every tool is not run" "$(is [ "$(grep -c $'\tnot run\t' "$lo
 check "a run where nothing ran does not succeed" "$(if am_coverage_end >/dev/null; then echo no; else echo ok; fi)"
 unset SIMEE_GATE_LOG
 
+# A stale frame gets one observe and one more call; nothing else gets either.
+am() {
+  echo "$3" >>"$work/calls"
+  case $3 in
+    observe) return 0 ;;
+    settles) [ "$(grep -c settles "$work/calls")" -gt 1 ] && return 0 ;;
+    indeterminate) echo "Tap outcome is indeterminate" && return 1 ;;
+    *) ;;
+  esac
+  echo "Failed to tap: Stale frame context for input/tap; observe a fresh frame before retrying"
+  return 1
+}
+# stale_run <tool>: its result, then every call that was made.
+stale_run() {
+  : >"$work/calls"
+  am_coverage_start
+  am_run_tools s "$1" >"$work/line"
+  echo "$(sed 1d "$log/coverage.tsv" | cut -f2): $(tr '\n' ' ' <"$work/calls")"
+}
+check "a stale frame is observed and tried once more" "$(is [ "$(stale_run settles)" = "pass: settles observe settles " ])"
+check "a second try shows in the tool's line" "$(is grep -q 'again after a stale frame$' "$work/line")"
+check "a frame that is stale again fails" "$(is [ "$(stale_run stale)" = "fail: stale observe stale " ])"
+check "another failure is not tried again" "$(is [ "$(stale_run indeterminate)" = "fail: indeterminate " ])"
+
 [ "$fails" -eq 0 ] || {
   echo "$fails failed"
   exit 1

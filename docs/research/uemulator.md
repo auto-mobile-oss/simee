@@ -44,7 +44,7 @@ into simee, which is Apache-2.0, isn't possible.
 ## How it was run
 
 `.github/workflows/uemulator-boot.yml` builds uemulator at the commit above, fetches the QEMU release
-`crates/emu-sdk/qemu-pin.txt` pins and the system image (SHA-256 and SHA-1 checked), then runs:
+that file pins and the system image (SHA-256 and SHA-1 checked), then runs:
 
 ```bash
 python3 docs/research/uemulator/boot-bench.py <sysdir> <workdir> --qemu <qemu-system-x86_64> --uemulator <uemulator>
@@ -53,7 +53,7 @@ python3 docs/research/uemulator/boot-bench.py <sysdir> <workdir> --qemu <qemu-sy
 `boot-bench.py` gives both the same kernel, ramdisk and kernel command line, the disks at the PCI
 addresses the image's fstab names, and the clock software mode gives a guest (the TSC, on a host whose
 TSC is steady). QEMU's other arguments are `scripts/tcg-bench.py`'s, which follow
-`crates/emu-vmm/src/soft.rs`; the console is each emulator's stdio.
+v0.6.0's `crates/emu-vmm/src/soft.rs`; the console is each emulator's stdio.
 
 The run is https://github.com/auto-mobile-oss/simee/actions/runs/51609608964. Its `uemulator-boot`
 artifact has every boot's console log, the host's `lscpu` and the rows behind the table, until GitHub

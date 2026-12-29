@@ -41,6 +41,9 @@ cases = [
     # time (#3951): a file that names one runs `linux` (#3945's empty_state.rs), one that doesn't doesn't.
     ("docs/android.md", {"linux"}),  # apps/emu's tests read it at run time
     ("ondevice/test/fixtures/prototype-bundle/corpus.json", {"linux", "ondevice"}),  # sim-prototype's tests
+    # ondevice/ links to both (#4056).
+    ("crates/sim-prototype/contract/prototype-spec-contract.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
+    ("crates/sim-prototype/testdata/prototype-spec/corpus.json", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac", "arm64", "linux", "ondevice"}),
     # Read through `format!("{}/../../ondevice/..", env!("CARGO_MANIFEST_DIR"))` (#4008), a placeholder counting its directory.
     ("ondevice/test/fixtures/ime-commit-contract.json", {"linux", "ondevice"}),
     ("ondevice/test/fixtures/pinch-golden-vectors.json", {"linux", "ondevice"}),
@@ -72,6 +75,10 @@ cases = [
     ("scripts/mediamtx" + ".sh", {"streaming", "streaming_mac"}),
     ("tests/mediamtx/mediamtx.yml", {"lint", "mac", "streaming", "streaming_mac", "arm64", "linux"}),
     ("ondevice/MAP.md", {"ondevice"}),
+    # host_app's end-to-end tests (#4487) and the Playground they start.
+    ("ondevice/android/playground/app/BUILD.bazel", {"ondevice", "host_app"}),
+    ("scripts/ci/host-app.sh", {"host_app"}),
+    ("apps/simee/tests/e2e_host_app.rs", {"lint", "mac", "arm64", "linux", "host_app"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
     ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
     ("crates/emu-kvm/src/kvm.rs", {"kvm", "arm64", "linux"}),
@@ -237,6 +244,17 @@ with tempfile.TemporaryDirectory() as root:
     expect("mac-filter: a crate with no macOS code of its own keeps every test: %s" % filt, filt == "package(=downstream)")
     filt, _ = cs.at_root(root, lambda: cs.mac_filter(cs.workspace(), []))
     expect("mac-filter: no crates, no tests: %s" % filt, filt == "none()")
+
+# windows-desktop-smoke.yml's push paths hold every crate the desktop builds, and no crate that is gone.
+smoke_crates = cs.at_root(cs.ROOT, cs.workspace)
+smoke_local = cs.desktop_deps(smoke_crates)
+smoke = cs.read(cs.DESKTOP_SMOKE)
+line = '      - "crates/sim-core/**"\n'
+expect("desktop smoke: the paths are complete", cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke) == [])
+expect("desktop smoke: a missing crate is named", smoke.count(line) == 1 and
+       ["crates/sim-core;" in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, ""))] == [True])
+expect("desktop smoke: a crate that is gone is named",
+       ["crates/gone," in e for e in cs.desktop_smoke_errors(smoke_crates, smoke_local, smoke.replace(line, line + line.replace("sim-core", "gone")))] == [True])
 
 # `mac`: `lint` narrowed to what the Mac can tell apart from Linux. Over a synthetic workspace: `base`
 # is depended on by `dispatch` (a module declared once per platform, so the Mac keeps all its

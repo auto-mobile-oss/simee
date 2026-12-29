@@ -128,7 +128,7 @@ enum PrototypeMenus {
     }
 
     private static func validateOwnAuthoredText(_ fields: [String: JSONValue], path: String) throws {
-        if fields["type"] == .string("menu"), case let .array(items)? = fields["items"] {
+        if ["menu", "contextMenu"].contains(fields["type"]?.stringValue), case let .array(items)? = fields["items"] {
             for (index, item) in items.enumerated() {
                 guard case let .object(entry) = item, entry["type"] != .string("divider") else { continue }
                 let itemPath = "\(path).items[\(index)]"

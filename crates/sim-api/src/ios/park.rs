@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sim_core::device::DeviceState;
 use sim_core::park::{self, Proc, Row, Signal, SignalError};
+use sim_core::platform::Platform;
 
 use super::{Session, Settled, wait_settled};
 use crate::params::{err, opt_bool};
@@ -72,15 +73,21 @@ pub(crate) fn unpark_options(p: &Value) -> Result<(bool, Duration), String> {
     Ok((opt_bool(p, "ready")?.unwrap_or(true), timeout))
 }
 
-/// Whether the call in flight `f` names the device `udid`: by its UDID, else by looking its name
-/// up in its own device set. One that doesn't resolve to a simulator (an AVD's name) doesn't.
+/// Whether the call in flight `f` is on the device `udid`: the device it found, else the one it
+/// names by its UDID, else by looking its name up in its own device set. One that doesn't resolve
+/// to a simulator (an AVD's name) isn't.
 fn names(s: &mut Session, f: &Flight, udid: &str) -> bool {
+    f.is_on(Platform::Ios, udid, |f| named(s, f, udid))
+}
+
+fn named(s: &mut Session, f: &Flight, udid: &str) -> bool {
     if sim_core::device::is_udid(&f.query) {
         return f.query.eq_ignore_ascii_case(udid);
     }
     let set = s.set();
     s.use_set(Ok(f.set.clone()));
-    let named = s.udid(&json!({"device": f.query})).is_ok_and(|u| u.eq_ignore_ascii_case(udid));
+    // Not `Session::udid`: it would say this thread's own call had found that device.
+    let named = s.ctx().is_ok_and(|c| c.resolve(&f.query).is_ok_and(|(_, info)| info.udid.eq_ignore_ascii_case(udid)));
     s.use_set(set);
     named
 }

@@ -3,9 +3,12 @@
 //! and the host faults that are the guest's. x86-64 Linux only; it builds on every host, and
 //! elsewhere [`CodeMemory::new`], [`Area::new`] and [`Vector::new`] answer [`Error::Unavailable`].
 //!
-//! All of the translator's `unsafe` is here. What it can't check is the code it is given: the bytes
-//! passed to [`CodeMemory::write`] have to be what `emu_x86gen::generate` made for the model that the [`Area`] was made for, and
-//! the patches what the cache asked for ([`Vector`] checks its own). `emu_x86gen`'s crate description is the contract between that code and this crate.
+//! All of the translator's `unsafe` is here. What it can't check is the code it is given: that has to be what
+//! `emu_x86gen::generate` made, whose crate description is the contract between that code and this crate ([`Vector`] checks its own).
+//! So a type says where a value came from: only the generator fills a `Unit`, only a cache makes a `NewCode`, `Patch` or `Block`, and each
+//! of these names its cache, whose code goes to one [`CodeMemory`]. Another's is refused. What safe code outside these crates still has to
+//! get right: a unit is of the [`Area`]'s model and of the key it is published for, moved only with its own `Moves`; `Host::read` gives back
+//! the bytes that are there; and a block isn't run after its vCPU may have been told to forget it (`emu_x86cache::Grace`).
 //!
 //! Who owns what, which is most of why this is sound:
 //!
@@ -66,6 +69,16 @@ use emu_x86walk::Access;
 pub enum Error {
     #[error("{0}")]
     Unavailable(String),
+    /// The host's CPU doesn't have these of the instructions that the guest is offered.
+    #[error(
+        "simee's own x86-64 CPU offers the guest {0}, which this host's CPU lacks. If this host is a virtual machine, its CPU type is probably an old one, such as Proxmox's `kvm64`: set it to `host` or `x86-64-v2-AES`"
+    )]
+    Lacks(String),
+    /// The system refused to run code from a memory file: what it answered.
+    #[error(
+        "this host doesn't let a program run code from a memory file ({0}), which simee's own x86-64 CPU needs. `sysctl vm.memfd_noexec` is probably 2: root can set it to 0 or 1 on the host, which nobody can from inside a container. A security policy can forbid it too"
+    )]
+    NoCode(std::io::Error),
     #[error("{0}: {1}")]
     Os(&'static str, std::io::Error),
 }
@@ -94,6 +107,9 @@ pub enum Left {
     /// RIP has no block yet, or this exit isn't linked to it. `from` is the exit, when it was one that
     /// can be linked.
     NoBlock { from: Option<(BlockId, u16)> },
+    /// At RIP a check for several accesses has failed: the block to go on with is the one there without such checks, whose key has
+    /// `CodeMode::ALONE`. `from` is as for [`Left::NoBlock`].
+    Alone { from: Option<(BlockId, u16)> },
     /// A poll found the request word set: [`Area::take_requests`].
     Request,
     /// The instruction at RIP is for the interpreter.

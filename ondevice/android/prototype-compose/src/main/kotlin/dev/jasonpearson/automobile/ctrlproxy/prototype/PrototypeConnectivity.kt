@@ -8,6 +8,7 @@ import dev.jasonpearson.automobile.prototype.PlatformError
 import dev.jasonpearson.automobile.prototype.PlatformErrorCode
 import dev.jasonpearson.automobile.prototype.PlatformEvent
 import dev.jasonpearson.automobile.prototype.PrototypePlatformModule
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,7 +97,7 @@ class ConnectivityTracker(network: ConnectivityNetwork? = null, dataSaver: Boole
 class PrototypeConnectivityModule(
   private val source: PrototypeConnectivitySource,
   private val debounceMs: Long = checkNotNull(PrototypePlatformCalls.eventDebounceMs(CHANGED)),
-) : PrototypePlatformModule {
+) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = "connectivity"
   override val capability = "prototype_platform_connectivity_v1"
   // Read through, so a source that starts on first read is not started by registration alone.
@@ -113,6 +114,9 @@ class PrototypeConnectivityModule(
       }
     }
   }
+
+  override fun session(scope: CoroutineScope): PrototypePlatformModule =
+    PrototypeStatusSession(this, debounceMs, scope)
 
   override fun availability() = PlatformAvailability.Ready
 

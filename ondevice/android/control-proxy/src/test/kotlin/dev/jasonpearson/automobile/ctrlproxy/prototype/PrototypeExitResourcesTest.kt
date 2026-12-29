@@ -24,6 +24,23 @@ class PrototypeExitResourcesTest {
   }
 
   @Test
+  fun `work after the exits is kept when a later dismissal replaces the cleanup`() {
+    val resources = PrototypeExitResources()
+    val window = Any()
+    val ran = mutableListOf<String>()
+    resources.afterExits { ran += "now" }
+    resources.retain(window)
+    resources.afterExits { ran += "first" }
+    resources.whenIdle { ran += "replaced" }
+    resources.afterExits { ran += "second" }
+    resources.whenIdle { ran += "cleanup" }
+    assertEquals(listOf("now"), ran)
+    resources.release(window)
+    resources.drain()
+    assertEquals(listOf("now", "first", "second", "cleanup"), ran)
+  }
+
+  @Test
   fun `without an outgoing window cleanup is immediate`() {
     var calls = 0
     val resources = PrototypeExitResources()

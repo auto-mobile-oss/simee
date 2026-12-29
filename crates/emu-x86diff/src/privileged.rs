@@ -4,7 +4,7 @@
 
 use emu_x86cpu::vector::{AC, DB, GP, PF, SS, UD};
 use emu_x86cpu::{cr0, rflags};
-use emu_x86dec::{Insn, Mode, Op, Operand, Reg};
+use emu_x86dec::{Insn, Mode, Op, Operand, Reg, Uses};
 
 use crate::accesses::{self, Access, accesses, prefixes};
 use crate::case::{Case, NAMES};
@@ -312,23 +312,32 @@ impl Seen<'_> {
     }
 
     /// RDMSR of the time-stamp counter or of the microcode's revision, and what the instructions after it make of RAX and RDX:
-    /// the first operand and the flags of one that has a register with some of it.
+    /// the first operand and the flags of one that has a register with some of it. How often a string instruction repeats may
+    /// be of the time too: then one CPU may meet a fault there that the other, with a count of 0, doesn't.
     fn of_the_time(&self) -> Option<&'static str> {
         let (real, ours) = (self.real, self.ours);
         let read = self.insns.iter().position(|i| i.op() == Op::Rdmsr)?;
-        // A repeated `scas` changes RCX too, and so may others: what it was is known for the first instruction, or if it stayed.
+        // What RCX was is known if nothing wrote it before, or if it stayed: a repeated string instruction after it counts it down.
         let known = |ecx: u64| matches!(ecx as u32, 0x10 | 0x8b);
-        if !(if read == 0 { known(self.case.gpr[1]) } else { known(real.gpr[1]) && known(ours.gpr[1]) }) {
+        let kept = self.insns[..read].iter().all(|i| i.uses().writes & Uses::gpr(1) == 0);
+        if !(if kept { known(self.case.gpr[1]) } else { known(real.gpr[1]) && known(ours.gpr[1]) }) {
             return None;
         }
         let (mut gpr, mut flags, mut memory) = (1 << 0 | 1 << 2, 0, false);
         for insn in &self.insns[read + 1..] {
+            let counted = repeats(insn) && gpr & 1 << 1 != 0;
+            if counted && !self.differences.is_empty() && [real, ours].iter().all(|o| o.rip >= insn.pc()) {
+                return Some("how often a string instruction repeats, from the time or the microcode's revision");
+            }
             let takes = |r: Reg| r.is_gpr() && gpr & 1 << r.full_register().number() != 0;
             if insn.operands().any(|o| matches!(o, Operand::Reg(r) if takes(r))) {
                 let f = insn.flags();
                 flags |= f.written | f.undefined;
                 if repeats(insn) && matches!(insn.op(), Op::Scasb | Op::Scasw | Op::Scasd | Op::Scasq) {
                     gpr |= 1 << 1 | 1 << 7;
+                }
+                if let (Op::Xchg | Op::Xadd, Some(r)) = (insn.op(), register(insn, 1)) {
+                    gpr |= 1 << r.full_register().number();
                 }
                 match insn.operand(0) {
                     Some(Operand::Reg(r)) if r.is_gpr() => gpr |= 1 << r.full_register().number(),
@@ -701,6 +710,23 @@ mod tests {
         let count = |o: &mut Outcome| (o.gpr[0], o.gpr[1], o.gpr[7]) = (0x1234, 3, 0x401a);
         assert!(any("32 kernel code=0f32f266af rcx=10 rdi=4000", count) && !any("32 kernel code=0f32f266af rcx=1b rdi=4000", count));
         assert!(!any("32 kernel code=0f32f3ab rcx=10 rdi=4000", count));
+        // movss [rsp+rsi*8], xmm7, rdmsr and a repne stosd, which stores EAX and leaves 0 in RCX; with EFER; and with a mov ecx, 0 before
+        // the rdmsr, or an earlier repne stosd, after which it reads another MSR
+        let store = |o: &mut Outcome| {
+            (o.gpr[0], o.gpr[2]) = (0xccf_370e, 0x13);
+            o.writes = vec![(0x4000, 0xccf_370eu32.to_le_bytes().repeat(16))];
+        };
+        assert!(any("64 kernel code=f30f113cf40f32f2ab rcx=10 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=f30f113cf40f32f2ab rcx=c0000080 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=b9000000000f32f2ab rcx=10 rdi=4000 rsp=4800", store));
+        assert!(!any("64 kernel code=f2ab0f32f2ab rcx=10 rdi=4000 rsp=4800", store));
+        // xchg ecx, eax in both encodings, then a repne lodsd from an address without a page: an EPYC 9V45's count wasn't 0
+        let load = |o: &mut Outcome| (o.end, o.rip, o.gpr[1], o.gpr[2]) = (page(0, 0), o.rip - 3, 0xf835_4300, 0xc);
+        assert!(any("32 kernel code=0f3291f2ad rcx=10 rsp=1", load) && !any("32 kernel code=0f3291f2ad rcx=c0000080 rsp=1", load));
+        assert!(any("32 kernel code=0f3287c8f2ad rcx=10 rsp=1", load) && any("32 kernel code=0f3287c1f2ad rcx=10 rsp=1", load));
+        // not a fault before the lodsd, nor one at a lodsd that doesn't repeat
+        assert!(!any("32 kernel code=0f3291f2ad rcx=10 rsp=1", |o| (o.end, o.rip) = (page(0, 0), 0x1402)));
+        assert!(!any("32 kernel code=0f3291ad rcx=10 rsi=4000", |o| (o.end, o.rip) = (page(0, 0), 0x1403)));
         // and mov [rdi], ecx, which has nothing of the time
         assert!(!any("64 kernel code=0f32890f rcx=10 rdi=4000", |o| o.writes = vec![(0x4000, vec![0xee])]));
         // rdmsr and an int1 on AMD's CPUs

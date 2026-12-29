@@ -152,11 +152,29 @@
 // client. Replies {"ok":true,"result":<AUDIOFOCUS_REQUEST_*>,"held":<simee holds focus after>,
 // "was_held":<it did before>}. A failure is "requestAudioFocus|abandonAudioFocus: <exception>".
 //
+// And `locale`'s right-to-left switch (#164): Android works the layout direction out only when its
+// configuration gets locales, so `debug.force_rtl` alone moves nothing. As Developer options'
+// "Force RTL layout direction" does, this hands the configuration its own locales again:
+//   {"v","op":"direction"}
+// Replies {"ok":true,"rtl":<the direction in force after>}. A failure is "direction: <exception>".
+//
+// And `notification_post`'s channel and action buttons (#2471), which `cmd notification post` has
+// no option for:
+//   {"v","op":"notify","tag","title":<string|null>,"text","picture":<device path|null>,"channel",
+//    "importance":<1..4|null>,"actions":[{"label","intent":<`intent`'s fields, without "op">}]}
+// The channel is made when it isn't there (default importance unless given), and lowered when
+// `importance` is below what it has. The post goes through INotificationManager as the shell package
+// with the shell command's own id, so a post of either kind with the same tag replaces the last.
+// Replies {"ok":true,"output":"","code":0}, or {"ok":true,"posted":false,"importance":<the
+// channel's>} with nothing posted when the channel can't have the importance asked (Android lets an
+// app lower one, never raise it). A failure is "notify: <exception>".
+//
 // Lines on stdout (the log the host polls): "simee-settings ready pid=<pid> api=<sdk> version=<v>",
 // or "simee-settings error <code>: <why>" before exiting.
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.LocalServerSocket;
 import android.net.Uri;
 import android.net.LocalSocket;
@@ -520,6 +538,9 @@ public final class SimeeSettings {
         if (op.equals("svc")) {
             return Svc.run(req);
         }
+        if (op.equals("notify")) {
+            return Notify.run(req);
+        }
         if (op.equals("users")) {
             return Users.list();
         }
@@ -537,6 +558,9 @@ public final class SimeeSettings {
         }
         if (op.equals("audio_focus")) {
             return AudioFocus.run(req);
+        }
+        if (op.equals("direction")) {
+            return Direction.apply();
         }
         if (op.equals("capture")) {
             return Capture.run(req);
@@ -672,6 +696,38 @@ public final class SimeeSettings {
     static JSONObject thrown(String call, Exception e) {
         String msg = e.getMessage();
         return error("failed", call + ": " + e.getClass().getName() + (msg == null ? "" : ": " + msg));
+    }
+
+    static final class Direction {
+        static JSONObject apply() throws Exception {
+            try {
+                Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+                Method read = method(am, "getConfiguration", 0);
+                Configuration now = (Configuration) invoke(read, am);
+                // Nothing but the locales, whose setter takes the direction from them and the property.
+                Configuration change = new Configuration();
+                Configuration.class.getMethod("unset").invoke(change);
+                change.setLocales(now.getLocales());
+                // API 31 names the caller too.
+                Method update = method(am, "updatePersistentConfigurationWithAttribution", 3);
+                if (update != null) {
+                    invoke(update, am, change, Intents.SHELL_PACKAGE, null);
+                } else {
+                    update = method(am, "updatePersistentConfiguration", 1);
+                    if (update == null) {
+                        return error("failed", "direction: IActivityManager on API " + Build.VERSION.SDK_INT + " has no updatePersistentConfiguration");
+                    }
+                    invoke(update, am, change);
+                }
+                Configuration after = (Configuration) invoke(read, am);
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("rtl", after.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL);
+                return out;
+            } catch (Exception e) {
+                return thrown("direction", e);
+            }
+        }
     }
 
     static final class Intents {
@@ -1614,12 +1670,15 @@ public final class SimeeSettings {
 
         /**
          * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`, `system`,
-         * `clock`, `widgets`, `tasks`, `device_resources`, `wait_idle` and `intent`'s dry run make, and no others.
+         * `clock`, `widgets`, `tasks`, `device_resources`, `wait_idle`, `push_readiness` and `intent`'s dry run make, and no others.
          */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
                 return service.equals("notification") || service.equals("package") || service.equals("appwidget")
                         || (service.equals("activity") && args.length == 1 && args[0].equals("activities"))
+                        // Play services' push connection (`push_readiness`, #5631), and no other app's service.
+                        || (service.equals("activity") && args.length == 2 && args[0].equals("service")
+                                && args[1].equals("com.google.android.gms/.gcm.GcmService"))
                         // An app's frame report, and zeroing it (`wait_idle`'s jank criterion, #4556).
                         || (service.equals("gfxinfo") && (args.length == 1 || (args.length == 2 && args[1].equals("reset"))));
             }
@@ -1747,6 +1806,173 @@ public final class SimeeSettings {
             return new String(text.toByteArray(), StandardCharsets.UTF_8);
         }
     }
+
+    // ---- notification_post's channel and buttons (#2471) -------------------------------------------
+
+    static final class Notify {
+        /** `cmd notification post`'s id (NotificationShellCmd.NOTIFICATION_ID). */
+        static final int ID = 2020;
+        /** The longest side a picture is decoded at: a notification shows it far smaller. */
+        static final int MAX_SIDE = 2048;
+        static android.content.Context context;
+
+        static JSONObject run(JSONObject req) throws Exception {
+            JSONObject out = new JSONObject();
+            try {
+                Object service = systemService("notification", "android.app.INotificationManager$Stub");
+                String id = req.getString("channel");
+                int asked = req.isNull("importance") ? -1 : req.getInt("importance");
+                android.app.NotificationChannel channel = channel(service, id);
+                if (channel == null || (asked >= 0 && channel.getImportance() != asked)) {
+                    int importance = asked >= 0 ? asked : android.app.NotificationManager.IMPORTANCE_DEFAULT;
+                    CharSequence name = channel == null ? id : channel.getName();
+                    create(service, new android.app.NotificationChannel(id, name, importance));
+                    channel = channel(service, id);
+                }
+                if (channel == null) {
+                    return error("failed", "notify: the notification service made no channel `" + id + "`");
+                }
+                if (asked >= 0 && channel.getImportance() != asked) {
+                    out.put("ok", true);
+                    out.put("posted", false);
+                    out.put("importance", channel.getImportance());
+                    return out;
+                }
+                android.app.Notification n = build(req, id);
+                invoke(known(service, "enqueueNotificationWithTag", 6), service, SHELL_PACKAGE, SHELL_PACKAGE, req.getString("tag"), ID, n, 0);
+            } catch (Exception e) {
+                return thrown("notify", e);
+            }
+            out.put("ok", true);
+            out.put("output", "");
+            out.put("code", 0);
+            return out;
+        }
+
+        static Method known(Object service, String name, int params) {
+            Method m = method(service, name, params);
+            if (m == null) {
+                throw new IllegalStateException("INotificationManager on API " + Build.VERSION.SDK_INT + " has no " + name + " this agent knows");
+            }
+            return m;
+        }
+
+        /** (callingPackage, user, package, channel id) */
+        static android.app.NotificationChannel channel(Object service, String id) throws Exception {
+            return (android.app.NotificationChannel) invoke(known(service, "getNotificationChannel", 4), service, SHELL_PACKAGE, 0, SHELL_PACKAGE, id);
+        }
+
+        static void create(Object service, android.app.NotificationChannel channel) throws Exception {
+            Method m = known(service, "createNotificationChannels", 2);
+            Object list = m.getParameterTypes()[1].getConstructor(java.util.List.class).newInstance(java.util.Collections.singletonList(channel));
+            invoke(m, service, SHELL_PACKAGE, list);
+        }
+
+        static android.app.Notification build(JSONObject req, String channel) throws Exception {
+            android.content.Context c = context();
+            android.app.Notification.Builder b = new android.app.Notification.Builder(c, channel)
+                    .setSmallIcon(icon())
+                    .setContentText(req.getString("text"));
+            if (!req.isNull("title")) {
+                b.setContentTitle(req.getString("title"));
+            }
+            if (!req.isNull("picture")) {
+                b.setStyle(new android.app.Notification.BigPictureStyle().bigPicture(picture(req.getString("picture"))));
+            }
+            JSONArray actions = req.getJSONArray("actions");
+            for (int i = 0; i < actions.length(); i++) {
+                JSONObject a = actions.getJSONObject(i);
+                // One per tag and place, so a post that replaces another updates its own buttons only.
+                int code = (req.getString("tag") + "/" + i).hashCode();
+                android.app.PendingIntent sent = pending(c, code, a.getJSONObject("intent"));
+                b.addAction(new android.app.Notification.Action.Builder(icon(), a.getString("label"), sent).build());
+            }
+            return b.build();
+        }
+
+        static android.graphics.drawable.Icon icon() {
+            return android.graphics.drawable.Icon.createWithResource("android", android.R.drawable.stat_notify_chat);
+        }
+
+        static android.app.PendingIntent pending(android.content.Context c, int code, JSONObject req) throws Exception {
+            Intent intent = Intents.build(req);
+            int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE;
+            switch (req.getString("kind")) {
+                case "broadcast": return android.app.PendingIntent.getBroadcast(c, code, intent, flags);
+                case "service": return android.app.PendingIntent.getService(c, code, intent, flags);
+                default: return android.app.PendingIntent.getActivity(c, code, intent, flags);
+            }
+        }
+
+        static android.graphics.Bitmap picture(String path) throws IOException {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(path, o);
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = 1;
+            while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > MAX_SIDE) {
+                o.inSampleSize *= 2;
+            }
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeFile(path, o);
+            if (b == null) {
+                throw new IOException("the picture doesn't decode");
+            }
+            return b;
+        }
+
+        /**
+         * The system context, as the shell package: `ActivityThread.systemMain().getSystemContext()`,
+         * what the shell's own app_process commands use, made on a looper thread of its own (its
+         * handlers need one) and kept.
+         */
+        static synchronized android.content.Context context() throws Exception {
+            if (context != null) {
+                return context;
+            }
+            Object[] made = {null};
+            CountDownLatch ready = new CountDownLatch(1);
+            Thread t = new Thread(() -> {
+                try {
+                    if (android.os.Looper.getMainLooper() == null) {
+                        android.os.Looper.prepareMainLooper();
+                    } else {
+                        android.os.Looper.prepare();
+                    }
+                    Object thread = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
+                    made[0] = thread.getClass().getMethod("getSystemContext").invoke(thread);
+                } catch (Throwable e) {
+                    made[0] = e;
+                }
+                ready.countDown();
+                if (made[0] instanceof android.content.Context) {
+                    android.os.Looper.loop();
+                }
+            }, "simee-settings-context");
+            t.setDaemon(true);
+            t.start();
+            if (!ready.await(CONTEXT_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                throw new IllegalStateException("the system context wasn't made within " + CONTEXT_WAIT_MS + " ms");
+            }
+            if (!(made[0] instanceof android.content.Context)) {
+                throw new IllegalStateException("no system context: " + describe((Throwable) made[0]));
+            }
+            context = new android.content.ContextWrapper((android.content.Context) made[0]) {
+                @Override
+                public String getPackageName() {
+                    return SHELL_PACKAGE;
+                }
+
+                @Override
+                public String getOpPackageName() {
+                    return SHELL_PACKAGE;
+                }
+            };
+            return context;
+        }
+
+        static final long CONTEXT_WAIT_MS = 10_000;
+    }
+
     static final class Users {
         /**
          * Every user, as `pm list users` lists them: IUserManager's getUsers with pre-created users
@@ -2361,6 +2587,8 @@ public final class SimeeSettings {
             if (shot == null) {
                 return error("failed", "the guest gave no picture of display " + req.getInt("display"));
             }
+            // Where a display draws nothing its pixels are clear black; `screencap`'s are black.
+            shot.setHasAlpha(false);
             ByteArrayOutputStream png = new ByteArrayOutputStream();
             shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
             JSONObject out = new JSONObject();

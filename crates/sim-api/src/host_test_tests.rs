@@ -141,7 +141,7 @@ fn a_call_is_checked_before_anything_runs() {
         ("a huge timeout", json!({"tests": "/a", "timeout_s": 999_999}), "timeout_s"),
         ("too many jobs", json!({"tests": "/a", "jobs": 99}), "jobs"),
         ("zero jobs", json!({"tests": "/a", "jobs": 0}), "jobs"),
-        ("a bad filter", json!({"tests": "/a", "filter": "a. b"}), "Class#method"),
+        ("a bad filter", json!({"tests": "/a", "filter": "a.b\n"}), "Class#method"),
         ("a bad module", json!({"tests": "/a", "module": "a/b"}), "Gradle project path"),
         ("a bad task", json!({"tests": "/a", "task": "test; id"}), "task"),
         ("a non-path test", json!({"tests": [1]}), "`tests`"),
@@ -859,4 +859,33 @@ fn a_package_with_no_tests_target_is_dexed_from_gradles_build_and_says_so() {
     let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("runs");
     assert_eq!(v["prepared_with"], "gradle", "{v}");
     assert!(v["notes"].to_string().contains("Gradle built the tests: the project's Bazel build has no //m:tests"), "{v}");
+}
+
+#[test]
+fn a_gradle_failure_says_why_bazel_was_not_used() {
+    let why = "//m is Bazel's too, but neither bazel nor bazelisk is on the PATH";
+    let e = after_bazel("test-dex: gradle failed: no build here".into(), Some(why));
+    assert!(e.starts_with("test-dex: gradle failed") && e.contains("neither bazel nor bazelisk"), "{e}");
+    assert_eq!(after_bazel("boom".into(), None), "boom");
+}
+
+/// Nobody else can have made it before, or read what is in it.
+#[test]
+fn a_work_folder_is_new_and_this_users_alone() {
+    let root = dir("work");
+    let (a, b) = (WorkDir::new(&root.join("made")).expect("one"), WorkDir::new(&root.join("made")).expect("another"));
+    assert_ne!(a.0, b.0);
+    assert!(WorkDir::is_of(&a.0, std::process::id()) && !WorkDir::is_of(&a.0, 1));
+    let part = a.0.to_string_lossy().rsplit('-').next().map(str::len);
+    assert_eq!(part, Some(16), "a random part: {}", a.0.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&a.0).expect("it").permissions().mode() & 0o777, 0o700);
+        std::os::unix::fs::symlink(&*root, root.join("link")).expect("a link");
+        assert!(WorkDir::at(root.join("link")).is_err());
+    }
+    let there = root.join("there");
+    std::fs::create_dir(&there).expect("a folder");
+    assert!(WorkDir::at(there.clone()).is_err() && there.is_dir());
 }

@@ -1,16 +1,19 @@
 //! The comparison with the CPU.
 
+use emu_x86cpu::rflags;
 use emu_x86dec::{Insn, Mode};
 use simee_emu_x86diff::campaign::{self, Plan};
 use simee_emu_x86diff::case::Case;
-use simee_emu_x86diff::compare::compare as differences;
+use simee_emu_x86diff::compare::{Difference, compare as differences};
 use simee_emu_x86diff::engine::Engine;
 use simee_emu_x86diff::forms::forms;
 use simee_emu_x86diff::generate::never_made;
 use simee_emu_x86diff::interpreter::{Interpreter, as_amd};
 use simee_emu_x86diff::kvm::{Kvm, host_cpu, is_amd};
+use simee_emu_x86diff::layout;
 use simee_emu_x86diff::leeway::{amd_cut, intel_cut, leeway, on_amd};
 use simee_emu_x86diff::outcome::{End, Outcome};
+use simee_emu_x86diff::rng::Rng;
 
 use crate::engine::Generated;
 use crate::{GROUPS, LEFT, left, other_mode};
@@ -42,6 +45,19 @@ fn cut(case: &Case) -> Option<(usize, &'static str)> {
     own.into_iter().chain([of(&left)]).flatten().min_by_key(|(n, _)| *n)
 }
 
+/// A number from the environment: the nightly run asks for more cases, and for other ones each night.
+fn asked(name: &str, otherwise: u64) -> u64 {
+    std::env::var(name).map_or(otherwise, |n| n.parse().unwrap_or_else(|e| panic!("{name}={n}: {e}")))
+}
+
+fn cases_asked() -> u64 {
+    asked("EMU_X86DIFF_CASES", 100)
+}
+
+fn seed_asked() -> u64 {
+    asked("EMU_X86DIFF_SEED", 1)
+}
+
 /// Compares `cases` of each form and prints the report. Every form was compared, but those listed.
 fn compare(cases: u64) {
     if kvm().is_none() {
@@ -53,11 +69,12 @@ fn compare(cases: u64) {
     assert_eq!(o.writes, [(0x47f8, vec![3, 0, 0, 0, 0, 0, 0, 0])]);
 
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, threads, cut, ..Plan::default() };
+    let seed = seed_asked();
+    let plan = Plan { modes: vec![Mode::Bits64], groups: GROUPS.to_vec(), cases, seed, threads, cut, ..Plan::default() };
     let real = || Kvm::new().map(|k| Box::new(k) as Box<dyn Engine>).map_err(|e| e.to_string());
     let generated = || Ok(Box::new(Generated::new()) as Box<dyn Engine>);
     let report = campaign::run(&plan, &real, &generated, if is_amd() { &on_amd } else { &leeway }).expect("both engines");
-    println!("{}\n{report}", host_cpu());
+    println!("{}, EMU_X86DIFF_SEED={seed}\n{report}", host_cpu());
     assert!(report.passed());
     // A case that is cut short excuses its form, so ask which were.
     let listed: Vec<&str> = LEFT.split_whitespace().collect();
@@ -346,7 +363,7 @@ fn a_store_faults_unless_an_exception_holds_it_back() {
 
 #[test]
 fn generated_code_agrees_with_the_cpu() {
-    compare(std::env::var("EMU_X86DIFF_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(100));
+    compare(cases_asked());
 }
 
 #[test]
@@ -354,4 +371,112 @@ fn generated_code_agrees_with_the_cpu() {
 fn speed_of_a_long_comparison() {
     f3_90_with_rex_b_is_a_pause_as_on_intel();
     compare(2_000);
+}
+
+/// Several accesses off one register, or to the stack, which one check may stand for: near a page's end more often than not, behind which
+/// is a page that is there, one that can only be read, one for the kernel alone, or none.
+fn near_each_other(rng: &mut Rng) -> Case {
+    // rbx, rsp, rbp and r12
+    let base = rng.pick(&[3usize, 4, 4, 5, 12]);
+    let reach = rng.pick(&[40, 300, 700]);
+    let mut case = Case::new(Mode::Bits64, rng.chance(30));
+    case.gpr = std::array::from_fn(|_| rng.u64());
+    case.gpr[4] = 0x4000 + (rng.below(0x2000) & !7);
+    case.gpr[base] = rng.pick(&[0x5000, 0x5000, 0x6000, 0x7000, 0x8000, 0x9000]) - 16 * rng.below(reach / 16 + 4) + 16 * rng.below(8);
+    case.rflags |= rng.u64() & rflags::ARITHMETIC;
+    for n in 0..16 {
+        rng.fill(case.xmm_mut(n));
+    }
+    // mov, movzx, add, cmp, xadd, adc, cmovc, movups and movaps, with memory read, written, or both.
+    const ACCESSES: [&[u8]; 15] = [
+        &[0x48, 0x8b],
+        &[0x48, 0x8b],
+        &[0x48, 0x89],
+        &[0x48, 0x89],
+        &[0x48, 0x89],
+        &[0x40, 0x88],
+        &[0x48, 0x0f, 0xb7],
+        &[0x48, 0x01],
+        &[0x48, 0x39],
+        &[0x48, 0x0f, 0xc1],
+        &[0x48, 0x13],
+        &[0x48, 0x0f, 0x42],
+        &[0x40, 0x0f, 0x10],
+        &[0x40, 0x0f, 0x11],
+        &[0x40, 0x0f, 0x28],
+    ];
+    for _ in 0..3 + rng.below(12) {
+        let part: Vec<u8> = match rng.below(12) {
+            // cmp rax, rcx; setb al; adc eax, 1; add rbx, 8
+            0 => rng.pick::<&[u8]>(&[&[0x48, 0x39, 0xc8], &[0x0f, 0x92, 0xc0], &[0x83, 0xd0, 1], &[0x48, 0x83, 0xc3, 8]]).to_vec(),
+            // push and pop of rax to rdi, sub rsp, 24, add rsp, 24, lea rsp, [rsp + 16]
+            1 => vec![0x50 | rng.below(8) as u8],
+            2 => vec![0x58 | rng.below(8) as u8],
+            3 => rng.pick::<&[u8]>(&[&[0x48, 0x83, 0xec, 24], &[0x48, 0x83, 0xc4, 24], &[0x48, 0x8d, 0x64, 0x24, 16]]).to_vec(),
+            _ => {
+                let mut code = rng.pick(&ACCESSES).to_vec();
+                code[0] |= u8::from(base > 7);
+                code.push(0x80 | (rng.below(8) as u8) << 3 | base as u8 & 7);
+                if base & 7 == 4 {
+                    code.push(0x24);
+                }
+                let disp = rng.below(reach) as i32 - if rng.chance(33) { reach as i32 / 2 } else { 0 };
+                code.extend((disp & if rng.chance(75) { !15 } else { !0 }).to_le_bytes());
+                code
+            }
+        };
+        case.code.extend(part);
+    }
+    case
+}
+
+/// What differs between `own`, which ran in the first slot as all of generated code's do, and the CPU there.
+fn compared_in_the_first_slot(kvm: &mut Kvm, case: &Case, own: &Outcome) -> Vec<Difference> {
+    differences(case, &kvm.run_one(case), own)
+}
+
+/// A case that reads its own slot's CR3, off a pointer it found in memory: other answers in other slots, and all of them right.
+#[test]
+fn a_case_that_reads_its_slot_is_compared_in_the_first() {
+    let Some(mut kvm) = kvm() else { return };
+    // xadd [rbx + 10BH], rsp; pop rsp
+    let case: Case = "64 kernel code=480fc1a30b0100005c rbx=8010 rsp=4958".parse().unwrap();
+    let real = kvm.run(&vec![case.clone(); 20]);
+    let own = Generated::new().run_one(&case);
+    assert_eq!((real[0].gpr[4], real[19].gpr[4]), (layout::cr3(layout::slot(0)), layout::cr3(layout::slot(19))));
+    assert!(!differences(&case, &real[19], &own).is_empty());
+    assert_eq!(compared_in_the_first_slot(&mut kvm, &case, &own), []);
+}
+
+/// One check for several accesses: the CPU makes each by itself, and what every one read, wrote or faulted with has to be the same.
+#[test]
+fn accesses_with_one_check_agree_with_the_cpu() {
+    let Some(mut kvm) = kvm() else { return };
+    let mut generated = Generated::new();
+    let (times, seed) = (cases_asked(), seed_asked());
+    let (mut faults, mut elsewhere, mut wrong) = (0, 0, Vec::new());
+    for n in 0..times * 10 {
+        let mut rng = Rng::new(Rng::derive(4839 + seed, n));
+        let cases: Vec<Case> = (0..64).map(|_| near_each_other(&mut rng)).collect();
+        for ((case, real), own) in cases.iter().zip(kvm.run(&cases)).zip(generated.run(&cases)) {
+            faults += u64::from(matches!(real.end, End::Vector { vector, .. } if vector != 3));
+            let mut differences = differences(case, &real, &own);
+            if !differences.is_empty() {
+                // The CPU had it in one of 64 slots, generated code in the first: it may have read which.
+                differences = compared_in_the_first_slot(&mut kvm, case, &own);
+                elsewhere += u64::from(differences.is_empty());
+            }
+            if !differences.is_empty() {
+                wrong.push(format!("{case}\n    {}", differences.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("\n    ")));
+            }
+        }
+    }
+    let (covered, alone) = (generated.counts.covered, generated.alone);
+    println!(
+        "{}: {} cases, {faults} faults, {covered} accesses without a check, {alone} checks that failed for good, {elsewhere} that read their slot",
+        host_cpu(),
+        times * 640
+    );
+    assert!(wrong.is_empty(), "{} wrong, the first:\n{}", wrong.len(), wrong[..wrong.len().min(5)].join("\n"));
+    assert!(covered > times * 1000 && alone > times * 50 && faults > times * 50, "{covered} {alone} {faults}");
 }

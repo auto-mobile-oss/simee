@@ -17,6 +17,7 @@ spec = importlib.util.spec_from_file_location("stale_base", path)
 sb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sb)
 sb.log = lambda line: None
+sb.LOCK_WAITS = (0, 0, 0)
 
 R = "o/r"
 P = f"repos/{R}"
@@ -98,9 +99,10 @@ class Explain(unittest.TestCase):
         kinds = [(m, p) for m, p, _ in writes]
         self.assertEqual(
             kinds,
-            [("POST", "issues/7/comments"), ("POST", "labels"), ("POST", "issues/7/labels")],
+            [("DELETE", "issues/7/lock"), ("POST", "issues/7/comments"), ("PUT", "issues/7/lock"),
+             ("POST", "labels"), ("POST", "issues/7/labels")],
         )
-        body = writes[0][2]["body"]
+        body = writes[1][2]["body"]
         self.assertIn(sb.STICKY, body)
         self.assertIn("https://x/runs/101", body)
         self.assertIn("#55", body)
@@ -124,7 +126,7 @@ class Explain(unittest.TestCase):
         s.pr_run([("linux", [])], base=7)
         out, writes = explain(s)
         self.assertIn("at main's head", out)
-        self.assertEqual(writes[0][1], "issues/7/comments")
+        self.assertEqual(writes[1][1], "issues/7/comments")
 
     def test_same_test_in_another_job_and_step_is_mains(self):
         s = Saved()
@@ -184,7 +186,7 @@ class Explain(unittest.TestCase):
         s.main_runs.clear()
         s.main_run(101, 4, "failure", [("linux", ["a`b @someone"])])
         s.pr_run([("linux", ["a`b @someone"])])
-        body = explain(s)[1][0][2]["body"]
+        body = explain(s)[1][1][2]["body"]
         self.assertIn("`a'b @someone`", body)
         self.assertEqual(sb.code("x`\ny"), "`x' y`")
 
@@ -211,20 +213,37 @@ class Explain(unittest.TestCase):
     def test_comment_is_updated_in_place_never_duplicated(self):
         s = main_red_at_base()
         s.pr_run([("linux", [EXPORT])])
-        first = explain(s)[1][0][2]["body"]
+        first = explain(s)[1][1][2]["body"]
         s.pr_run([("linux", [EXPORT])], comments=[{"id": 31, "body": "old\n" + sb.STICKY}])
         out, writes = explain(s)
         self.assertIn("comment updated", out)
-        self.assertEqual(writes[0][:2], ("PATCH", "issues/comments/31"))
+        self.assertEqual(writes[1][:2], ("PATCH", "issues/comments/31"))
         s.pr_run([("linux", [EXPORT])], comments=[{"id": 31, "body": first}])
         out, writes = explain(s)
         self.assertIn("comment unchanged", out)
-        self.assertEqual([m for m, p, _ in writes if p.endswith("comments")], [])
+        self.assertEqual([m for m, p, _ in writes if p.endswith(("comments", "lock"))], [])
+
+    def test_locked_again_when_the_comment_fails(self):
+        for failure in (False, RuntimeError("no answer")):
+            tried = []
+
+            class GitHub:
+                def write(self, method, path, fields):
+                    tried.append((method, path))
+                    if method == "POST" and isinstance(failure, Exception):
+                        raise failure
+                    return method != "POST" and tried.count(("PUT", "issues/7/lock")) != 1
+
+            try:
+                self.assertFalse(sb.write_comment(GitHub(), 7, "POST", "issues/7/comments", "x"))
+            except RuntimeError:
+                self.assertIsInstance(failure, Exception)
+            self.assertEqual(tried[2:], [("PUT", "issues/7/lock")] * 2, "tried again after a failed lock")
 
     def test_no_main_red_issue_is_fine(self):
         s = main_red_at_base()
         s.pr_run([("linux", [EXPORT])], main_red_issue=False)
-        self.assertNotIn("#55", explain(s)[1][0][2]["body"])
+        self.assertNotIn("#55", explain(s)[1][1][2]["body"])
 
     def test_dry_run_writes_nothing(self):
         s = main_red_at_base()
@@ -265,7 +284,7 @@ class Pagination(unittest.TestCase):
         out = sb.explain(gh, {"RUN_ID": "9"})
         self.assertIn("at this PR's merge base", out)
         self.assertIn("comment updated", out)
-        self.assertEqual(gh.writes[0][:2], ("PATCH", "issues/comments/500"))
+        self.assertEqual(gh.writes[1][:2], ("PATCH", "issues/comments/500"))
 
 
 class Refresh(unittest.TestCase):
@@ -294,10 +313,11 @@ class Refresh(unittest.TestCase):
         self.assertEqual(out, ["#3: commented", "#5: commented"])
         self.assertEqual(
             [(m, p) for m, p, _ in writes],
-            [("POST", "issues/3/comments"), ("DELETE", f"issues/3/labels/{sb.LABEL}"),
-             ("POST", "issues/5/comments"), ("DELETE", f"issues/5/labels/{sb.LABEL}")],
+            [w for n in (3, 5) for w in (
+                ("DELETE", f"issues/{n}/lock"), ("POST", f"issues/{n}/comments"), ("PUT", f"issues/{n}/lock"),
+                ("DELETE", f"issues/{n}/labels/{sb.LABEL}"))],
         )
-        self.assertIn("main is green again".lower(), writes[0][2]["body"].lower())
+        self.assertIn("main is green again".lower(), writes[1][2]["body"].lower())
 
     def test_pr_that_already_has_the_green_commit_is_not_told(self):
         out, writes = self.run_refresh(self.setup([3], contained=[3]))

@@ -29,7 +29,7 @@ pub(crate) const METHODS: &[&str] = &["perf_record_query", "perf_record_compare"
 /// The largest trace read: it is held in memory whole, then read into stacks.
 pub(crate) const MAX_TRACE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// The refresh rate a frame budget uses when the caller names none.
+/// The refresh rate a frame budget uses when neither the caller nor the record names one.
 const DEFAULT_REFRESH_HZ: f64 = 60.0;
 
 const QUERIES: &str = "top, tree, hangs, window or frames";
@@ -183,7 +183,8 @@ fn query_one(store: &Store, p: &Value, tool: &Xctrace, cap: u64) -> Result<Value
         if m.platform != Platform::Android {
             return Err(format!("`frames` is for Android traces; record {} is {:?}", m.id, m.platform));
         }
-        let hz = opt_f64(p, "refresh_hz")?.unwrap_or(DEFAULT_REFRESH_HZ);
+        let recorded = m.summary["frames"]["refresh_hz"].as_f64();
+        let hz = opt_f64(p, "refresh_hz")?.or(recorded).unwrap_or(DEFAULT_REFRESH_HZ);
         if !(hz.is_finite() && hz > 0.0) {
             return Err("`refresh_hz` is above 0".into());
         }

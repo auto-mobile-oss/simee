@@ -10,7 +10,7 @@ enum PrototypeCollection {
         _ collection: [String: JSONValue], reduce: [String: JSONValue]?,
         data: [String: JSONValue]?, state: [String: JSONValue]
     )
-        -> JSONValue
+        -> JSONValue?
     {
         let pointer = collection["of"]?.objectFields?["data"]?.stringValue ?? ""
         let source = PrototypeDataPointer.resolve(data, pointer: pointer)
@@ -33,12 +33,18 @@ enum PrototypeCollection {
         let operation = reduce["op"]?.stringValue
         if operation == "count" { return .number(Double(rows.count)) }
         let field = reduce["field"]?.stringValue ?? ""
+        if readsFirst(reduce) { return rows.first?.objectFields?[field] }
         let numbers = rows.compactMap { numeric($0.objectFields?[field]) }
         switch operation {
         case "sum": return .number(numbers.reduce(0, +))
         case "min": return .number(numbers.min() ?? 0)
         default: return .number(numbers.max() ?? 0)
         }
+    }
+
+    /// One field of the first matching row, as it is in the data; without either, no value.
+    static func readsFirst(_ reduce: [String: JSONValue]?) -> Bool {
+        reduce?["op"]?.stringValue == "first"
     }
 
     private static func numeric(_ value: JSONValue?) -> Double? {

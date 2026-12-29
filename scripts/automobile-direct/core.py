@@ -237,7 +237,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial
 #pad{position:absolute;inset:20% 0 0 0}input{font-size:24px;margin:5% 5%;width:80%}</style>
 <input id=field aria-label=field autocomplete=off autocorrect=off><div id=pad></div><script>
 const box=document.getElementById('field').getBoundingClientRect();
-let q=[];const say=o=>{q.push(Object.assign({w:innerWidth,h:innerHeight,vh:visualViewport?visualViewport.height:innerHeight,
+let q=[];const say=o=>{q.push(Object.assign({w:innerWidth,h:innerHeight,ratio:devicePixelRatio,vh:visualViewport?visualViewport.height:innerHeight,
 dark:matchMedia('(prefers-color-scheme: dark)').matches,field:[box.x+box.width/2,box.y+box.height/2]},o))};
 let busy=false;setInterval(()=>{if(busy||!q.length)return;busy=true;const b=q;q=[];
 fetch('/say',{method:'POST',body:JSON.stringify(b)}).finally(()=>busy=false)},60);

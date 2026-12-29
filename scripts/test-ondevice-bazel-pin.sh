@@ -13,6 +13,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 root = Path(sys.argv.pop(1))
@@ -154,6 +155,10 @@ class Notices(unittest.TestCase):
         self.assertEqual(got, {"uniqueId": "g:a", "artifactVersion": "1", "name": "A", "website": "https://a.example/1",
                                "developers": [{"name": "Ann"}], "licenses": ["Apache-2.0"], "funding": []})
 
+    def test_a_developer_without_a_name_goes_by_its_organization(self):
+        got = self.notice(self.apache + "<developers><developer><id>g</id><organization>Google</organization></developer></developers>")
+        self.assertEqual(got["developers"], [{"name": "Google"}])
+
     def test_a_library_is_shown_by_its_own_name_not_its_variants(self):
         module = pin.render({"g:a": "1", "g:a-android": "1", "g:b": "1"})
         shown = notices.shown_artifacts(["g:a-android:1@aar", "g:b:1"], notices.read_overrides(module))
@@ -167,6 +172,24 @@ class Notices(unittest.TestCase):
         self.assertEqual(notices.problems([self.notice("")], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a declares no license"])
         mit = self.notice("<licenses><license><name>MIT</name></license></licenses>")
         self.assertEqual(notices.problems([mit], {"g:a": "1"}, {"Apache-2.0": {}}), ["g:a's license isn't reviewed: MIT"])
+
+    def test_the_text_names_each_library_and_has_each_license_it_needs_once(self):
+        ok = self.notice(self.apache + "<developers><developer><name>Ann</name></developer></developers>")
+        licenses = {l: {"name": l, "url": f"https://{l}.example", "content": f"text of {l}\n"} for l in ("Apache-2.0", "MIT")}
+        text = notices.as_text("The app", [ok, {**ok, "uniqueId": "g:b"}], licenses)
+        self.assertIn("\ng:a 1, Ann: Apache-2.0\ng:b 1, Ann: Apache-2.0\n", text)
+        self.assertEqual((text.count("text of Apache-2.0"), text.count("text of MIT")), (1, 0))
+
+    def test_code_inside_an_artifact_has_its_licenses_at_the_version_they_were_read(self):
+        with mock.patch.dict(notices.WITHIN, {"g:a": ("1", ["LicenseRef-Inside"])}):
+            got = self.notice(self.apache)
+            self.assertEqual(got["licenses"], ["Apache-2.0", "LicenseRef-Inside"])
+            reviewed = {"Apache-2.0": {}, "LicenseRef-Inside": {}}
+            self.assertEqual(notices.problems([got], {"g:a": "1"}, reviewed), [])
+            lacking = {**got, "licenses": ["Apache-2.0"]}
+            self.assertEqual(notices.problems([lacking], {"g:a": "1"}, reviewed), ["g:a lacks the license of code inside it: LicenseRef-Inside"])
+            newer = {**got, "artifactVersion": "2"}
+            self.assertIn("were read at 1, not 2", notices.problems([newer], {"g:a": "2"}, reviewed)[0])
 
 
 unittest.main(verbosity=1)

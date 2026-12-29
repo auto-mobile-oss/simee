@@ -73,7 +73,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value, name:
             let (samples, stock) = if method == "tap" {
                 crate::android::tap_request(p).map(|(samples, stock)| (samples, Ok(stock)))?
             } else {
-                (crate::params::swipe_samples(p)?, crate::android::swipe_stock_command(p))
+                (crate::params::swipe_samples_every(p, d.touch_step())?, crate::android::swipe_stock_command(p))
             };
             let on = find()?;
             on_display(&on, &samples)?;

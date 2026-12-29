@@ -223,7 +223,7 @@ fn os_default(map: &Obj, field: &str) -> Result<OsDefault, Refusal> {
 }
 
 /// A `modelType`, kept as the validated JSON so two can be compared.
-fn model_type(value: &Value, field: &str) -> Result<Value, Refusal> {
+pub(super) fn model_type(value: &Value, field: &str) -> Result<Value, Refusal> {
     let map = object(value, field)?;
     match one_of(map, "family", field, &["iphone", "ipad", "duo"])? {
         "iphone" => {

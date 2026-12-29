@@ -33,11 +33,11 @@ dispatched() { [[ $event == workflow_dispatch || $event == repository_dispatch ]
 # The jobs that don't start on a pull request when mek owns them (MEK_JOBS, a name or `all`; their own `if:`).
 # The scoped jobs mek owns still start and skip their steps (scripts/ci/job-scope.sh), so they stay planned.
 mek_jobs=",${MEK_JOBS:-},"
-unscoped=" checks script-tests lint-test windows windows-openh264 "
+unscoped=" lint-test windows windows-openh264 "
 rows=()
 add() {
   local r=$2 w=$3
-  if [[ $event == pull_request && $unscoped == *" $1 "* && ($mek_jobs == *",$1,"* || $mek_jobs == *",all,"* || ($1 == script-tests && $mek_jobs == *",checks,"*)) ]]; then
+  if [[ $event == pull_request && $unscoped == *" $1 "* && ($mek_jobs == *",$1,"* || $mek_jobs == *",all,"*) ]]; then
     r=false w="mek owns it on pull requests (MEK_JOBS)"
   fi
   rows+=("$(jq -cn --arg j "$1" --argjson r "$r" --arg w "$w" '{($j): {run: $r, why: $w}}')")
@@ -55,6 +55,8 @@ add runner-scope true "no if: it always runs"
 route_script="$(dirname "${BASH_SOURCE[0]}")/mek-route.sh"
 add mek-route false "skipped with MEK_JOBS empty; ci-ok's mek-route.sh --verify judges it"
 routed() { [[ $event == pull_request && -n $(bash "$route_script" --checks "$1") ]]; }
+add linux-host false "only when MEK_JOBS names linux; ci-ok's mek-route.sh --verify judges it"
+add checks-host false "only when MEK_JOBS names checks or script-tests; ci-ok's mek-route.sh --verify judges it"
 add mac-route true "no if: it always runs"
 for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.

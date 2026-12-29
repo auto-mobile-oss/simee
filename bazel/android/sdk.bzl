@@ -31,7 +31,7 @@ _PLATFORM = struct(
 
 _BUILD_TOOLS_VERSION = "37.0.0"
 
-# One archive per host OS; the macOS binaries are universal (arm64 and x86_64).
+# One archive per OS the tools run on; the macOS binaries are universal (arm64 and x86_64).
 _BUILD_TOOLS = {
     "linux": struct(
         url = _REPOSITORY + "build-tools_r37_linux.zip",
@@ -51,6 +51,12 @@ exit 1
 """
 
 def _host_os(rctx):
+    # The machine that runs the tools, when it isn't this one (.bazelrc's rbe-android config).
+    tools = rctx.getenv("SIMEE_ANDROID_SDK_TOOLS")
+    if tools:
+        if tools not in _BUILD_TOOLS:
+            fail("SIMEE_ANDROID_SDK_TOOLS is %r, not one of %s" % (tools, ", ".join(_BUILD_TOOLS.keys())))
+        return tools
     name = rctx.os.name.lower()
     if name.startswith("mac os"):
         return "macos"

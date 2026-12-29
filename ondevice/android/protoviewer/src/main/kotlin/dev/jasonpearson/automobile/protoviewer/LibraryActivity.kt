@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -43,7 +44,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.launch
@@ -59,6 +59,7 @@ class LibraryActivity : ComponentActivity() {
   private var localNetworkDenied by mutableStateOf(false)
   private lateinit var networkSettings: NetworkSettings
 
+  private val firstShare by lazy { FirstShareTerms(services.terms) }
   private var pendingExport: LibraryShareExport? by mutableStateOf(null)
   private var sharedName: String? = null
   private var preparingShare = false
@@ -108,12 +109,20 @@ class LibraryActivity : ComponentActivity() {
           },
           openLicenses = { startActivity(Intent(this, LicensesActivity::class.java)) },
           openSecurityPolicy = { actionFailed = !launchSecurityPolicy(this) },
+          openTerms = ::openTerms,
           openContact = {
             actionFailed = !launchReport(this, getString(R.string.contact_subject), "")
           },
         )
         pendingExport?.let { exported ->
           ShareWarningDialog(exported, send = { send(exported) }, cancel = ::cancelShare)
+        }
+        if (firstShare.waiting != null) {
+          TermsDialog(
+            read = ::openTerms,
+            accept = { firstShare.accept()?.let(::share) },
+            cancel = firstShare::cancel,
+          )
         }
       }
     }
@@ -155,8 +164,11 @@ class LibraryActivity : ComponentActivity() {
     super.onDestroy()
   }
 
+  private fun openTerms() = startActivity(Intent(this, TermsActivity::class.java))
+
   private fun share(entry: LibraryEntry) {
     if (preparingShare || sharedName != null || pendingExport != null) return
+    if (!firstShare.request(entry)) return
     preparingShare = true
     lifecycleScope.launch {
       var abandoned: LibraryShareExport? = null
@@ -188,12 +200,7 @@ class LibraryActivity : ComponentActivity() {
     pendingExport = null
     sharedName = exported.name
     try {
-      val uri =
-        FileProvider.getUriForFile(
-          this,
-          "$packageName.exports",
-          File(cacheDir, "export/${exported.name}"),
-        )
+      val uri = services.exportUris.uriFor(this, File(cacheDir, "export/${exported.name}"))
       val send =
         Intent(Intent.ACTION_SEND).apply {
           type = PROTOTYPE_BUNDLE_MIME
@@ -252,6 +259,7 @@ internal fun LibraryScreen(
   openLicenses: () -> Unit = {},
   openSecurityPolicy: () -> Unit = {},
   openContact: () -> Unit = {},
+  openTerms: () -> Unit = {},
 ) {
   LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp)) {
     item {
@@ -273,21 +281,9 @@ internal fun LibraryScreen(
       )
     }
     if (localNetworkDenied) item { Text(stringResource(R.string.local_network_denied)) }
-    item {
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.open_source_licenses)) },
-        modifier = Modifier.fillMaxWidth().testTag("open-licenses").clickable { openLicenses() },
-      )
-    }
-    item {
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.security_policy)) },
-        modifier =
-          Modifier.fillMaxWidth().testTag("open-security-policy").clickable {
-            openSecurityPolicy()
-          },
-      )
-    }
+    item { SettingsLinkRow(R.string.open_source_licenses, "open-licenses", openLicenses) }
+    item { SettingsLinkRow(R.string.security_policy, "open-security-policy", openSecurityPolicy) }
+    item { SettingsLinkRow(R.string.terms_of_use, "open-terms", openTerms) }
     item {
       ListItem(
         headlineContent = { Text(stringResource(R.string.contact)) },
@@ -307,6 +303,15 @@ internal fun LibraryScreen(
       }
     }
   }
+}
+
+/** A settings row that opens another screen or a published page. */
+@Composable
+private fun SettingsLinkRow(@StringRes label: Int, tag: String, open: () -> Unit) {
+  ListItem(
+    headlineContent = { Text(stringResource(label)) },
+    modifier = Modifier.fillMaxWidth().testTag(tag).clickable { open() },
+  )
 }
 
 /** The confirmation a row's menu asked for; at most one is open at a time. */

@@ -69,7 +69,14 @@ pub const SLOW_TEARDOWN_STEP: Duration = Duration::from_millis(250);
 pub fn teardown_step(what: Option<&str>, verbose: bool) {
     let next = what.map(|w| (w.to_owned(), Instant::now()));
     // Printed without the lock: a stderr nobody reads must not stop the watcher from seeing the step.
+    let writes = what.is_some_and(|w| !has_limit(w));
     let ended = std::mem::replace(&mut *TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner), next);
+    let wrote = ended.as_ref().is_some_and(|(w, _)| !has_limit(w));
+    if writes != wrote
+        && let Some(hook) = DISK_RELEASE.get()
+    {
+        hook(writes);
+    }
     if let Some((prev, since)) = ended
         && verbose
         && since.elapsed() > SLOW_TEARDOWN_STEP
@@ -81,6 +88,22 @@ pub fn teardown_step(what: Option<&str>, verbose: bool) {
 /// The teardown step under way and how long it has run, if one is.
 pub fn teardown_status() -> Option<(String, Duration)> {
     TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(w, since)| (w.clone(), since.elapsed()))
+}
+
+type DiskHook = Box<dyn Fn(bool) + Send + Sync>;
+
+/// [`on_disk_release`]'s hook. One per process, as the machine is.
+static DISK_RELEASE: OnceLock<DiskHook> = OnceLock::new();
+
+/// Sets what is told `true` when a stopped machine starts writing its disks out and `false` when it is done:
+/// on a slow drive that takes as long as it takes (#5616). The first one set stays.
+pub fn on_disk_release(hook: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = DISK_RELEASE.set(Box::new(hook));
+}
+
+/// Whether a stopped machine is writing its disks out.
+pub fn writing_disks() -> bool {
+    teardown_status().is_some_and(|(what, _)| !has_limit(&what))
 }
 
 /// How long one teardown step of a machine that stopped, for whatever reason, may take before
@@ -228,10 +251,30 @@ mod tests {
         let name = |slot| crate::bus::region_name(crate::layout::virtio_slot_addr(slot));
         teardown_step(Some(&format!("releasing {}", name(crate::layout::slots::USERDATA))), false);
         assert!(stuck.recv_timeout(WATCH_TICK * 6).is_err(), "still writing");
+        assert!(writing_disks());
         teardown_step(Some(&format!("releasing {}", name(crate::layout::slots::GPU))), false);
         assert_eq!(stuck.recv_timeout(Duration::from_secs(30)).as_deref(), Ok("releasing virtio-gpu"));
+        assert!(!writing_disks());
         drop(watch);
         teardown_step(None, false);
+    }
+
+    #[test]
+    fn whoever_waits_is_told_when_the_disks_are_written_out() {
+        let _slot = STEP_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        static TOLD: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        on_disk_release(|writing| TOLD.lock().expect("told").push(writing));
+        let told = || std::mem::take(&mut *TOLD.lock().expect("told"));
+        let name = |slot| format!("releasing {}", crate::bus::region_name(crate::layout::virtio_slot_addr(slot)));
+        use crate::layout::slots::{CACHE, GPU, USERDATA};
+        teardown_step(Some("stopping the vCPUs"), false);
+        told();
+        teardown_step(Some(&name(CACHE)), false);
+        teardown_step(Some(&name(USERDATA)), false);
+        assert_eq!(told(), [true], "once for all disks");
+        teardown_step(Some(&name(GPU)), false);
+        teardown_step(None, false);
+        assert_eq!(told(), [false]);
     }
 
     /// Once the machine is gone, nothing watches what the process does next.

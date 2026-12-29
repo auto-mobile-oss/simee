@@ -77,6 +77,7 @@ const IOS: &[(&str, Early)] = &[
     ("trace_start", |p| crate::trace::options("trace_start", Platform::Ios, p).map(drop)),
     ("trace", |p| crate::trace::options("trace", Platform::Ios, p).map(drop)),
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("screen_reader_nav", |p| crate::screen_reader_nav::early(Platform::Ios, p)),
     ("device_resources", |p| sim_core::device_resources::Request::parse(Platform::Ios, p).map(drop)),
     ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
@@ -124,6 +125,9 @@ const IOS: &[(&str, Early)] = &[
     }),
     ("location", |p| location_request(p).map(drop)),
     ("push", |p| push_request(p).map(drop)),
+    ("notification_post", |p| post_request(p).map(drop)),
+    ("push_readiness", |p| bundle_id(p).map(drop)),
+    ("notifications_watch", |p| crate::android_app_ops::watch_of(p, None).map(drop)),
     ("status_bar", |p| status_bar_read(p).and_then(|_| status_bar_values(p, &StatusBar::default())).map(drop)),
     ("content_size", |p| content_size_request(p).map(drop)),
     ("ca_debug", |p| ca_debug_request(p).map(drop)),
@@ -135,9 +139,11 @@ const IOS: &[(&str, Early)] = &[
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
     ("clone", |p| clone_name(p).map(drop)),
     ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
+    ("crash_reports", |p| crate::ios_failures::reports_request(p).map(drop)),
     ("failures_watch", |p| crate::ios_failures::Request::parse(p).map(drop)),
     ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
     ("cert_remove", |p| crate::certs::removal(p).map(drop)),
+    ("keychain_items", |p| bundle_id(p).and_then(|_| sim_core::keychain::Call::parse(p)).map(drop)),
     ("db_list", |p| crate::db::ios_early("db_list", p)),
     ("db_tables", |p| crate::db::ios_early("db_tables", p)),
     ("db_query", |p| crate::db::ios_early("db_query", p)),
@@ -333,6 +339,25 @@ pub(crate) fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> 
 pub(crate) fn push_request(p: &Value) -> Result<(&Value, &str), String> {
     let payload = p.get("payload").ok_or("missing parameter `payload`")?;
     Ok((payload, need_str(p, "bundle_id")?))
+}
+
+/// iOS `notification_post`'s push (#2471): the payload with the title and text, and the app it goes
+/// to. No host tool posts an app's local notification, so what only Android's post has is refused.
+pub(crate) fn post_request(p: &Value) -> Result<(Value, &str), String> {
+    use sim_core::error_detail::coded;
+    if let Some(key) = ["tag", "picture", "channel", "importance", "actions"].into_iter().find(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+        return Err(coded(
+            "unsupported",
+            format!("`{key}` is Android's: on iOS the post is a push, whose looks the app decides (`push` sends a payload of your own)"),
+        ));
+    }
+    let text = need_str(p, "text")?;
+    let (_, title, text) = sim_core::notifications::post_args(None, str_param(p, "title"), text)?;
+    let mut alert = json!({"body": text});
+    if let Some(title) = title {
+        alert["title"] = json!(title);
+    }
+    Ok((json!({"aps": {"alert": alert}}), need_str(p, "bundle_id")?))
 }
 
 /// iOS `content_size`'s category: the table's index for the size asked, `None` for a read.
@@ -671,6 +696,12 @@ mod tests {
     #[test]
     fn android_refuses_the_calls_its_handlers_refuse_by_parameters_and_nothing_valid() {
         let refused = |method: &str, p: Value| android(method, p).expect_err(method);
+        // `crash_reports`: the app's name and the wait.
+        assert!(refused("crash_reports", json!({"bundle_id": "not a package"})).contains("package"));
+        assert!(refused("crash_reports", json!({"wait_ms": -1})).contains("`wait_ms` must be a whole number"));
+        assert_eq!(android("crash_reports", json!({"bundle_id": "com.example.app", "wait_ms": 500})), Ok(()));
+        assert!(refused("crash_reports", json!({"details": 1})).contains("`details` must be true or false"));
+        assert_eq!(android("crash_reports", json!({"details": true})), Ok(()));
         // `failures_watch`: the app's name, the cursor, the wait.
         assert!(refused("failures_watch", json!({"bundle_id": "not a package"})).contains("package"));
         assert!(refused("failures_watch", json!({"cursor": "nope"})).contains("`cursor`"));
@@ -856,6 +887,9 @@ mod tests {
         assert!(refused("cert_install", json!({})).contains("`pem`"));
         assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
         assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
+        assert!(refused("crash_reports", json!({"wait_ms": "soon"})).contains("`wait_ms` must be a whole number"));
+        assert!(refused("crash_reports", json!({"bundle_id": 3})).contains("`bundle_id` must be a string"));
+        assert!(refused("crash_reports", json!({"details": "yes"})).contains("`details` must be true or false"));
         assert!(refused("failures_watch", json!({"cursor": "f2||"})).contains("iOS `failures_watch`"));
         assert!(refused("read", json!({})).contains("`path`"));
         assert!(refused("rm", json!({})).contains("`path`"));
@@ -884,6 +918,22 @@ mod tests {
             ("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "delete from t", "stop_app": false})),
         ] {
             assert_eq!(ios(ok.0, ok.1.clone()), Ok(()), "{} {}", ok.0, ok.1);
+        }
+    }
+
+    /// iOS's `notification_post` is a push (#2471): the title and text as an alert, an app to send
+    /// it to, and none of what only Android's post has.
+    #[test]
+    fn an_ios_post_is_a_push_with_the_title_and_text() {
+        let (payload, app) = (json!({"aps": {"alert": {"title": "T", "body": "hi"}}}), "com.example.app");
+        assert_eq!(post_request(&json!({"text": "hi", "title": "T", "bundle_id": app, "tag": null})), Ok((payload, app)));
+        let plain = post_request(&json!({"text": "hi", "bundle_id": app})).expect("no title").0;
+        assert_eq!(plain, json!({"aps": {"alert": {"body": "hi"}}}));
+        assert!(post_request(&json!({"text": "hi"})).expect_err("no app").contains("bundle_id"));
+        assert!(post_request(&json!({"text": " ", "bundle_id": app})).expect_err("no text").contains("`text`"));
+        for key in ["tag", "picture", "channel", "importance", "actions"] {
+            let e = post_request(&json!({"text": "hi", "bundle_id": app, key: "x"})).expect_err(key);
+            assert!(e.starts_with("unsupported: ") && e.contains(key), "{e}");
         }
     }
 

@@ -44,9 +44,8 @@ pub struct Telephony {
     modem: Mutex<Modem>,
     port: Mutex<Option<Out>>,
     /// Set while `gsm data` is neither home nor roaming: the cellular NAT (eth0's) drops the
-    /// guest's IP packets both ways, as stock's `android_net_disable` does. The AIDL radio HAL
-    /// (API 31+) reports data registration from `+CREG` alone, so this is the only way a data
-    /// state change alone reaches the guest there. Wi-Fi's NAT never reads it.
+    /// guest's IP packets both ways. The modem tells the guest's radio as well, but Android only
+    /// marks the network suspended and stock lets its traffic through. Wi-Fi's NAT never reads it.
     data_off: Arc<AtomicBool>,
 }
 

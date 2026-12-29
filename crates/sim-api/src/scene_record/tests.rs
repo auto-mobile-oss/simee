@@ -47,8 +47,8 @@ fn a_call_says_what_is_wrong_with_its_output_and_source() {
     for (extra, want) in [
         (json!({"script": script}), "give `output`"),
         (json!({"script": script, "output": {}}), "needs a `path`"),
-        (json!({"script": script, "output": {"path": "a.mp4", "fps": 0}}), "`output.fps` is 1 to 60"),
-        (json!({"script": script, "output": {"path": "a.mp4", "fps": 61}}), "`output.fps` is 1 to 60"),
+        (json!({"script": script, "output": {"path": "a.mp4", "fps": 0}}), "`output.fps` is 1 to 120"),
+        (json!({"script": script, "output": {"path": "a.mp4", "fps": 121}}), "`output.fps` is 1 to 120"),
         (json!({"script": script, "output": {"path": "a.mp4", "width": 2}}), "`output.width`"),
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "gpu"}}), "needs the simee desktop's GPU"),
         (json!({"script": script, "output": {"path": "a.mp4", "renderer": "x"}}), "unknown `output.renderer`"),

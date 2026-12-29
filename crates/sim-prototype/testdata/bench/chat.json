@@ -1,0 +1,3552 @@
+{
+ "id": "bench-chat",
+ "window": {
+  "placement": {
+   "type": "fullscreen"
+  }
+ },
+ "theme": {
+  "mode": "light",
+  "colors": {
+   "light": {
+    "primary": "#5A4B8A",
+    "onPrimary": "#FFFFFF",
+    "primaryContainer": "#E7DFFF",
+    "background": "#FDFBFF",
+    "surface": "#FDFBFF"
+   }
+  }
+ },
+ "state": {
+  "reactions": true,
+  "badges": true,
+  "f_mentions": true,
+  "f_threads": false,
+  "f_reactions": false,
+  "away": false,
+  "quiet": true,
+  "status_open": false,
+  "status": "Focusing",
+  "status_text": "",
+  "details": false,
+  "attach": false,
+  "leaving": false,
+  "calling": false,
+  "mute": false,
+  "draft": "",
+  "reply": "",
+  "query": "",
+  "ch_name": "",
+  "ch_topic": "",
+  "ch_private": false,
+  "ch_people": "",
+  "to": "",
+  "body": "",
+  "urgent": false,
+  "invite_mail": "",
+  "invite_note": "",
+  "n_all": false,
+  "n_sound": true,
+  "n_mail": true,
+  "looks": "system",
+  "compact": false,
+  "size": 16,
+  "language": "en"
+ },
+ "data": {
+  "channels": [
+   {
+    "id": "c0",
+    "name": "general",
+    "topic": "The new build is on the test track. Two people ha",
+    "unread": 0
+   },
+   {
+    "id": "c1",
+    "name": "launch",
+    "topic": "Can someone look at the sign-in screen on a small",
+    "unread": 5
+   },
+   {
+    "id": "c2",
+    "name": "design-review",
+    "topic": "Notes from the call are in the folder. The short ",
+    "unread": 1
+   },
+   {
+    "id": "c3",
+    "name": "mobile",
+    "topic": "I moved the review to 3 pm so the other team can ",
+    "unread": 6
+   },
+   {
+    "id": "c4",
+    "name": "platform",
+    "topic": "That fixed it, thank you!",
+    "unread": 2
+   },
+   {
+    "id": "c5",
+    "name": "support-desk",
+    "topic": "The numbers for last week are up 4 percent, mostl",
+    "unread": 7
+   },
+   {
+    "id": "c6",
+    "name": "research-notes",
+    "topic": "Who has the keys to the demo room?",
+    "unread": 3
+   },
+   {
+    "id": "c7",
+    "name": "random",
+    "topic": "I wrote down what we decided and what is still op",
+    "unread": 8
+   },
+   {
+    "id": "c8",
+    "name": "hiring",
+    "topic": "Good catch. I'll add a test for it.",
+    "unread": 4
+   },
+   {
+    "id": "c9",
+    "name": "data",
+    "topic": "Lunch in ten minutes, the usual place.",
+    "unread": 0
+   },
+   {
+    "id": "c10",
+    "name": "travel",
+    "topic": "The new build is on the test track. Two people ha",
+    "unread": 5
+   },
+   {
+    "id": "c11",
+    "name": "coffee",
+    "topic": "Can someone look at the sign-in screen on a small",
+    "unread": 1
+   },
+   {
+    "id": "c12",
+    "name": "general",
+    "topic": "Notes from the call are in the folder. The short ",
+    "unread": 6
+   },
+   {
+    "id": "c13",
+    "name": "launch",
+    "topic": "I moved the review to 3 pm so the other team can ",
+    "unread": 2
+   },
+   {
+    "id": "c14",
+    "name": "design-review",
+    "topic": "That fixed it, thank you!",
+    "unread": 7
+   },
+   {
+    "id": "c15",
+    "name": "mobile",
+    "topic": "The numbers for last week are up 4 percent, mostl",
+    "unread": 3
+   },
+   {
+    "id": "c16",
+    "name": "platform",
+    "topic": "Who has the keys to the demo room?",
+    "unread": 8
+   },
+   {
+    "id": "c17",
+    "name": "support-desk",
+    "topic": "I wrote down what we decided and what is still op",
+    "unread": 4
+   },
+   {
+    "id": "c18",
+    "name": "research-notes",
+    "topic": "Good catch. I'll add a test for it.",
+    "unread": 0
+   },
+   {
+    "id": "c19",
+    "name": "random",
+    "topic": "Lunch in ten minutes, the usual place.",
+    "unread": 5
+   },
+   {
+    "id": "c20",
+    "name": "hiring",
+    "topic": "The new build is on the test track. Two people ha",
+    "unread": 1
+   },
+   {
+    "id": "c21",
+    "name": "data",
+    "topic": "Can someone look at the sign-in screen on a small",
+    "unread": 6
+   },
+   {
+    "id": "c22",
+    "name": "travel",
+    "topic": "Notes from the call are in the folder. The short ",
+    "unread": 2
+   },
+   {
+    "id": "c23",
+    "name": "coffee",
+    "topic": "I moved the review to 3 pm so the other team can ",
+    "unread": 7
+   }
+  ],
+  "people": [
+   {
+    "id": "p0",
+    "name": "Ada Quill",
+    "role": "Design lead",
+    "face": "face_ada",
+    "last": "The new build is on the test track. Two people have it already."
+   },
+   {
+    "id": "p1",
+    "name": "Bo Marlow",
+    "role": "Platform engineer",
+    "face": "face_bo",
+    "last": "I wrote down what we decided and what is still open. Please add what I missed before lunch."
+   },
+   {
+    "id": "p2",
+    "name": "Cleo Varga",
+    "role": "Product manager",
+    "face": "face_cleo",
+    "last": "That fixed it, thank you!"
+   },
+   {
+    "id": "p3",
+    "name": "Dev Ansari",
+    "role": "Data scientist",
+    "face": "face_dev",
+    "last": "Can someone look at the sign-in screen on a small phone? The button is cut off."
+   },
+   {
+    "id": "p4",
+    "name": "Edie Lund",
+    "role": "Support lead",
+    "face": "face_edie",
+    "last": "Good catch. I'll add a test for it."
+   },
+   {
+    "id": "p5",
+    "name": "Finn Okoro",
+    "role": "Mobile engineer",
+    "face": "face_finn",
+    "last": "The numbers for last week are up 4 percent, mostly from the new onboarding."
+   },
+   {
+    "id": "p6",
+    "name": "Gia Romano",
+    "role": "Researcher",
+    "face": "face_gia",
+    "last": "Notes from the call are in the folder. The short version: we ship on Thursday."
+   },
+   {
+    "id": "p7",
+    "name": "Hal Winter",
+    "role": "Operations",
+    "face": "face_hal",
+    "last": "Lunch in ten minutes, the usual place."
+   },
+   {
+    "id": "p8",
+    "name": "Iris Falk",
+    "role": "Marketing",
+    "face": "face_iris",
+    "last": "Who has the keys to the demo room?"
+   },
+   {
+    "id": "p9",
+    "name": "Jun Tanaka",
+    "role": "Site reliability",
+    "face": "face_jun",
+    "last": "I moved the review to 3 pm so the other team can join."
+   },
+   {
+    "id": "p10",
+    "name": "Kit Barrow",
+    "role": "Quality engineer",
+    "face": "face_kit",
+    "last": "The new build is on the test track. Two people have it already."
+   },
+   {
+    "id": "p11",
+    "name": "Lena Moss",
+    "role": "Founder",
+    "face": "face_lena",
+    "last": "I wrote down what we decided and what is still open. Please add what I missed before lunch."
+   }
+  ],
+  "messages": [
+   {
+    "id": "m0",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "8:00",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 0
+   },
+   {
+    "id": "m1",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "8:07",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 3
+   },
+   {
+    "id": "m2",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "8:14",
+    "text": "Who has the keys to the demo room?",
+    "likes": 6
+   },
+   {
+    "id": "m3",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "8:21",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 2
+   },
+   {
+    "id": "m4",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "8:28",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 5
+   },
+   {
+    "id": "m5",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "8:35",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 1
+   },
+   {
+    "id": "m6",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "8:42",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 4
+   },
+   {
+    "id": "m7",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "8:49",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 0
+   },
+   {
+    "id": "m8",
+    "who": "Finn Okoro",
+    "face": "face_finn",
+    "at": "9:56",
+    "text": "That fixed it, thank you!",
+    "likes": 3
+   },
+   {
+    "id": "m9",
+    "who": "Kit Barrow",
+    "face": "face_kit",
+    "at": "9:03",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 6
+   },
+   {
+    "id": "m10",
+    "who": "Dev Ansari",
+    "face": "face_dev",
+    "at": "9:10",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 2
+   },
+   {
+    "id": "m11",
+    "who": "Iris Falk",
+    "face": "face_iris",
+    "at": "9:17",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 5
+   },
+   {
+    "id": "m12",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "9:24",
+    "text": "Who has the keys to the demo room?",
+    "likes": 1
+   },
+   {
+    "id": "m13",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "9:31",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 4
+   },
+   {
+    "id": "m14",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "9:38",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 0
+   },
+   {
+    "id": "m15",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "9:45",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 3
+   },
+   {
+    "id": "m16",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "10:52",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 6
+   },
+   {
+    "id": "m17",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "10:59",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 2
+   },
+   {
+    "id": "m18",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "10:06",
+    "text": "That fixed it, thank you!",
+    "likes": 5
+   },
+   {
+    "id": "m19",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "10:13",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 1
+   },
+   {
+    "id": "m20",
+    "who": "Finn Okoro",
+    "face": "face_finn",
+    "at": "10:20",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 4
+   },
+   {
+    "id": "m21",
+    "who": "Kit Barrow",
+    "face": "face_kit",
+    "at": "10:27",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 0
+   },
+   {
+    "id": "m22",
+    "who": "Dev Ansari",
+    "face": "face_dev",
+    "at": "10:34",
+    "text": "Who has the keys to the demo room?",
+    "likes": 3
+   },
+   {
+    "id": "m23",
+    "who": "Iris Falk",
+    "face": "face_iris",
+    "at": "10:41",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 6
+   },
+   {
+    "id": "m24",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "11:48",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 2
+   },
+   {
+    "id": "m25",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "11:55",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 5
+   },
+   {
+    "id": "m26",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "11:02",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 1
+   },
+   {
+    "id": "m27",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "11:09",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 4
+   },
+   {
+    "id": "m28",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "11:16",
+    "text": "That fixed it, thank you!",
+    "likes": 0
+   },
+   {
+    "id": "m29",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "11:23",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 3
+   },
+   {
+    "id": "m30",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "11:30",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 6
+   },
+   {
+    "id": "m31",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "11:37",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 2
+   }
+  ],
+  "thread": [
+   {
+    "id": "t3",
+    "who": "Edie Lund",
+    "face": "face_edie",
+    "at": "8:21",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 2
+   },
+   {
+    "id": "t4",
+    "who": "Jun Tanaka",
+    "face": "face_jun",
+    "at": "8:28",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 5
+   },
+   {
+    "id": "t5",
+    "who": "Cleo Varga",
+    "face": "face_cleo",
+    "at": "8:35",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "likes": 1
+   },
+   {
+    "id": "t6",
+    "who": "Hal Winter",
+    "face": "face_hal",
+    "at": "8:42",
+    "text": "Good catch. I'll add a test for it.",
+    "likes": 4
+   },
+   {
+    "id": "t7",
+    "who": "Ada Quill",
+    "face": "face_ada",
+    "at": "8:49",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "likes": 0
+   },
+   {
+    "id": "t8",
+    "who": "Finn Okoro",
+    "face": "face_finn",
+    "at": "9:56",
+    "text": "That fixed it, thank you!",
+    "likes": 3
+   },
+   {
+    "id": "t9",
+    "who": "Kit Barrow",
+    "face": "face_kit",
+    "at": "9:03",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "likes": 6
+   },
+   {
+    "id": "t10",
+    "who": "Dev Ansari",
+    "face": "face_dev",
+    "at": "9:10",
+    "text": "The new build is on the test track. Two people have it already.",
+    "likes": 2
+   },
+   {
+    "id": "t11",
+    "who": "Iris Falk",
+    "face": "face_iris",
+    "at": "9:17",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "likes": 5
+   },
+   {
+    "id": "t12",
+    "who": "Bo Marlow",
+    "face": "face_bo",
+    "at": "9:24",
+    "text": "Who has the keys to the demo room?",
+    "likes": 1
+   },
+   {
+    "id": "t13",
+    "who": "Gia Romano",
+    "face": "face_gia",
+    "at": "9:31",
+    "text": "Lunch in ten minutes, the usual place.",
+    "likes": 4
+   },
+   {
+    "id": "t14",
+    "who": "Lena Moss",
+    "face": "face_lena",
+    "at": "9:38",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "likes": 0
+   }
+  ],
+  "activity": [
+   {
+    "id": "a0",
+    "title": "Ada Quill mentioned you in #general",
+    "text": "That fixed it, thank you!",
+    "face": "face_ada"
+   },
+   {
+    "id": "a1",
+    "title": "Bo Marlow replied to you in #launch",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_bo"
+   },
+   {
+    "id": "a2",
+    "title": "Cleo Varga thanked you in #design-review",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_cleo"
+   },
+   {
+    "id": "a3",
+    "title": "Dev Ansari invited you in #mobile",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_dev"
+   },
+   {
+    "id": "a4",
+    "title": "Edie Lund mentioned you in #platform",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_edie"
+   },
+   {
+    "id": "a5",
+    "title": "Finn Okoro replied to you in #support-desk",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_finn"
+   },
+   {
+    "id": "a6",
+    "title": "Gia Romano thanked you in #research-notes",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_gia"
+   },
+   {
+    "id": "a7",
+    "title": "Hal Winter invited you in #random",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_hal"
+   },
+   {
+    "id": "a8",
+    "title": "Iris Falk mentioned you in #hiring",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_iris"
+   },
+   {
+    "id": "a9",
+    "title": "Jun Tanaka replied to you in #data",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_jun"
+   },
+   {
+    "id": "a10",
+    "title": "Kit Barrow thanked you in #travel",
+    "text": "That fixed it, thank you!",
+    "face": "face_kit"
+   },
+   {
+    "id": "a11",
+    "title": "Lena Moss invited you in #coffee",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_lena"
+   },
+   {
+    "id": "a12",
+    "title": "Ada Quill mentioned you in #general",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_ada"
+   },
+   {
+    "id": "a13",
+    "title": "Bo Marlow replied to you in #launch",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_bo"
+   },
+   {
+    "id": "a14",
+    "title": "Cleo Varga thanked you in #design-review",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_cleo"
+   },
+   {
+    "id": "a15",
+    "title": "Dev Ansari invited you in #mobile",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_dev"
+   },
+   {
+    "id": "a16",
+    "title": "Edie Lund mentioned you in #platform",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_edie"
+   },
+   {
+    "id": "a17",
+    "title": "Finn Okoro replied to you in #support-desk",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_finn"
+   },
+   {
+    "id": "a18",
+    "title": "Gia Romano thanked you in #research-notes",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_gia"
+   },
+   {
+    "id": "a19",
+    "title": "Hal Winter invited you in #random",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_hal"
+   },
+   {
+    "id": "a20",
+    "title": "Iris Falk mentioned you in #hiring",
+    "text": "That fixed it, thank you!",
+    "face": "face_iris"
+   },
+   {
+    "id": "a21",
+    "title": "Jun Tanaka replied to you in #data",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_jun"
+   },
+   {
+    "id": "a22",
+    "title": "Kit Barrow thanked you in #travel",
+    "text": "Who has the keys to the demo room?",
+    "face": "face_kit"
+   },
+   {
+    "id": "a23",
+    "title": "Lena Moss invited you in #coffee",
+    "text": "I wrote down what we decided and what is still open. Please add what I missed before lunch.",
+    "face": "face_lena"
+   },
+   {
+    "id": "a24",
+    "title": "Ada Quill mentioned you in #general",
+    "text": "Good catch. I'll add a test for it.",
+    "face": "face_ada"
+   },
+   {
+    "id": "a25",
+    "title": "Bo Marlow replied to you in #launch",
+    "text": "Lunch in ten minutes, the usual place.",
+    "face": "face_bo"
+   },
+   {
+    "id": "a26",
+    "title": "Cleo Varga thanked you in #design-review",
+    "text": "The new build is on the test track. Two people have it already.",
+    "face": "face_cleo"
+   },
+   {
+    "id": "a27",
+    "title": "Dev Ansari invited you in #mobile",
+    "text": "Can someone look at the sign-in screen on a small phone? The button is cut off.",
+    "face": "face_dev"
+   },
+   {
+    "id": "a28",
+    "title": "Edie Lund mentioned you in #platform",
+    "text": "Notes from the call are in the folder. The short version: we ship on Thursday.",
+    "face": "face_edie"
+   },
+   {
+    "id": "a29",
+    "title": "Finn Okoro replied to you in #support-desk",
+    "text": "I moved the review to 3 pm so the other team can join.",
+    "face": "face_finn"
+   },
+   {
+    "id": "a30",
+    "title": "Gia Romano thanked you in #research-notes",
+    "text": "That fixed it, thank you!",
+    "face": "face_gia"
+   },
+   {
+    "id": "a31",
+    "title": "Hal Winter invited you in #random",
+    "text": "The numbers for last week are up 4 percent, mostly from the new onboarding.",
+    "face": "face_hal"
+   }
+  ],
+  "files": [
+   {
+    "id": "f0",
+    "name": "plan.pdf",
+    "size": "4 KB"
+   },
+   {
+    "id": "f1",
+    "name": "budget.csv",
+    "size": "41 KB"
+   },
+   {
+    "id": "f2",
+    "name": "wireframes.png",
+    "size": "78 KB"
+   },
+   {
+    "id": "f3",
+    "name": "notes.txt",
+    "size": "25 KB"
+   },
+   {
+    "id": "f4",
+    "name": "survey.csv",
+    "size": "62 KB"
+   },
+   {
+    "id": "f5",
+    "name": "agenda.pdf",
+    "size": "9 KB"
+   },
+   {
+    "id": "f6",
+    "name": "plan.pdf",
+    "size": "46 KB"
+   },
+   {
+    "id": "f7",
+    "name": "budget.csv",
+    "size": "83 KB"
+   },
+   {
+    "id": "f8",
+    "name": "wireframes.png",
+    "size": "30 KB"
+   },
+   {
+    "id": "f9",
+    "name": "notes.txt",
+    "size": "67 KB"
+   },
+   {
+    "id": "f10",
+    "name": "survey.csv",
+    "size": "14 KB"
+   },
+   {
+    "id": "f11",
+    "name": "agenda.pdf",
+    "size": "51 KB"
+   },
+   {
+    "id": "f12",
+    "name": "plan.pdf",
+    "size": "88 KB"
+   },
+   {
+    "id": "f13",
+    "name": "budget.csv",
+    "size": "35 KB"
+   },
+   {
+    "id": "f14",
+    "name": "wireframes.png",
+    "size": "72 KB"
+   },
+   {
+    "id": "f15",
+    "name": "notes.txt",
+    "size": "19 KB"
+   },
+   {
+    "id": "f16",
+    "name": "survey.csv",
+    "size": "56 KB"
+   },
+   {
+    "id": "f17",
+    "name": "agenda.pdf",
+    "size": "93 KB"
+   }
+  ]
+ },
+ "root": {
+  "type": "stack",
+  "id": "nav",
+  "start": "main",
+  "style": {
+   "width": "fill",
+   "height": "fill"
+  },
+  "screens": {
+   "main": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Harbor Crew",
+      "actions": [
+       {
+        "icon": "search",
+        "label": "Search",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "search"
+         }
+        ]
+       },
+       {
+        "icon": "edit",
+        "label": "New message",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "new_message"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "pager",
+      "id": "tabs",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "children": [
+       {
+        "type": "list",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "repeat": {
+         "items": {
+          "path": "/channels"
+         },
+         "as": "ch",
+         "key": "id"
+        },
+        "children": [
+         {
+          "type": "row",
+          "style": {
+           "width": "fill",
+           "spacing": 16,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 10,
+            "bottom": 10
+           }
+          },
+          "children": [
+           {
+            "type": "icon",
+            "name": "forum",
+            "style": {
+             "color": "#5A4B8A"
+            }
+           },
+           {
+            "type": "column",
+            "style": {
+             "width": "fill",
+             "spacing": 0,
+             "weight": 1
+            },
+            "children": [
+             {
+              "type": "text",
+              "text": "{ch.name}",
+              "style": {
+               "textStyle": "titleSmall"
+              }
+             },
+             {
+              "type": "text",
+              "text": "{ch.topic}",
+              "style": {
+               "textStyle": "bodySmall",
+               "maxLines": 1,
+               "overflow": "ellipsis",
+               "color": "#6B6B75"
+              }
+             }
+            ]
+           },
+           {
+            "type": "badge",
+            "text": "{ch.unread}",
+            "visibleWhen": {
+             "key": "badges",
+             "equals": true
+            }
+           }
+          ],
+          "onTap": [
+           {
+            "type": "push",
+            "stack": "nav",
+            "screen": "channel"
+           }
+          ]
+         }
+        ],
+        "header": {
+         "type": "column",
+         "style": {
+          "width": "fill",
+          "spacing": 0
+         },
+         "children": [
+          {
+           "type": "scroll",
+           "axis": "horizontal",
+           "child": {
+            "type": "row",
+            "style": {
+             "width": "wrap",
+             "spacing": 8,
+             "alignment": "centerStart",
+             "padding": {
+              "start": 16,
+              "end": 16,
+              "top": 8,
+              "bottom": 8
+             }
+            },
+            "children": [
+             {
+              "type": "card",
+              "variant": "filled",
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "thread"
+               }
+              ],
+              "children": [
+               {
+                "type": "column",
+                "style": {
+                 "width": {
+                  "dp": 116
+                 },
+                 "spacing": 4,
+                 "padding": {
+                  "start": 12,
+                  "end": 12,
+                  "top": 12,
+                  "bottom": 12
+                 }
+                },
+                "children": [
+                 {
+                  "type": "icon",
+                  "name": "forum"
+                 },
+                 {
+                  "type": "text",
+                  "text": "Threads",
+                  "style": {
+                   "textStyle": "labelLarge"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "3 new",
+                  "style": {
+                   "textStyle": "bodySmall"
+                  }
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "card",
+              "variant": "filled",
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "files"
+               }
+              ],
+              "children": [
+               {
+                "type": "column",
+                "style": {
+                 "width": {
+                  "dp": 116
+                 },
+                 "spacing": 4,
+                 "padding": {
+                  "start": 12,
+                  "end": 12,
+                  "top": 12,
+                  "bottom": 12
+                 }
+                },
+                "children": [
+                 {
+                  "type": "icon",
+                  "name": "bookmark"
+                 },
+                 {
+                  "type": "text",
+                  "text": "Later",
+                  "style": {
+                   "textStyle": "labelLarge"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "5 saved",
+                  "style": {
+                   "textStyle": "bodySmall"
+                  }
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "card",
+              "variant": "filled",
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "files"
+               }
+              ],
+              "children": [
+               {
+                "type": "column",
+                "style": {
+                 "width": {
+                  "dp": 116
+                 },
+                 "spacing": 4,
+                 "padding": {
+                  "start": 12,
+                  "end": 12,
+                  "top": 12,
+                  "bottom": 12
+                 }
+                },
+                "children": [
+                 {
+                  "type": "icon",
+                  "name": "description"
+                 },
+                 {
+                  "type": "text",
+                  "text": "Files",
+                  "style": {
+                   "textStyle": "labelLarge"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "18 files",
+                  "style": {
+                   "textStyle": "bodySmall"
+                  }
+                 }
+                ]
+               }
+              ]
+             },
+             {
+              "type": "card",
+              "variant": "filled",
+              "onTap": [
+               {
+                "type": "push",
+                "stack": "nav",
+                "screen": "channel"
+               }
+              ],
+              "children": [
+               {
+                "type": "column",
+                "style": {
+                 "width": {
+                  "dp": 116
+                 },
+                 "spacing": 4,
+                 "padding": {
+                  "start": 12,
+                  "end": 12,
+                  "top": 12,
+                  "bottom": 12
+                 }
+                },
+                "children": [
+                 {
+                  "type": "icon",
+                  "name": "campaign"
+                 },
+                 {
+                  "type": "text",
+                  "text": "Catch up",
+                  "style": {
+                   "textStyle": "labelLarge"
+                  }
+                 },
+                 {
+                  "type": "text",
+                  "text": "12 unread",
+                  "style": {
+                   "textStyle": "bodySmall"
+                  }
+                 }
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          },
+          {
+           "type": "text",
+           "text": "Channels",
+           "style": {
+            "textStyle": "titleSmall",
+            "padding": {
+             "start": 16,
+             "end": 16,
+             "top": 16,
+             "bottom": 4
+            }
+           },
+           "semantics": {
+            "heading": true
+           }
+          }
+         ]
+        },
+        "footer": {
+         "type": "listItem",
+         "headline": "Add a channel",
+         "supporting": "Make a place for a topic",
+         "leadingIcon": "add",
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "new_channel"
+          }
+         ]
+        }
+       },
+       {
+        "type": "list",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "repeat": {
+         "items": {
+          "path": "/people"
+         },
+         "as": "p",
+         "key": "id"
+        },
+        "children": [
+         {
+          "type": "row",
+          "style": {
+           "width": "fill",
+           "spacing": 12,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 8,
+            "bottom": 8
+           }
+          },
+          "children": [
+           {
+            "type": "image",
+            "asset": "{p.face}",
+            "contentScale": "crop",
+            "contentDescription": "Picture",
+            "style": {
+             "width": {
+              "dp": 48
+             },
+             "height": {
+              "dp": 48
+             },
+             "cornerRadius": "full"
+            }
+           },
+           {
+            "type": "column",
+            "style": {
+             "width": "fill",
+             "spacing": 0,
+             "weight": 1
+            },
+            "children": [
+             {
+              "type": "text",
+              "text": "{p.name}",
+              "style": {
+               "textStyle": "titleSmall"
+              }
+             },
+             {
+              "type": "text",
+              "text": "{p.last}",
+              "style": {
+               "textStyle": "bodySmall",
+               "maxLines": 1,
+               "overflow": "ellipsis"
+              }
+             }
+            ]
+           }
+          ],
+          "onTap": [
+           {
+            "type": "push",
+            "stack": "nav",
+            "screen": "profile"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "column",
+        "style": {
+         "width": "fill",
+         "spacing": 0,
+         "height": "fill"
+        },
+        "children": [
+         {
+          "type": "row",
+          "style": {
+           "width": "fill",
+           "spacing": 8,
+           "alignment": "centerStart",
+           "padding": {
+            "start": 16,
+            "end": 16,
+            "top": 8,
+            "bottom": 8
+           }
+          },
+          "children": [
+           {
+            "type": "chip",
+            "label": "Mentions",
+            "variant": "filter",
+            "stateKey": "f_mentions"
+           },
+           {
+            "type": "chip",
+            "label": "Threads",
+            "variant": "filter",
+            "stateKey": "f_threads"
+           },
+           {
+            "type": "chip",
+            "label": "Reactions",
+            "variant": "filter",
+            "stateKey": "f_reactions"
+           }
+          ]
+         },
+         {
+          "type": "list",
+          "style": {
+           "weight": 1,
+           "width": "fill"
+          },
+          "repeat": {
+           "items": {
+            "path": "/activity"
+           },
+           "as": "a",
+           "key": "id"
+          },
+          "children": [
+           {
+            "type": "row",
+            "style": {
+             "width": "fill",
+             "spacing": 12,
+             "alignment": "centerStart",
+             "padding": {
+              "start": 16,
+              "end": 16,
+              "top": 10,
+              "bottom": 10
+             }
+            },
+            "children": [
+             {
+              "type": "image",
+              "asset": "{a.face}",
+              "contentScale": "crop",
+              "contentDescription": "Picture",
+              "style": {
+               "width": {
+                "dp": 40
+               },
+               "height": {
+                "dp": 40
+               },
+               "cornerRadius": "full"
+              }
+             },
+             {
+              "type": "column",
+              "style": {
+               "width": "fill",
+               "spacing": 0,
+               "weight": 1
+              },
+              "children": [
+               {
+                "type": "text",
+                "text": "{a.title}",
+                "style": {
+                 "textStyle": "titleSmall"
+                }
+               },
+               {
+                "type": "text",
+                "text": "{a.text}",
+                "style": {
+                 "textStyle": "bodySmall"
+                }
+               }
+              ]
+             }
+            ],
+            "onTap": [
+             {
+              "type": "push",
+              "stack": "nav",
+              "screen": "thread"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "scroll",
+        "axis": "vertical",
+        "style": {
+         "weight": 1,
+         "width": "fill"
+        },
+        "child": {
+         "type": "column",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 16
+          }
+         },
+         "children": [
+          {
+           "type": "row",
+           "style": {
+            "width": "fill",
+            "spacing": 16,
+            "alignment": "centerStart"
+           },
+           "children": [
+            {
+             "type": "image",
+             "asset": "face_ada",
+             "contentScale": "crop",
+             "contentDescription": "Picture",
+             "style": {
+              "width": {
+               "dp": 72
+              },
+              "height": {
+               "dp": 72
+              },
+              "cornerRadius": "full"
+             }
+            },
+            {
+             "type": "column",
+             "style": {
+              "width": "fill",
+              "spacing": 0,
+              "weight": 1
+             },
+             "children": [
+              {
+               "type": "text",
+               "text": "Ada Quill",
+               "style": {
+                "textStyle": "titleLarge"
+               }
+              },
+              {
+               "type": "text",
+               "text": "Design lead, Harbor Crew",
+               "style": {
+                "textStyle": "bodyMedium"
+               }
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "Set a status",
+           "variant": "tonal",
+           "icon": "emoji_emotions",
+           "style": {
+            "width": "fill"
+           },
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "status_open",
+             "value": true
+            }
+           ]
+          },
+          {
+           "type": "listItem",
+           "headline": "Away",
+           "supporting": "Others see that you are not here",
+           "trailing": {
+            "type": "switch",
+            "stateKey": "away"
+           }
+          },
+          {
+           "type": "listItem",
+           "headline": "Quiet hours",
+           "supporting": "No sounds from 18:00 to 9:00",
+           "trailing": {
+            "type": "switch",
+            "stateKey": "quiet"
+           }
+          },
+          {
+           "type": "divider"
+          },
+          {
+           "type": "listItem",
+           "headline": "Preferences",
+           "supporting": "Theme, language, sounds",
+           "leadingIcon": "settings",
+           "onTap": [
+            {
+             "type": "push",
+             "stack": "nav",
+             "screen": "settings"
+            }
+           ]
+          },
+          {
+           "type": "listItem",
+           "headline": "Files",
+           "supporting": "What you shared",
+           "leadingIcon": "folder",
+           "onTap": [
+            {
+             "type": "push",
+             "stack": "nav",
+             "screen": "files"
+            }
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "type": "bottomNav",
+      "pager": "tabs",
+      "items": [
+       {
+        "label": "Home",
+        "icon": "home"
+       },
+       {
+        "label": "Messages",
+        "icon": "chat"
+       },
+       {
+        "label": "Activity",
+        "icon": "notifications"
+       },
+       {
+        "label": "You",
+        "icon": "person"
+       }
+      ]
+     },
+     {
+      "type": "bottomSheet",
+      "openWhen": {
+       "key": "status_open",
+       "equals": true
+      },
+      "detents": [
+       "half",
+       "full"
+      ],
+      "dragHandle": true,
+      "dismissOnSwipe": true,
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 8,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "Your status",
+         "style": {
+          "textStyle": "titleLarge"
+         }
+        },
+        {
+         "type": "radioGroup",
+         "stateKey": "status",
+         "options": [
+          {
+           "value": "In a meeting",
+           "label": "In a meeting"
+          },
+          {
+           "value": "Commuting",
+           "label": "Commuting"
+          },
+          {
+           "value": "On holiday",
+           "label": "On holiday"
+          },
+          {
+           "value": "Focusing",
+           "label": "Focusing"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "status_text",
+         "label": "Or your own",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         }
+        },
+        {
+         "type": "button",
+         "label": "Save",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "status_open",
+           "value": false
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "channel": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "# launch",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "group",
+        "label": "Members",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "members"
+         }
+        ]
+       },
+       {
+        "icon": "info",
+        "label": "Details",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "details",
+          "value": true
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "scroll",
+      "id": "messages",
+      "reverse": true,
+      "stickToEnd": true,
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 0
+       },
+       "children": [
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "alignment": "topStart",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 8,
+           "bottom": 8
+          }
+         },
+         "children": [
+          {
+           "type": "image",
+           "asset": "{msg.face}",
+           "contentScale": "crop",
+           "contentDescription": "Picture",
+           "style": {
+            "width": {
+             "dp": 40
+            },
+            "height": {
+             "dp": 40
+            },
+            "cornerRadius": "full"
+           }
+          },
+          {
+           "type": "column",
+           "style": {
+            "width": "fill",
+            "spacing": 4,
+            "weight": 1
+           },
+           "children": [
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "text",
+               "text": "{msg.who}",
+               "style": {
+                "textStyle": "labelLarge"
+               }
+              },
+              {
+               "type": "text",
+               "text": "{msg.at}",
+               "style": {
+                "textStyle": "labelSmall",
+                "color": "#6B6B75"
+               }
+              }
+             ]
+            },
+            {
+             "type": "text",
+             "text": "{msg.text}",
+             "style": {
+              "textStyle": "bodyMedium"
+             }
+            },
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "chip",
+               "label": "Like {msg.likes}",
+               "variant": "assist",
+               "visibleWhen": {
+                "key": "reactions",
+                "equals": true
+               }
+              },
+              {
+               "type": "chip",
+               "label": "Reply",
+               "variant": "suggestion",
+               "onTap": [
+                {
+                 "type": "push",
+                 "stack": "nav",
+                 "screen": "thread"
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ],
+       "repeat": {
+        "items": {
+         "path": "/messages"
+        },
+        "as": "msg",
+        "key": "id"
+       }
+      }
+     },
+     {
+      "type": "row",
+      "style": {
+       "width": "fill",
+       "spacing": 8,
+       "alignment": "centerStart",
+       "padding": {
+        "start": 8,
+        "end": 8,
+        "top": 8,
+        "bottom": 8
+       }
+      },
+      "children": [
+       {
+        "type": "iconButton",
+        "icon": "add",
+        "contentDescription": "Attach",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "attach",
+          "value": true
+         }
+        ]
+       },
+       {
+        "type": "textField",
+        "stateKey": "draft",
+        "placeholder": "Message",
+        "imeAction": "send",
+        "onSubmit": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "draft"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "draft",
+          "value": ""
+         }
+        ],
+        "style": {
+         "weight": 1
+        }
+       },
+       {
+        "type": "iconButton",
+        "icon": "send",
+        "variant": "filled",
+        "contentDescription": "Send",
+        "enabledWhen": {
+         "key": "draft",
+         "notEquals": ""
+        },
+        "onTap": [
+         {
+          "type": "appendData",
+          "path": "/data/messages",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "draft"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "draft",
+          "value": ""
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "bottomSheet",
+      "openWhen": {
+       "key": "details",
+       "equals": true
+      },
+      "detents": [
+       "half",
+       "full"
+      ],
+      "dragHandle": true,
+      "dismissOnSwipe": true,
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 8,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "# launch",
+         "style": {
+          "textStyle": "titleLarge"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Everything for the spring launch. Decisions go in the pinned notes.",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Mute",
+         "supporting": "No notifications from here",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "mute"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Files",
+         "supporting": "18 shared",
+         "leadingIcon": "folder",
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "files"
+          }
+         ]
+        },
+        {
+         "type": "button",
+         "label": "Leave the channel",
+         "variant": "outlined",
+         "icon": "logout",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "leaving",
+           "value": true
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "type": "bottomSheet",
+      "openWhen": {
+       "key": "attach",
+       "equals": true
+      },
+      "detents": [
+       "half",
+       "full"
+      ],
+      "dragHandle": true,
+      "dismissOnSwipe": true,
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 8,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "Add to the message",
+         "style": {
+          "textStyle": "titleLarge"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Photo",
+         "supporting": "From this device",
+         "leadingIcon": "photo",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "attach",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Camera",
+         "supporting": "Take one now",
+         "leadingIcon": "camera_alt",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "attach",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Document",
+         "supporting": "PDF, text or table",
+         "leadingIcon": "description",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "attach",
+           "value": false
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Voice note",
+         "supporting": "Up to one minute",
+         "leadingIcon": "mic",
+         "onTap": [
+          {
+           "type": "setState",
+           "key": "attach",
+           "value": false
+          }
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "type": "dialog",
+      "openWhen": {
+       "key": "leaving",
+       "equals": true
+      },
+      "title": "Leave # launch?",
+      "text": "You can come back at any time.",
+      "confirm": {
+       "label": "Leave",
+       "onTap": [
+        {
+         "type": "setState",
+         "key": "leaving",
+         "value": false
+        },
+        {
+         "type": "popToRoot",
+         "stack": "nav"
+        }
+       ]
+      },
+      "dismiss": {
+       "label": "Stay",
+       "onTap": [
+        {
+         "type": "setState",
+         "key": "leaving",
+         "value": false
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "thread": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Thread",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "id": "thread",
+      "reverse": true,
+      "stickToEnd": true,
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 0
+       },
+       "children": [
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 12,
+          "alignment": "topStart",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 8,
+           "bottom": 8
+          }
+         },
+         "children": [
+          {
+           "type": "image",
+           "asset": "{msg.face}",
+           "contentScale": "crop",
+           "contentDescription": "Picture",
+           "style": {
+            "width": {
+             "dp": 40
+            },
+            "height": {
+             "dp": 40
+            },
+            "cornerRadius": "full"
+           }
+          },
+          {
+           "type": "column",
+           "style": {
+            "width": "fill",
+            "spacing": 4,
+            "weight": 1
+           },
+           "children": [
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "text",
+               "text": "{msg.who}",
+               "style": {
+                "textStyle": "labelLarge"
+               }
+              },
+              {
+               "type": "text",
+               "text": "{msg.at}",
+               "style": {
+                "textStyle": "labelSmall",
+                "color": "#6B6B75"
+               }
+              }
+             ]
+            },
+            {
+             "type": "text",
+             "text": "{msg.text}",
+             "style": {
+              "textStyle": "bodyMedium"
+             }
+            },
+            {
+             "type": "row",
+             "style": {
+              "width": "fill",
+              "spacing": 8,
+              "alignment": "centerStart"
+             },
+             "children": [
+              {
+               "type": "chip",
+               "label": "Like {msg.likes}",
+               "variant": "assist",
+               "visibleWhen": {
+                "key": "reactions",
+                "equals": true
+               }
+              },
+              {
+               "type": "chip",
+               "label": "Reply",
+               "variant": "suggestion",
+               "onTap": [
+                {
+                 "type": "setState",
+                 "key": "reactions",
+                 "value": true
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ],
+       "repeat": {
+        "items": {
+         "path": "/thread"
+        },
+        "as": "msg",
+        "key": "id"
+       }
+      }
+     },
+     {
+      "type": "row",
+      "style": {
+       "width": "fill",
+       "spacing": 8,
+       "alignment": "centerStart",
+       "padding": {
+        "start": 8,
+        "end": 8,
+        "top": 8,
+        "bottom": 8
+       }
+      },
+      "children": [
+       {
+        "type": "iconButton",
+        "icon": "add",
+        "contentDescription": "Attach",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "attach",
+          "value": true
+         }
+        ]
+       },
+       {
+        "type": "textField",
+        "stateKey": "reply",
+        "placeholder": "Message",
+        "imeAction": "send",
+        "onSubmit": [
+         {
+          "type": "appendData",
+          "path": "/data/thread",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "reply"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "reply",
+          "value": ""
+         }
+        ],
+        "style": {
+         "weight": 1
+        }
+       },
+       {
+        "type": "iconButton",
+        "icon": "send",
+        "variant": "filled",
+        "contentDescription": "Send",
+        "enabledWhen": {
+         "key": "reply",
+         "notEquals": ""
+        },
+        "onTap": [
+         {
+          "type": "appendData",
+          "path": "/data/thread",
+          "value": {
+           "object": {
+            "id": {
+             "generate": "id"
+            },
+            "who": {
+             "value": "You"
+            },
+            "face": {
+             "value": "face_ada"
+            },
+            "at": {
+             "value": "now"
+            },
+            "text": {
+             "state": "reply"
+            },
+            "likes": {
+             "value": 0
+            }
+           }
+          }
+         },
+         {
+          "type": "setState",
+          "key": "reply",
+          "value": ""
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "members": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Members",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "group_add",
+        "label": "Invite",
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "invite"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "list",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "repeat": {
+       "items": {
+        "path": "/people"
+       },
+       "as": "p",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "row",
+        "style": {
+         "width": "fill",
+         "spacing": 12,
+         "alignment": "centerStart",
+         "padding": {
+          "start": 16,
+          "end": 16,
+          "top": 8,
+          "bottom": 8
+         }
+        },
+        "children": [
+         {
+          "type": "image",
+          "asset": "{p.face}",
+          "contentScale": "crop",
+          "contentDescription": "Picture",
+          "style": {
+           "width": {
+            "dp": 48
+           },
+           "height": {
+            "dp": 48
+           },
+           "cornerRadius": "full"
+          }
+         },
+         {
+          "type": "column",
+          "style": {
+           "width": "fill",
+           "spacing": 0,
+           "weight": 1
+          },
+          "children": [
+           {
+            "type": "text",
+            "text": "{p.name}",
+            "style": {
+             "textStyle": "titleSmall"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{p.last}",
+            "style": {
+             "textStyle": "bodySmall",
+             "maxLines": 1,
+             "overflow": "ellipsis"
+            }
+           }
+          ]
+         }
+        ],
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "profile"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "profile": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Profile",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      },
+      "actions": [
+       {
+        "icon": "more_vert",
+        "label": "More",
+        "onTap": [
+         {
+          "type": "setState",
+          "key": "details",
+          "value": true
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "image",
+         "asset": "face_bo",
+         "contentScale": "crop",
+         "contentDescription": "Picture",
+         "style": {
+          "width": {
+           "dp": 160
+          },
+          "height": {
+           "dp": 160
+          },
+          "cornerRadius": "full"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Bo Marlow",
+         "style": {
+          "textStyle": "headlineSmall"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Platform engineer. Keeps the lights on and the queues short.",
+         "style": {
+          "textStyle": "bodyMedium"
+         }
+        },
+        {
+         "type": "row",
+         "style": {
+          "width": "fill",
+          "spacing": 8,
+          "alignment": "centerStart"
+         },
+         "children": [
+          {
+           "type": "button",
+           "label": "Message",
+           "icon": "chat",
+           "onTap": [
+            {
+             "type": "push",
+             "stack": "nav",
+             "screen": "channel"
+            }
+           ]
+          },
+          {
+           "type": "button",
+           "label": "Call",
+           "icon": "call",
+           "variant": "tonal",
+           "onTap": [
+            {
+             "type": "setState",
+             "key": "calling",
+             "value": true
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "divider"
+        },
+        {
+         "type": "listItem",
+         "headline": "Local time",
+         "supporting": "14:20",
+         "leadingIcon": "schedule"
+        },
+        {
+         "type": "listItem",
+         "headline": "Email",
+         "supporting": "bo@harbor.example",
+         "leadingIcon": "mail"
+        },
+        {
+         "type": "listItem",
+         "headline": "Works with",
+         "supporting": "Ada, Jun and Kit",
+         "leadingIcon": "groups",
+         "onTap": [
+          {
+           "type": "push",
+           "stack": "nav",
+           "screen": "members"
+          }
+         ]
+        },
+        {
+         "type": "snackbar",
+         "openWhen": {
+          "key": "calling",
+          "equals": true
+         },
+         "text": "Calling Bo",
+         "durationMs": 3000
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "search": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Search",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "searchBar",
+      "stateKey": "query",
+      "placeholder": "Messages, people and files",
+      "leadingIcon": "search",
+      "variant": "docked"
+     },
+     {
+      "type": "text",
+      "text": "People",
+      "style": {
+       "textStyle": "titleSmall",
+       "padding": {
+        "start": 16,
+        "end": 16,
+        "top": 16,
+        "bottom": 4
+       }
+      },
+      "semantics": {
+       "heading": true
+      }
+     },
+     {
+      "type": "list",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "repeat": {
+       "items": {
+        "path": "/people"
+       },
+       "as": "p",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "row",
+        "style": {
+         "width": "fill",
+         "spacing": 12,
+         "alignment": "centerStart",
+         "padding": {
+          "start": 16,
+          "end": 16,
+          "top": 8,
+          "bottom": 8
+         }
+        },
+        "children": [
+         {
+          "type": "image",
+          "asset": "{p.face}",
+          "contentScale": "crop",
+          "contentDescription": "Picture",
+          "style": {
+           "width": {
+            "dp": 48
+           },
+           "height": {
+            "dp": 48
+           },
+           "cornerRadius": "full"
+          }
+         },
+         {
+          "type": "column",
+          "style": {
+           "width": "fill",
+           "spacing": 0,
+           "weight": 1
+          },
+          "children": [
+           {
+            "type": "text",
+            "text": "{p.name}",
+            "style": {
+             "textStyle": "titleSmall"
+            }
+           },
+           {
+            "type": "text",
+            "text": "{p.last}",
+            "style": {
+             "textStyle": "bodySmall",
+             "maxLines": 1,
+             "overflow": "ellipsis"
+            }
+           }
+          ]
+         }
+        ],
+        "onTap": [
+         {
+          "type": "push",
+          "stack": "nav",
+          "screen": "profile"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "files": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Files",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "list",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "repeat": {
+       "items": {
+        "path": "/files"
+       },
+       "as": "f",
+       "key": "id"
+      },
+      "children": [
+       {
+        "type": "listItem",
+        "headline": "{f.name}",
+        "supporting": "{f.size}",
+        "leadingIcon": "description"
+       }
+      ]
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "new_channel": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "New channel",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "ch_name",
+         "label": "Name",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "checks": [
+          {
+           "required": true,
+           "message": "Name is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "ch_topic",
+         "label": "Topic",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 3
+        },
+        {
+         "type": "listItem",
+         "headline": "Private",
+         "supporting": "Only people you invite can see it",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "ch_private"
+         }
+        },
+        {
+         "type": "textField",
+         "stateKey": "ch_people",
+         "label": "People to invite",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         }
+        },
+        {
+         "type": "button",
+         "label": "Create",
+         "enabledWhen": {
+          "valid": [
+           "ch_name"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "new_message": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "New message",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "to",
+         "label": "To",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "checks": [
+          {
+           "required": true,
+           "message": "To is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "body",
+         "label": "Message",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 6,
+         "checks": [
+          {
+           "required": true,
+           "message": "Message is needed"
+          }
+         ]
+        },
+        {
+         "type": "checkbox",
+         "stateKey": "urgent",
+         "label": "Mark as urgent"
+        },
+        {
+         "type": "button",
+         "label": "Send",
+         "enabledWhen": {
+          "valid": [
+           "to",
+           "body"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "invite": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Invite people",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "textField",
+         "stateKey": "invite_mail",
+         "label": "Email",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "keyboardType": "email",
+         "checks": [
+          {
+           "required": true,
+           "message": "Email is needed"
+          }
+         ]
+        },
+        {
+         "type": "textField",
+         "stateKey": "invite_note",
+         "label": "Note",
+         "variant": "outlined",
+         "style": {
+          "width": "fill"
+         },
+         "multiline": true,
+         "minLines": 3
+        },
+        {
+         "type": "button",
+         "label": "Send the invitation",
+         "enabledWhen": {
+          "valid": [
+           "invite_mail"
+          ]
+         },
+         "onTap": [
+          {
+           "type": "pop",
+           "stack": "nav"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   },
+   "settings": {
+    "type": "column",
+    "style": {
+     "width": "fill",
+     "spacing": 0,
+     "height": "fill"
+    },
+    "children": [
+     {
+      "type": "topAppBar",
+      "title": "Preferences",
+      "navigationIcon": {
+       "icon": "arrow_back",
+       "label": "Back",
+       "onTap": [
+        {
+         "type": "pop",
+         "stack": "nav"
+        }
+       ]
+      }
+     },
+     {
+      "type": "scroll",
+      "axis": "vertical",
+      "style": {
+       "weight": 1,
+       "width": "fill"
+      },
+      "child": {
+       "type": "column",
+       "style": {
+        "width": "fill",
+        "spacing": 12,
+        "padding": {
+         "start": 16,
+         "end": 16,
+         "top": 16,
+         "bottom": 16
+        }
+       },
+       "children": [
+        {
+         "type": "text",
+         "text": "Notifications",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "All messages",
+         "supporting": "Not only the ones that name you",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "n_all"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Sound",
+         "supporting": "Play a sound",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "n_sound"
+         }
+        },
+        {
+         "type": "listItem",
+         "headline": "Email",
+         "supporting": "A summary each morning",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "n_mail"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Appearance",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "segmentedButton",
+         "stateKey": "looks",
+         "options": [
+          {
+           "value": "light",
+           "label": "Light"
+          },
+          {
+           "value": "dark",
+           "label": "Dark"
+          },
+          {
+           "value": "system",
+           "label": "System"
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "headline": "Compact list",
+         "supporting": "More channels on a screen",
+         "trailing": {
+          "type": "switch",
+          "stateKey": "compact"
+         }
+        },
+        {
+         "type": "text",
+         "text": "Text size",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "slider",
+         "stateKey": "size",
+         "min": 12,
+         "max": 24
+        },
+        {
+         "type": "text",
+         "text": "Language",
+         "style": {
+          "textStyle": "titleSmall",
+          "padding": {
+           "start": 16,
+           "end": 16,
+           "top": 16,
+           "bottom": 4
+          }
+         },
+         "semantics": {
+          "heading": true
+         }
+        },
+        {
+         "type": "select",
+         "stateKey": "language",
+         "label": "Language",
+         "options": [
+          {
+           "value": "en",
+           "label": "English"
+          },
+          {
+           "value": "de",
+           "label": "Deutsch"
+          },
+          {
+           "value": "fr",
+           "label": "Français"
+          },
+          {
+           "value": "ja",
+           "label": "日本語"
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "safeAreaPadding": {
+     "edges": [
+      "top",
+      "bottom"
+     ],
+     "types": [
+      "systemBars"
+     ]
+    }
+   }
+  }
+ }
+}

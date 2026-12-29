@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_trace::frames::{AppFrameStats, DEFAULT_WINDOW_S, MAX_WINDOW_S, Rollup, SeriesSink};
+use sim_trace::frames::{AppFrames, DEFAULT_WINDOW_S, MAX_WINDOW_S, Rollup, SeriesSink};
 
 use crate::params::str_param;
 
@@ -99,20 +99,21 @@ pub fn android(android: &sim_android::Android, d: &sim_android::Device, method: 
                 // A reset changes what the next read says: read fresh, and drop what was shared.
                 let stats = d.adb(android)?.app_frame_stats(package, true);
                 lock(stats_cache()).retain(|(udid, _), _| *udid != d.info.udid);
-                return app_stats_json(&d.info.udid, &stats?, Duration::ZERO, true);
+                return app_stats_json(&d.info.udid, d.refresh_hz(), &stats?, Duration::ZERO, true);
             }
             let stats = cached(key, || d.adb(android)?.app_frame_stats(package, false))?;
-            app_stats_json(&d.info.udid, &stats.0, stats.1, false)
+            app_stats_json(&d.info.udid, d.refresh_hz(), &stats.0, stats.1, false)
         }
         other => Err(format!("`{other}` isn't a frames method")),
     }
 }
 
-fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration, reset: bool) -> Result<Value, String> {
+fn app_stats_json(device: &str, refresh_hz: Option<f64>, s: &AppFrames, age: Duration, reset: bool) -> Result<Value, String> {
     let mut v = serde_json::to_value(s).map_err(|e| e.to_string())?;
     if let Value::Object(o) = &mut v {
         o.insert("device".into(), json!(device));
         o.insert("platform".into(), json!(Platform::Android));
+        o.insert("refresh_hz".into(), json!(refresh_hz));
         let source = if reset {
             "dumpsys gfxinfo (since the app's stats were last reset); reset afterwards, the next read starts from zero"
         } else {
@@ -126,7 +127,7 @@ fn app_stats_json(device: &str, s: &AppFrameStats, age: Duration, reset: bool) -
 }
 
 type StatsKey = (String, Option<String>);
-type StatsResult = Result<AppFrameStats, String>;
+type StatsResult = Result<AppFrames, String>;
 
 /// The last report (or failure) per (device, app asked for), and when it was read.
 fn stats_cache() -> &'static Mutex<HashMap<StatsKey, (Instant, StatsResult)>> {
@@ -137,7 +138,7 @@ fn stats_cache() -> &'static Mutex<HashMap<StatsKey, (Instant, StatsResult)>> {
 /// The report for `key` if one was read within [`STATS_TTL`], else `read`'s (kept), with its age.
 /// A failure (no app in the foreground, not running) is kept for the same time: clients poll, and
 /// each read is two adb shells.
-fn cached(key: StatsKey, read: impl FnOnce() -> StatsResult) -> Result<(AppFrameStats, Duration), String> {
+fn cached(key: StatsKey, read: impl FnOnce() -> StatsResult) -> Result<(AppFrames, Duration), String> {
     let now = Instant::now();
     if let Some((at, s)) = lock(stats_cache()).get(&key).filter(|(at, _)| now.duration_since(*at) < STATS_TTL) {
         return s.clone().map(|s| (s, now.duration_since(*at)));
@@ -181,6 +182,12 @@ pub fn record_series(s: &mut crate::Session, unix_ms: u64, window_s: f64) -> usi
 /// and never the installed sink or the other devices.
 pub(crate) fn record_devices(s: &mut crate::Session, unix_ms: u64, window_s: f64, only: &[String], sink: &dyn SeriesSink) -> usize {
     record_into(s, unix_ms, window_s, None, Some(only), sink)
+}
+
+/// One pass over `device` into `sink`, with the host's load as [`record_series`] records it: the
+/// on-demand sampler's (`device_sampler`), whose samples `perf_watch` answers.
+pub(crate) fn record_device(s: &mut crate::Session, unix_ms: u64, window_s: f64, device: &[String; 1], sink: &dyn SeriesSink) -> usize {
+    record_into(s, unix_ms, window_s, host_load(), Some(device), sink)
 }
 
 /// The host's 1-minute load over its CPUs, now: what each device's pass records as
@@ -449,6 +456,7 @@ pub mod ios {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use sim_trace::frames::{AppFrameStats, Moving};
 
     use super::*;
     use crate::Session;
@@ -545,6 +553,12 @@ mod tests {
         assert_eq!(samples[0].1, 59.8);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per 1 s pass");
         drop(got);
+        // The on-demand sampler's pass has the load too; a recording's window doesn't.
+        let load = |sink: &Recorded| lock(&sink.0)[0].2.iter().any(|(n, _)| *n == "host.load_per_cpu");
+        let (watched, recorded) = (Recorded::default(), Recorded::default());
+        assert_eq!(record_device(&mut s, 1, 1.0, &only, &watched), 1);
+        assert_eq!(record_devices(&mut s, 1, 1.0, &only, &recorded), 1);
+        assert_eq!((load(&watched), load(&recorded)), (host_load().is_some(), false));
         assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, None, &sink) >= 1);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);
@@ -599,11 +613,12 @@ mod tests {
         let reads = std::cell::Cell::new(0);
         let read = || {
             reads.set(reads.get() + 1);
-            Ok(AppFrameStats { package: "com.example".into(), total_frames: 10, ..Default::default() })
+            let stats = AppFrameStats { package: "com.example".into(), total_frames: 10, ..Default::default() };
+            Ok(AppFrames { stats, moving: Moving { fps_moving: Some(59.9), moving_s: 2.0, idle_gaps: 3 } })
         };
         let (first, age) = cached(key(), read).expect("read");
-        assert_eq!((first.total_frames, age), (10, Duration::ZERO));
-        let (again, _) = cached(key(), || -> Result<AppFrameStats, String> { panic!("read again within the TTL") }).expect("cached");
+        assert_eq!((first.stats.total_frames, age), (10, Duration::ZERO));
+        let (again, _) = cached(key(), || -> Result<AppFrames, String> { panic!("read again within the TTL") }).expect("cached");
         assert_eq!(again, first);
         assert_eq!(reads.get(), 1);
         // Another app on the same device is read on its own.
@@ -612,10 +627,13 @@ mod tests {
         // The failure is kept for the TTL too: no second read.
         let again = cached(("dev-ttl".into(), None), || panic!("a failed read ran again within the TTL")).expect_err("cached failure");
         assert_eq!(again, e);
-        let v = app_stats_json("dev-ttl", &first, Duration::from_millis(1200), false).expect("json");
+        let v = app_stats_json("dev-ttl", Some(120.0), &first, Duration::from_millis(1200), false).expect("json");
+        assert_eq!((v["total_frames"].as_u64(), v["fps_moving"].as_f64(), v["idle_gaps"].as_u64()), (Some(10), Some(59.9), Some(3)));
+        assert_eq!(v["refresh_hz"].as_f64(), Some(120.0));
         assert_eq!((v["age_ms"].as_u64(), v["platform"].as_str()), (Some(1200), Some("android")));
         assert_eq!(v["reset"], json!(false));
-        let v = app_stats_json("dev-ttl", &first, Duration::ZERO, true).expect("json");
+        let v = app_stats_json("dev-ttl", None, &first, Duration::ZERO, true).expect("json");
+        assert_eq!(v["refresh_hz"], Value::Null, "no AVD says it");
         assert_eq!(v["reset"], json!(true));
         assert!(v["source"].as_str().expect("source").contains("reset afterwards"));
     }
@@ -952,7 +970,10 @@ pub mod signposts {
             o.insert("period_ms".into(), json!(round(h.period_ms, 2)));
             o.insert("hitch_ms".into(), json!(round(h.hitch_ms, 1)));
             o.insert("worst_ms".into(), json!(round(h.worst_ms, 1)));
-            o.insert("idle_gaps".into(), json!(h.idle_gaps));
+            o.insert("fps_moving".into(), json!(h.moving.fps_moving));
+            o.insert("moving_s".into(), json!(h.moving.moving_s));
+            o.insert("idle_gaps".into(), json!(h.moving.idle_gaps));
+            o.insert("refresh_hz".into(), json!(round(1000.0 / h.period_ms, 2)));
         }
         v
     }
@@ -1061,6 +1082,8 @@ pub mod signposts {
             assert_eq!(v["missed_vsync"], 16);
             assert_eq!(v["slow_ui_thread"], 2);
             assert_eq!(v["idle_gaps"], 1);
+            assert_eq!(v["refresh_hz"], 60.0);
+            assert!(v["fps_moving"].as_f64().is_some_and(|f| f > 0.0), "{v}");
             for field in ["total_frames", "janky_pct", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "hitch_ms", "worst_ms"] {
                 assert!(v[field].is_number(), "{field}");
             }

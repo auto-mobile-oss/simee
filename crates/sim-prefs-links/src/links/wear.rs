@@ -111,7 +111,10 @@ fn member<'a>(dev: &'a Dev, facts: &WearFacts) -> wear::Member<'a> {
 /// is left alone (a fresh pair that failed never cleared another's data).
 fn undo(host: &mut dyn RecordHost, phone: &Dev, watch: &Dev, port: u16, others: &[u16]) {
     if let Err(e) = host.wear_unbridge(Some(phone), Some(watch), port, LEGACY_COMPANION, others) {
-        eprintln!("simee: taking down the bridge of {} and {} failed: {e}", phone.name, watch.name);
+        sim_core::serve_log::warn(
+            "sim_prefs_links",
+            &format!("simee: taking down the bridge of {} and {} failed: {e}", phone.name, watch.name),
+        );
     }
 }
 

@@ -1045,6 +1045,21 @@ fn a_unique_selector_still_refuses_two_rows_that_share_a_label() {
     assert!(matches!(resolve(&other, &strict, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })), "another identifier");
 }
 
+/// AutoMobile refuses these as two matches, so the one that answers names what was counted with it (#4580).
+#[test]
+fn a_unique_match_names_the_matches_counted_with_it() {
+    let f = twice_listed_settings();
+    let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": "Motion"})) };
+    let r = resolve(&f, &strict, Intent::Tap).expect("one row");
+    assert_eq!(r.merged.len(), 1, "the button inside the cell");
+    assert_eq!((&r.merged[0].label, &r.merged[0].identifier), (&r.node.label, &r.node.identifier));
+    assert_ne!(r.merged[0].key, r.node.key);
+    // A query that doesn't ask for the only match has nothing to say.
+    for q in [query(json!({"text": "Motion"})), Query { index: Some(0), ..strict }] {
+        assert!(resolve(&f, &q, Intent::Tap).expect("found").merged.is_empty());
+    }
+}
+
 #[test]
 fn a_unique_selector_folds_a_rows_text_for_a_look_and_a_container_too() {
     let f = twice_listed_settings();

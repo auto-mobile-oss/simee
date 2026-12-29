@@ -18,7 +18,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 
 internal interface AndroidPermissionsGateway {
-  val permission: PrototypeRuntimePermission
+  /** What `permissions.request` names, or null for a dialog it has no name for. */
+  val permission: PrototypeRuntimePermission?
     get() = PrototypeRuntimePermission.NOTIFICATIONS
 
   /** Whether the host manifest requests [permission]; an undeclared one can never be granted. */
@@ -73,6 +74,22 @@ internal constructor(
     slot: PrototypePromptSlot,
   ) : this(
     FrameworkPermissionsGateway(activity, permission = permission, slot = slot),
+    SessionPermissionRequestStore(),
+    Dispatchers.Main.immediate,
+  )
+
+  /** One dialog for [manifestNames], which `permissions.request` has no name for. */
+  internal constructor(
+    activity: ComponentActivity,
+    slot: PrototypePromptSlot,
+    manifestNames: List<String>,
+  ) : this(
+    FrameworkPermissionsGateway(
+      activity,
+      permission = null,
+      slot = slot,
+      manifestNames = manifestNames,
+    ),
     SessionPermissionRequestStore(),
     Dispatchers.Main.immediate,
   )
@@ -189,15 +206,15 @@ private class SessionPermissionRequestStore : PrototypePermissionRequestStore {
 internal class FrameworkPermissionsGateway(
   private val activity: ComponentActivity,
   private val activityResultRegistry: ActivityResultRegistry = activity.activityResultRegistry,
-  override val permission: PrototypeRuntimePermission = PrototypeRuntimePermission.NOTIFICATIONS,
+  override val permission: PrototypeRuntimePermission? = PrototypeRuntimePermission.NOTIFICATIONS,
   private val slot: PrototypePromptSlot = PrototypePromptSlot(),
+  /** What one dialog asks for; a grant of any of them is a grant. */
+  private val manifestNames: List<String> = permission?.manifests.orEmpty(),
 ) : AndroidPermissionsGateway {
-  private val manifestName = permission.manifest
-
-  override val declared by lazy { declaresPermission(activity, manifestName) }
+  override val declared by lazy { manifestNames.any { declaresPermission(activity, it) } }
 
   override val hardware
-    get() = captureHardwarePresent(activity, permission)
+    get() = permission?.let { captureHardwarePresent(activity, it) } ?: true
 
   override val settling
     get() = slot.settling
@@ -215,13 +232,15 @@ internal class FrameworkPermissionsGateway(
         activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
   override val granted
-    get() = activity.checkSelfPermission(manifestName) == PackageManager.PERMISSION_GRANTED
+    get() = manifestNames.any {
+      activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    }
 
   override val notificationsEnabled
     get() = activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
   override val rationale
-    get() = activity.shouldShowRequestPermissionRationale(manifestName)
+    get() = manifestNames.any { activity.shouldShowRequestPermissionRationale(it) }
 
   override val resumes: Flow<Unit> = callbackFlow {
     val observer = LifecycleEventObserver { _, event ->
@@ -234,7 +253,7 @@ internal class FrameworkPermissionsGateway(
   override fun request(deliver: (Boolean) -> Unit, cancel: () -> Unit): (() -> Unit)? {
     if (slot.requesting) return null
     var active = true
-    lateinit var launcher: ActivityResultLauncher<String>
+    lateinit var launcher: ActivityResultLauncher<*>
     lateinit var observer: LifecycleEventObserver
     val unregister = {
       if (active) {
@@ -250,25 +269,48 @@ internal class FrameworkPermissionsGateway(
         cancel()
       }
     }
-    launcher =
-      activityResultRegistry.register(
-        "prototype.${permission.wire}.${nextRequest.incrementAndGet()}",
-        ActivityResultContracts.RequestPermission(),
-      ) { granted ->
-        if (active && !activity.isDestroyed) {
-          settleUntilResume()
-          deliver(granted)
-        }
+    val launch = register { granted ->
+      if (active && !activity.isDestroyed) {
+        settleUntilResume()
+        deliver(granted)
       }
+    }
+    launcher = launch.first
     slot.requesting = true
     activity.lifecycle.addObserver(observer)
     try {
-      launcher.launch(manifestName)
+      launch.second()
     } catch (@Suppress("TooGenericExceptionCaught") error: RuntimeException) {
       unregister()
       throw error
     }
     return unregister
+  }
+
+  /** The registration to give back, and what opens its dialog. */
+  private fun register(
+    result: (Boolean) -> Unit,
+  ): Pair<ActivityResultLauncher<*>, () -> Unit> {
+    val key = "prototype.${manifestNames.joinToString("+")}.${nextRequest.incrementAndGet()}"
+    val single = manifestNames.singleOrNull()
+    if (single != null) {
+      val launcher =
+        activityResultRegistry.register(
+          key,
+          ActivityResultContracts.RequestPermission(),
+        ) {
+          result(it)
+        }
+      return launcher to { launcher.launch(single) }
+    }
+    val launcher =
+      activityResultRegistry.register(
+        key,
+        ActivityResultContracts.RequestMultiplePermissions(),
+      ) { grants ->
+        result(grants.values.any { it })
+      }
+    return launcher to { launcher.launch(manifestNames.toTypedArray()) }
   }
 
   /** Marks the slot settling until the Activity's next resume (or destruction) clears it. */

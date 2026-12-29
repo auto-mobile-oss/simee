@@ -6,15 +6,15 @@
 #   setup               refuses a run the routing doesn't allow (a second check of the workflow's
 #                       expression: it guards against routing mistakes, not against a pull request,
 #                       which can edit this file), brings the runner's directory under its cap when it
-#                       is over (stale incremental state first, all of it next, the whole
-#                       directory last), and points everything the job writes away from the owner's: HOME,
+#                       is over (after dropping incremental state
+#                       and older copies of test programs), and points everything the job writes away from the owner's: HOME,
 #                       TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and
 #                       CARGO_TARGET_DIR in the runner's directory ($RUNNER_WORKSPACE/simee-ci.noindex,
 #                       kept between jobs, out of Spotlight's index; the target's doc/ is
 #                       removed, so a truncated rustdoc file can't outlive its job), the owner's
 #                       rustup read-only (RUSTUP_HOME, RUSTUP_AUTO_INSTALL=0), Xcode for this job
-#                       only (DEVELOPER_DIR, never xcode-select). Incremental compilation is on
-#                       (CARGO_INCREMENTAL=1) and sign-run.sh's stamps live in the runner's directory.
+#                       only (DEVELOPER_DIR, never xcode-select). sign-run.sh's stamps live in the
+#                       runner's directory. Incremental compilation is off, as in all of CI.
 #   toolchain [comp...] checks that rust-toolchain.toml's toolchain, its components and these are
 #                       in the owner's rustup, without installing anything; fails saying how to
 #                       install what is missing.
@@ -24,7 +24,7 @@
 #
 # Env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REPOSITORY, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_JOB,
 #      GITHUB_ENV, RUNNER_WORKSPACE, RUNNER_TEMP, RUNNER_ARCH (Actions); HEAD_REPO, PR_AUTHOR
-#      (setup); SIMEE_CI_TARGET_MAX_GB (default 60), from the runner's .env; RUSTUP_HOME (default
+#      (setup); SIMEE_CI_TARGET_MAX_GB (default 20), from the runner's .env; RUSTUP_HOME (default
 #      ~/.rustup).
 # shellcheck disable=SC2154 # RUNNER_*, GITHUB_JOB and GITHUB_ENV come from Actions
 set -euo pipefail
@@ -40,8 +40,6 @@ die() {
 # variables and nothing a step sets. Actions won't let a step overwrite RUNNER_* through
 # GITHUB_ENV, so no step can point the cap's `rm -rf` anywhere else.
 readonly runner_dir_name=simee-ci.noindex
-# Touched when a job starts: incremental/ entries older than it were unused by that job.
-readonly incremental_stamp=incremental-stamp
 runner_root() {
   local ws=${RUNNER_WORKSPACE:-}
   [[ $ws == /?* && /$ws/ != */../* && /$ws/ != */./* ]] ||
@@ -60,15 +58,13 @@ inside_root() {
   echo "$real"
 }
 
-# Brings the runner's directory back under SIMEE_CI_TARGET_MAX_GB, removing as little warm state as
-# it can, in steps, measuring after each: (1) the incremental/ entries no job has touched since the
-# last stamp (the stamp is the start of this job at cleanup, of the previous job at setup), (2) every
-# target/*/ci/incremental, (3) the whole directory. Incremental state is most of the bytes, and
-# removing it costs one non-incremental rebuild of what changed, not a cold build. Refuses any other
+# Keeps the runner's directory small, as a job starts and after it: incremental/ goes (jobs build without it), then the older
+# copies of each test program (drop-old-programs.py), which are most of what piles up: 40 GB of 55 on 2026-12-29, where the
+# newest of each took 3. If it is still over SIMEE_CI_TARGET_MAX_GB, the whole directory goes, and the next build starts cold. Refuses any other
 # path, a symbolic link included: it only ever removes inside $RUNNER_WORKSPACE/simee-ci.noindex.
 # SIMEE_CI_TARGET_MAX_KB overrides the cap in KB (for the tests).
 enforce_cap() { # when (for the notice)
-  local when=$1 max_gb="${SIMEE_CI_TARGET_MAX_GB:-60}" max_kb used_kb root real ws inc
+  local when=$1 dir max_gb="${SIMEE_CI_TARGET_MAX_GB:-20}" max_kb used_kb root real ws
   [[ $max_gb =~ ^[0-9]+$ ]] || die "SIMEE_CI_TARGET_MAX_GB is not a whole number of GB: $max_gb"
   max_kb=${SIMEE_CI_TARGET_MAX_KB:-$((max_gb * 1048576))}
   [[ $max_kb =~ ^[0-9]+$ ]] || die "SIMEE_CI_TARGET_MAX_KB is not a whole number of KB: $max_kb"
@@ -80,23 +76,17 @@ enforce_cap() { # when (for the notice)
     die "$root resolves to $real, outside $ws/$runner_dir_name: not emptying it"
   used_kb=$(du -sk "$root" | cut -f1)
   echo "$root: $((used_kb / 1048576)) GB (cap ${max_gb} GB)"
-  ((used_kb > max_kb)) || return 0
   # Paths below are $root (checked above) plus a glob under it; a link is never followed.
-  if [[ -f $root/$incremental_stamp && ! -L $root/$incremental_stamp ]]; then
-    for inc in "$root"/target/*/ci/incremental; do
-      inc=$(inside_root "$inc" "$real") || continue
-      find "$inc" -mindepth 1 -maxdepth 1 ! -newer "$root/$incremental_stamp" -exec rm -rf -- {} +
-    done
-    used_kb=$(du -sk "$root" | cut -f1)
-    echo "$root: $((used_kb / 1048576)) GB after removing incremental state older than the last job"
-    ((used_kb > max_kb)) || return 0
-  fi
-  for inc in "$root"/target/*/ci/incremental; do
-    inc=$(inside_root "$inc" "$real") || continue
-    rm -rf -- "$inc"
+  for dir in "$root"/target/*/ci/incremental; do
+    dir=$(inside_root "$dir" "$real") || continue
+    rm -rf -- "$dir"
+  done
+  for dir in "$root"/target/*/ci/deps "$root"/target/*/ci/examples; do
+    dir=$(inside_root "$dir" "$real") || continue
+    python3 -I "$here/drop-old-programs.py" "$dir"
   done
   used_kb=$(du -sk "$root" | cut -f1)
-  echo "$root: $((used_kb / 1048576)) GB after removing all incremental state"
+  echo "$root: $((used_kb / 1048576)) GB kept"
   ((used_kb > max_kb)) && {
     echo "::notice::$root is over ${max_gb} GB $when: emptying it, so the next build there starts from scratch"
     # Bazel's output base (bazel/) holds read-only files and directories, which rm can't enter.
@@ -109,8 +99,8 @@ enforce_cap() { # when (for the notice)
 setup() {
   # Only the owner's same-repository pull requests, pushed and started by the owner (the
   # workflow's expression).
-  # The nightly run (`schedule`) on this repository and a push to its main (post-merge-mac.yml,
-  # #4220: code that is already merged) are the other eligible events.
+  # The scheduled runs of this repository and a push to its main (post-merge-mac.yml, #4220: code that is
+  # already merged) are the other eligible events.
   if [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee ]]; then
     :
   elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee && ${GITHUB_REF:-} == refs/heads/main ]]; then
@@ -128,8 +118,6 @@ setup() {
   [[ ${GITHUB_JOB:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "GITHUB_JOB is not a plain job id: '${GITHUB_JOB:-}'"
   enforce_cap "as this job starts"
   mkdir -p "$root/cargo-home" "$root/target/$GITHUB_JOB" "$root/sign-run-stamps"
-  # At cleanup, "older than the stamp" means unused by this job.
-  touch "$root/$incremental_stamp"
   # Rustdoc's output starts fresh each job (#1507). Rustdoc merges every run into cross-crate
   # files under doc/ (trait.impl/, type.impl/, search indexes), and a run stopped mid-write
   # leaves one truncated, which fails every later `cargo doc` in this directory ("invalid
@@ -146,7 +134,10 @@ setup() {
 
   local job="$RUNNER_TEMP/simee-job"
   local state="$job/state"
-  mkdir -p "$job/home" "$job/tmp" "$state"
+  mkdir -p "$job/home" "$RUNNER_TEMP/t" "$state"
+  # The owner's cargo-nextest, on the runner's PATH: the workflow downloads its own only when the versions differ.
+  local nextest
+  nextest=$(cargo-nextest nextest --version 2>/dev/null | sed -n '1s/^cargo-nextest \([0-9.]*\).*/\1/p') || nextest=
   {
     # The owner's toolchains, read-only: the `rust-toolchain` action checks them (`toolchain`
     # below) instead of installing, and rustup's proxies don't install a missing one.
@@ -154,17 +145,16 @@ setup() {
     echo "RUSTUP_AUTO_INSTALL=0"
     echo "CARGO_HOME=$root/cargo-home"
     echo "CARGO_TARGET_DIR=$root/target/$GITHUB_JOB"
-    # The target dir persists per runner, so incremental caches pay off (profile.ci turns them
-    # off for hosted runners' fresh checkouts); the cap wipe clears a bad one. CARGO_INCREMENTAL,
-    # not CARGO_PROFILE_CI_INCREMENTAL: ci.yml's workflow-level CARGO_INCREMENTAL=0 overrides the
-    # profile variable, and this GITHUB_ENV entry overrides the workflow's for the later steps.
-    echo "CARGO_INCREMENTAL=1"
     # Signing stamps outlive the job's TMPDIR, so sign-run.sh signs a test binary again only
     # when it changed.
     echo "SIGN_RUN_STAMPS=$root/sign-run-stamps"
     echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+    # The owner's build scheduler, which mac-grant.sh asks for cores: its socket is under the owner's HOME.
+    echo "SIMEE_CI_WAAAGH_DIR=$HOME/.claude/orchestrate"
+    echo "SIMEE_MAC_NEXTEST=cargo-nextest@$nextest"
     echo "HOME=$job/home"
-    echo "TMPDIR=$job/tmp"
+    # As short as macOS's own (49 bytes): a Unix socket's path holds 103, and tests make theirs under it.
+    echo "TMPDIR=$RUNNER_TEMP/t"
     echo "SIMEE_STATE_DIR=$state/state"
     echo "SIMEE_PERF_DIR=$state/perf"
     echo "SIMEE_SOCKET=$state/simee.sock"
@@ -216,8 +206,8 @@ cleanup() {
   rm -f -- "$left"
   # Writable first: a tool that left read-only files under HOME (Bazel's output base does) would
   # make rm fail the job.
-  chmod -R -- u+w "$RUNNER_TEMP/simee-job" 2>/dev/null || true
-  rm -rf -- "$RUNNER_TEMP/simee-job"
+  chmod -R -- u+w "$RUNNER_TEMP/simee-job" "$RUNNER_TEMP/t" 2>/dev/null || true
+  rm -rf -- "$RUNNER_TEMP/simee-job" "$RUNNER_TEMP/t"
   # This job may have grown the directory past the cap: empty it now, not when the next job
   # starts, so two runners can't sit over their caps between jobs.
   enforce_cap "after this job"

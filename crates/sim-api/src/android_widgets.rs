@@ -203,13 +203,13 @@ fn remove_named(name: &str, home: &impl Home, observe: &mut dyn FnMut() -> Resul
     Ok(json!({"name": name, "removed": true}))
 }
 
-/// Moves the finger from `from` to `to` in small steps.
+/// Moves the finger from `from` to `to` in small steps, two to a [`STEP`]: a move for every frame of a 120 Hz display.
 fn glide(home: &impl Home, from: (f64, f64), to: (f64, f64)) -> Result<(), String> {
-    const STEPS: u32 = 10;
+    const STEPS: u32 = 20;
     for i in 1..=STEPS {
         let t = f64::from(i) / f64::from(STEPS);
         home.touch((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t), Phase::Move)?;
-        home.pause(STEP);
+        home.pause(STEP / 2);
     }
     Ok(())
 }

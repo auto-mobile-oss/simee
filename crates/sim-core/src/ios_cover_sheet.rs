@@ -5,16 +5,16 @@
 //! - The lock screen is marked by a node whose identifier is `proud-lock`. It wins: the indicator
 //!   can sit beside the cover sheet window, and a locked device shows no tray.
 //! - Notification Center is a `UIWindow` identified `SBCoverSheetWindow` that holds the tray's
-//!   clock (`lockscreen-date-view`, what an empty tray shows) or the list (`combined-list-view`).
+//!   clock (`lockscreen-date-view`, what an empty tray shows) or the list (`combined-list-view`, or
+//!   one of its cells: iOS 26.5 gives the list no name, and drops the clock once it is scrolled).
 //!   A clock or list outside such a window is nothing.
 //! - It lists notifications when a node under that window carries one of AutoMobile's class hints
 //!   (`NCNotification`, `PLPlatterView`...) as its class, identifier or label.
 
+use crate::a11y::ios_ax::{COVER_SHEET_MARKERS, COVER_SHEET_WINDOW};
 use crate::a11y::wire::{Node, ObserveFrame};
 
 const LOCK_INDICATOR: &str = "proud-lock";
-const COVER_SHEET_WINDOW: &str = "SBCoverSheetWindow";
-const COVER_SHEET_MARKERS: [&str; 2] = ["combined-list-view", "lockscreen-date-view"];
 const NOTIFICATION_HINTS: [&str; 6] =
     ["NotificationCenter", "NCNotification", "NotificationList", "NotificationShortLookView", "NotificationLongLookView", "PLPlatterView"];
 

@@ -21,7 +21,7 @@ pub struct Frame {
 
 /// The time between move frames of a pinch or a swipe, as `swipe`'s: just over the 16 ms
 /// within which SimulatorKit's touch builder drops a move, for `SIMEE_HID_BUILDERS=1`.
-pub const STEP: Duration = Duration::from_millis(17);
+pub const STEP: Duration = crate::gesture::FRAME;
 
 /// Whether `p` is on a `screen`-sized screen (pixel `width - 1` is its last column).
 fn on_screen(p: Point, screen: Size) -> bool {
@@ -43,6 +43,25 @@ fn travel(at: impl Fn(f64) -> Vec<Point>, duration: Duration, min_moves: usize) 
         out.push(Frame { points: at(i as f64 / moves as f64), phase: Phase::Move, delay });
     }
     out.push(Frame { points: at(1.0), phase: Phase::Up, delay });
+    out
+}
+
+/// [`crate::gesture::finer`] over frames: every finger moves more often, on the same path in the same time.
+pub fn finer(frames: &[Frame], step: Duration) -> Vec<Frame> {
+    let mut out: Vec<Frame> = Vec::with_capacity(frames.len());
+    for f in frames {
+        let from = out.last().map(|l| l.points.clone()).filter(|from| f.phase == Phase::Move && from.len() == f.points.len());
+        let Some(from) = from else {
+            out.push(f.clone());
+            continue;
+        };
+        let n = crate::gesture::pieces(f.delay, step);
+        out.extend((1..=n).map(|i| {
+            let t = f64::from(i) / f64::from(n);
+            let points = if i == n { f.points.clone() } else { from.iter().zip(&f.points).map(|(a, b)| a.lerp(*b, t)).collect() };
+            Frame { points, phase: f.phase, delay: f.delay / n }
+        }));
+    }
     out
 }
 
@@ -579,6 +598,40 @@ mod tests {
 
     fn pinch(req: PinchRequest) -> Result<Pinch, String> {
         plan_pinch(&req, PHONE)
+    }
+
+    #[test]
+    fn a_fast_display_gets_more_moves_of_every_finger() {
+        let at = |t: f64| vec![Point::new(100.0 - 50.0 * t, 0.0), Point::new(200.0 + 50.0 * t, 0.0)];
+        let plan = travel(at, Duration::from_millis(340), 0);
+        assert_eq!(finer(&plan, STEP), plan, "60 Hz is unchanged");
+        let fast = finer(&plan, Duration::from_millis(8));
+        assert_eq!((plan.len(), fast.len()), (22, 62));
+        assert!(fast.windows(2).all(|w| w[1].points[0].x <= w[0].points[0].x && w[1].points[1].x >= w[0].points[1].x));
+        assert_eq!((&fast[3].points, &fast[60].points), (&plan[1].points, &plan[20].points));
+        let took = |s: &[Frame]| s.iter().map(|s| s.delay).sum::<Duration>();
+        assert!(took(&plan).abs_diff(took(&fast)) < Duration::from_micros(1));
+    }
+
+    #[test]
+    fn a_display_gets_a_drags_moves_every_frame_and_its_hold_whole() {
+        let req = DragAndDropRequest {
+            from: Point::new(360.0, 900.0),
+            to: Point::new(360.0, 500.0),
+            hold_ms: None,
+            duration_ms: Some(2000),
+            release_hold_ms: None,
+        };
+        let plan = plan_drag_and_drop(&req, PHONE).expect("a plan").samples;
+        for step in [STEP, Duration::from_millis(8)] {
+            let fast = crate::gesture::finer(&plan, step);
+            assert_eq!(fast[..2], plan[..2], "the long press, then the first move");
+            assert!(fast[2..fast.len() - 1].iter().all(|s| s.phase == Phase::Move && s.delay <= step), "{fast:?}");
+            assert!(plan.iter().all(|p| fast.iter().any(|f| f.point == p.point)), "through every point of the plan");
+            assert_eq!(fast.last(), plan.last(), "held on the target before the lift");
+            let took = |s: &[Sample]| s.iter().map(|s| s.delay).sum::<Duration>();
+            assert!(took(&plan).abs_diff(took(&fast)) < Duration::from_micros(1));
+        }
     }
 
     #[test]

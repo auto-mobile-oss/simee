@@ -51,6 +51,7 @@ object HostArtDexerTest {
     equal(made.keys, setOf("classes.dex", "META-INF/simee/rejected.json", services, "r.txt"))
     equal(made.getValue("r.txt").decodeToString(), "first")
     equal(made.getValue(services).decodeToString().lines(), listOf("a.A", "b.B"))
+    equal(dexStart(File(dir, "out.jar")) % 4, 0)
     val rejected = made.getValue("META-INF/simee/rejected.json").decodeToString()
     val name = Refused::class.java.name
     val said = Regex("""\[\{"class":"(.*?)","reason":"(.*)","test":true}]""").matchEntire(rejected)?.groupValues.orEmpty()
@@ -111,6 +112,9 @@ object HostArtDexerTest {
     HostArtDexer.make(listOf(kind, "35", androidJar, out.path) + jars.map { it.path })
     return ZipFile(out).use { zip -> zip.entries().asSequence().associate { it.name to zip.getInputStream(it).readBytes() } }
   }
+
+  /** Where the data of a jar's first entry, its dex, starts. */
+  private fun dexStart(jar: File) = jar.readBytes().let { b -> 30 + (b[26] + b[27] * 256) + (b[28] + b[29] * 256) }
 
   private fun entry(c: Class<*>) = c.name.replace('.', '/') + ".class"
 

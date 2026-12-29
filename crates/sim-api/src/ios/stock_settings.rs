@@ -1,4 +1,4 @@
-//! `location`, `appearance`, `content_size`, `push`, `open_url`, `status_bar` and
+//! `location`, `appearance`, `content_size`, `push`, `notification_post` (a push, #2471), `open_url`, `status_bar` and
 //! `clear_status_bar` on iOS with two paths (#2451, #2428):
 //!
 //! - native: CoreSimulator in process.
@@ -18,8 +18,8 @@ use sim_coresim::{Appearance, Device, SimCall};
 use super::{Session, booted_with_simctl, simctl_for};
 use crate::params::{err, need_str, str_param};
 use crate::refuse_early::{
-    STATUS_BAR_KEYS, content_size_request, location_request, open_url_route, push_request, status_bar_answer, status_bar_read,
-    status_bar_values,
+    STATUS_BAR_KEYS, content_size_request, location_request, open_url_route, post_request, push_request, status_bar_answer,
+    status_bar_read, status_bar_values,
 };
 use sim_core::ios_status_bar::{self, StatusBar};
 
@@ -39,15 +39,28 @@ fn simctl(d: &Device, what: &str, args: &[Option<&str>]) -> Result<String, Strin
 
 /// Runs `simctl <args>` on `d` for at most `limit`; the UDID goes where `args` has `None`. What it printed.
 pub(super) fn simctl_within(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<String, String> {
+    let out = run(d, what, args, limit)?;
+    if out.code != Some(0) {
+        return Err(format!("simctl {what}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// [`simctl_within`] for a `simctl spawn` of a program that says on stdout why it failed: what it
+/// printed, whatever it exited with, unless it printed nothing.
+pub(super) fn spawned(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<String, String> {
+    let out = run(d, what, args, limit)?;
+    if out.code != Some(0) && out.stdout.trim().is_empty() {
+        return Err(format!("simctl {what}: {}", out.stderr.trim()));
+    }
+    Ok(out.stdout)
+}
+
+fn run(d: &Device, what: &str, args: &[Option<&str>], limit: Duration) -> Result<crate::memtools::Output, String> {
     let udid = d.udid();
     let mut cmd = simctl_for(d);
     cmd.args(args.iter().map(|a| a.unwrap_or(&udid)));
-    let program = format!("simctl {what}");
-    let out = crate::memtools::run_command(cmd, &program, limit)?;
-    if out.code != Some(0) {
-        return Err(format!("{program}: {}", out.stderr.trim()));
-    }
-    Ok(out.stdout)
+    crate::memtools::run_command(cmd, &format!("simctl {what}"), limit)
 }
 
 /// `location` on iOS by the path `backend` asks for.
@@ -188,7 +201,6 @@ fn size_name(out: &str) -> Result<Option<&'static str>, String> {
 pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (payload, bundle) = push_request(p)?;
     let payload = payload.to_string();
-    let failed = |d: &Device, e: String| sim_core::ios_error_text::push_failed(bundle, &e, || super::is_installed(d, bundle));
     crate::backend::run(
         "push",
         Platform::Ios,
@@ -197,19 +209,47 @@ pub(super) fn push(s: &mut Session, p: &Value) -> Result<Value, String> {
         |_| None,
         (
             |s: &mut Session| native_check(s, p, SimCall::Push),
-            |_: &mut Session, d: Device| d.push(bundle, &payload).map(|()| Value::Null).map_err(|e| failed(&d, err(e))),
+            |_: &mut Session, d: Device| push_native(&d, bundle, &payload).map(|()| Value::Null),
         ),
+        (|s: &mut Session| booted_with_simctl(s, p), |_: &mut Session, d: Device| push_stock(&d, bundle, &payload).map(|()| Value::Null)),
+    )
+}
+
+fn push_failed(d: &Device, bundle: &str, e: &str) -> String {
+    sim_core::ios_error_text::push_failed(bundle, e, || super::is_installed(d, bundle))
+}
+
+fn push_native(d: &Device, bundle: &str, payload: &str) -> Result<(), String> {
+    d.push(bundle, payload).map_err(|e| push_failed(d, bundle, &err(e)))
+}
+
+fn push_stock(d: &Device, bundle: &str, payload: &str) -> Result<(), String> {
+    // simctl reads a payload from a file or its stdin; the file goes with `dir`.
+    let dir = sim_core::scratch::Scratch::new("simee-push");
+    let file = dir.join("payload.json");
+    std::fs::write(&file, payload).map_err(|e| format!("{}: {e}", file.display()))?;
+    let file = file.display().to_string();
+    simctl(d, "push", &[Some("push"), None, Some(bundle), Some(&file)]).map(drop).map_err(|e| push_failed(d, bundle, &e))
+}
+
+/// `notification_post` on iOS (#2471): a push with the title and text, by `push`'s two paths. The
+/// answer says it is one, since no host tool posts an app's local notification.
+pub(super) fn notification_post(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let (payload, bundle) = post_request(p)?;
+    let payload = payload.to_string();
+    let sent = json!({"via": "push", "bundle_id": bundle,
+        "note": "delivered as a push, not a local notification: the app must be allowed to show notifications, and in front it decides whether to show it"});
+    crate::backend::run(
+        "notification_post",
+        Platform::Ios,
+        p,
+        s,
+        |_| None,
         (
-            |s: &mut Session| booted_with_simctl(s, p),
-            |_: &mut Session, d: Device| {
-                // simctl reads a payload from a file or its stdin; the file goes with `dir`.
-                let dir = sim_core::scratch::Scratch::new("simee-push");
-                let file = dir.join("payload.json");
-                std::fs::write(&file, &payload).map_err(|e| format!("{}: {e}", file.display()))?;
-                let file = file.display().to_string();
-                simctl(&d, "push", &[Some("push"), None, Some(bundle), Some(&file)]).map(|_| Value::Null).map_err(|e| failed(&d, e))
-            },
+            |s: &mut Session| native_check(s, p, SimCall::Push),
+            |_: &mut Session, d: Device| push_native(&d, bundle, &payload).map(|()| sent.clone()),
         ),
+        (|s: &mut Session| booted_with_simctl(s, p), |_: &mut Session, d: Device| push_stock(&d, bundle, &payload).map(|()| sent.clone())),
     )
 }
 

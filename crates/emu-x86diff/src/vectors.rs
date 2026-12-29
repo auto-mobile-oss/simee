@@ -105,6 +105,10 @@ pub fn leeway(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) ->
     if wraps(insn, first) {
         return Some(WRAPS);
     }
+    // The first piece's page or the last one's segment. An EPYC 9V45 said the page for an fbld where the interpreter says the segment.
+    if accesses(case, insn, first).iter().any(|a| a.leaves_the_top(case, first)) {
+        return Some("an operand in pieces that goes past the top of a segment that grows down");
+    }
     // Neither manual says where the end of an operand is that 16-bit addresses leave no room for: past 64 KiB, or at 0.
     let past = insn.mem().is_some_and(|m| m.addr_size == 2)
         && accesses(case, insn, first).iter().any(|a| a.offset <= 0xffff && a.offset + a.size > 0x1_0000);
@@ -112,25 +116,33 @@ pub fn leeway(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome) ->
         return Some("an x87 or maskmovdqu operand that wraps around 64 KiB");
     }
     // "signaling of #AC is not guaranteed and may vary with implementation", and where it isn't there is #GP (SDM 2A, FXSAVE).
-    let checked = [&first.end, &second.end].into_iter().any(|end| is(end, &[AC]));
+    // Nor is there an order between that #GP and the #SS of an operand that also leaves the stack's segment: "exceptions within each
+    // class are implementation-dependent" (SDM 3A 6.9). A Xeon 6975P-C has the #SS first where its limit cuts the operand.
+    let checked = [&first.end, &second.end].into_iter().any(|end| is(end, &[AC, SS]));
     (checked && is_state(insn.op())).then_some("which fault of a misaligned operand of fxsave or fxrstor comes first")
+}
+
+/// What an AMD CPU stores of the last x87 instruction, where nothing else differs.
+pub fn saved_pointers(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
+    // Nothing runs after an instruction that saves them (`crate::leeway::pointers_cut`), and it ran if RIP is past it.
+    let last = insns.last().filter(|i| saves_pointers(i) && i.pc() != first.rip)?;
+    if differences.iter().any(|d| d.what != "memory") {
+        return None;
+    }
+    let mut free = Vec::new();
+    for a in accesses(case, last, first) {
+        free.extend(bytes(last, &a).filter(|(n, _)| is_free(last, *n)).map(|(_, b)| home(linear(case, first, &b))));
+    }
+    // They are stored only while an exception is pending, and MXCSR's mask has a bit 17 (APM 5, FXSAVE).
+    let found = changed(case, first, second).iter().all(|at| free.contains(at));
+    found.then_some("the pointers and opcode that fnstenv, fnsave and fxsave store, and MXCSR's mask")
 }
 
 /// The same where the first is an AMD CPU, for what isn't so on Intel's.
 pub fn on_amd(case: &Case, insns: &[Insn], first: &Outcome, second: &Outcome, differences: &[Difference]) -> Option<&'static str> {
     let only = |what: &str| differences.iter().all(|d| d.what == what);
-    // Nothing runs after an instruction that saves them (`crate::leeway::amd_cut`), and it ran if RIP is past it.
-    if let Some(last) = insns.last().filter(|i| saves_pointers(i) && i.pc() != first.rip)
-        && only("memory")
-    {
-        let mut free = Vec::new();
-        for a in accesses(case, last, first) {
-            free.extend(bytes(last, &a).filter(|(n, _)| is_free(last, *n)).map(|(_, b)| home(linear(case, first, &b))));
-        }
-        // They are stored only while an exception is pending, and MXCSR's mask has a bit 17 (APM 5, FXSAVE).
-        if changed(case, first, second).iter().all(|at| free.contains(at)) {
-            return Some("the pointers and opcode that fnstenv, fnsave and fxsave store, and MXCSR's mask");
-        }
+    if let Some(why) = saved_pointers(case, insns, first, second, differences) {
+        return Some(why);
     }
     let insn = at(insns, first);
     if let Some(insn) = insn.filter(|i| is(&first.end, &[SS, GP, PF, AC]) && raises(case, i, first, &first.end)) {
@@ -212,7 +224,7 @@ fn held_back(insns: &[Insn], first: &Outcome, second: &Outcome) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leeway;
+    use crate::{forms::offered, leeway};
 
     const RAN: End = End::Vector { vector: 3, code: None, address: None };
 
@@ -277,12 +289,32 @@ mod tests {
     }
 
     #[test]
+    fn an_operand_may_fault_at_either_end_where_a_segment_that_grows_down_ends() {
+        // fbld [edx+edx*8] at fffffff7, as an EPYC 9V45 and the interpreter ended it; and which page or fault else
+        let past = "16 user code=67df24d2 rdx=ffffffff ds=73";
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(GP), same), ALL);
+        assert_eq!(why(past, page(4, 0xffff_f000), fault(GP), same), NOBODY);
+        assert_eq!(why(past, page(6, 0xffff_fff7), fault(GP), same), NOBODY, "it doesn't write");
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(SS), same), NOBODY);
+        assert_eq!(why(past, page(4, 0xffff_fff7), fault(GP), |o| o.gpr[0] = 1), NOBODY, "and a register");
+        // fbld [edi] up to the last byte, and below the segment; fld qword [edi], which is one piece
+        assert_eq!(why("32 user code=df27 rdi=fffffff6 ds=73", page(4, 0xffff_fff6), fault(GP), same), NOBODY);
+        assert_eq!(why("32 user code=df27 rdi=4ffc ds=73", page(4, 0x4ffc), fault(GP), same), NOBODY);
+        assert_eq!(why("32 user code=dd07 rdi=fffffffc ds=73", page(4, 0xffff_fffc), fault(GP), same), NOBODY);
+        // The same operand in a segment of 8 KiB at 4000, which ends long before.
+        assert_eq!(why("16 user code=67df24d2 rdx=ffffffff ds=6b", page(4, 0x3ff7), fault(GP), same), NOBODY);
+    }
+
+    #[test]
     fn an_alignment_check_of_fxsave_may_be_a_protection_fault() {
         // fxsave [rax], fxrstor [rax]: with the check on and without, and aligned
         for code in ["0fae00", "0fae08"] {
             let run = |rax: u64, flags: u64| why(&format!("64 user code={code} rax={rax:x} flags={flags:x}"), fault(AC), fault(GP), same);
             assert_eq!((run(0x4001, 0x40202), run(0x4001, 0x202), run(0x4010, 0x40202)), (ALL, NOBODY, NOBODY), "{code}");
         }
+        // fxrstor ss:[esp] in 16-bit code, over the segment's end: misaligned, and aligned
+        let stack = |rsp: u64| why(&format!("16 user code=670fae0ce4 rsp={rsp:x}"), fault(SS), fault(GP), same);
+        assert_eq!((stack(0xffff), stack(0xfff0)), (ALL, NOBODY));
         // movaps [rax], xmm0
         assert_eq!(why("64 user code=0f2900 rax=4001 flags=40202", fault(AC), fault(GP), same), AMD);
         assert_eq!(why("64 user code=0f2900 rax=4001", fault(AC), fault(GP), same), NOBODY);
@@ -363,6 +395,12 @@ mod tests {
     #[test]
     fn what_an_amd_cpu_takes_is_let_through() {
         let back: fn(&mut Outcome) = |o| o.rip = 0x1400;
+        // ldmxcsr [rax], with bit 17 and without
+        assert_eq!(why("64 user code=0fae10 rax=4000", RAN, fault(GP), back), NOBODY);
+        // Without the SHA instructions, as on a cloud Xeon of 2.20 GHz, no case is offered one: it is #UD there, and nothing is let through.
+        if !offered().has(Feature::SHA) {
+            return;
+        }
         // sha256rnds2 xmm0, [rax]; aesenc xmm0, [rax]: misaligned or not, and with FS's base
         assert_eq!(why("64 user code=0f38cb00 rax=4001", RAN, fault(GP), back), AMD);
         assert_eq!(why("64 user code=0f38cb00 rax=7001", page(4, 0x7001), fault(GP), same), AMD);
@@ -373,7 +411,5 @@ mod tests {
         assert_eq!(why(through, page(4, 0x17f), fault(GP), same), AMD);
         assert_eq!(why("32 user code=0f3acca1dc00000009 rcx=a4 ds=2b", page(4, 0x180), fault(GP), same), NOBODY);
         assert_eq!(why("64 user code=660f38dc00 rax=4001", RAN, fault(GP), back), NOBODY);
-        // ldmxcsr [rax], with bit 17 and without
-        assert_eq!(why("64 user code=0fae10 rax=4000", RAN, fault(GP), back), NOBODY);
     }
 }

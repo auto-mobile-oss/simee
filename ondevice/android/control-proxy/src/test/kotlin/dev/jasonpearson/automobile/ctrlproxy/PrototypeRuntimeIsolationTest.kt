@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -110,7 +111,9 @@ class PrototypeRuntimeIsolationTest {
   @Test
   fun `both host allow lists declare every mapped Android permission in the manifest`() {
     val declared = manifestPermissions(File("src/main/AndroidManifest.xml"))
-    (SERVICE_PERMISSIONED_MODULES + ACTIVITY_PERMISSIONED_MODULES).forEach { name ->
+    assertTrue(declared.none { "BLUETOOTH" in it })
+    val real = SERVICE_PERMISSIONED_MODULES + ACTIVITY_PERMISSIONED_MODULES - SIMULATED_ONLY_MODULES
+    real.forEach { name ->
       val needed = modulePermissions.getValue(name)
       assertTrue("$name has no call block node or prompting permissions", needed.isNotEmpty())
       needed.forEach { permission ->
@@ -146,6 +149,21 @@ class PrototypeRuntimeIsolationTest {
       "Merged CtrlProxy manifest needs USE_BIOMETRIC",
       "android.permission.USE_BIOMETRIC" in declared,
     )
+  }
+
+  @Test
+  fun `CtrlProxy cannot load MapLibre and registers no map module`() {
+    // MapLibre Native is for ProtoViewer and apps like it (#4098). The build's own check of what
+    // the
+    // APK packages is //ondevice/android/control-proxy:dependency_boundary.
+    for (name in MAP_CLASSES) {
+      assertThrows(name, ClassNotFoundException::class.java) {
+        Class.forName(name, false, javaClass.classLoader)
+      }
+    }
+    assertFalse("map" in registered(overlay) + registered(saved))
+    val advertised = overlay.registry.capabilities + saved.registry.capabilities
+    assertTrue(advertised.none { it.startsWith("prototype_platform_map") })
   }
 
   @Test
@@ -195,33 +213,50 @@ class PrototypeRuntimeIsolationTest {
   }
 
   companion object {
+    val MAP_CLASSES =
+      listOf(
+        "org.maplibre.android.MapLibre",
+        "dev.jasonpearson.automobile.prototype.map.maplibre.MapLibrePrototypeEngine",
+      )
     private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
     private val SERVICE_MODULES =
       setOf(
+        "auth",
+        "commerce",
         "haptics",
         "sound",
         "location",
         "notifications",
         "sensors",
+        "ble",
         "connectivity",
         "battery",
         "power",
         "audio",
         "links",
         "settings",
+        "media",
+        "share",
       )
     private val ACTIVITY_IDENTITY_MODULES = setOf("biometric", "secureStorage")
     private val ACTIVITY_MODULES = SERVICE_MODULES + ACTIVITY_IDENTITY_MODULES + "permissions"
-    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors")
+    private val SERVICE_PERMISSIONED_MODULES = setOf("location", "notifications", "sensors", "ble")
     private val ACTIVITY_PERMISSIONED_MODULES = SERVICE_PERMISSIONED_MODULES + "permissions"
-    private val debugModules = if (BuildConfig.DEBUG) setOf("test", "media") else emptySet()
+    /**
+     * Their calls declare a permission in the spec, but only a host's simulated peripherals answer
+     * them here (#4095), so CtrlProxy asks Android for none. A radio backend takes `ble` out.
+     */
+    private val SIMULATED_ONLY_MODULES = setOf("ble")
+    private val debugModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
     /**
      * Per-call capabilities a registered module deliberately does not advertise, so the host
-     * refuses those calls: notifications are only posted at once (#4092).
+     * refuses those calls: a player has one source, not a queue (#4078).
      */
     private val EXEMPT_CALL_CAPABILITIES =
-      mapOf("notifications" to setOf("prototype_platform_notifications_scheduled_v1"))
-    /** Of [debugModules], the ones whose calls need permissions: the fake media player has none. */
+      mapOf(
+        "media" to setOf("prototype_platform_media_queue_v1"),
+      )
+    /** Of [debugModules], the ones whose calls need permissions. */
     private val debugPermissionedModules = if (BuildConfig.DEBUG) setOf("test") else emptySet()
 
     // These requirements live in Kotlin validators, outside the per-call JSON contract.
@@ -251,6 +286,10 @@ class PrototypeRuntimeIsolationTest {
     private fun capabilities(module: JsonObject): List<String> =
       listOf(module.getValue("capability").jsonPrimitive.content) +
         module.getValue("calls").jsonObject.values.mapNotNull {
+          it.jsonObject["capability"]?.jsonPrimitive?.content
+        } +
+        // A map's backends (`prototype_platform_map_maplibre_v1`): CtrlProxy advertises none.
+        (module["backends"]?.jsonObject?.values.orEmpty()).mapNotNull {
           it.jsonObject["capability"]?.jsonPrimitive?.content
         }
 

@@ -25,8 +25,8 @@ use emu_x86gen::{Key, Point};
 use emu_x86math::{BLOCK_ALIGN, REGIONS, Regions, find_point};
 
 use crate::books::unpack;
-use crate::table::Packed;
-use crate::{Block, BlockId, PageId};
+use crate::table::{Packed, Placed};
+use crate::{BlockId, PageId};
 
 /// How many bytes of code share a number in [`Region::starts`]: about a block, and 1/64 of the code's size for the numbers.
 const PIECE: u32 = 256;
@@ -147,6 +147,17 @@ impl Found<'_> {
     /// Whether lookups still find it, as of the last thing the caller loaded with acquire.
     pub fn is_alive(&self) -> bool {
         self.record.alive.load(Relaxed)
+    }
+
+    /// Adds its points to `to`, as they were given.
+    pub fn points(&self, to: &mut Vec<u8>) -> Option<()> {
+        let (at, bytes) = (self.record.points_at.load(Relaxed) as usize, self.record.points.load(Relaxed) as usize);
+        let end = to.len() + bytes;
+        for i in 0..bytes.div_ceil(8) {
+            to.extend_from_slice(&self.region.points.get(at + i)?.load(Relaxed).to_le_bytes());
+        }
+        to.truncate(end);
+        Some(())
     }
 
     /// The guest instruction and flags at a host offset in it.
@@ -285,7 +296,7 @@ impl Index {
     }
 
     /// The record of a block, as long as its region isn't emptied.
-    pub fn of(&self, block: Block) -> Option<Found<'_>> {
+    pub fn of(&self, block: Placed) -> Option<Found<'_>> {
         let r = (block.entry / self.size) as usize;
         let first = self.regions.get(r)?.first.load(Relaxed);
         self.get(r, block.id.0.wrapping_sub(first) as usize).filter(|b| b.entry() == block.entry)
@@ -364,9 +375,9 @@ mod tests {
             assert!(at <= SIZE);
             assert!([SIZE, SIZE * 16, !0].iter().all(|&host| index.at_host(host).is_none()));
             for &(entry, len, n) in &all {
-                let b = index.of(Block { id: BlockId(n), entry }).expect("it is there");
+                let b = index.of(Placed { id: BlockId(n), entry }).expect("it is there");
                 assert_eq!((b.id().0, b.len()), (n, len));
-                assert!(index.of(Block { id: BlockId(n + 1), entry }).is_none(), "another block's number");
+                assert!(index.of(Placed { id: BlockId(n + 1), entry }).is_none(), "another block's number");
             }
             index.clear(0);
             assert!((0..SIZE).all(|host| index.at_host(host).is_none()));

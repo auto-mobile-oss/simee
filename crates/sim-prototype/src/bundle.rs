@@ -1,6 +1,7 @@
 //! Imported prototype bundles: `verify` reads a bundle zip as strictly as AutoMobile's readers do
 //! and refuses with the same error code (the transport vocabulary of its import corpus). What it
-//! accepts is a spec plus the images and fonts the spec names, each checked against the manifest.
+//! accepts is a spec plus the images, fonts and media the spec names, each checked against the
+//! manifest. Media (`bundleFormatVersion` 2) is stored, never deflated, and is read in place.
 //! The zip layout is parsed by hand: a general zip crate accepts what the corpus refuses.
 
 mod json;
@@ -8,19 +9,31 @@ pub(crate) mod manifest;
 mod refs;
 mod zip;
 
+pub(crate) use refs::{asset_references, image_references};
+
+use crate::asset;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
-pub(crate) const MAX_ENTRIES: usize = 36;
-pub(crate) const MAX_SPEC_BYTES: usize = 1_048_576;
-pub(crate) const MAX_MANIFEST_BYTES: usize = 65_536;
+/// `bundle.json`, `spec.json`, and the images and fonts.
+pub const MAX_PLAIN_ENTRIES: usize = 36;
+/// The media files a device holds for one prototype.
+pub const MAX_MEDIA_ENTRIES: usize = asset::MAX_MEDIA_FILES;
+pub const MAX_ENTRIES: usize = MAX_PLAIN_ENTRIES + MAX_MEDIA_ENTRIES;
+/// The largest spec a renderer shows (the contract's `prototype_large_budget_v1`).
+pub const MAX_SPEC_BYTES: usize = 4_194_304;
+pub const MAX_MANIFEST_BYTES: usize = 65_536;
 pub(crate) const MAX_IMAGE_BYTES: usize = 4_194_304;
 pub(crate) const MAX_FONT_BYTES: usize = 2_097_152;
 pub(crate) const MAX_ASSET_TOTAL_BYTES: usize = 16_777_216;
 pub(crate) const MAX_ID_UTF16: usize = 256;
-pub(crate) const MAX_EXPANDED_BYTES: usize = MAX_ASSET_TOTAL_BYTES + MAX_SPEC_BYTES + MAX_MANIFEST_BYTES;
-pub(crate) const MAX_COMPRESSED_BYTES: usize = MAX_EXPANDED_BYTES;
-pub(crate) const MAX_RATIO: usize = 100;
+/// What everything but media may expand to; media has a total of its own.
+pub(crate) const MAX_PLAIN_BYTES: usize = MAX_ASSET_TOTAL_BYTES + MAX_SPEC_BYTES + MAX_MANIFEST_BYTES;
+pub(crate) const MAX_MEDIA_TOTAL_BYTES: usize = asset::MAX_MEDIA_TOTAL_BYTES;
+pub const MAX_EXPANDED_BYTES: usize = MAX_PLAIN_BYTES + MAX_MEDIA_TOTAL_BYTES;
+pub const MAX_COMPRESSED_BYTES: usize = MAX_EXPANDED_BYTES;
+pub const MAX_RATIO: usize = 100;
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
 
 macro_rules! codes {
@@ -110,20 +123,22 @@ pub(crate) fn fail<T>(code: BundleCode, path: &str) -> Result<T> {
     Err(BundleError::new(code, path.to_owned()))
 }
 
-/// One image or font the bundle carries.
+/// One image, font or media file the bundle carries. A stored entry's bytes are the bundle's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleAsset {
+pub struct BundleAsset<'a> {
     pub media_type: String,
-    pub bytes: Vec<u8>,
+    pub bytes: Cow<'a, [u8]>,
 }
 
 /// A verified bundle. Ids are opaque: they compare as exact UTF-8 strings, never normalized.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bundle {
+pub struct Bundle<'a> {
     /// The `spec.json` bytes, as shipped.
-    pub spec: Vec<u8>,
-    pub assets: BTreeMap<String, BundleAsset>,
-    pub fonts: BTreeMap<String, BundleAsset>,
+    pub spec: Cow<'a, [u8]>,
+    pub assets: BTreeMap<String, BundleAsset<'a>>,
+    pub fonts: BTreeMap<String, BundleAsset<'a>>,
+    /// Video, audio and captions; empty in a version 1 bundle.
+    pub media: BTreeMap<String, BundleAsset<'a>>,
     /// The manifest's advisory capability names, sorted and unique.
     pub requires: Vec<String>,
 }
@@ -139,9 +154,8 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Reads and verifies a bundle zip. Refuses with the first problem, in AutoMobile's order.
-pub fn verify(bytes: &[u8]) -> std::result::Result<Bundle, BundleError> {
-    let entries = zip::read(bytes)?;
-    let files: BTreeMap<&str, &[u8]> = entries.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+pub fn verify(bytes: &[u8]) -> std::result::Result<Bundle<'_>, BundleError> {
+    let mut files = zip::read(bytes)?;
     let Some(manifest_bytes) = files.get("bundle.json") else {
         return fail(BundleCode::ManifestInvalid, "bundle.json");
     };
@@ -151,40 +165,37 @@ pub fn verify(bytes: &[u8]) -> std::result::Result<Bundle, BundleError> {
     };
     require(sha256_hex(spec) == manifest.spec_sha256, BundleCode::SpecShaMismatch, Some("spec.json"))?;
     let references = refs::References::read(spec)?;
-    let assets = asset_map(&manifest.assets, &files, &references.images, false)?;
-    let fonts = asset_map(&manifest.fonts, &files, &references.fonts, true)?;
+    let assets = asset_map(&manifest.assets, &files, &references.images, BundleCode::AssetMissing)?;
+    let fonts = asset_map(&manifest.fonts, &files, &references.fonts, BundleCode::FontMissing)?;
+    let media = asset_map(&manifest.media, &files, &references.media, BundleCode::AssetMissing)?;
     let listed: std::collections::BTreeSet<&str> =
-        manifest.assets.iter().chain(&manifest.fonts).map(|record| record.file.as_str()).collect();
-    for (path, _) in &entries {
-        require(
-            path == "bundle.json" || path == "spec.json" || listed.contains(path.as_str()),
-            BundleCode::ManifestEntryMissing,
-            Some(path),
-        )?;
+        [&manifest.assets, &manifest.fonts, &manifest.media].into_iter().flatten().map(|record| record.file.as_str()).collect();
+    for path in files.names() {
+        require(path == "bundle.json" || path == "spec.json" || listed.contains(path), BundleCode::ManifestEntryMissing, Some(path))?;
     }
-    Ok(Bundle { spec: spec.to_vec(), assets, fonts, requires: manifest.requires })
+    let spec = files.take("spec.json").unwrap_or_default();
+    Ok(Bundle { spec, assets, fonts, media, requires: manifest.requires })
 }
 
-fn asset_map(
+fn asset_map<'a>(
     records: &[manifest::Record],
-    files: &BTreeMap<&str, &[u8]>,
+    files: &zip::Files<'a>,
     references: &[String],
-    font: bool,
-) -> Result<BTreeMap<String, BundleAsset>> {
+    missing: BundleCode,
+) -> Result<BTreeMap<String, BundleAsset<'a>>> {
     let referenced: std::collections::BTreeSet<&str> = references.iter().map(String::as_str).collect();
     let mut result = BTreeMap::new();
     for record in records {
-        let Some(bytes) = files.get(record.file.as_str()) else {
+        let Some(bytes) = files.get(&record.file) else {
             return fail(BundleCode::ManifestEntryMissing, &record.file);
         };
         require(sha256_hex(bytes) == record.sha256, BundleCode::Sha256Mismatch, Some(&record.file))?;
         require(manifest::type_matches(&record.media_type, bytes), BundleCode::AssetTypeMismatch, Some(&record.file))?;
         require(referenced.contains(record.id.as_str()), BundleCode::UnreferencedAsset, Some(&record.id))?;
-        result.insert(record.id.clone(), BundleAsset { media_type: record.media_type.clone(), bytes: bytes.to_vec() });
+        result.insert(record.id.clone(), BundleAsset { media_type: record.media_type.clone(), bytes: bytes.clone() });
     }
     for id in references {
-        let code = if font { BundleCode::FontMissing } else { BundleCode::AssetMissing };
-        require(result.contains_key(id), code, Some(id))?;
+        require(result.contains_key(id), missing, Some(id))?;
     }
     Ok(result)
 }

@@ -94,10 +94,14 @@ internal object PrototypeDerivedRules {
                 "$path.repeat.items.derived",
                 "Unknown derived value ${JsonPrimitive(name)}",
               )
-          if (entry["collection"] == null || entry["reduce"] != null)
+          val reduce = entry["reduce"] as? JsonObject
+          if (
+            entry["collection"] == null ||
+              (reduce != null && !PrototypeCollection.readsFirst(reduce))
+          )
             return fail(
               "$path.repeat.items.derived",
-              "Repeat derived items must name a collection without reduce",
+              "Repeat derived items must name a collection without reduce, or with op first",
             )
           PrototypeDerive.fromSpec(root)[name] as? JsonArray
         } else {

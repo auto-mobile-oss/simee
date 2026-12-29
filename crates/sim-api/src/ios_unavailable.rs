@@ -32,6 +32,19 @@ pub(crate) fn camera_surfaces(_udid: &str, _data_dir: &std::path::Path) -> Optio
     None
 }
 
+/// No simulator to move here (#5613).
+pub(crate) mod relocate {
+    use serde_json::Value;
+
+    pub(crate) fn unfinished(_: &str, _: &str) -> Result<Option<()>, String> {
+        Ok(None)
+    }
+
+    pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, String> {
+        Err(super::REASON.to_owned())
+    }
+}
+
 /// No HID input is sent on this host.
 pub fn track_input() {}
 
@@ -181,6 +194,21 @@ pub(crate) fn global_action(_: &mut Session, _: &str, _: &Value) -> Result<Value
 /// `focus_navigate` asks whether the simulator is an Apple TV (#2522).
 pub(crate) fn form_factor(_: &mut Session, p: &Value) -> Result<Option<sim_core::form_factor::FormFactor>, String> {
     Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
+}
+
+/// `screen_reader_nav` asks the simulator whether VoiceOver runs (#673).
+pub(crate) fn voiceover_runs(_: &mut Session, _: &Value) -> Result<bool, String> {
+    Err(REASON.into())
+}
+
+/// `screen_reader_nav` asks whether that VoiceOver takes simee's touches (#673).
+pub(crate) fn voiceover_ignores_touches(_: &mut Session, _: &Value) -> Result<Option<String>, String> {
+    Err(REASON.into())
+}
+
+/// `screen_reader_nav`'s activate runs an accessibility action in the simulator (#673).
+pub(crate) fn action_refusal(_: &mut Session, _: &Value) -> Result<Option<String>, String> {
+    Err(REASON.into())
 }
 
 /// `rotate`'s prior is read in the simulator (#2462).

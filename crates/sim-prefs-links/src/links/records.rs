@@ -225,7 +225,7 @@ fn copies(host: &mut dyn RecordHost, devs: &[Dev]) -> Vec<Record> {
 
 /// No records, for a device whose copy can't be read (`e`), said on stderr.
 pub fn skipped(d: &Dev, e: &str) -> Vec<Record> {
-    eprintln!("simee: {}'s links skipped: {e}", d.name);
+    sim_core::serve_log::warn("sim_prefs_links", &format!("simee: {}'s links skipped: {e}", d.name));
     Vec::new()
 }
 

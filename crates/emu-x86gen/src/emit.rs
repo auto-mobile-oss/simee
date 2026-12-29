@@ -2,6 +2,8 @@
 //! the guest's own opcode with other operands, so all that has to be built is a prefix, REX, ModRM and a
 //! displacement (SDM 2A chapter 2), and nothing has to be looked up by form.
 
+use crate::moved::{Moves, Spot, What};
+
 /// Host registers with a role, by the number instructions encode.
 pub(crate) const RAX: u8 = 0;
 
@@ -106,6 +108,8 @@ impl Piece {
 #[derive(Debug)]
 pub(crate) struct Asm<'a> {
     pub code: &'a mut Vec<u8>,
+    /// Where the bytes that depend on the block's address are listed, if somebody asked.
+    pub moves: Option<&'a mut Moves>,
 }
 
 impl Asm<'_> {
@@ -224,6 +228,20 @@ impl Asm<'_> {
         } else {
             let [a, b, c, d, e, f, g, h] = value.to_le_bytes();
             self.bytes(&[0x48 | rex_b, 0xb8 | low, a, b, c, d, e, f, g, h]);
+        }
+    }
+
+    /// The same for an address that moves with the block's.
+    pub fn own_address(&mut self, to: u8, value: u64) {
+        self.constant(to, value);
+        self.moves(8, What::Address);
+    }
+
+    /// The `size` bytes emitted last depend on the block's address.
+    pub fn moves(&mut self, size: u32, what: What) {
+        let at = self.here();
+        if let Some(moves) = &mut self.moves {
+            moves.spots.push(Spot { at: at - size, what });
         }
     }
 

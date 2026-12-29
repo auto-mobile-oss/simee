@@ -14,15 +14,17 @@
 use std::borrow::Cow;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use emu_hvf::GuestRam;
 
 use crate::bus::Bus;
+use crate::clock::GuestClock;
 use crate::devices::goldfish_as::{self, GoldfishAddressSpace};
 use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciBus, PciFunction};
 use crate::irq::IrqLine;
+use crate::vcpu::Cpus;
 use crate::virtio::VirtioDevice;
 use crate::virtio::pci::{VirtioPci, VirtioPciBars};
 use crate::x86::acpi::{AcpiConfig, AcpiError, build_for_board};
@@ -271,6 +273,18 @@ impl Board {
         self.mmio.insert(regs, goldfish_as::REGS_SIZE, dev);
     }
 
+    /// Lets the guest suspend to RAM (S3): its write to the PM block returns when the CMOS alarm goes off, someone rouses the guest
+    /// ([`GuestClock::rouse`]) or `machine` stops.
+    pub fn sleeps(&self, clock: &Arc<GuestClock>, machine: Arc<OnceLock<Weak<Cpus>>>) {
+        let rtc = Arc::downgrade(&self.rtc);
+        clock.set_alarm(Box::new(move || rtc.upgrade()?.next_alarm_ns()));
+        let clock = clock.clone();
+        self.pm.on_sleep(Box::new(move || {
+            // Without a machine there is nobody to wake.
+            clock.sleep(BOOT_CPU, || machine.get().and_then(Weak::upgrade).is_none_or(|cpus| cpus.is_stopping()));
+        }));
+    }
+
     /// The thread state that drives the PIT, the RTC and the HPET over `time` (the same clock the
     /// board was built with), with each device's waker set to it.
     pub fn timers(&self, time: Arc<dyn GuestNanos>) -> Arc<Timers> {
@@ -283,6 +297,9 @@ impl Board {
         timers
     }
 }
+
+/// The vCPU that suspends the guest: Linux takes the others offline first.
+const BOOT_CPU: usize = 0;
 
 /// A timer's poll: fires what is due and answers the guest time to be called again at, or `None`
 /// while nothing is armed.
@@ -571,8 +588,13 @@ mod run {
         let high = cfg.high_window.then(|| HighWindow::above(cfg.ram, hv.guest_phys_bits())).transpose()?;
         let ram = Arc::new(guest_ram(cfg.ram)?);
         hv.map_ram(&ram).context("mapping guest RAM")?;
-        let loaded =
-            load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, &AcpiConfig { cpus: cfg.cpus, high, extra: cfg.acpi })?;
+        let loaded = load(
+            &cfg.kernel,
+            cfg.initrd.as_deref(),
+            &cfg.cmdline,
+            cfg.ram,
+            &AcpiConfig { cpus: cfg.cpus, high, sleep: cfg.clock.may_sleep(), extra: cfg.acpi },
+        )?;
         for c in &loaded.chunks {
             ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
@@ -581,7 +603,7 @@ mod run {
         cfg.clock.unbind();
         #[cfg(hv_kvm_x86)]
         hv.use_clock(&cfg.clock);
-        let time = hv.board_time(cfg.clock);
+        let time = hv.board_time(cfg.clock.clone());
         // Power-off and reset reach the vCPUs, which exist only once the buses are built.
         let stop_to: Arc<OnceLock<Weak<Cpus>>> = Arc::default();
         let power = {
@@ -594,6 +616,9 @@ mod run {
         };
         let mut board = Board::new(hv.injector(), time.clone(), cfg.console, power);
         attach(&mut board, &Host { hv: &hv, ram: &ram, high })?;
+        if cfg.clock.may_sleep() {
+            board.sleeps(&cfg.clock, stop_to.clone());
+        }
         let timers = board.timers(time);
         let Board { mmio, pio, ioapic, uart, .. } = board;
         let cpus = Arc::new(Cpus::new(mmio, cfg.cpus as usize, hv.clone()).with_pio(pio));
@@ -653,7 +678,7 @@ mod tests {
 
     /// The tables of a machine with `cpus` CPUs and no graphics.
     fn acpi(cpus: u32) -> AcpiConfig {
-        AcpiConfig { cpus, high: None, extra: vec![] }
+        AcpiConfig { cpus, high: None, sleep: false, extra: vec![] }
     }
 
     /// The machine on real KVM with a guest that isn't Linux: it never starts its other CPUs, so

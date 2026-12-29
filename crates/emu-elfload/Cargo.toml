@@ -1,0 +1,45 @@
+[package]
+name = "simee-emu-elfload"
+description = "Loads an Android library (arm64 on an Apple silicon Mac, x86-64 on x86-64 Linux) into host ART: the part that maps, relocates and patches, built as a library for that process and embedded here."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["android", "elf", "loader", "jni"]
+categories = ["emulators"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/src", "/abi/names.tsv"]
+
+[lib]
+doctest = false
+
+# The same two crates twice: to compile here, for the tests and the linters, and as sources for `build.rs`.
+[dependencies]
+emu-elfmath.workspace = true
+emu-libset.workspace = true
+
+# The scan of an x86-64 library's code for what it reads of the thread pointer: where the loader runs it.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+emu-x86dec = { workspace = true }
+
+[build-dependencies]
+emu-elfmath = { workspace = true, features = ["source"] }
+emu-libset = { workspace = true, features = ["source"] }
+
+# The library for x86-64 Linux has the decoder inside it: `iced-x86` is a crate of the registry, whose folder `build.rs`
+# asks Cargo for (it has no sources to give as text).
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.build-dependencies]
+emu-x86dec = { workspace = true, features = ["source"] }
+serde_json = { workspace = true }
+
+# The loader's unsafe boundary: every block carries a SAFETY comment.
+[lints.rust]
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(in_process)", "cfg(library)"] }
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

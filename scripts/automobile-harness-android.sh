@@ -195,7 +195,8 @@ tools=(
   "pressButton --button home"
   "swipeOn --direction up"
   "pressButton --button home"
-  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first.
+  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first
+  # (am_run_tools tries once more when the launcher changed since).
   "observe"
   "tapAt --x $tap_x --y $tap_y"
   "launchApp --appId $settings_app"

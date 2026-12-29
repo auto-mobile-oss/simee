@@ -6,7 +6,9 @@ import dev.jasonpearson.automobile.protocol.PrototypeStateBindings.boundKeys
 import dev.jasonpearson.automobile.protocol.PrototypeStateBindings.sheetBindingErrors
 import dev.jasonpearson.automobile.protocol.PrototypeStateBindings.stateActionErrors
 import dev.jasonpearson.automobile.protocol.PrototypeValidationPaths.fail
+import dev.jasonpearson.automobile.protocol.PrototypeValidationPaths.flag
 import dev.jasonpearson.automobile.protocol.PrototypeValidationPaths.text
+import java.util.IdentityHashMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -216,5 +218,13 @@ internal object PrototypeStateChecks {
     var selectorDepth = 0
     var conditionDepth = 0
     var actionDepth = 0
+
+    private val required = IdentityHashMap<JsonObject, List<String>>()
+
+    /** The names of a contract object's fields that aren't optional. */
+    fun requiredFields(fields: JsonObject): List<String> =
+      required.getOrPut(fields) {
+        fields.filterValues { (it as? JsonObject)?.flag("optional") != true }.keys.toList()
+      }
   }
 }

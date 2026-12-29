@@ -43,12 +43,25 @@ struct Phone {
     typed: Option<String>,
     /// iOS 27's first tap, and a short swipe: the button drawn out beside a row.
     drawn: Option<(&'static str, String)>,
+    /// API 30: the reader takes the action that closes the shade and does nothing.
+    keeps_shade: bool,
+    /// iOS 27's Notification Center: a hold is a tap, and View opens a notification, straight at the
+    /// field of its only action.
+    views: bool,
     /// A swipe or a dismissal that changes nothing.
     stuck: bool,
+    /// iOS: its store of notifications can't be read.
+    storeless: bool,
+    /// Reads a closed shade is still sliding away for.
+    sliding: i32,
     /// Until when a banner takes the swipe that opens Notification Center.
     banner: u64,
     /// The cells' keys have changed since the first read of them.
     moved: bool,
+    /// iOS 26.5: a closed stack takes no click, only a touch.
+    deaf: bool,
+    /// Reads the unlocked lock screen slides away for, drawn as an open Notification Center.
+    leaving: i32,
     sent: Vec<(String, Value)>,
     now: u64,
 }
@@ -69,7 +82,7 @@ impl Phone {
     }
 
     fn methods(&self) -> Vec<&str> {
-        self.sent.iter().map(|(m, _)| m.as_str()).filter(|m| *m != "notifications").collect()
+        self.sent.iter().map(|(m, _)| m.as_str()).filter(|m| !matches!(*m, "notifications" | "foreground")).collect()
     }
 
     fn row_y(&self, title: &str) -> i32 {
@@ -131,12 +144,14 @@ impl Phone {
             ("click", k) if k.contains("end/") || k.contains("Send") => self.field = false,
             ("click", k) if k.contains("swipe-action") => match self.drawn.take() {
                 Some(("Clear", t)) => self.remove(&t),
+                Some(("View", _)) => self.field = true,
                 _ => self.open = false,
             },
             ("click", k) if k.contains("expand_button") => self.expanded = true,
             ("click", _) if title.as_deref().is_some_and(|t| self.grouped.contains(&t)) && !self.expanded => self.expanded = true,
             ("click", _) if self.ios && title.is_some() && !self.stuck => self.drawn = title.map(|t| ("Open", t)),
             ("click", _) if title.is_some() => self.open = false,
+            ("long_click", _) if self.views => self.drawn = title.map(|t| ("Open", t)),
             ("expand" | "long_click", _) => self.held = title,
             ("dismiss", _) => self.remove(&title.unwrap_or_default()),
             other => panic!("{other:?}"),
@@ -176,9 +191,21 @@ impl Io for Phone {
                     window(SHADE, vec![n("com.android.systemui:id/notification_stack_scroller", "", [0, 0, 400, 800], &[], rows)]),
                 );
             }
+            if !self.open && self.sliding > 0 {
+                self.sliding -= 1;
+                let shade =
+                    n("com.android.systemui:id/notification_stack_scroller", "", [0, -100 * (9 - self.sliding), 400, 800], &[], vec![]);
+                let mut leaving = window(SHADE, vec![shade]);
+                leaving["focused"] = json!(false);
+                windows.insert(0, leaving);
+            }
             return Ok(frame("android", source, windows));
         }
         let mut inside = Vec::new();
+        if self.leaving > 0 && self.open {
+            self.leaving -= 1;
+            self.open = self.leaving > 0;
+        }
         if self.locked {
             inside.push(n("proud-lock", "", [0, 0, 10, 10], &[], vec![]));
         }
@@ -212,8 +239,21 @@ impl Io for Phone {
                     self.later = None;
                     self.notes.push(note);
                 }
+                if self.ios {
+                    if self.storeless {
+                        return Err("the device's notifications couldn't be read".into());
+                    }
+                    assert_eq!(call["backend"], "native", "the store alone");
+                    let list = self.notes.iter().map(|(title, text, ..)| {
+                        let thread = self.grouped.contains(title).then_some("g");
+                        json!({"key": format!("ios|a.chat|{title}"), "bundle_id": "a.chat", "app": "Chat", "title": title, "subtitle": null, "text": text,
+                            "thread": thread, "updated_ms": text.len()})
+                    });
+                    let list: Vec<Value> = list.collect();
+                    return Ok(json!({"count": list.len(), "notifications": list, "backend_used": "native"}));
+                }
                 let list = self.notes.iter().map(|(title, text, clearable, buttons)| {
-                    json!({"key": format!("0|a.chat|{title}"), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
+                    json!({"key": format!("0|a.chat|{title}"), "updated_ms": text.len(), "bundle_id": "a.chat", "title": title, "text": text, "ongoing": !clearable,
                         "clearable": clearable, "group_summary": false, "actions": buttons})
                 });
                 let mut list: Vec<Value> = list.collect();
@@ -227,20 +267,29 @@ impl Io for Phone {
             "apps" => {
                 return Ok(json!({"apps": [{"bundle_id": "a.chat", "label": "Chat"}, {"bundle_id": "a.chat.beta", "label": "Beta"}]}));
             }
+            "foreground" => return Ok(json!({"locked": self.locked})),
+            "wake_and_unlock" => (self.locked, self.open) = (false, self.leaving > 0),
             "global_action" if call["action"] == "notifications" => self.open = self.now >= self.banner,
+            "act" if self.deaf && !self.expanded && call["action"] == "click" => return Ok(json!({"accepted": false})),
+            "tap" if self.ios && !self.grouped.is_empty() && !self.expanded => self.expanded = true,
             "act" if self.moved => {
                 self.moved = false;
                 return Err("stale: window 5 has no node `cell` now".into());
             }
             "exec" if call["args"][1] == "expand-notifications" => self.open = true,
+            "global_action" if self.keeps_shade => {}
             "global_action" | "exec" | "button" => self.open = false,
             "act" => self.act(call["key"].as_str().unwrap_or_default(), call["action"].as_str().unwrap_or_default(), &call["args"]),
             "swipe" if call["y1"] != call["y2"] => {}
+            // The Send button is at 300, 700.
+            "tap" if self.field && call["x"] == 320 && call["y"] == 720 => self.field = false,
+            "tap" if self.drawn.is_some() => self.act("swipe-action", "click", &Value::Null),
             "swipe" => {
                 let at = call["y1"].as_i64().unwrap_or(0) as i32;
                 let first = if self.ios { 200 } else { 100 };
                 let title = self.notes[((at - first) / 100) as usize].0;
-                if self.ios { self.drawn = Some(("Clear", title.to_owned())) } else { self.remove(title) }
+                let button = if self.views { "View" } else { "Clear" };
+                if self.ios { self.drawn = Some((button, title.to_owned())) } else { self.remove(title) }
             }
             other => panic!("{other} {call}"),
         }
@@ -262,6 +311,11 @@ impl Io for Phone {
 
 const TWO: [(&str, &str); 2] = [("Ada", "Lunch?"), ("Bob", "Ship it")];
 
+/// `notifications` where the device's store can't be read.
+fn drawn(f: &mut Phone, p: &Value) -> Result<Value, String> {
+    list_drawn(f, p, Some("no store"))
+}
+
 fn iphone(notes: &[(&'static str, &'static str)]) -> Phone {
     Phone { ios: true, ..Phone::showing(notes) }
 }
@@ -277,6 +331,10 @@ fn a_call_is_read_before_anything_is_sent() {
     assert!(bad(json!({"action": "dismiss", "title": "Ada", "button": "Reply"})).contains("`button` is for"));
     assert!(bad(json!({"action": "find", "title": "Ada", "timeout_ms": 60_001})).contains("at most 60000"));
     assert!(Request::parse(&json!({"action": "clear_all"})).is_ok());
+    assert!(bad(json!({"action": "find", "title": "Ada", "absent": true})).contains("are for wait"));
+    assert!(bad(json!({"action": "wait", "cursor": "f3|"})).contains("notifications_watch"));
+    assert!(bad(json!({"action": "wait", "timeout_ms": 300_001})).contains("at most 300000"));
+    assert!(Request::parse(&json!({"action": "wait", "absent": true, "timeout_ms": 300_000})).is_ok());
 }
 
 #[test]
@@ -321,6 +379,14 @@ fn android_dismisses_by_the_reader_or_a_swipe_and_reads_it_gone() {
 }
 
 #[test]
+fn android_closes_a_shade_the_readers_action_leaves_open() {
+    let mut f = Phone { keeps_shade: true, ..Phone::showing(&TWO) };
+    let r = f.call(json!({"action": "dismiss", "title": "Ada"})).expect("gone");
+    assert_eq!((f.open, r.get("warning")), (false, None));
+    assert_eq!(f.methods(), ["global_action", "act", "global_action", "exec"]);
+}
+
+#[test]
 fn android_opens_a_group_for_its_child() {
     let mut f = Phone { grouped: vec!["Ada", "Bob"], ..Phone::showing(&TWO) };
     f.call(json!({"action": "dismiss", "title": "Bob"})).expect("gone");
@@ -349,23 +415,23 @@ fn android_clears_what_can_be_cleared() {
 #[test]
 fn ios_lists_notification_center_and_puts_it_away() {
     let mut f = Phone { grouped: vec!["Ada"], ..iphone(&TWO) };
-    let r = list_ios(&mut f, &json!({"device": "d", "bundle_id": "a.chat"})).expect("rows");
+    let r = drawn(&mut f, &json!({"device": "d", "bundle_id": "a.chat"})).expect("rows");
     assert_eq!(r["notifications"][0], json!({"app": "CHAT", "title": "Ada", "text": "Lunch?", "time": "now", "stacked": true}));
     assert_eq!((&r["count"], &r["backend_used"], f.open), (&json!(2), &json!("native"), false));
     assert_eq!(f.methods(), ["apps", "global_action", "swipe", "button"]);
-    let none = list_ios(&mut f, &json!({"device": "d", "bundle_id": "a.chat.beta"})).expect("no rows");
+    let none = drawn(&mut f, &json!({"device": "d", "bundle_id": "a.chat.beta"})).expect("no rows");
     assert_eq!(none["count"], 0);
-    assert!(list_ios(&mut f, &json!({"device": "d", "bundle_id": "a.none"})).expect_err("unknown").contains("isn't installed"));
-    let e = list_ios(&mut Phone { locked: true, ..iphone(&TWO) }, &json!({"device": "d"})).expect_err("locked");
+    assert!(drawn(&mut f, &json!({"device": "d", "bundle_id": "a.none"})).expect_err("unknown").contains("isn't installed"));
+    let e = drawn(&mut Phone { locked: true, ..iphone(&TWO) }, &json!({"device": "d"})).expect_err("locked");
     assert!(e.contains("the device is locked"), "{e}");
 }
 
 #[test]
 fn ios_asks_again_when_a_banner_took_the_swipe() {
     let mut f = Phone { banner: 5_000, ..iphone(&TWO) };
-    assert_eq!(list_ios(&mut f, &json!({"device": "d"})).expect("rows")["count"], 2);
+    assert_eq!(drawn(&mut f, &json!({"device": "d"})).expect("rows")["count"], 2);
     assert_eq!(f.methods()[..3], ["global_action", "global_action", "global_action"]);
-    let e = list_ios(&mut Phone { banner: u64::MAX, ..iphone(&TWO) }, &json!({"device": "d"})).expect_err("never opens");
+    let e = drawn(&mut Phone { banner: u64::MAX, ..iphone(&TWO) }, &json!({"device": "d"})).expect_err("never opens");
     assert!(e.contains("the screen doesn't show them"), "{e}");
 }
 
@@ -375,13 +441,11 @@ fn ios_taps_through_a_stack_and_the_open_button() {
     let r = f.call(json!({"action": "tap", "title": "Bob", "timeout_ms": 100})).expect("opened");
     assert_eq!((&r["notification"]["text"], f.open), (&json!("Ship it"), false));
     // Open, the stack, the row, its Open button; the app is in front, so no Home.
-    assert_eq!(f.methods(), ["global_action", "act", "act", "act"]);
-    // A row whose key changed under the first tap is read again.
+    assert_eq!(f.methods(), ["global_action", "act", "act", "tap"]);
+    // A row whose key changed under the first click is read again, and touched.
     let mut f = Phone { grouped: vec!["Ada", "Bob"], moved: true, ..iphone(&TWO) };
     f.call(json!({"action": "tap", "title": "Ada"})).expect("opened");
-    assert_eq!(f.methods(), ["global_action", "act", "act", "act", "act"]);
-    let e = Phone { stuck: true, ..iphone(&TWO) }.call(json!({"action": "find", "key": "k"})).expect_err("no keys");
-    assert!(e.contains("`key` is Android's"), "{e}");
+    assert_eq!(f.methods(), ["global_action", "act", "tap", "act", "tap"]);
 }
 
 #[test]
@@ -390,7 +454,7 @@ fn ios_dismisses_clears_and_replies() {
     f.call(json!({"action": "dismiss", "contains": "lunch"})).expect("gone");
     assert_eq!((f.notes.len(), f.open), (1, false));
     let e = Phone { stuck: true, ..iphone(&TWO) }.call(json!({"action": "dismiss", "title": "Ada"})).expect_err("stays");
-    assert!(e.contains("still shows it"), "{e}");
+    assert!(e.contains("still lists it"), "{e}");
     let mut f = iphone(&TWO);
     let r = f.call(json!({"action": "clear_all"})).expect("cleared");
     assert_eq!((r["cleared"].as_array().map(Vec::len), f.notes.len(), f.open), (Some(2), 0, false));
@@ -399,4 +463,195 @@ fn ios_dismisses_clears_and_replies() {
     assert_eq!((&r["button"], f.typed.as_deref(), f.field, f.open), (&json!("Reply"), Some("At noon"), false, false));
     let e = iphone(&TWO).call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("no such button");
     assert!(e.contains("no button `Archive`; it shows Reply"), "{e}");
+}
+
+/// iOS 27: a hold only draws the row aside, and View opens the reply's field with no Reply button.
+#[test]
+fn ios_replies_through_view_where_a_hold_opens_nothing() {
+    let mut f = Phone { views: true, ..iphone(&TWO) };
+    let r = f.call(json!({"action": "reply", "title": "Bob", "reply": "At noon"})).expect("sent");
+    assert_eq!((r.get("button"), f.typed.as_deref(), f.field, f.open), (None, Some("At noon"), false, false));
+    // Notification Center, the hold, the swipe, View, the text, Send, Home.
+    assert_eq!(f.methods(), ["global_action", "act", "swipe", "act", "act", "tap", "button"]);
+    let e = Phone { views: true, ..iphone(&TWO) }.call(json!({"action": "tap", "title": "Ada", "button": "Archive"})).expect_err("none");
+    assert!(e.contains("no button `Archive`"), "{e}");
+}
+
+/// Three of an app's notifications whose own title and text are a count (#5637): the summary, a
+/// conversation and an inbox.
+struct Styled(Phone);
+
+fn styled() -> Vec<Value> {
+    let note = |key: &str, summary: bool, more: Value| {
+        let mut n = json!({"key": key, "bundle_id": "a.shop", "title": "1 new update", "text": "ada@example.com", "clearable": true,
+            "group_summary": summary, "actions": [], "big_text": null, "lines": [], "conversation_title": null, "entries": []});
+        n.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+        n
+    };
+    let said =
+        json!([{"sender": "Bo", "text": "Order 5518 is packed"}, {"sender": "Ada Lovelace", "text": "Order 5519 is out for delivery"}]);
+    vec![
+        note("g", true, json!({})),
+        note("chat", false, json!({"entries": said})),
+        note("inbox", false, json!({"lines": ["Order 5520 is late"]})),
+    ]
+}
+
+impl Io for Styled {
+    fn observe(&mut self) -> Result<Value, String> {
+        self.0.observe()
+    }
+    fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
+        if method == "notifications" {
+            // The conversation goes when its row does.
+            let all = styled().into_iter().filter(|n| n["key"] != "chat" || self.0.notes.iter().any(|n| n.0 == "Ada Lovelace"));
+            return Ok(json!({"notifications": all.collect::<Vec<_>>(), "backend_used": "native"}));
+        }
+        self.0.send(method, call)
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.0.now
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.now += ms;
+    }
+    fn canceled(&mut self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn android_finds_and_acts_on_what_a_style_draws() {
+    let shown: [(&str, &str); 2] = [("1 new update", "ada@example.com"), ("Ada Lovelace", "Order 5519 is out for delivery")];
+    let mut f = Styled(Phone::showing(&shown));
+    let mut call = |p: Value| {
+        let req = Request::parse(&p).expect("reads");
+        run(&mut f, Platform::Android, &p, &req).map(|v| (v, f.0.notes.len()))
+    };
+    for (contains, key) in [("5519", "chat"), ("ada lovelace", "chat"), ("5518", "chat"), ("5520", "inbox")] {
+        let (r, _) = call(json!({"action": "find", "contains": contains})).expect(contains);
+        assert_eq!(r["notification"]["key"], key, "{contains}");
+    }
+    let e = call(json!({"action": "find", "contains": "9999", "timeout_ms": 200})).expect_err("none");
+    assert!(e.contains("`1 new update` (`Ada Lovelace: Order 5519 is out for delivery`)") && e.contains("(`Order 5520 is late`)"), "{e}");
+    // The row that reads as another's title and text is not the inbox's.
+    let e = call(json!({"action": "tap", "contains": "5520"})).expect_err("no row of its own");
+    assert!(e.contains("the shade shows no row for it"), "{e}");
+    let (_, left) = call(json!({"action": "dismiss", "contains": "5519"})).expect("dismissed");
+    assert_eq!(left, 1, "its own row, not the one that shows the count");
+}
+
+/// #5630: one that was there doesn't end a wait, in the shade or by the call's start.
+#[test]
+fn android_waits_for_an_arrival_and_not_for_one_that_was_there() {
+    let arriving =
+        |at, note: (&'static str, &'static str)| Phone { later: Some((at, (note.0, note.1, true, &[]))), ..Phone::showing(&TWO) };
+    let mut f = arriving(1_200, ("Ada K", "Late"));
+    let r = f.call(json!({"action": "wait", "contains": "Ada"})).expect("arrives");
+    assert_eq!((&r["action"], &r["notification"]["text"], f.open), (&json!("wait"), &json!("Late"), false));
+    assert!(r["waited_ms"].as_u64().is_some_and(|w| (1_200..2_000).contains(&w)) && f.methods().is_empty(), "{r}");
+    // From a cursor taken before it came: at once, however long ago that was.
+    let before = Phone::showing(&TWO).call(json!({"action": "wait", "absent": true, "timeout_ms": 0})).expect("none")["cursor"].clone();
+    let mut f = Phone::showing(&[TWO[0], TWO[1], ("Eve", "Hi")]);
+    let r = f.call(json!({"action": "wait", "cursor": before})).expect("since then");
+    assert_eq!((&r["notification"]["title"], &r["waited_ms"]), (&json!("Eve"), &json!(0)));
+    let r = f.call(json!({"action": "wait", "cursor": r["cursor"], "timeout_ms": 0})).expect_err("nothing since that one");
+    assert!(r.contains("arrived since the cursor: none"), "{r}");
+    // The same key posted again, as a chat's next message.
+    let r = Phone::showing(&[TWO[0], ("Bob", "Ship it now")]).call(json!({"action": "wait", "title": "Bob", "cursor": before}));
+    assert_eq!(r.expect("again")["notification"]["text"], "Ship it now");
+    let e = arriving(700, ("Eve", "Hi")).call(json!({"action": "wait", "title": "Ada", "timeout_ms": 1_000})).expect_err("only Eve");
+    assert!(e.contains("no notification matched in 1000 ms") && e.contains("the call: `Eve`"), "{e}");
+}
+
+#[test]
+fn android_waits_for_none_to_arrive() {
+    let ask = json!({"action": "wait", "absent": true, "contains": "sync", "timeout_ms": 3_000});
+    let later = |note| Phone { later: Some((800, note)), ..Phone::showing(&[("Sync", "Old")]) };
+    let mut f = later(("Eve", "Hi", true, &[]));
+    let r = f.call(ask.clone()).expect("another one");
+    assert_eq!((&r["absent"], &r["waited_ms"], r.get("notification")), (&json!(true), &json!(3_000), None));
+    let e = later(("Sync now", "Done", true, &[])).call(ask).expect_err("arrived");
+    assert!(e.contains("arrived after 1000 ms: `Sync now` of a.chat, key `0|a.chat|Sync now`"), "{e}");
+}
+
+/// The shade takes taps until it has slid away, so a call that closed it answers after that.
+#[test]
+fn a_closed_shade_is_waited_for() {
+    // The first read finds the shade closed, and sliding away from an earlier call.
+    let mut f = Phone { sliding: 6, ..Phone::showing(&[("Ada", "Lunch at noon?")]) };
+    f.call(json!({"action": "dismiss", "title": "Ada"})).expect("gone");
+    assert_eq!((f.open, f.sliding), (false, 0));
+}
+
+#[test]
+fn ios_finds_and_waits_by_key_with_nothing_on_the_screen() {
+    // Locked too.
+    let mut f = Phone { locked: true, later: Some((900, ("Eve", "Hi", true, &[]))), ..iphone(&TWO) };
+    let r = f.call(json!({"action": "find", "key": "ios|a.chat|Bob"})).expect("listed");
+    assert_eq!((&r["notification"]["title"], f.methods()), (&json!("Bob"), vec![]));
+    assert_eq!(r["source"], "store");
+    let r = f.call(json!({"action": "wait", "bundle_id": "a.chat"})).expect("arrives");
+    assert_eq!((&r["notification"]["key"], f.methods()), (&json!("ios|a.chat|Eve"), vec![]));
+    let r = f.call(json!({"action": "wait", "absent": true, "cursor": r["cursor"], "timeout_ms": 600})).expect("none since");
+    assert_eq!(r["absent"], true);
+}
+
+#[test]
+fn ios_acts_on_a_locked_device_only_when_told_to_unlock_it() {
+    let dismiss = |unlock: bool| json!({"action": "dismiss", "key": "ios|a.chat|Ada", "unlock": unlock});
+    let mut f = Phone { locked: true, ..iphone(&TWO) };
+    let e = f.call(dismiss(false)).expect_err("locked");
+    assert!(e.contains("`unlock: true` unlocks it first") && f.methods().is_empty() && f.notes.len() == 2, "{e}");
+    let r = f.call(dismiss(true)).expect("dismissed");
+    assert_eq!((&r["locked"], f.locked, f.notes.len()), (&json!(true), false, 1));
+    assert_eq!(f.call(json!({"action": "dismiss", "title": "Bob", "unlock": true})).expect("unlocked already").get("locked"), None);
+    assert!(f.call(json!({"action": "find", "title": "Bob", "unlock": true})).expect_err("not for find").contains("`unlock` is for"));
+    let e = Phone::showing(&TWO).call(dismiss(true)).expect_err("Android");
+    assert!(e.contains("`unlock` is iOS's"), "{e}");
+}
+
+/// Without the store, what Notification Center draws is acted on, and nothing has a key.
+#[test]
+fn ios_goes_by_what_is_drawn_without_a_store() {
+    let storeless = || Phone { storeless: true, grouped: vec!["Ada", "Bob"], ..iphone(&TWO) };
+    let mut f = storeless();
+    let r = f.call(json!({"action": "tap", "title": "Bob", "timeout_ms": 100})).expect("opened");
+    assert_eq!((&r["notification"]["app"], &r["source"], f.open), (&json!("CHAT"), &json!("screen"), false));
+    assert!(r["fallback_reason"].as_str().is_some_and(|why| why.contains("couldn't be read")), "{r}");
+    let r = storeless().call(json!({"action": "clear_all"})).expect("cleared");
+    assert_eq!(r["kept"], 0);
+    for p in [json!({"action": "find", "key": "k"}), json!({"action": "wait"})] {
+        assert!(storeless().call(p).expect_err("needs the store").contains("couldn't be read"));
+    }
+}
+
+#[test]
+fn source_is_store_or_screen_and_ioss_own() {
+    let asks = |platform, source: &str| from_screen(platform, &json!({"source": source}));
+    assert_eq!((asks(Platform::Ios, "screen"), asks(Platform::Ios, "store")), (Ok(true), Ok(false)));
+    assert_eq!(from_screen(Platform::Android, &json!({})), Ok(false));
+    assert!(asks(Platform::Ios, "shade").expect_err("no such one").contains("not `shade`"));
+    assert!(asks(Platform::Android, "screen").expect_err("Android").contains("iOS's"));
+    assert_eq!(list_drawn(&mut iphone(&TWO), &json!({"device": "d"}), None).expect("rows").get("fallback_reason"), None);
+}
+
+#[test]
+fn a_stack_that_takes_no_click_is_touched() {
+    for storeless in [false, true] {
+        let mut f = Phone { grouped: vec!["Ada", "Bob"], deaf: true, storeless, ..iphone(&TWO) };
+        f.call(json!({"action": "dismiss", "title": "Ada"})).expect("dismissed");
+        assert_eq!((f.notes.len(), f.notes[0].0), (1, "Bob"), "{:?}", f.sent);
+        // The middle of the stack.
+        assert!(f.sent.iter().any(|(m, c)| m == "tap" && (&c["x"], &c["y"]) == (&json!(200), &json!(245))), "{:?}", f.sent);
+    }
+}
+
+#[test]
+fn the_lock_screen_sliding_away_is_no_open_notification_center() {
+    let mut f = Phone { locked: true, leaving: 4, ..iphone(&TWO) };
+    f.call(json!({"action": "dismiss", "title": "Ada", "unlock": true})).expect("dismissed");
+    assert_eq!((f.notes.len(), f.notes[0].0), (1, "Bob"));
+    let opened = f.sent.iter().position(|(m, c)| m == "global_action" && c["action"] == "notifications").expect("opened");
+    assert!(f.sent[..opened].iter().all(|(m, _)| m != "swipe"), "{:?}", f.sent);
 }

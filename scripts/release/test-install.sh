@@ -80,6 +80,8 @@ run() { # home, args...
   out=$(env -i PATH="$stubs:/usr/bin:/bin" HOME="$home" SHELL=/bin/bash TMPDIR="$work" \
     ${SIMEE_VERSION+SIMEE_VERSION="$SIMEE_VERSION"} \
     ${SIMEE_RELEASE_URL+SIMEE_RELEASE_URL="$SIMEE_RELEASE_URL"} \
+    ${SIMEE_INSTALL_DIR+SIMEE_INSTALL_DIR="$SIMEE_INSTALL_DIR"} \
+    ${SIMEE_DOWNLOAD_DIR+SIMEE_DOWNLOAD_DIR="$SIMEE_DOWNLOAD_DIR"} \
     ${SIMEE_INSTALL_OS+SIMEE_INSTALL_OS="$SIMEE_INSTALL_OS"} \
     ${SIMEE_INSTALL_ARCH+SIMEE_INSTALL_ARCH="$SIMEE_INSTALL_ARCH"} \
     ${FAKE_UID+FAKE_UID="$FAKE_UID"} ${FAKE_QUARANTINED+FAKE_QUARANTINED=1} \
@@ -130,6 +132,57 @@ check "--no-modify-path says how to put it on PATH" "$(is contains "$out" ". \"$
 check "  and the file it names exists" "$(is test -f "$h/tools/simee-env.sh")"
 envpath=$(env -i PATH=/usr/bin:/bin sh -c ". \"$h/tools/simee-env.sh\"; echo \$PATH")
 check "  and sourcing it puts the directory on PATH" "$(is test "$envpath" = "$h/tools:/usr/bin:/bin")"
+
+# SIMEE_INSTALL_DIR is --prefix as a variable, and --prefix wins over it (#5611).
+h=$work/home-var
+export SIMEE_INSTALL_DIR=$h/by-var
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path
+check "SIMEE_INSTALL_DIR installs there" "$(is test -x "$h/by-var/simee" -a ! -e "$h/.simee")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/by-flag"
+check "--prefix wins over it" "$(is test -x "$h/by-flag/simee")"
+unset SIMEE_INSTALL_DIR
+check "nothing unpacked is left behind" "$(is test -z "$(find "$h/by-var" "$h/by-flag" -name '.install.??????')")"
+
+# SIMEE_DOWNLOAD_DIR keeps the archive, and the next install needs no network (#5611).
+h=$work/home-kept
+kept=$h/downloads/simee/simee-v1.0.0-$linux.tar.gz
+export SIMEE_DOWNLOAD_DIR=$h/downloads
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/a"
+check "the archive and its .sha256 are kept" "$(is test -f "$kept" -a -f "$kept.sha256")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/nowhere run "$h" --no-setup --no-modify-path --prefix "$h/b"
+check "a kept archive installs with nothing to download from" "$(is test "$rc" -eq 0 -a -x "$h/b/simee")"
+echo damaged >>"$kept"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/nowhere run "$h" --no-setup --no-modify-path --prefix "$h/c"
+check "a damaged kept archive is not installed" "$(is test "$rc" -ne 0 -a ! -e "$h/c")"
+SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/c"
+check "  and is downloaded again" "$(is test "$rc" -eq 0 -a -x "$h/c/simee")"
+check "  which mends the kept one" "$(is cmp -s "$kept" "$work/r1/${kept##*/}")"
+unset SIMEE_DOWNLOAD_DIR
+
+# Another install holding .install.lock is waited for.
+if command -v flock >/dev/null; then hold=(flock 9); else hold=(lockf -s 9); fi
+h=$work/home-lock
+mkdir -p "$h/bin"
+if (exec 9>>"$h/bin/.install.lock" && "${hold[@]}") 2>/dev/null; then
+  (
+    exec 9>>"$h/bin/.install.lock"
+    "${hold[@]}"
+    touch "$h/held"
+    sleep 2
+    touch "$h/released"
+  ) &
+  for _ in $(seq 100); do
+    [ -e "$h/held" ] && break
+    sleep 0.1
+  done
+  SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup --no-modify-path --prefix "$h/bin"
+  check "waits for another install, then installs" "$(is test "$rc" -eq 0 -a -e "$h/released" -a -x "$h/bin/simee")"
+  check "  and says it waits" "$(is contains "$out" "waiting for another install")"
+  wait
+else
+  echo "skip: no flock command that takes a descriptor"
+fi
+
 h=$work/home3
 SIMEE_VERSION=v1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-modify-path
 check "a release without setup still installs (exit 0)" "$(is test "$rc" -eq 0)"
@@ -153,6 +206,20 @@ SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/bad run "$h" --no-setup
 check "an empty .sha256 fails" "$(is test "$rc" -ne 0 -a ! -e "$h/.simee")"
 SIMEE_VERSION=9.9.9 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup
 check "a missing archive fails, naming it" "$(is contains "$out" "couldn't download file://$work/r1/simee-v9.9.9-$linux.tar.gz")"
+
+# macOS 27.3.1's curl exits 0 after its last retry failed (#5645), with nothing saved or a part.
+for left in nothing part; do
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+[ $left = nothing ] || printf part >"\$out"
+exit 0
+EOF
+  chmod +x "$stubs/curl"
+  SIMEE_VERSION=1.0.0 SIMEE_RELEASE_URL=file://$work/r1 run "$h" --no-setup
+  check "a curl that exits 0 and saves $left fails" "$(is test "$rc" -ne 0 -a ! -e "$h/.simee")"
+done
+rm "$stubs/curl"
 
 # Hosts with no build, each refused with the reason.
 refused() { # os, arch, expected text

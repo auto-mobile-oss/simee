@@ -1137,8 +1137,8 @@ pub(crate) mod tests {
     }
 
     /// Allocates, fills and frees `n` blocks of `size`, then lets the clearing thread finish:
-    /// returns the area's resident bytes with the blocks full and after they were cleared. Unix
-    /// only: `GuestRam::resident` has no Windows reading yet.
+    /// returns the bytes of host memory the area holds with the blocks full and after they were cleared.
+    /// Unix only: `GuestRam::held` has no Windows reading yet.
     #[cfg(unix)]
     fn churn(clearer: bool, n: u64, size: u64) -> (u64, u64, Arc<GuestRam>) {
         let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
@@ -1148,12 +1148,12 @@ pub(crate) mod tests {
         for &off in &blocks {
             area.write(AREA + off, &vec![0x5a; size as usize]).expect("fill");
         }
-        let full = area.resident(AREA, area.len()).expect("resident");
+        let full = area.held(AREA, area.len()).expect("held");
         for &off in &blocks {
             assert!(unblock(&d, off));
         }
         d.settle();
-        let cleared = area.resident(AREA, area.len()).expect("resident");
+        let cleared = area.held(AREA, area.len()).expect("held");
         (full, cleared, area)
     }
 
@@ -1181,7 +1181,7 @@ pub(crate) mod tests {
         a.write(AREA, &vec![0x77; 4 << 20]).expect("fill");
         clear(&a, 0x1000, (2 << 20) + 0x1000);
         // Measured before reading the run back, which commits pages again.
-        let resident = a.resident(AREA, 4 << 20).expect("resident");
+        let resident = a.held(AREA, 4 << 20).expect("held");
         assert!(resident <= (2 << 20) + 2 * DISCARD_GRANULE, "inner pages released: {resident:#x}");
         assert!(reads_zero(&a, 0x1000, (2 << 20) + 0x1000));
         let mut edge = [0u8; 2];

@@ -19,11 +19,12 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sim_core::curl_retry;
 
 /// Apple's public runtime catalog; answers without authentication.
 pub const CATALOG_URL: &str = "https://devimages-cdn.apple.com/downloads/xcode/simulators/index2.dvtdownloadableindex";
@@ -316,14 +317,23 @@ impl Default for Curl {
     }
 }
 
-impl Fetch for Curl {
-    fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
-        url_allowed(url)?;
+impl Curl {
+    /// One try: how curl ended and what it said. `Err` is what no other try would change.
+    fn once(
+        &self,
+        url: &str,
+        dest: &Path,
+        max: u64,
+        http1: bool,
+        canceled: &dyn Fn() -> bool,
+        progress: &dyn Fn(u64),
+    ) -> Result<(ExitStatus, String), String> {
         let mut child = Command::new(&self.program)
             // `--proto-redir`: a redirect may only go to https. `--max-filesize` stops a server
             // that announces too much; the watch below stops one that doesn't.
             .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=http,https", "--proto-redir", "=https"])
-            .args(["--retry", "3", "--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--output"])
+            .args(http1.then_some("--http1.1"))
+            .args(["--connect-timeout", "30", "--continue-at", "-", "--max-filesize", &max.to_string(), "--output"])
             .arg(dest)
             .arg("--")
             .arg(url)
@@ -348,11 +358,7 @@ impl Fetch for Curl {
                         let _ = std::fs::remove_file(dest);
                         return Err(format!("{} sent more than the {max} bytes allowed", redact(url)));
                     }
-                    return if status.success() {
-                        Ok(())
-                    } else {
-                        Err(format!("fetching {}: {}: {}", redact(url), status, err.trim().replace(url, redact(url))))
-                    };
+                    return Ok((status, err));
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -372,6 +378,32 @@ impl Fetch for Curl {
             }
             progress(size);
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Fetch for Curl {
+    fn get(&self, url: &str, dest: &Path, max: u64, canceled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<(), String> {
+        url_allowed(url)?;
+        let (mut retried, mut http1) = (0, false);
+        loop {
+            let (status, err) = self.once(url, dest, max, http1, canceled, progress)?;
+            // The caller checks what is in the file: curl's exit code is no proof that it is whole (#5645).
+            if status.success() {
+                return if dest.is_file() { Ok(()) } else { Err(format!("fetching {}: curl saved nothing", redact(url))) };
+            }
+            let Some(again) = curl_retry::retry(status.code(), curl_retry::http_status(&err), retried) else {
+                return Err(format!("fetching {}: {}: {}", redact(url), status, err.trim().replace(url, redact(url))));
+            };
+            retried += 1;
+            http1 |= again.http1;
+            let end = Instant::now() + again.delay;
+            while Instant::now() < end {
+                if canceled() {
+                    return Err("canceled".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }

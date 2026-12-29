@@ -301,13 +301,12 @@ fn in_set<T>(s: &mut Session, set: Option<String>, f: impl FnOnce(&mut Session) 
     out
 }
 
-/// Says on stderr which of [`settle`]'s rows failed: a restore no caller answers for (the
+/// Logs which of [`settle`]'s rows failed: a restore no caller answers for (the
 /// maintainer's, one settled before another call, an exiting server's) is otherwise lost.
 pub(crate) fn log_failed(rows: &[Value]) {
-    use std::io::Write as _;
     for row in rows {
         if let Some(error) = row["error"].as_str() {
-            let _ = writeln!(std::io::stderr(), "simee: {}: {} wasn't put back: {error}", row["device"], row["restored"]);
+            sim_core::serve_log::warn("sim_api", &format!("simee: {}: {} wasn't put back: {error}", row["device"], row["restored"]));
         }
     }
 }
@@ -411,7 +410,10 @@ pub(crate) fn restore_on_exit(make: impl FnOnce() -> Session + Send + 'static) {
         let _ = done.send(());
     });
     if spawned.is_err() || finished.recv_timeout(EXIT_LIMIT).is_err() {
-        sim_api_core::say!("simee: stopped before every device had its settings back ({} s)", EXIT_LIMIT.as_secs());
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: stopped before every device had its settings back ({} s)", EXIT_LIMIT.as_secs()),
+        );
     }
 }
 

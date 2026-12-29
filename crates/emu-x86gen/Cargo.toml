@@ -24,5 +24,9 @@ emu-x86math.workspace = true
 # What a host instruction reads and writes, to check the emitted ones by rules.
 iced-x86.workspace = true
 
+[features]
+# Tests make up what only this crate may make: a unit with any code. Never in a build that ships.
+forge = []
+
 [lints]
 workspace = true

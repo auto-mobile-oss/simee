@@ -5,7 +5,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups. Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?, brief?; iOS: set?. Toolsets: core, lifecycle.",
+      "description": "List devices, their links and `lease` (its holder, or null); an AVD this host can't boot has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 allows old ones); `brief` skips lookups. Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?, brief?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "booted": {
@@ -95,7 +95,7 @@
             "golden": {
               "properties": {
                 "created_unix": {
-                  "type": "number"
+                  "type": "integer"
                 },
                 "runtime": {
                   "type": "string"
@@ -117,6 +117,31 @@
                 "created_unix"
               ],
               "type": "object"
+            },
+            "lease": {
+              "properties": {
+                "expires_in_s": {
+                  "type": "integer"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "persist": {
+                  "type": "boolean"
+                },
+                "session": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "owner",
+                "expires_in_s",
+                "persist"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "links": {
               "items": {
@@ -206,7 +231,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -224,6 +249,14 @@
           "audio": {
             "default": false,
             "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "balloon": {
             "type": "boolean"
@@ -334,13 +367,13 @@
               "predicted": {
                 "properties": {
                   "admissible": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "boot_cpu_pct": {
                     "type": "number"
                   },
                   "boot_memory_bytes": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "costs": {
                     "items": {
@@ -348,14 +381,20 @@
                     },
                     "type": "array"
                   },
+                  "cpu_idle_pct": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
                   "devices": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "idle_cpu_pct": {
                     "type": "number"
                   },
                   "idle_memory_bytes": {
-                    "type": "number"
+                    "type": "integer"
                   },
                   "load": {
                     "type": [
@@ -454,7 +493,7 @@
             "type": "object"
           },
           "procs": {
-            "type": "number"
+            "type": "integer"
           },
           "profile": {
             "type": "object"
@@ -486,7 +525,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. Android: writes the guest's files out first, up to 5 s (sync: false skips it); synced: false, sync_error: it couldn't. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how many), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; Android: sync?; iOS: backend?(auto|native|stock), set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -517,6 +556,9 @@
           },
           "set": {
             "type": "string"
+          },
+          "sync": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -537,10 +579,16 @@
             "type": "string"
           },
           "killed": {
-            "type": "number"
+            "type": "integer"
           },
           "swept": {
-            "type": "number"
+            "type": "integer"
+          },
+          "sync_error": {
+            "type": "string"
+          },
+          "synced": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -605,7 +653,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "The screen as a full-size PNG by default. To read it, use max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as a PNG. To read it: max_size 1024 and format jpeg. width and height are the full size; resizing adds image_width, image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car|<key>), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw|hash), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -697,6 +745,12 @@
           "image_width": {
             "type": "number"
           },
+          "path": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
           "width": {
             "type": "number"
           }
@@ -716,7 +770,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. ensure_checked taps a toggle not in that state and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -816,6 +870,9 @@
       "name": "tap",
       "outputSchema": {
         "properties": {
+          "after_launch": {
+            "type": "object"
+          },
           "backend_used": {
             "type": "string"
           },
@@ -846,7 +903,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that shows, else an error. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "at": {
@@ -984,7 +1041,7 @@
             "type": "string"
           },
           "elapsed_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "element": {
             "type": "object"
@@ -996,13 +1053,13 @@
             "type": "boolean"
           },
           "moved_swipes": {
-            "type": "number"
+            "type": "integer"
           },
           "reached_end": {
             "type": "boolean"
           },
           "swipes": {
-            "type": "number"
+            "type": "integer"
           },
           "target": {
             "type": "object"
@@ -1232,7 +1289,7 @@
             "type": "string"
           },
           "settle_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "warning": {
             "type": "string"
@@ -1249,7 +1306,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "android_keycode": {
@@ -1331,11 +1388,11 @@
             "type": "string"
           },
           "hold_ms": {
-            "type": "number"
+            "type": "integer"
           },
           "keycodes": {
             "items": {
-              "type": "number"
+              "type": "integer"
             },
             "type": "array"
           },
@@ -1360,7 +1417,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?. Toolsets: core, apps.",
+      "description": "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". secret: only its host is logged. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url, bundle_id?, secret?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "accept_prompt": {
@@ -1399,6 +1456,9 @@
             ],
             "type": "string"
           },
+          "secret": {
+            "type": "boolean"
+          },
           "set": {
             "type": "string"
           },
@@ -1425,7 +1485,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data): an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped, reason}); reset_data clears its data too, and with `existing` (an installed app's id) needs no build. signing_sha256: the certificates it must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true`, or `existing` with `reset_data` for an app this client's own session didn't install: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "allow_destructive_recovery": {
@@ -1611,7 +1671,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?. Toolsets: core, apps.",
+      "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "activity": {
@@ -1717,7 +1777,7 @@
           },
           "pid": {
             "type": [
-              "number",
+              "integer",
               "null"
             ]
           }
@@ -1876,7 +1936,7 @@
                 "type": "string"
               },
               "installed": {
-                "type": "number"
+                "type": "integer"
               }
             },
             "required": [
@@ -2033,7 +2093,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (comma-separated), min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -2325,6 +2385,32 @@
               "runner"
             ],
             "type": "object"
+          },
+          "disk_full": {
+            "items": {
+              "properties": {
+                "disk": {
+                  "type": "string"
+                },
+                "image": {
+                  "type": "string"
+                },
+                "seconds": {
+                  "type": "integer"
+                },
+                "writes": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "disk",
+                "writes",
+                "seconds",
+                "image"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "input": {
             "type": [

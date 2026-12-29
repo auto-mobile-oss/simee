@@ -29,6 +29,8 @@ enum Ty {
     Bool,
     /// An object whose values are strings (an environment).
     StrMap,
+    /// An object whose values are whole numbers (a limit per form factor).
+    IntMap,
     /// Any object.
     Obj,
     /// An array of objects.
@@ -73,6 +75,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // integrity (#2514).
         "preset" if method == "integrity" => Str,
         "signals" if method == "integrity" => Obj,
+        // pool_set (#2466): how far a member goes after a session.
+        "reset" if method == "pool_set" => Str,
         "reset" if method == "integrity" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         // An app's screens (#4035).
@@ -147,7 +151,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "if_changed" if method == "install" => Bool,
         "if_changed" => Str,
         "params" if method.starts_with("db_") => Obj,
-        "snapshot" | "stop_app" => Bool,
+        "snapshot" | "stop_app" | "core_data" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
@@ -166,9 +170,21 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "patch" => Objects,
         "base_revision" | "after_sequence" | "advance_time_ms" => Int,
         "event" | "call" | "icon" if method == "prototype" => Str,
+        // An asset's id, a color, and the template APK's path.
+        "icon" | "icon_background" | "template" if method == "prototype_stamp" => Str,
         "data" | "outcome" if method == "prototype" => Obj,
-        "assets" if method == "prototype" => Objects,
+        "assets" if matches!(method, "prototype" | "prototype_export" | "prototype_stamp") => Objects,
+        // Its device media items (#4055): what to do, host files, a `/data` pointer.
+        "files" if method == "prototype" => Strings,
+        "into" if method == "prototype" => Str,
         "pin" if method == "prototype" => Bool,
+        // Its mock backends (#2532): definitions by id; one's id and definition; a room and the frame said in it.
+        "mock_backends" => Obj,
+        "backend_id" | "room" if method == "prototype" => Str,
+        "definition" | "frame" if method == "prototype" => Doc,
+        // A device frame's id.
+        "frame" if method == "prototype_export" => Str,
+        "revision" if method == "prototype_export" => Int,
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
@@ -240,8 +256,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
-        "android" | "ios" if method == "farm_ceiling" => Int,
-        "by_form_factor" if method == "farm_ceiling" => Doc,
+        "android" | "ios" | "android_vcpus" | "android_boots" | "ios_boots" if method == "farm_ceiling" => Int,
+        "by_form_factor" if method == "farm_ceiling" => IntMap,
+        "sleep_hold" => Str,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
@@ -267,6 +284,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "buffer" | "regex" if method == "logs" => Str,
         // Android's kill and exec (#414)
         "force" => Bool,
+        // shutdown's write-out of the guest's files (#5618)
+        "sync" if matches!(method, "shutdown" | "shutdown_all") => Bool,
+        "within_s" => Int,
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
@@ -326,6 +346,15 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
             Str
         }
         "timeout_s" if method == "build_app" => Int,
+        // host_app (#4487): the APK, its activity, the steps, and what a run may use and take.
+        "apk" | "activity" | "system_image" if method == "host_app" => Str,
+        "steps" | "grant" if method == "host_app" => Strings,
+        // prototype_run (#4061): one object with one key per step.
+        "steps" if method == "prototype_run" => Objects,
+        "strict" | "install" | "sandbox" | "animations" if method == "host_app" => Bool,
+        "runtime" if method == "host_app" => Str,
+        "network" if method == "host_app" => Bool,
+        "timeout_s" if method == "host_app" => Int,
         // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
         "tests" | "classpath" if method == "host_test" => Strings,
         "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
@@ -337,22 +366,29 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
-        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        // pool_set, pool_drain, pool_delete (#2466): the settings, and the confirmations.
+        "requirements" if method == "pool_set" => Obj,
         "candidates" if method == "pool_set" => Strings,
         "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
         "park" if method == "pool_set" => Bool,
         // session_open, session_close, session_heartbeat, sessions (#3434): the requirement, a one-shot client and
         // its idle window (#5119), a session's id, closed ones too.
-        "requirements" if method == "session_open" => Obj,
+        "requirements" if matches!(method, "session_open" | "requirement_resolve") => Obj,
+        // Whether the open may make a device (#5918).
+        "create" if matches!(method, "session_open" | "requirement_resolve") => Str,
         "one_shot" if method == "session_open" => Bool,
         "idle_s" if method == "session_open" => Int,
-        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
+        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?, inline_token?}, served by `simee mcp --http`.
         "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
         // session_open's artifact directory (#4283): {dir, capture?}.
         "artifacts" if method == "session_open" => Obj,
-        "session" if matches!(method, "session_close" | "session_heartbeat") => Str,
+        "session" if matches!(method, "session_close" | "session_heartbeat" | "session_token" | "session_status" | "sessions") => Str,
+        // session_token (#5506): what narrows the session's first token, and how long the new one lasts.
+        "toolsets" | "tools_disabled" | "preauthorized" if method == "session_token" => Strings,
+        "ttl_s" if method == "session_token" => Int,
+        "inline_token" if method == "session_token" => Bool,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.
         "payload" if method == "sdk_request" => Obj,
@@ -384,6 +420,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
+        "allow_plaintext" => Bool,
         "fps" | "max_size" | "bitrate" => Int,
         // screenshot's format (#200): png, jpeg, raw, hash; and JPEG's quality.
         "format" => Str,
@@ -396,7 +433,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "title" if matches!(method, "notification" | "notification_post") => Str,
         // notification (#2471): part of a title or text, and the reply's text; notification_post's image file.
         "contains" | "reply" if method == "notification" => Str,
-        "picture" if method == "notification_post" => Str,
+        "absent" | "unlock" if method == "notification" => Bool,
+        "picture" | "importance" if method == "notification_post" => Str,
+        // Its buttons: {label, intent}.
+        "actions" if method == "notification_post" => Objects,
         "enabled" | "dnd_access" | "listener_access" => Bool,
         // getprop (#2474): the property names to read.
         "keys" if method == "getprop" => Strings,
@@ -434,6 +474,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "route" => Str,
         // `open_url`'s answer to iOS's "Open in <app>?" (#4472).
         "accept_prompt" => Bool,
+        // The URL carries a secret (#5518): `sim_core::redact::secret_url_field`'s methods.
+        "secret" => Bool,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "jobs" => Int,
         "user" if method == "install" => Doc,
@@ -463,6 +505,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "none" if method == "screen_lock" => Bool,
         // keystore (#2517): the KeyStore alias to delete.
         "alias" if method == "keystore" => Str,
+        // keychain_items (#2518): which items, by their attributes.
+        "class" | "account" | "server" | "group" if method == "keychain_items" => Str,
         "lock" if method == "rotate" => Bool,
         "user_rotation" => Int,
         "quality" => Int,
@@ -583,7 +627,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // fold on an iPhone Duo (#883): how the hinge moves.
         "motion" | "band" => Str,
         // rotate on an iPhone Duo (#3055): the hinge relay or a sweep.
-        "via" if method == "rotate" => Str,
+        "via" if matches!(method, "rotate" | "screen_reader_nav") => Str,
         "duration" => Num,
         "booted" | "companions" | "on" | "suppressed" | "undo" | "shaped" | "settle" | "settle_foreground" | "audio" | "mute" | "sizes"
         | "offline" | "proxy" | "face" | "foreground" | "eraser" | "folded" | "continuous" | "restart" | "stream" | "stop_stream"
@@ -618,6 +662,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "album" => Str,
         // add_files (#3047): downloads or documents.
         "location" if method == "add_files" => Str,
+        // add_files on iOS (#5589): photos, videos and other files too.
+        "any_type" => Bool,
         "free_mib" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
@@ -679,7 +725,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
         "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
-        "api" | "abi" => Str,
+        "api" => Doc,
+        "abi" => Str,
         "wait_secs" => Int,
         "confirm" => Bool,
         // tooling_install and create (#3029): the caller accepts the license of what is downloaded
@@ -696,7 +743,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // storage, reclaim and storage_mark (#1495)
         "kinds" => Strings,
         "unused_days" => Int,
-        "orphaned" | "broken" => Bool,
+        "orphaned" | "broken" | "errors" => Bool,
         // reclaim's trim (#2751)
         "trim" if method == "reclaim" => Bool,
         // reclaim's dedupe (#2750)
@@ -706,8 +753,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "xcode" => Str,
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
-        "explain" if method == "runtimes" => Bool,
-        "brief" if method == "devices" => Bool,
+        "explain" if matches!(method, "runtimes" | "runtimes_partial") => Bool,
+        "brief" if matches!(method, "devices" | "devices_partial") => Bool,
         "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
         // focus_navigate (#2522): the element to focus, and the most presses.
         "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
@@ -984,7 +1031,11 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
     ("button", &["display"]),
     ("mem_meminfo", &["app"]),
     ("prefs_read", &["app"]),
-    ("session_open", &["ttl_s"]),
+    ("session_open", &["ttl_s", crate::WITHIN]),
+    ("requirement_resolve", &[crate::WITHIN]),
+    ("plan_runs", &[crate::WITHIN]),
+    ("prototype_export", &[crate::WITHIN]),
+    ("farm_status", &[crate::WITHIN]),
 ];
 
 /// Refuses a parameter `method` doesn't take, with the closest one it does (`devicee` for `device`),
@@ -1157,7 +1208,7 @@ fn scene_output() -> Value {
         "properties": {
             "path": {"type": "string", "description": "the video file: .mp4 for h264 and hevc_main10, .mov for the ProRes codecs"},
             "frames_dir": {"type": "string", "description": "a directory for a PNG sequence (frame-000001.png, ...)"},
-            "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+            "fps": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
             "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
@@ -1184,6 +1235,7 @@ fn property(method: &str, param: &Param) -> Value {
         Some(Ty::Int) => json!({"type": "integer"}),
         Some(Ty::Bool) => json!({"type": "boolean"}),
         Some(Ty::StrMap) => json!({"type": "object", "additionalProperties": {"type": "string"}}),
+        Some(Ty::IntMap) => json!({"type": "object", "additionalProperties": {"type": "integer"}, "examples": [{"tablet": 1}]}),
         Some(Ty::Obj) if method == "scene_record" && param.name == "output" => scene_output(),
         Some(Ty::Obj) => json!({"type": "object"}),
         Some(Ty::Objects) => json!({"type": "array", "items": {"type": "object"}}),
@@ -1196,7 +1248,7 @@ fn property(method: &str, param: &Param) -> Value {
             json!({"type": ["string", "integer"]})
         }
         // What each of these handlers reads (#4846).
-        Some(Ty::Doc) if param.name == "text_size" => json!({"type": ["string", "integer"]}),
+        Some(Ty::Doc) if matches!(param.name.as_str(), "text_size" | "api") => json!({"type": ["string", "integer"]}),
         Some(Ty::Doc) if param.name == "task" => json!({"type": ["integer", "string"]}),
         Some(Ty::Doc) if param.name == "dnd" => json!({"type": ["string", "boolean"]}),
         Some(Ty::Doc) if param.name == "frame" => json!({"type": ["string", "object"]}),
@@ -1378,7 +1430,8 @@ mod tests {
         assert_eq!(schema("scroll")["properties"]["display"]["enum"][0], "main");
         assert_eq!(tap["properties"]["device"]["description"], "UDID, name or `booted`");
         assert_eq!(schema("devices").get("required"), None, "every parameter is optional");
-        assert_eq!(schema("help"), json!({"type": "object", "properties": {}}));
+        assert_eq!(schema("help"), json!({"type": "object", "properties": {"errors": {"type": "boolean"}}}));
+        assert_eq!(schema("identity"), json!({"type": "object", "properties": {}}));
     }
 
     #[test]
@@ -1425,6 +1478,7 @@ mod tests {
             ("boot_many", json!(["ignore", "refuse", "wait"])),
             ("create", json!(["ignore", "refuse"])),
             ("clone", json!(["ignore", "refuse"])),
+            ("session_open", json!(["wait", "refuse"])),
         ] {
             let s = schema(method);
             assert_eq!((&s["properties"]["admission"]["enum"], s["properties"]["admission"].get("default")), (&modes, None), "{method}");
@@ -1516,6 +1570,7 @@ mod tests {
             (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
             (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
+            (_, "relocate") => text(Ok(crate::relocate::executes(p))),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),
             (Platform::Android, "shake") => text(crate::android_controls::shake_options(p)),
@@ -1530,6 +1585,16 @@ mod tests {
                 p["scheme"] = json!("App");
                 text(crate::build_app::options(&p))
             }
+            (Platform::Android, "host_app") => text(crate::host_app::options(&{
+                let mut p = p.clone();
+                p["apk"] = json!("/app.apk");
+                p
+            })),
+            (Platform::Ios, "host_app") => text(crate::host_app_ios::options(&{
+                let mut p = p.clone();
+                p["app"] = json!("/x.app");
+                p
+            })),
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
@@ -1628,6 +1693,7 @@ mod tests {
             (Platform::Ios, "wait_idle") => text(crate::idle::options(crate::idle::QUIET, p)),
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
+            (_, "observe" | "watch") => text(crate::observe_shot::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
             (_, "wait_for") => {
                 let mut p = p.clone();
@@ -1653,7 +1719,9 @@ mod tests {
                 text(crate::navigation::Request::parse(method, &p))
             }
             (_, "share_sheet") => text(crate::share_sheet::Request::parse(p)),
-            (_, "session_open") => text(crate::session_broker::rules(p)),
+            (Platform::Ios, "crash_reports") => text(crate::ios_failures::reports_request(p)),
+            (Platform::Android, "crash_reports") => text(crate::android_crash::request(p)),
+            (_, "session_open") => text(crate::session_broker::asked::Asked::read(p)),
             (_, "set_ui_state") => {
                 let mut p = p.clone();
                 p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
@@ -1728,6 +1796,17 @@ mod tests {
         "base64",
         "plan",
     ];
+
+    /// #5518: a method that takes `secret` has a URL the redactor cuts, and the other way round.
+    #[test]
+    fn secret_goes_with_a_url_the_redactor_knows() {
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            let field = sim_core::redact::secret_url_field(method);
+            assert_eq!(s["properties"].get("secret").is_some(), field.is_some(), "{method}");
+            assert!(field.is_none_or(|f| s["properties"].get(f).is_some()), "{method} has no {field:?}");
+        }
+    }
 
     #[test]
     fn every_text_like_parameter_is_redacted_or_reviewed() {
@@ -1868,7 +1947,7 @@ mod tests {
         let err = check_known("logs", &json!({"zzzzzz": 1})).expect_err("far");
         assert!(err.contains("no parameter `zzzzzz`; it takes ") && !err.contains("did you mean"), "{err}");
         // A method with none says so.
-        let err = check_known("help", &json!({"method": "x"})).expect_err("help takes none");
+        let err = check_known("identity", &json!({"method": "x"})).expect_err("identity takes none");
         assert!(err.contains("`method`") && err.contains("takes no parameters"), "{err}");
     }
 

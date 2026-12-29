@@ -39,9 +39,18 @@ const RULES: &[(&str, Rule)] = &[
     ("plan_run", plan_run),
     ("screenshot_compare", compare),
     ("screen_compare", compare),
+    ("host_app", host_app),
+    ("prototype_run", host_app),
     ("host_test", host_test),
     ("build_app", build_app),
+    ("apk_check", apk_check),
 ];
+
+/// `apk_check` found something that stops the app. What only may fail is an answer.
+fn apk_check(_: &Value, r: &Value) -> Option<String> {
+    let stops = r["findings"].as_array()?.iter().find(|f| f["severity"] == json!("will_fail"))?;
+    Some(format!("{}: {} ({})", text(&stops["file"]), text(&stops["message"]), text(&stops["code"])))
+}
 
 /// `build_app`'s build left no app: its first error, or that it ran out of time.
 fn build_app(_: &Value, r: &Value) -> Option<String> {
@@ -52,6 +61,11 @@ fn build_app(_: &Value, r: &Value) -> Option<String> {
         "timeout" => Some(format!("the build was stopped at its deadline after {} ms (give a longer timeout_s)", r["duration_ms"])),
         _ => Some(format!("the build failed: {first}")),
     }
+}
+
+/// `host_app`'s or `prototype_run`'s run didn't do all its steps: which one, or how it ended.
+fn host_app(_: &Value, r: &Value) -> Option<String> {
+    (r["ok"] == json!(false)).then(|| r["error"].as_str().unwrap_or("the run didn't finish").to_owned())
 }
 
 /// `host_test`'s run didn't pass: the tests that failed, or how the process ended.

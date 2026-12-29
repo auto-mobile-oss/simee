@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::error_detail::coded;
 use sim_core::form_factor::{FormFactor, Kind, matrix};
 use sim_core::platform::Platform;
 use sim_host::Verdict;
@@ -13,17 +14,27 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Prof
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
+use crate::places::{Coming, Place};
 use crate::prefs::SessionExt as _;
 use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
 pub const METHODS: &[(&str, &str, &str)] = &[
-    ("help", "", "List methods with the platforms each supports"),
+    (
+        "help",
+        "errors?",
+        "List methods with the platforms each supports. `errors: true` lists the error codes instead: \
+         [{code, class, retryable, same_device, meaning}], every code a failed call's `error_detail` can carry",
+    ),
     (
         "identity",
         "",
-        "This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own",
+        "This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table with its help), table_hash (what the \
+         methods take and answer, without the help: a generated client warns when it is another than its own), executable and environment \
+         (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path \
+         (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when \
+         they all match its own",
     ),
     (
         "host",
@@ -31,7 +42,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Host health, sampled without forking: load averages and CPU count, memory pressure (macOS: the kernel's level; Linux: available \
          memory and PSI), swap, free disk on the data volume, thermal state (macOS: the system thermal state; Linux: thermal zones, \
          frequency caps, throttle events), power (source, battery, Low Power Mode or platform profile), 1/5/15-minute averages from a \
-         1 s ring (with time spent in each thermal state), the load trend, and an admit/hold/backoff verdict with every reason; `hogs` lists host processes outside the devices that spin \
+         1 s ring (with time spent in each thermal state), the load trend, CPU idle time, and an admit/hold/backoff verdict with every reason (load holds only under 20% idle); `hogs` lists host processes outside the devices that spin \
          (30% of a core for 30 s) or respawn (4+ a minute), known daemons with a `hint` for the host's OS (bluetoothd on Linux and macOS; WirelessRadioManagerd and mds/mdworker on macOS), \
          and a known one holds the verdict as `host_daemon: ...` (Linux and macOS; on macOS another user's daemon counts with the processes it started, and one whose CPU time can't be read is judged by respawns only, as `hogs_note` says)",
     ),
@@ -51,16 +62,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "doctor",
         "",
-        "This host against the support matrix and the setup both platforms need (#2382): read only, nothing changes and nothing touches \
-         the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
+        "This host against the support matrix and the setup both platforms need (#2382): nothing changes (the file systems are tried with small files it \
+         removes) and nothing touches the network. Returns os (mac_os, linux, windows), arch, chip, macos, xcode, hypervisor (hv_support on a Mac; on Linux kvm \
          {present, accessible}; on Windows whpx; the `emu` and whether it is signed), health, encoder (whether this build has an H.264 encoder and which), features (each of the matrix's rows, on or \
          off and why) and floors, then findings: rows `{area, id, status: ok|info|warn|fail, finding, fix}` for each feature on this host \
          (KVM on Linux, the Windows Hypervisor Platform, a Mac's chip, macOS and Xcode), Android's SDK root and what chose it, the AVD \
          home, adb (path, version, whether its server answers), the renderer and its source (an SDK emulator/lib64 beside simee's is \
          named), installed system images against this host's ABI, the one `emu` a launch runs, Xcode's license, first launch and CoreSimulator's version against Xcode's (an info row says which side can't be read), the permission iOS audio capture needs as far as macOS lets it be read, free \
-         disk for AVDs and simee's state, and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
+         disk for AVDs and simee's state, what the file systems under the AVDs, the SDK, simee's state and cache lack (`volumes` has each \
+         one's answers: clones, holes, locks, sockets, private files), and ports 5554 and 5555. Every warn and fail has a `fix`: `{kind: command, command}` for a \
          person to run, `{kind: method, method, params}` for an API call (add `confirm` where it asks), or `{kind: doc, doc}`. summary \
-         counts the findings by status. `simee doctor` renders it",
+         counts the findings by status, and its `ready` is whether none is a fail. `simee doctor` renders it",
     ),
     (
         "devices_usage",
@@ -86,12 +98,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it); `brief` skips lookups",
+        "List devices, their links and `lease` (its holder, or null); an AVD this host can't boot has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 allows old ones); `brief` skips lookups",
     ),
     (
         "runtimes",
         "platform?; iOS: explain?, set?",
         "List installed runtimes (Android: system images). iOS: an unavailable runtime carries `availability_error` (CoreSimulator's reason) and, with `explain` or when none is usable, `availability_fix` (another installed Xcode that runs it, a service restart for a disk image that is not mounted, or a download; asks simctl under each installed Xcode, so a few seconds at most). Every iOS runtime carries `supported_device_types` (its device type identifiers)",
+    ),
+    (
+        "devices_partial",
+        "booted?, platform?(android|ios), form_factor?, brief?; iOS: set?",
+        "`devices` when one platform may not answer: always {devices, missing}, where missing has {platform, error} for a platform that couldn't be listed (the iOS simulator service not answering, an AVD folder that can't be read) and is empty when all did. With iOS missing, `links` is absent when an Android device is linked with a simulator. A platform named in `platform` that doesn't answer is an error, as in `devices`",
+    ),
+    (
+        "runtimes_partial",
+        "platform?; iOS: explain?, set?",
+        "`runtimes` when one platform may not answer: always {runtimes, missing}, missing as in `devices_partial`",
     ),
     (
         "tooling_inventory",
@@ -351,7 +373,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "platform?; iOS: set?",
         "List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, \
          and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale \
-         its dpi over 160; `create` takes its form factor, and a foldable's identifier as `device`",
+         its dpi over 160, and the `families` a requirement's `hardware: {family}` may name it by (the narrowest first; absent for hardware in none); `create` takes its form factor, and a foldable's identifier as `device`",
     ),
     (
         "create",
@@ -389,11 +411,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, \
-         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), set?; \
+         settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|slim-wallpaper|automobile), backend?(auto|native|stock), set?; \
          Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?",
         "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), \
          ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest \
-         memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits",
+         memory, balloon_mib: MiB held; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too. admission: refuse fails unless admitted, wait waits",
     ),
     (
         "boot_many",
@@ -402,7 +424,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          set?; Android: first_port?(5554), balloon?, balloon_mib?",
         "Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as \
          `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, \
-         failed and unsettled counts, and the time until all were done. iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
+         failed and unsettled counts, the time until all were done, and how many booted at once at most (`concurrency`) and why \
+         (`concurrency_why`: the call's own number, the default, or what allowed no more). iOS: clone_from (a golden, see `golden_ensure`) and count instead of \
          devices make count clones of the golden and boot those, each clone made in its boot slot just before its boot, so the first \
          device doesn't wait for every clone (`cloned`: each clone made, its device, name and clone_s; a slot that never started makes \
          none); a boot that fails as a whole deletes them again. A golden named in devices is refused. park_spare parks the last n devices of the list once \
@@ -445,7 +468,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting \
          and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind \
          running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict \
-         (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off \
+         (the `host` verdict, which still applies, and the prediction: hold at 85% memory used, or at the host's load limit with too little CPU idle time, back off \
          at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the \
          same as `admission`",
     ),
@@ -504,7 +527,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `script` or `demo`, on the take's own clock, so frame `i` is at `i / fps` and a take is the same on any host and any run, down to the MP4's bytes where OpenH264 encodes it (one encoder thread, so the host's core count can't change the slices; VideoToolbox's bytes are its own). Each step \
          is applied at its planned time over its own duration and ease, starting from the scene `scene_set` keeps (which a take leaves as it \
          is); each frame is `scene_render`'s picture of `device` at that moment (studio light, no environment). `output` is `{path?, \
-         frames_dir?, fps?(30, at most 60), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
+         frames_dir?, fps?(30, at most 120), width?(1280), height?(800), renderer?(auto|gpu|software), codec?(h264|hevc_main10|prores_4444|prores_4444_xq), \
          bitrate?, crf?, supersample?(1 to 4, 2), png_depth?(8|16)}`: `path` an H.264 .mp4 (VideoToolbox on macOS, \
          OpenH264 on Linux and Windows builds with the `openh264` feature; without one the answer is `unsupported`), `frames_dir` a PNG \
          sequence (`frame-000001.png`, ...), either or both. Master output (#3004): `bitrate` is the video's average in bits per second (100000 to \
@@ -576,15 +599,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The farm on this host, shared by every simee process with the same state directory (`dir`; one user's, unless `SIMEE_STATE_DIR` says otherwise): `ceiling` (null: none), `running` and `devices` (every simulator and \
          emulator running, as devices_usage labels them), `queue` (the boots waiting with admission wait, in order: position, pid, \
          method, devices, state waiting or booting, waited_s, booting_s) and `headroom` (per platform, how many more phones the host \
-         admits now, ceiling included, and the verdict and reasons for one more)",
+         admits now, ceiling included, the verdict and reasons for one more, and the devices already `booted`, how many of them are \
+         `held`, and how many are `reusable`: free, so a `session_open` takes one without a boot; other form factors are listed \
+         when one is booted). Each device has its `lease`: {owner, session?, expires_in_s, persist}, or null. `sleep_hold`: whether a simee process keeps the host \
+         from idle sleep (setting, held, since in Unix seconds, pid, and error when it can't)",
+    ),
+    (
+        "ready",
+        "iOS: set?",
+        "Whether this host can take work, for a load balancer to poll (`simee mcp --http` serves it as `GET /readyz`): `ready`, `reasons` (why not: \
+         a platform the pools need that can't run, a golden the host config names that is missing, a pool below its `warm_min`, every device \
+         the ceiling allows running and held) and `capacity`, per platform the sessions it can still take (`free`: room under the ceiling and running devices \
+         nobody holds) and the devices it may run (`max`), null without a limit. Reads files and samples already taken: starts no process",
     ),
     (
         "farm_ceiling",
-        "ceiling?, android?, ios?, by_form_factor?",
-        "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
-         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
+        "ceiling?, android?, ios?, android_vcpus?, android_boots?, ios_boots?, by_form_factor?, sleep_hold?(auto|never)",
+        "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices, \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor and `android_vcpus` vCPUs asked for by the running Android devices together, and `android_boots` and `ios_boots` boots of a platform in progress at once, for every simee process with the same state directory (one user's, unless `SIMEE_STATE_DIR` says otherwise; 0 clears one; one left out stays; none is \
          set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling, android, ios, by_form_factor",
+         `sleep_hold` (#5563; `auto` by default) says whether a running simee server keeps the host from idle sleep while a device is leased, streamed or recorded; `never` leaves sleep to the host. Returns ceiling, android, ios, android_vcpus, android_boots, ios_boots, by_form_factor, sleep_hold",
     ),
     (
         "device_lease",
@@ -629,8 +663,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "highlight",
         "device?, shapes?, ttl_ms?(5000), append?(false), clear?(false), backend?(auto|native|stock)",
-        "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`) and Linux \
-         streams draw what this keeps (the desktop, and macOS streams and recordings, are still to come); the device, its windows and its observe tree never change, and no device call is made. `shapes` \
+        "Shapes drawn over a device's frames on the host (#2525), on both platforms: screenshots (`screenshot` with `highlights: true`), Linux \
+         streams and the desktop's main window draw what this keeps (macOS streams and recordings are still to come); the device, its windows and its observe tree never change, and no device call is made. `shapes` \
          (at most 32) replaces what the device shows (`append: true` adds to it) and every shape ends `ttl_ms` from now (1 to 3600000, \
          default 5000); `clear: true`, or an empty list, removes them; with neither it reads. A shape is `{type, bounds: {x, y, width, height, \
          source_width?, source_height?}, color?, stroke_width?}` in the frame's pixels (a box given in another image's pixels, with \
@@ -727,6 +761,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          at most 100 characters, with no control, format or invisible character, not `booted`, a UDID's shape or any device's id, and unique among the platform's devices ignoring case",
     ),
     (
+        "relocate",
+        "device, to, dry_run?(true), plan_token?; iOS: set?, backend?(auto|native|stock)",
+        "Move a shut-down device to the directory `to` (absolute, on any volume): Android, an AVD directory, for a simee run with that \
+         `--avd-dir`; iOS, a device set, for `--ios-device-set`. With no `dry_run: false` it only plans: the files, `bytes` on disk, what the \
+         copy needs and the free space there, whether the file system `clones` or `keeps_holes`, `blocked` when it doesn't fit, and a \
+         `plan_token`, which the run takes. The run copies, compares the copy with the original, puts it in place and only then removes \
+         the original, so a kill at any point leaves a whole device; the same call again finishes the move (`resumes`). Refused while \
+         the device runs, or when `to` has a device of that name. Android: its `.ini` files' paths follow it; the stock emulator's \
+         snapshots move too, but it may refuse to load them. iOS: CoreSimulator gives the copy a UDID of its own (`udid`); its apps, their \
+         containers and settings come along, and `repathed.left` names files that still hold the old path. A golden or a linked simulator is refused. A long call",
+    ),
+    (
         "export",
         "device, to; iOS: set?",
         "Pack a shut-down device into a portable bundle at `to` (a .tar file, else a new directory) with no host path in it: \
@@ -793,10 +839,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "shutdown",
-        "device; iOS: backend?(auto|native|stock), set?, force?",
-        "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
+        "device; Android: sync?; iOS: backend?(auto|native|stock), set?, force?",
+        "Shut down. Android: writes the guest's files out first, up to 5 s (sync: false skips it); synced: false, sync_error: it couldn't. \
+         iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: \
          true asks the service whatever the state, then stops the processes it left (up to 42 s): swept (how \
          many), killed (of those, by SIGKILL)",
+    ),
+    (
+        "shutdown_all",
+        "within_s?, force?, platform?; Android: sync?; iOS: set?",
+        "Shut every running device of this host down at once and say what became of each, within within_s (10-3600, default 90). \
+         A device a session or a lease holds, and one the stock emulator runs, is left running and named with its reason; force: \
+         true stops those too. Physical and hosted devices are never touched. Answers {devices, stopped, left, stopping, failed, \
+         within_s, ok}, each device {udid, name, platform, state: stopped|left|stopping|failed, ...}. Nothing is killed: one not \
+         down at the limit is `stopping` (writing: true while its emulator writes its disks out), goes on stopping by itself, and \
+         makes ok false. sync as `shutdown`'s. A running server's pools boot their warm devices again within 30 s: stop the server \
+         first (docs/farm.md). Needs no device",
     ),
     (
         "erase",
@@ -834,25 +892,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
-         provider's system, secure and global rows; iOS: its installed apps, and its appearance, text size, Increase \
-         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows and capture_ms. \
+         provider's system, secure and global rows, and the names of the files under /sdcard's DCIM, Pictures, Movies, Download and Documents; iOS: its installed apps, and its appearance, text size, Increase \
+         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows, files (how many; null with files_error when shared storage can't be read) and capture_ms. \
          `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else \
          adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service \
-         that acts on them; iOS: through the setter each has). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         that acts on them; iOS: through the setter each has), and on Android removes each file those folders gained since, with its media store row (#5585): whoever added it, so also one put there by hand after the capture. The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
          never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
          entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
          default_input_method naming one now, and the rows that go with those: accessibility_enabled, \
          selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails \
          doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, \
-         cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
+         cleared, files_removed (paths; null when none were compared: the baseline holds no file names, as one captured by simee 0.7 or older, or the files can't be listed now), missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored \
          (system-managed Android rows that changed on their own, left alone and not counted against clean: \
          `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
-         as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
+         as a kept app's), failed and read_ms, apps_ms, settings_ms, files_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
          `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
-         scoped to the session's own changes is the mutation journal's (`journal_revert`). App group containers, the keychain and files outside the apps aren't \
+         scoped to the session's own changes is the mutation journal's (`journal_revert`). A file there at the capture stays as the session left it (changed, or gone); renamed or moved it counts as a new one and is removed, except into or out of the trash. Empty folders stay. App group containers, the keychain and other files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
     // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
@@ -910,6 +968,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, metrics, app?, from?, to?, last_s?, step_s?",
         "A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records",
     ),
+    (
+        "perf_watch",
+        "device, metrics?, app?, cursor?, wait_ms?",
+        "A device's performance samples as a feed, a long poll like failures_watch's: without a cursor it answers {cursor, samples: []} (where \
+         the feed stands now; `perf_series` has the past); with the cursor, the samples recorded after it, oldest first, waiting up to wait_ms \
+         (at most 60000) for one, and the next cursor. Each sample is {t (Unix ms), values: {metric: number}}: the metrics recorded at that time, \
+         those of `metrics` (default frames.fps, frames.long, frames.still, cpu.pct, mem.footprint, energy.w and host.load_per_cpu; with app: that \
+         app's cpu.pct, mem.footprint and energy.w). The device is sampled once a second from the first call until 90 s after the last, with no \
+         need for `SIMEE_PERF_SAMPLE`. At most 2000 times an answer (more: true says call again); missed_possible: true says the cursor is older \
+         than the raw samples kept (24 h by default). It reports no reboot: the host keeps the samples, so one loses none. One path (the host's store), as perf_series",
+    ),
     ("perf_metrics", "device?", "Recorded metrics per device and the span of each tier"),
     ("perf_records", "device?, kind?, app?, from?, to?", "List performance records (traces, hangs, audits)"),
     ("perf_record", "id", "One performance record's manifest"),
@@ -922,7 +991,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
          or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
          `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
-         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz the recorded display's (60 where the record has none); answers are bounded (20 children a node, 256 MiB of trace). \
          One path (the stored file): no stock tool reads one, so `backend` does not apply",
     ),
     (
@@ -1023,7 +1092,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; format hash answers only `hash`, text that changes when the pixels do, for a caller that polls: compare it with another from the same device, shape and backend; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
-         `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
+         `screen`'s units, which differ on a folded Android foldable). captured_ns is when simee had the pixels, on the clock of an observe frame's. simulate shows the screen as a viewer with that color vision \
          or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
          0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. \
          crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read \
@@ -1082,12 +1151,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "An app's own frame report, read only when asked (Android: at most every 5 s per app, repeated reads share the read and age_ms says how \
          old; iOS reads its stream's last window each call): Android's `dumpsys gfxinfo` for the foreground app or bundle_id (total and janky frames, percentiles, missed \
          vsyncs, slow UI thread, deadline missed, since the app's stats were last reset; no frames since: percentiles and \
-         janky_pct null; reset (Android's): true zeroes them after the read, uncached). iOS (bundle_id or pid, which must be running; \
+         janky_pct null; reset (Android's): true zeroes them after the read, uncached). Both: fps_moving, the frames a second \
+         while something moved (over moving_s; gaps of 250 ms or more are an idle app, counted in idle_gaps and left out; Android's from the \
+         last 120 frames at most), to read beside refresh_hz, the display's rate (null on a device with no AVD). iOS (bundle_id or pid, which must be running; \
          window_s, 10 s by default, and refresh_hz are iOS's): the same fields from Core Animation's Commit signposts in the device's unified log, \
          read by one `log stream --signpost` that the first call starts (and waits up to 3 s on) and that stops after 2 minutes \
          without a call: a frame is the interval between two commits, janky is one over 1.5 vsync periods (refresh_hz, 60 unless \
          given), missed_vsync is round(interval / period) - 1 of those, slow_ui_thread counts UIKit UpdateSequences longer than a \
-         period; adds hitch_ms (time over the period), worst_ms, idle_gaps (gaps of 250 ms or more are an idle app, not frames), \
+         period; adds hitch_ms (time over the period), worst_ms, \
          covered_s and streaming_s. high_input_latency, slow_bitmap_uploads, slow_draw_commands and deadline_missed are absent, \
          named with their reasons in `unavailable`. Instruments' Animation Hitches doesn't run on a simulator",
     ),
@@ -1109,12 +1180,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "stream_start",
-        "device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?",
-        "Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's \
-         `http://127.0.0.1:8889/<path>/whip`), with token as its bearer token; max_size caps the longest side (0: full size), \
+        "device, whip_url, token?, allow_plaintext?(false), fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false), own_encoder?(false); iOS: set?",
+        "Stream the screen as H.264 over WebRTC to a WHIP endpoint, with token as its bearer token: https, its certificate checked against the public \
+         authorities, or plaintext http to a loopback host (MediaMTX's `http://127.0.0.1:8889/<path>/whip`). allow_plaintext: true takes plaintext http \
+         to another host too, for a trusted network and never with a token; redirects are held to the same. The media server must be reachable by UDP; max_size caps the longest side (0: full size), \
          bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds \
          and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease \
-         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size) and, when not shared, the reason (and, with input, whether it is on). \
+         that stream_status renews: a stream nobody renews is stopped. Streams on one device share one encode: a stream that omits fps and max_size joins the running encoder and takes its values, one that asks for others (or own_encoder: true) gets its own. A joined encoder keeps its bitrate: one asked for isn't used, and bitrate_note says so. Returns stream_id, whip_resource, whep_url (where a viewer plays it: the WHIP URL's `/whip` segment as `/whep`, absent for other paths; stream_status carries it too), lease_ttl_s, shared (joined an encoder already in use), fps and max_size in force (null: full size), bitrate (what the encoder was opened with) and, when not shared, the reason (and, with input, whether it is on). \
          Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet",
     ),
     (
@@ -1132,8 +1204,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
-         uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
-         and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
+         uses it, or record at what is in force); a bitrate asked for doesn't change a running encoder, and bitrate_note says so. Returns once \
+         the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force and bitrate, what the encoder was opened with. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
          renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
@@ -1226,8 +1298,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path, range?, redact?, reveal?, replace?",
-        "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
+        "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path?, range?, redact?, reveal?, replace?",
+        "Write a recording out as a file at path (needed, unless `owner` is a session's with `artifacts`: then `recordings/<id>.<extension>` there; replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
@@ -1428,13 +1500,47 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "prototype_export",
-        "spec, format(compose|swiftui|embed), path?, package?, overwrite?",
+        "spec | id, format(compose|swiftui|embed|web), device?, revision?, path?, package?, overwrite?, frame?, assets?",
         "A prototype spec (an object, JSON text or a file path) as code, on the host with no device (#2533): compose is a Kotlin file with one Jetpack Compose \
          (Material 3) screen (package, default prototype), swiftui a Swift file with one view (iOS 15 and later), embed the JSON envelope AutoMobile's web \
-         package mounts. The spec is checked first. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
+         package mounts. The spec is checked first. Instead of spec, id is a prototype `prototype` has shown from this server, as last shown or patched, or at \
+         a kept revision (dismissed ones too); device picks one shown on several (with spec it says nothing), and device, revision, revisions (the kept ones) and device_revision come back too. Returns name (the composable or view), warnings (what the output leaves out: node types and actions with \
          no counterpart), bytes, sha256 and source, or path instead of source when path (absolute) says where to write it; a file there with other contents \
-         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. Not yet: the web page itself and its \
-         live preview",
+         is kept unless overwrite: true. For embed also requires (what the renderer must support) and icons_missing. web is one HTML file to open in a \
+         browser, which draws the screens in a device frame (`frame`, default pixel-9; an unknown one lists them) and loads nothing from the network: it \
+         is over 200 KB, takes images as assets ([{id, path}], PNG, JPEG or WebP, in order while the page is under 2 MiB; by id, those its device was sent, and \
+         an iOS prototype's default frame is iphone-16) and also returns frame, \
+         icons_missing (drawn as a letter) and images_missing (drawn as an empty box). Taps do nothing in it. `prototype {action: serve}` is a page that follows a shown prototype",
+    ),
+    (
+        "prototype_run",
+        "spec, steps?",
+        "Runs a prototype spec (an object, JSON text or a file path) in the host, with no emulator or simulator (#4061), and checks it by its nodes: it is shown, steps run in order, \
+         and its last screen comes back. Each step is an object with one key: {tap: node}, {type: {node, text}} (a text field's new text), {patch: ops} (as `prototype` takes), \
+         {advance_ms: ms}, {await_event: {name?, kind?, within_ms?(5000)}} (kind is emit, page_changed, screen_changed or dismissed) or {inspect: true}; node is an id or testTag. Time is the prototype's own clock, which only advance_ms and \
+         await_event move, so timers run at once and the same each time. The first step that can't be done, or an event that doesn't come, ends the run: \
+         {id, status: done|step_failed, ok, steps: [{step, ok, clock_ms, event?, screen?, error?}], screen: {shown, clock_ms, state, data, stacks, pages, nodes: [{type, id?, testTag?, text?, conditional?}]}, error?}. \
+         What needs a device is refused by name when a step reaches it: requests, platform calls, scrolling, values read from a platform, an event or the clock. A node under visibleWhen or openWhen is listed as conditional and can't be tapped; a repeat is listed once, and \
+         a switch or slider doesn't change by itself (docs/prototype.md). Nothing is drawn, so there is no screenshot and no tap by coordinates; nothing is kept after the call. At most 1000 steps",
+    ),
+    (
+        "prototype_stamp",
+        "spec, path, platform?(android|ios), template?, label?, icon?, icon_background?, assets?, overwrite?",
+        "A prototype spec (an object, JSON text or a file path) as an Android app of its own (#4050): a signed APK at path (absolute) to pass to `install`, with a \
+         launcher icon, a name, and a link scheme that opens it. Made on the host with no device, Android SDK, JDK or Gradle, from a template app. The \
+         package comes from the spec's id, so one id is always one app and an app stamped again updates the installed one; another id is another \
+         package. The app asks only for the permissions of the spec's `requires`, and INTERNET. label (one line, at most 120 characters) is the name, \
+         by default the id in words. icon is the id of a PNG or JPEG in assets, by default the label's first letter; icon_background (#RRGGBB or \
+         #AARRGGBB) is behind the icon and the splash screen, by default the theme's primary and background. assets ([{id, path}]) are the images, \
+         fonts, video, audio and captions the spec names; the ones not given come back in assets_missing and are drawn as a placeholder. template is the template APK's path \
+         (absolute), by default the smallest that can show the spec, `map` (#4684) for one with a map and `base` for any other, beside simee or in the \
+         checkout's ondevice/out/android; it isn't downloaded yet (#2459), and which one it is, is read from it (`template.name` in the result). Signed (v2 and v3) with a key \
+         simee makes on first use in its own state directory; signer is the certificate's SHA-256. Refused, with nothing written: a spec that needs what the \
+         template can't do (named), and background work. A file at path with other contents is kept unless overwrite: true. \
+         platform: ios (#4052, on a Mac) makes a simulator .app at path instead, from the viewer `scripts/ondevice-build.sh ios:prototype-viewer` builds \
+         (template, else SIMEE_PROTOTYPE_VIEWER, else beside simee or in the checkout's ondevice/out/ios), signed ad hoc: bundle_id comes from the spec's id, \
+         permissions are the Info.plist usage descriptions with the spec's own purposes, and assets are images and fonts. `prototype_launch` starts it and \
+         `prototype` drives it. Not yet: https links; on iOS video, audio and background work",
     ),
     (
         "demo_list",
@@ -1463,6 +1569,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          One build of a project runs at a time. Runs the project's own build code on this host: not a read. Names no device. Long-running",
     ),
     (
+        "host_app",
+        "apk | app, steps?, timeout_s?(120), backend?(auto|native|stock); Android: activity?, grant?, animations?(true), strict?, sandbox?(true), install?, system_image?; iOS: runtime?, force?, network?",
+        "Experimental: starts an APK's activity on host ART, Android's runtime as a process on this host (Linux x86_64 or an Apple silicon Mac), with no emulator and no KVM, does `steps` in that one process, answers and ends it (#4487, docs/host-app.md). `apk` may also be a bundle of an app's base and splits (.apkm, .xapk, .apks, or a directory), of which the parts that fit this screen are used. \
+         `steps` are strings: `observe` (the window's `elements`), `screenshot [PATH]` (a PNG, inline without a path), `tap TEXT` or `tap X,Y`, `hold TEXT` or `hold X,Y`, `swipe X,Y X,Y [MS]`, `text TEXT` (into the focused field), `back`; TEXT is an element's whole text or description, \
+         and the default is one `observe`. A step that can't be done ends the run. `activity` is a class name (default: the launcher's). `grant` lists permissions of its manifest the app starts with, as if the user had given them before (android.permission.MANAGE_EXTERNAL_STORAGE); any other it gets when it asks. `animations: false` turns the phone's animations off, as its developer options do: each is at its end at once, so a step doesn't wait for it. Answers {status: done|step_failed|crashed|not_started|refused|timeout|exit|crash, ok, package, activity, start_ms, \
+         steps: [{step, ok, ms, activity, home?, texts: what the window says, x?, y?, elements?, screenshot?, error?, stood_in?}], stood_in, exact, sandboxed, boot_image, no_boot_image?, compiled, error?}. \
+         No system runs behind the app: a system call or framework function with only a default answer, another app, a dialog and the network are listed in `stood_in` ({kind: service|native|library|outside, name, from?: the app's line, harmless?: why it changes nothing}) by the start or the step that first used one. \
+         `exact` is false while any of them isn't on the reviewed list of harmless ones. `strict: true` ends the run at the first such one (`refused`), and refuses an APK whose native libraries aren't on that list. The app's own native libraries load (arm64-v8a on a Mac, x86_64 on Linux; OpenGL on a Mac only); one that can't is listed in `stood_in` as a `library`. Not done yet: an on-screen keyboard, the network, other apps. \
+         The app's code is confined: it reads and writes only its run's folder, reads the runtime, its own APK and the system's files, and has no network. Where that can't be set up the app isn't run (sandbox-exec on a Mac; Landlock and seccomp on Linux x86-64, which needs Linux 6.2). `sandbox: false` runs it as this user, with their files and network: only for an app of your own. On macOS a confined app can still read the start commands and environment of the user's other programs, with no network to send them out. Needs the runtime, layoutlib and system image `host_test`'s `framework` takes (`install: true` fetches the first two, checked against their pins, and on a Mac makes the boot image that later runs start faster from, once, in about 8 s; `simee serve` makes it after a run that had none) and, the first time, a C compiler. `boot_image` says whether the run had one, `no_boot_image` why not; `compiled` whether the app is a prototype whose template's code was compiled before (made when the boot image is there, the same way). \
+         iOS (`app`, a .app built for the simulator, on an Apple silicon Mac): runs your own app as one process on the installed iOS runtime's libraries with no simulator booted, for many small UI and screenshot tests beside the simulator (docs/host-app.md). The same `steps` and answer as above, but for `back`, which iOS hasn't got; X,Y are the screenshot's pixels. It always runs in a sandbox: of your files it reads and writes only its run's folder, and has no network unless `network: true` (plain HTTP and sockets, to this Mac's own servers too, and it may listen; HTTPS fails, as nothing here checks certificates); `sandbox: false` is refused. It can read the start commands and environment of your other programs, which macOS has no rule against: with `network: true` run only apps you trust. \
+         The shader compiler and the GPU service it uses are confined too. Untested with System Integrity Protection on. `runtime` is the iOS version, one that host_app was walked on (docs/host-app.md lists them); `force: true` lifts that check and nothing else. \
+         Web views, the on-screen keyboard, share sheets, pickers, notifications, biometrics and StoreKit answer \"not available here\" (`stood_in`). `exact` is always false. The answer has `bundle_id` in place of `package` and `activity`, and each step `settled`. Needs Xcode. \
+         Native only: the stock path, the same steps on a booted device, doesn't exist yet. Names no device. Long-running",
+    ),
+    (
         "host_test",
         "tests?, classpath?, filter?, timeout_s?(900), jobs?, framework?, api?(35), system_image?, install?, project?, module?, task?, cwd?, backend?(auto|native|stock)",
         "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: \
@@ -1488,53 +1609,82 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "pools",
         "name?",
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
-         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost` and the boots that \
-         `failures` in a row), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
-         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file and `pool_delete` removes it. Needs no device",
+         (`creating`, `warming`, `idle`, `assigned`, `resetting`, `quarantined`, `destroying`, with `uses`, `idle_since_s`, `parked`, `lost`, the \
+         `failures` in a row and whether the pool `created` the device), the host `verdict` (`held_by` says when the farm's ceiling or an unreadable farm made it a hold) and `next`, the actions the policy \
+         plans on the next pass. Reads files and `farm_status`; boots nothing. `pool_set` writes the file, `pool_drain` empties the pool (`draining`) and `pool_delete` removes it. Needs no device",
     ),
     (
         "pool_run",
         "name?",
         "One pass of the pool runner over each pool (or `name`), #3435: refreshes the members from `devices`, asks the policy (`sim_core::broker::pool`) what to do and \
          carries it out through `boot_many` (admission refuse), `park`, `unpark` and `shutdown`: boots to `warm_min` without passing `max`, shuts down members idle \
-         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, quarantines a device whose boot failed `quarantine_after` times \
-         in a row. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, booted, failed, quarantined, \
+         past `idle_ttl_s`, replaces a member the host no longer lists, retires one at `max_uses`, boots one again that stopped by itself, and quarantines one that failed `quarantine_after` times \
+         with neither a clean session nor 15 minutes up in between. A pool with `requirements` creates a device (`created_by: pool`) when no candidate is free, records its baseline (`reset` with `capture`) \
+         and deletes it when the member goes; a candidate is only ever shut down. A member a session's lease holds is `assigned`; one whose session ended without a release is erased if the pool created it. A hold or backoff verdict, or a farm at its ceiling, boots nothing. Returns per pool `{verdict, held_by?, actions, created, booted, failed, quarantined, \
          removed, errors}`. A second `pool_run` on a pool mid-pass answers busy; a device another owner leases is never booted, parked or shut down. Needs no device",
     ),
     (
         "pool_set",
-        "name, platform(android|ios), candidates?, warm_min?, max?, idle_ttl_s?, max_uses?, park?, quarantine_after?",
+        "name, platform?(android|ios; default requirements' own), candidates?, requirements?, warm_min?, max?, idle_ttl_s?, reset?(journal|clean_apps|baseline|destroy; default clean_apps), max_uses?, park?, quarantine_after?",
         "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
-         boot, taken in order, none twice; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
+         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
+         `reset` how far a created member goes after a session, whose own close is `clean_apps`: `baseline` erases it every time, `destroy` replaces it, and whatever the setting one left dirty is erased, one whose erase fails twice quarantined; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
          `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
-         its members stay as the book has them. Answers {name, created, path, pool}. Needs no device",
+         its members stay as the book has them, and a drained pool runs again. New `requirements` are refused while the pool has devices made to the old ones: `pool_drain` it first. Answers {name, created, path, pool}. Needs no device",
+    ),
+    (
+        "pool_drain",
+        "name, confirm",
+        "Empty a device pool and keep it empty (#2466): refused without `confirm: true`. Every member no session holds is let go, whatever the host verdict (a device the pool created is deleted, a candidate shut down), \
+         a member in use goes on the first `pool_run` after its session ends, and the pool boots nothing until `pool_set` sets it again. Answers {name, draining, drained, assigned, quarantined (left as they are), \
+         cleanup_pending (not let go yet: each `pool_run` tries again), errors}. A pool mid-pass answers busy. Needs no device",
     ),
     (
         "pool_delete",
         "name, confirm",
         "Delete a device pool (#2466): refused without `confirm: true`, and while any member is assigned to a session (nothing is shut down then). Otherwise it shuts down the idle and \
-         warming members through `shutdown` and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
-         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, removed}. Needs no device",
+         warming members through `shutdown`, deletes the devices the pool created, quarantined ones too, and removes `<state dir>/broker/pools/<name>.json` and the pool's member book. It holds the pool's pass lock, so a running `pool_run` answers \
+         busy and none boots into the pool; a member another owner leases, or a shutdown that fails, stops it with the files kept, to try again. Answers {name, shut_down, deleted, removed}. Needs no device",
+    ),
+    (
+        "requirement_resolve",
+        "requirements, create?(auto|never)",
+        "What `session_open` would do with `requirements` now (#5466), by its own matching, without doing it: nothing is booted, created, installed or leased. Returns requirement (as read, its hardware's name made the device type's id), \
+         matches [{device, booted, held, hardware, form_factor, runtime, api_level?}] in the order an open takes them (`held`: another session or lease has it), and one of `device` (the one it would take, booted first when it isn't), \
+         `create` {hardware?, form_factor, runtime, api_level?} (what it would make since no device matches, or all that do are held and the host admits another; `clone_of` names the golden instead; `create: never` as `session_open` takes it) or `refusal` {code, message, retryable, retry_after_ms?} with the code `session_open` fails with: `invalid_requirement`, `unsupported_hardware`, \
+         `missing_runtime`, `state_unavailable`, `device_cap`, `host_hold` or `host_backoff` (a held host keeps the `create` beside its `refusal`). \
+         `runtimes` [{runtime, release?, api_level?}] (#5919) lists every installed runtime or system image that runs the hardware `create` picks, whatever `os` asks for, newest first (Android: images of the host's own ABI first; `release` is what `os` is compared with, absent for a preview image): the releases an `os` can name here. It is there when a device is free too and beside a `missing_runtime`, is empty when no hardware fits, and is left out with a `state`, for a client that may not make a device, and when the host can't list them. Whether the device then boots, answers and has the `apps` named by id only an open finds out, and a session that is over but not yet released still holds its device here. Android and iOS",
     ),
     (
         "session_open",
-        "requirements, timeout_s?, one_shot?(false), idle_s?, provider?, mcp?, artifacts?",
-        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
+        "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
+        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
-         `simee session-open` says: only the idle window ends its session, and `idle_s` (120-3600, default 120) may make it longer. Any other client's `idle_s` is refused, and `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
-         open of one requirement gets the next device. When no device matches, one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects; its `reset` baseline is recorded first): \
-         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, the release of the image's API level). `apps` are ids that must be installed, or absolute paths of apps to install \
-         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
-         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?} \
-         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes; `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
-         Not yet: `state` is recorded, not restored; `admission: wait` queues nothing; an app that was installed already and is updated from its path keeps the update. Android and iOS",
+         `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
+         open of one requirement gets the next device. When no device matches, or every match is held by others and the host's verdict, the farm's ceiling and its caps admit one more (#5918), one is created and booted (`created: true`, tagged `created_by: broker`, which `reclaim {created_by}` selects): \
+         the hardware named, else a phone or the form factor's own default, on the newest installed runtime that satisfies `os` (on Android, a release is that of the image's API level). \
+         `hardware: {exact}` is a device type (its identifier, product model or name) or an AVD's `hw.device.name`, never a device's own name or id; `{family}` is any generation of one of the `families` `device_types` lists (`iPad mini`, `pixel_pro`, #5566), created as its newest type an installed runtime runs. \
+         `os` is `{exact}`, `{major}` or `{minimum}` of a release, or on Android `{api_level}` or `{api_level_min}`, which creates the lowest installed image that satisfies it (#5466). The receipt's `device_type` and `api_level` say what the device is. `apps` are ids that must be installed, or absolute paths of apps to install \
+         (`installed` lists the apps that weren't on the device; `session_close` removes them). One deadline, `timeout_s` (1-3600, default 600), covers create, boot, the device answering and the installs; the idle window starts when the device is ready. `create: never` makes none: only a device that is there is taken, or waited for (`admission: wait`). None is made in place of a held one either when `requirements` names an app by id or a snapshot, which a new device lacks (a golden is cloned, with the apps it has). Refused with a retryable code and `retry_after_ms` when every match is held and no other is made (`device_cap`, which says why), or the host is on `hold` (`host_hold`) or `backoff` \
+         (`host_backoff`); `not_ready` (retryable too) when the deadline passed or the device never answered, the device given back as it was found (a created one deleted); `app_unavailable` when an app isn't there or didn't install; `unsupported_hardware` or `missing_runtime` when no device matches and none can be created, and `invalid_requirement` for a malformed one. `admission: wait` queues instead of refusing with those three capacity codes (#5455): the open joins the farm's boot queue (`farm_status` lists it), holds no lease while it waits, and gets a device in arrival order once one is free and, when it must boot, the host admits it; after `timeout_s`, which counts the wait too, it fails with the code it waited on. The receipt's `admission_wait_ms` is the wait. The default is `refuse`. `requirements.state` names a baseline the device is put at before the session is returned: a `device_snapshot` on a matching device (Android and iOS), or on iOS a golden (`golden_list`'s name or UDID), which the session gets a clone of, reset to it for later sessions. Only a device that has it matches; the receipt's `baseline` {name, kind: snapshot|golden, golden?} says what was restored, and `state_unavailable` that nothing has it or that it couldn't all be put back (the device is given back). Apps installed since a snapshot stay, as `device_snapshot` leaves them. \
+         What `session_close` resets the device to is its `reset` baseline: a device without one has it recorded here, after the boot and before `apps`, inside the deadline, and one that has a baseline keeps it. The receipt's `reset_baseline` {kind, unverified?, error?} \
+         says which: `created` (the device was made for this session), `recorded` (it had one), `admission` (taken now from a device that was here already; `unverified: true` when no `state` was restored first, since whatever earlier users left on it is then in the baseline) or `no_baseline` with the `error` \
+         (it couldn't be taken: the session goes on, and its close can't reset the device). `reset {action: capture}` records another. Returns session, device, platform, owner, admission, lease {owner}, liveness {one_shot, idle_s, heartbeat_s?, owner_gone_s?} \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `label` and `owner` (1-128 characters each, #5516) are names the client finds its sessions by: `sessions` filters on them, and they come back here, there and in the receipt. They give no right to the device: the calls in the session carry `lease.owner` (`session:<id>`), which `owner` also is when the client named none. An `owner` that starts with `session:` is a caller's own session, and names nothing. \
+         `system_alert_policy` {mode, match?} (#5512) is the session's answer to system alerts, as the method of that name takes it: it applies to the actions on the device while the session is open, in every process and after a restart, and ends with it. \
+         `request_id` (#5478) makes a retry after a lost reply safe: the same id with the same parameters returns the session it opened (`replayed: true`), also after a server restart, and waits for an open of it that is under way; with other parameters it is `request_id_conflict`, and once its session ended, `session_ended`. An open that failed opened nothing, so its id may be tried again. \
+         `reissue: true` with only the `request_id` returns that session and never opens one (`session_not_found`); `requirements` is needed otherwise. Either way a scoped `mcp` token is replaced by a new one, and the session's other tokens (`session_token`) end. The new one has a `preauthorized` tool only when this call names it. The id is a credential: at least 122 random bits (a version 4 UUID, or 26 random base32 characters), else `invalid_request_id`; only its digest is kept, and nothing shows it. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. A call that carries the session's `owner` and no `path` leaves its file there too: `screenshot` (the reply keeps the image and names the file in `path`), `recording_export`, `record_stop` (the recording's MP4), `crash_reports` and `logs`; over MCP a result too big to send inline is kept under `outputs/`. `capture` covers the whole session and is read at its end, before the reset: the crashes and ANRs since the open, each a file under `crashes/` and an entry of `incidents` (a lost device is one too; on iOS `session_close` waits up to 25 s for macOS to file a first report), the device's log as `logs/device.log` (Android: what logcat still holds) and one recording, which lives in the process that opened the session. What couldn't be captured is in `warnings`, here, at the close and in the manifest. `mcp` {toolsets?, tools_disabled?, inline_token?(false), preauthorized?} (#4282, only through `simee mcp --http` or `simee serve --mcp-http`, which have the listener) also returns `mcp` {url, token_file}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that the session's end revokes. `inline_token: true` returns the token too, as `mcp.token`, for a client that can't read this host's files (#5456): it is in that reply only, never in the audit log or the stored session. `preauthorized` (#5506) names destructive tools (`clear_container`, `uninstall`, `kill`, ...; default: none) the token runs without a confirmation, on this session's device only; it is taken over `simee serve`'s socket and refused over MCP. `simee mcp` heartbeats such a session for as long as it runs. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         Not yet: an app that was installed already and is updated from its path keeps the update. Android and iOS",
     ),
     (
         "session_close",
         "session",
-        "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. A reset that fails (no captured baseline) still releases the lease; the receipt's \
-         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error",
+        "Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. The baseline is the one the open found or recorded (its receipt's `reset_baseline`). A reset that fails, as with `no_baseline`, still releases the lease; the receipt's \
+         release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason, and what the close took away (#5587): uninstalled (the reset's and the open's own apps), and the reset's cleared, failed and files_removed (null: none were compared, so files the session added are still there; the receipt's `reset_baseline` or `failed` says why). `reset_reason` says why a device isn't as the session found it, for a client to act on (#5517): `no_baseline` (nothing was captured to go back to, so it is as the session left it), `baseline_mismatch` (an app of the baseline is gone, the rest was reset), \
+         `reset_incomplete` (a step failed, or an app the open installed is still there), `reset_failed` (the reset ended with an error, `reset_error`; the device may be half reset), `device_gone`, `remote` (a provider's device, given back without a reset); absent when it is clean. `reset` stays a boolean. A device the session created stays, for the next open. \
+         Closing a session that already ended, by a close or by itself, does nothing and returns that end again with `already_closed: true` (#5467), so a close can be retried; its `close_reason` says what ended it and a lost device's `state` is `failed`. An id the broker doesn't have is `session_not_found`. \
+         It waits for no crash report unless the session captures crashes: after a crash, call `crash_reports {wait_ms}` first",
     ),
     (
         "session_heartbeat",
@@ -1543,9 +1693,43 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          It doesn't move the 2-minute idle window, which only calls carrying the session's `owner` do. `simee mcp` and the clients in `clients/` send it themselves. Returns session; `session_ended` when the session is over, and then it is time to stop. Needs no device",
     ),
     (
+        "session_token",
+        "session, toolsets?, tools_disabled?, ttl_s?, inline_token?, preauthorized?",
+        "Another bearer token for a session `session_open {mcp}` opened (#5506), on the same MCP endpoint and device: a harness keeps the first token and hands its agent this one. It starts from the first \
+         token's rules and only narrows them, also to those of the MCP client that asks: `toolsets` within that token's, `tools_disabled` on top of its own. It ends with the session, when `session_open` is retried or reissued by its `request_id`, or after `ttl_s` seconds if that is sooner (default: the session's end). What is asked for beyond the first token is left out, not refused: `tools` lists what the token can use, and `dropped` the tools of the \
+         `toolsets` asked for that it can't. Returns session, device, tools, dropped, ttl_s when given, and `mcp` {url, token_file}: the token is in the 0600 file, and in the reply as `mcp.token` only with `inline_token: true`. `preauthorized` names tools the session was opened with preauthorized that this token keeps (default: none), over the socket only. Only the front that opened the session (`simee mcp --http`, `simee serve --mcp-http`) \
+         can answer. A session's own token can't call it. Needs no device",
+    ),
+    (
+        "session_status",
+        "session? | request_id?:str",
+        "One broker session as it stands (#5478), open or ended, by its `session` id or by the `request_id` its client opened it with (which is how a client that lost `session_open`'s reply learns whether there is a session): what `sessions` lists of it, or `{state: opening}` while the open of that `request_id` is under way. \
+         It opens nothing, and returns no token and no `request_id`: `session_open {request_id, reissue: true}` gives a new token. `session_not_found` when there is none. Needs no device",
+    ),
+    (
+        "session_watch",
+        "cursor?, session?:str, wait_ms?",
+        "What happens to the broker's sessions as a feed (#5461), a long poll like failures_watch's: without a cursor it answers {cursor, events: []} (where the feed stands now; `sessions` has the past); \
+         with the cursor, the events after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. `session` takes only that session's. An event is `opened`, `closed` (by `session_close`), `lapsed` \
+         (`reason` `idle_timeout` or `owner_lapsed`), `device_lost` (its emulator exited without being stopped, or the device was deleted) or `recovered` (its device lease was gone after a restart and was taken again), with at_ms, session \
+         (which names its receipt: `session_status`), device, platform, owner (the name its client gave, else the lease's) and label; an end also has the `reason`, `clean` and `reset_reason` of its `session_close`, and comes when the device is free again, after its reset. \
+         While a call waits, the open sessions' devices are looked at every 2 s. The events are kept with their sessions (30 days after the end) and outlive the server. At most 500 an answer (more: true says call again); missed_possible: true says \
+         the cursor is older than what is kept. Needs no device",
+    ),
+    (
+        "device_incidents",
+        "device?, limit?",
+        "The devices this host lost, newest first (#2469): one incident for each emulator simee booted that went away without simee stopping it \
+         (a crash, an out-of-memory kill, a stop from outside simee), kept across restarts, the newest 50. Each has id, observed_at_ms, device, detection \
+         (watched_process_exit: the process that booted it saw it exit; discovery_miss: it was found gone by a later listing), process_exit {code, signal} \
+         when the exit was seen, output_tail (the end of its log), last_frame (a host PNG of the last thumbnail kept during that run, absent when \
+         none was) and session when a broker session held it. `shutdown` leaves none, and an emulator simee didn't boot isn't followed. Needs no device",
+    ),
+    (
         "sessions",
-        "all?",
-        "The broker's open sessions (#3434), each as `session_open` returned it; `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
+        "session?, owner?:str, label?:str, state?(open|closed|failed), device?, all?",
+        "The broker's open sessions (#3434), each as `session_open` returned it. `session` picks one by its id, open or ended (#5467; `session_not_found` when the broker has none of that id), and `owner`, `label`, `state` and `device` those that match exactly (#5516; `label` ending in `*` matches what it starts, `owner` the client's or the lease's); \
+         `state: closed` or `failed` lists ended ones. An ended session also has what its `session_close` answered (released, reset, clean, reset_reason, ...). `all` (default false) adds the closed and failed ones, kept as receipts for the retention (30 days). A session that ended says why in `close_reason`: session_close, idle_timeout, owner_lapsed (no heartbeat) or device_lost. Recovery runs first: a session whose time is up is closed, a device that is gone fails it (`failed`, its receipt `destroyed`), a live one is reattached. Needs no device",
     ),
     (
         "a11y_tree",
@@ -1594,19 +1778,20 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "tap",
         "device, x | selector, y?, coordinate_space?(absolute|normalized|percent), search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car|<key>), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Tap at pixels (coordinate_space normalized: 0-1 of the screen, percent: 0-100), or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, \
-         testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh \
-         observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
+        "Tap at pixels (coordinate_space normalized: 0-1, percent: 0-100), or the element `selector` names, held hold_ms (iOS 10, Android 8). \
+         selector: {text, elementId, testTag, contentDescription, className, match?, index?, container?} (docs/api.md), looked for search_ms; \
+         no match sends nothing. iOS: the first after a launch waits until it holds still; x and y don't: pause 1 s. \
+         ensure_checked taps a toggle not in that state and checks that it flipped",
     ),
     (
         "swipe",
         "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, coordinate_space?(absolute|normalized|percent), inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car|<key>), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the \
+        "Swipe between pixels (or coordinate_space, as tap's) over duration_ms (default 300). edge instead of pixels swipes inward from that edge, across 70% of the \
          screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher \
-         and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms \
+         and Control Center; on iOS edge also goes with pixels. return: true comes back in the same touch, after return_pause_ms \
          at the turn (0-3000, default 100) and at return_speed times the speed (default 1). \
          direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that \
-         scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
+         scrolls that way; with look_for (a selector) until that shows, else an error",
     ),
     (
         "scroll",
@@ -1620,25 +1805,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "pinch",
-        "device, x?, y?, direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "Two-finger pinch about pixel (x, y) (default: screen center) from distance_start to distance_end apart (or scale times the start; \
+        "device, x?, y?, coordinate_space?(absolute|normalized|percent), direction?(in|out), distance_start?, distance_end?, scale?, rotation_degrees?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "Two-finger pinch about pixel (x, y) (or coordinate_space, as tap's; default: screen center) from distance_start to distance_end pixels apart (or scale times the start; \
          direction picks defaults), turning rotation_degrees (-360 to 360) along an arc, over duration_ms (1-10000, default 300)",
     ),
     (
         "multi_touch",
-        "device, action(tap|long_press|swipe), x?, y?, fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "2-5 fingers (default 2) in a row about (x, y) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction",
+        "device, action(tap|long_press|swipe), x?, y?, coordinate_space?(absolute|normalized|percent), fingers?, finger_spacing?, direction?(up|down|left|right), distance?, duration_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "2-5 fingers (default 2) in a row about (x, y) (pixels, or coordinate_space, as tap's) tap, long_press (duration_ms 500-3000, default 1000) or swipe toward direction. finger_spacing and distance are always pixels",
     ),
     (
         "drag_path",
-        "device, points, hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
-        "One finger along points [{x, y, duration_ms?}] (2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
+        "device, points, coordinate_space?(absolute|normalized|percent), hold_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?",
+        "One finger along points [{x, y, duration_ms?}] (pixels, or coordinate_space, as tap's; 2-100; a segment default 200 ms), holding hold_ms first and release_hold_ms last (each up to 3000)",
     ),
     (
         "drag_and_drop",
-        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "device, from, to, coordinate_space?(absolute|normalized|percent), search_ms?, hold_ms?, duration_ms?, release_hold_ms?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
         "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} (pixels, or coordinate_space, as tap's) or \
          a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
          first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
          SpringBoard once, until false or shutdown)",
@@ -1667,7 +1852,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, usage | android_keycode, system_alerts?(off|report|allow|deny|allow_once); Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?",
         "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination \
          (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl \
-         maps (not META or WAKEUP); stock is `adb shell input`",
+         maps (not META or WAKEUP), under simee's emu; stock is `adb shell input`",
     ),
     (
         "repair_input",
@@ -1682,16 +1867,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "open_url",
-        "device, url, bundle_id?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
-        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\"",
+        "device, url, bundle_id?, secret?; iOS: route?(auto|app), accept_prompt?, backend?(auto|native|stock), set?",
+        "Open a URL. bundle_id (Android): in that app, past any chooser. accept_prompt answers \"Open in ...?\". \
+         secret: only its host is logged",
     ),
     (
         "install",
         "device, path | existing, if_changed?, reset_data?, backend?(auto|native|stock); Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
          allow_destructive_recovery?; iOS: set?",
         "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
-         ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
+         ({skipped, reason}); reset_data clears its data too, and with `existing` (an installed app's id) needs no build. signing_sha256: the certificates it must have. \
          allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
+    ),
+    (
+        "apk_check",
+        "path, paths?, device?",
+        "Whether an app's APKs will install and run, and why not (#5474), before `install`. path and paths as `install` takes them: an .apk or a \
+         directory of splits, and more splits. The files are read on this host; with `device`, its ABIs, API level, page size and the installed copy's \
+         signer are read over the adb `install` uses (simee's own client, else the `adb` binary), so there is no `backend`. Checks: native \
+         libraries' ABIs, and an ABI with fewer libraries than another; 16 KB pages (ELF segments, and stored libraries' place in the APK); \
+         required splits that are missing, and splits of another version, package or signer; `minSdkVersion`; no signature, or not the installed copy's. \
+         Answers {verdict: will_fail|may_fail|nothing_found, findings: [{code, severity, file, message, libraries?}], not_checked: [{check, file?, \
+         reason}]}: read `not_checked` before trusting `nothing_found`. An `install` the package manager refuses has the matching findings in its error",
     ),
     (
         "uninstall",
@@ -1703,7 +1900,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, restart?, malloc_stack_logging?, backend?(auto|native|stock); iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?",
         "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
-         wait_foreground: 30 s. nav_reader: native only (#4139)",
+         wait_foreground: 30 s. nav_reader: native only",
     ),
     (
         "terminate",
@@ -1789,7 +1986,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
         "One installed app: version and build, install time, debuggable and its signing, its entry points and deep links. \
          Android (`package` is accepted for `bundle_id`): `dumpsys package` (versionName and versionCode as version and build, \
-         min_sdk, target_sdk, DEBUGGABLE, firstInstallTime and lastUpdateTime in UTC, or as the device prints them where its `date` can't convert), the base APK's \
+         min_sdk, target_sdk, DEBUGGABLE, hidden and suspended for the current user (either: installed, but it can't be launched; null where the release doesn't print it), firstInstallTime and lastUpdateTime in UTC, or as the device prints them where its `date` can't convert), the base APK's \
          v2/v3 signing block read in three small ranges (each signer certificate's SHA-256), the launcher activities, every \
          activity intent filter and the deep links of its VIEW + BROWSABLE filters (`scheme://host/path`, a prefix ending in \
          `*`); backend: native reads them over simee's own adb client (no adb binary; devices simee's emu runs), stock through \
@@ -1851,9 +2048,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
-         bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
+         bluetooth, focus, notifications; each a TCC service but notifications (below) and location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). \
+         notifications on iOS (native only: `simctl privacy` has no such service, so backend stock reads it and refuses a change) is an iPhone's or iPad's authorization to show \
+         them, changed through SpringBoard on a booted device, in force at once and kept over a reboot: after grant the app's requestAuthorization answers authorized with no prompt, before its first \
+         launch or install too, with everything it asked for on (one authorized already keeps its settings); after deny it answers denied; after reset it prompts. Its state may also be provisional or \
+         ephemeral (an App Clip's), with settings {alert, badge, sound, lock_screen, notification_center: true|false, or null when the app never asked for it; style: none|banner|alert}, null for an app \
+         that never asked; read from the device's VersionedSectionInfo.plist, also while it is shut down. A read of all lists it (state null and error where that file can't be read); a change to all leaves it alone, \
+         as simctl's does. Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
@@ -1864,11 +2067,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "push",
         "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
-        "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
+        "Hand an app a push payload. This is injection, not delivery: it tests how the app handles the payload, and can't show what a server sent or that it sent \
+         nothing ([push.md](push.md) is about real FCM and APNs pushes, and `push_readiness` says whether the device can get one). iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
          app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or \
          `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, \
          body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the \
          background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM",
+    ),
+    (
+        "push_readiness",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "Whether a real push (from a backend through FCM or APNs) can reach an app on this device, and what is in the way (#5631); [push.md](push.md) has what to do about each check. \
+         It only reads, needs no root and sends nothing. Answers {platform, bundle_id, ready, failing: [name], unknown: [name], checks: [{name, ok, value, hint}]}. ok is null for a check that couldn't be read, \
+         with the reason in hint; one failed read never fails the call. ready is true only when every check is ok: an unknown one makes it false, as a failing one does, so read `failing` and `unknown` to tell them apart. \
+         Android: play_services (installed, enabled, version), push_connection (Play services' connection to Google's push service), app_installed, app_can_receive (neither stopped nor disabled: Android delivers nothing to a force-stopped app), fcm_receiver (the Firebase SDK's), \
+         fcm_registration (how many FCM tokens the Firebase SDK stored in the app, counted on the device and never read out; a debuggable app only, unknown for a release build), notification_permission (POST_NOTIFICATIONS, API 33+), notifications_enabled, and \
+         notification_channels (each with its importance, and the blocked ones). backend: stock is `adb shell dumpsys` and `appops`; native (API 30+) is simee's guest agent running the same through the services' binders, with the token count over simee's own adb client. \
+         iOS simulators: host (Apple silicon, macOS 13+, Xcode 14+), runtime (iOS 16+), app_installed, aps_environment (the executable's entitlement: a simulator build's `__entitlements` section, else its signature), \
+         apns_registration (whether iOS keeps a device token for the app: `token` passes, `asked` is a token Apple's push service hasn't sent yet, `never` an app iOS has no request from since it was installed; the token is never read out), notification_authorization (granted, provisional, which is delivered quietly, or ephemeral pass; \
+         denied and not_determined fail; what `privacy` reads) and notification_settings (alerts on, and shown somewhere). backend: native finds the bundle on the host, stock through `simctl get_app_container`; both read the device's own files for the last three, which `simctl` doesn't show",
     ),
     (
         "status_bar",
@@ -2006,9 +2223,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A content provider's rows (#2476).
     (
         "content",
-        "device, action(query|insert|update|delete|call), uri, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
+        "device, action(query|insert|update|delete|call), uri, secret?, projection?, where?, sort?, values?, method?, arg?, extras?, user?, backend?(auto|native|stock)",
         "Query, insert into, update, delete from or call a content provider, for the system user or `user` (an id or current). \
-         uri is content://authority[/path]. query takes projection (a list of column names), \
+         uri is content://authority[/path]; secret as open_url's. query takes projection (a list of column names), \
          where (a SQL selection) and sort, and returns {columns, count, rows: [{column: string|null}]}: every value is a string \
          as `content` prints it (a blob is BLOB) and NULL is null; on stock, which reads the printed text, give projection when \
          a value may contain `, name=`, which without it reads as the next column (native keeps each row whole). insert takes values (name to string, number, boolean or null; a whole number past \
@@ -2233,13 +2450,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          exports its chain; returns {certificates (base64 DER, leaf first), attestation: what the leaf says (security levels, \
          challenge, app, root of trust) and the chain's names; no signature is checked}. It attests CtrlProxy, not the app under \
          test, whose own code must ask for its own: bundle_id with it is unsupported, and so is backend: stock (no stock tool \
-         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `reset_keychain`",
+         exports a chain). An app's declared test scopes are `sdk_request` {kind: keystore.reset}. iOS: `keychain_items`",
     ),
     (
         "prototype",
-        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, backend?(auto|native|stock)",
-        "Android only (#3330): a prototype spec shown, patched, dismissed and read on the device through CtrlProxy's WebSocket \
-         (the CtrlProxy app must be running; the host reaches it over an `adb forward`). show: spec (an object, JSON text or a file \
+        "device, action(show|patch|dismiss|status|inspect|await_event|simulate|save|list_saved|delete_saved|clear_storage|define_backend|clear_backend|backend_log|publish|media|serve|stop), spec?, id?, patch?, base_revision?, all?, timeout_ms?, name?, kind?, after_sequence?, advance_time_ms?, event?, data?, call?, outcome?, assets?, label?, icon?, pin?, mock_backends?, backend_id?, definition?, since?, room?, frame?, op?(list|pull|inject|remove), files?, into?, item?, path?, backend?(auto|native|stock); iOS: set?",
+        "A prototype spec shown, patched, dismissed and read on the device: on Android through CtrlProxy's WebSocket \
+         (the CtrlProxy app must be running; the host reaches it over an `adb forward`), on an iOS simulator through the prototype agent \
+         in the app the same server's last `prototype_launch` started, whose window draws over it, one prototype at a time. show: spec (an object, JSON text or a file \
          path) is validated first and sent as show_prototype; an invalid one is refused with its JSON path before anything is sent. \
          Returns {id, revision (the host's: 1 for the first show, one more for each show or landed patch), device}. patch: id and \
          patch (an array of add, replace, remove, test and replaceNode ops on /data and /state) apply to the stored spec on the host \
@@ -2254,12 +2472,30 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          name, kind and after_sequence, each event delivered once in order; returns {event: {sequence, kind, name, payload}} or \
          {event: null, timed_out: true}. simulate (#4049): id and one of advance_time_ms (1-3600000: the prototype's clock steps on without waiting; returns fired), \
          event with data (at most 4096 bytes; realtime.frame with {channel, data} is a server's frame on a channel of the spec) and call with outcome (what the next such platform call \
-         answers: {result} or {error: {code, message?}}). A module that can't simulate answers unsupported: in CtrlProxy today that is every event but realtime.frame, and every call. save: spec, label? (default the spec's id), icon? (an \
+         answers: {result} or {error: {code, message?}}; for mediaLibrary.pick and camera.capture result is {files: [absolute host paths]}, 1 to 64 and exactly one, .png, .jpg, .webp, .mp4 or .webm, and for audioRecorder.stop exactly one .m4a, .mp3 or .ogg; they are put on the device first as media items: returns items). battery, power, audio and connectivity.changed take the values \
+         to change, location.updated a fix (latitude, longitude, accuracyM?, ...): each holds in that prototype, over the device's own readings, until the event is sent with data {}, \
+         and location.request answers with it. ble.adapter (#4095) describes simulated Bluetooth Low Energy peripherals ({state?: on|off|unauthorized, peripherals?: [{id, name, rssi?, connectable?, services?: \
+         [{uuid, characteristics?: [{uuid, properties, value? (hex)}]}]}]}) that ble.* calls then answer from, ble.notification {device, characteristic, value (hex)} sends a value and ble.connection {device, connection: disconnected} drops a link. auth.sessionExpired (data {}) ends a fake sign-in, and an auth.signIn outcome {result: {userId}} signs that account in. In the fake store a commerce.purchase outcome {result: {status: purchased|deferred|pending, transactionId?}} buys without its sheet, commerce.entitlementsChanged {transactionId, resolution: approved|declined} settles a deferred or pending one, and {productId, change: renew|expire|refund|gracePeriod|billingRetry} changes what is held. sensors.shake, biometric.attemptFailed and notifications.opened, action, reply and dismissed deliver the event alone. Events and results made this way \
+         carry simulated: true, and inspect shows the module's mode as simulated. A module that can't simulate answers unsupported (permissions.changed, webview.navigate, a module the prototype's host lacks). save: spec, label? (default the spec's id), icon? (an \
          asset's id) and pin? keep it on the device, and ask the launcher for a home-screen shortcut, which a person confirms; a refused pin is pin_error, the save stands. \
-         list_saved, delete_saved (id) and clear_storage (id: the values a prototype stored). assets on show and save: [{id, path}], host files sent first: images \
-         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB) and WebVTT. One connection per device, kept between calls; a broken one is reported and dropped, never \
-         replayed (the request may have run), and the next call connects afresh. Native only: stock answers unsupported, since adb has \
-         no command for a prototype. iOS answers unsupported until its agent lands (#3321). Returns {backend_used}",
+         list_saved and delete_saved (id) go with it; these three are Android only. clear_storage (id) drops the values a prototype stored. assets on show and save: [{id, path}], host files sent first: images \
+         (4 MiB), fonts (2 MiB), .agsl shaders, and video, audio (64 MiB each) and WebVTT (256 KiB), at most 16 of these and 128 MiB together; iOS takes no fonts and no shaders. Media goes in 1 MiB chunks, or through the app's container to a simulator (media_sent: chunks or file), and a refusal ends with its reason in brackets, such as (sha256_mismatch), (count_limit) or (total_limit). define_backend (#2532): backend_id and definition (an object, JSON text or a file path) make a server \
+         in this process that answers the spec's requests to https://<backend_id>.mock.automobile.invalid and its channels to wss:// there (`via` host, the default), with \
+         no network: {collections?: {name: [items with id]}, routes?: [{method, path, status?, headers?, body?, delayMs?}], faults?: [{path, method?, status, every|rate}], \
+         latencyMs?: {min, max}, seed?, rooms?: [{path: '/rooms/:id', onConnect?: [frame], echo?, relay?, timeline?: [{afterMs, frame}]}], broadcasts?: {collection: \
+         {room: '/rooms/{item:/room}', frame, on?: [POST|PUT|PATCH]}}, actors?: [{on: {route: 'POST /path/:id'}|every+maxRuns, afterMs?, do: [{afterMs?, append|update|remove: \
+         collection, id?, value?}]}]}; it replaces the device's backend of that id and closes its channels, and returns {backend: {id, origin, collections, ...}}. mock_backends on show: \
+         {backend_id: definition}, defined first. backend_log (backend_id, since?): {backend_log}, the requests and room frames seen, the latest 200. publish (backend_id, room, frame) \
+         speaks to a room as the other side: {backend: {delivered}}. clear_backend (backend_id) removes one. media (#4055): op on the device media items of the shown prototype id (what an answered pick or capture gave it, and what audioRecorder recorded; each has a media: id the device mints, and \
+         goes with the prototype). list: {items}. pull: item (its id, or its thumbnail id) and path, written byte for byte: {bytes, sha256}. inject: files (as for a pick, audio too), and into, a /data pointer the one item, or the list, is written \
+         to: {items, revision?}. remove: item. A device holds 64 items, 512 MiB together; an image or audio is at most 32 MiB, a video 64 MiB. A spec shows an item with asset: {data: '/pointer'}; one that names a media: id itself is refused. serve (id?): a web page of the device's prototypes in this process, on 127.0.0.1 behind a random token in its address, \
+         that a browser reloads by itself on each show and patch: {preview: {running, url (the list), page_url (id's), port}}; add &frame=<a prototype_export frame> to page_url for another \
+         device frame. It ends on stop, with this process, or after 30 minutes with no page open. One connection per device, kept between calls; a broken one is reported and dropped, never \
+         replayed (the request may have run), and the next call connects afresh. device: host-art (#5769) needs no device: show stamps the spec into an app of its own (`prototype_stamp`) and runs it on this Mac's ART (`host_app`), confined and \
+         with no network, and it stays, so patch changes the running app and keeps its state. It takes show, patch, dismiss, status, inspect and await_event, with the same answers; via says which way a show or patch went (host_art, ctrlproxy or prototype_agent). A show there \
+         starts the app again (restarted) and returns stood_in; a patch returns screen: {drawn, first_frame_ms, last_frame_ms (from the request's arrival in the app), settled, texts}, null when the app didn't say in time. At most 2 such apps run, in the server that started them: a third \
+         ends the one unused the longest (ended), and so do 5 minutes without a call about it. Native only: stock answers unsupported, since adb and simctl \
+         have no command for a prototype. Returns {backend_used}",
     ),
     (
         "clipboard_get",
@@ -2289,35 +2525,39 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          pick each up. Android over adb: language and locale both set the system locales (`settings put system \
          system_locales`), applied by restarting the framework (`am restart`: every app stops; restarted and restart_ms say so) \
          only when they aren't already in force; `cmd locale set-app-locales` (API 33+), `cmd alarm set-timezone` (API 29+; reset \
-         puts back the host's zone the emulator gave at boot), `debug.force_rtl` (apps lay out with it from their next start)",
+         puts back the host's zone the emulator gave at boot), `debug.force_rtl` (put in force at once by simee's guest agent, as Developer options does; \
+         without the agent by restarting the framework, and `warning` says when neither could be done)",
     ),
     (
         "add_media",
-        "device, paths, album?; iOS: backend?(auto|native|stock), set?",
+        "device, paths, album?; Android: replace?; iOS: backend?(auto|native|stock), set?",
         "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the \
          device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every \
          file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): \
-         native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
+         native through CoreSimulator, stock `simctl addmedia`, then \
+         the device's Photos library read, up to 10 s, until it lists each file: indexed, asset_id (PHAsset's localIdentifier), a reason with indexed: false (a file the device refuses, such as \
+         a damaged or VP9 video; the others are still added, and a call that adds none is an error) or null (the library can't be read), and a warning for a file it took but read no picture from. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces \
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
-         case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
+         case, as /sdcard is; replace: true overwrites a file of the same name instead (replaced: true on its entry; two files of one name in one call still get two); HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one",
     ),
     (
         "add_files",
-        "device, paths, location?(downloads|documents), backend?(auto|native|stock); iOS: set?",
+        "device, paths, location?(downloads|documents), backend?(auto|native|stock); Android: replace?; iOS: any_type?, set?",
         "Add documents (paths: absolute host paths; PDF, text (.txt, .md, .csv, .json, .xml, .html), RTF, Office (.docx, \
          .xlsx, .pptx, .doc, .xls, .ppt), OpenDocument, EPUB and archives (.zip, .gz, .tar, .7z)) where the system file picker \
          and Files app list them; each file's name and first bytes must agree (a CSV or other text format is any text), and \
          every file is checked before the device is touched. Returns {added: [{path, format, mime, name, device_path, uri, \
          ...}], location, directory, ...}. Android: `add_media`'s pipeline into /sdcard/Download (downloads, the default) or \
-         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case), the media scan, \
+         /sdcard/Documents: a push under a safe name that replaces nothing already there (ignoring case; replace: true overwrites, as `add_media`'s), the media scan, \
          then the media store read until it lists each file by its exact path (uri, indexed), so DocumentsUI \
          (ACTION_OPEN_DOCUMENT) lists it; stock scans and reads with adb's `content`, native through simee's guest agent's \
          provider calls (API 30+). iOS: a copy into the Files app's On My iPhone (downloads: its Downloads folder; \
          documents: its top), the local File Provider's storage found by its app group \
          (group.com.apple.FileProvider.LocalStorage), under the host file's name or a numbered one, never replacing a file, \
-         then listed back (listed); simctl has no command for the Files app, so iOS has no stock path",
+         then listed back (listed); any_type: true takes any file, photos and videos included, which `add_media` puts in the Photos \
+         library instead (a known format's bytes must still agree with its name; a name simee doesn't know has format other); simctl has no command for the Files app, so iOS has no stock path",
     ),
     (
         "increase_contrast",
@@ -2388,6 +2628,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("ca_debug_state", "device, set?", "Every render overlay and whether it is on"),
     ("reset_keychain", "device, set?", "Delete every keychain item"),
     (
+        "keychain_items",
+        "device, bundle_id, action?(list|delete), class?(generic_password|internet_password|certificate|key), account?, service?, server?, \
+         group?, all?, backend?(auto|native|stock), set?",
+        "One app's keychain items on a booted iOS simulator (#2518), with no code in the app. list (the default) answers {bundle_id, \
+         groups, items}: the keychain access groups the app's entitlements name (keychain-access-groups, its application identifier, \
+         its app groups) and every item in them: class, group, account, service, server, label, tag, port, accessible \
+         (when_unlocked, after_first_unlock and so on), synchronizable, created and modified. No item's secret is read or \
+         answered. class, account, service, server and group pick items: each one given must match exactly. delete needs one of \
+         them, or all: true for every item of the app, and answers {bundle_id, groups, deleted}, the items it deleted: none when \
+         nothing matched. An item in a group other apps share is deleted for them too. An account or tag that isn't UTF-8 reads as 0x and hex. \
+         An app whose entitlements name no group has no keychain (SecItemAdd answers -34018): a note says so. Items stay when an app is \
+         uninstalled. simee builds a small program with the app's own groups, once per set of groups (about a second; it needs \
+         Xcode), and runs it in the device, where securityd serves it those groups only. native starts it through CoreSimulator, \
+         stock with `simctl spawn` (`simctl keychain` itself can only empty the whole keychain: `reset_keychain`). Android: `keystore`",
+    ),
+    (
         "memory_warning",
         "device; iOS: set?; Android: bundle_id?",
         "Simulate a memory warning (Android: `am send-trim-memory` RUNNING_CRITICAL to bundle_id's process, by default the \
@@ -2404,9 +2660,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "intent",
-        "device, action | data | component, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
+        "device, action | data | component, secret?, kind?(start|broadcast|service), type?, categories?, bundle_id?, extras?, flags?, user?, wait?, dry_run?, backend?(auto|native|stock)",
         "Android: send an intent (`am start`, `am broadcast` or `am startservice`; default kind start). Give at least one of action, \
-         data or component; bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
+         data or component (secret: data as open_url's); bundle_id restricts it to a package (`am -p`). extras is an object: a string, null, boolean, integer (int, or long past 32 \
          bits), other number (float) or array of numbers or strings go by their JSON type (a string in an array can't safely hold a comma: `am` splits on it); {type, value} names one (string, null, \
          bool, int, long, float, uri, component, int_array, long_array, float_array, string_array, int_list, long_list, \
          float_list, string_list). flags are FLAG_ACTIVITY_*/FLAG_RECEIVER_* names or numbers; user is an id, current or all; \
@@ -2475,7 +2731,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "logs",
         "device, last?, stream?(false), since?, since_last_action?:bool, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false)",
-        "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (or several, comma-separated), \
+        "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag (comma-separated), \
          min_level (V..F). since_last_action starts at simee's last call that acted on the device (a warning and `last` when there was none). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
          (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), \
@@ -2747,7 +3003,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, stock_timeout_ms?, scope?, suggest?(1-50), screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2773,7 +3029,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
          keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
          API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, \
-         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
+         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). view: automobile on iOS is AutoMobile's iOS \
+         hierarchy of the app in front (its windows, its keyboard and a system alert over it, back to front), pruned as AutoMobile's converter does, from the same read: \
+         each node keeps its key and fields and adds $, AutoMobile's attributes (text, value, resource-id, class, role, bounds in points, view-id, string booleans), \
+         and extras; primary_window is the app in front. supplement: true (observe, Android, not \
          backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
          (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
          answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
@@ -2782,7 +3041,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
          the answer's scope says applied, nodes_before, nodes_after, app and region. suggest: N adds suggestions, the N likeliest \
          things to do on the main display, best first: {type: input|toggle|scroll|navigation|action, label, confidence, method, params, window, key}, where method \
-         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         with params and the device does it (its selector was checked to reach the element); they come from the whole frame, whatever scope leaves of it. screenshot: true adds screenshot, the main display's PNG taken right after the read: \
+         {png, width, height, captured_ns, seq (the frame's), skew_ms (how long after the frame's captured_ns)}. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -2800,7 +3060,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?, screenshot?(false); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2812,11 +3072,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          \"UI events\"; Android: toasts, snackbars and other live regions, announcements, notifications; iOS: \
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
-         keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
+         keeps, or the feed ended with events after it unread. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
+         automation as observe's. view: automobile is a feed of observe's AutoMobile view (Android: of display), and display (Android) alone a feed of the frame cut to it \
          (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). screenshot: true adds observe's screenshot, of the last frame, to an answer that has one. Errors as \
          observe's",
     ),
     (
@@ -3038,6 +3298,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend \
          stock is refused as unsupported, as is any other Apple device, which has no remote",
     ),
+    // The screen reader's own navigation (#673).
+    (
+        "screen_reader_nav",
+        "device, action(next|previous|activate|scroll_forward|scroll_backward|first), count?, via?(gesture|action); iOS: set?",
+        "Moves TalkBack (Android) or VoiceOver (iOS) as its user does, with the reader's own gestures as touches (activate on iOS is an action), and answers the \
+         element that then has its focus: focused {window, key, role, label, value, state, hint, bounds, announcement}, window and key \
+         as `act` takes them. next and previous are one-finger swipes, the scrolls two-finger (TalkBack) or three-finger (VoiceOver) \
+         swipes, activate a double tap, first VoiceOver's four-finger tap at the top or, with TalkBack, an accessibility focus on the \
+         first element. count (1-50, default 1) repeats a move or a scroll; visited lists each stop. After each move it waits up to \
+         2 s for the focus to land elsewhere: moved: false and a note say it didn't, as at the end of the screen (the note says when the \
+         screen changed instead), and no more are sent. activate and the scrolls answer changed: whether the screen did. announcement is composed in English from the \
+         element's label, value, state, role and hint in the reader's default order: not captured speech, and without usage hints or \
+         the user's verbosity. On iOS activate runs the accessibility activate action on the focused element, and the double tap when \
+         the app refuses it and the element is as it was; via: gesture sends only the double tap, via: action only the action; via \
+         in the answer says which ran last. Refused with the reader off (turn it on with `accessibility`, which \
+         before iOS 27.2 is also what has VoiceOver take simee's touches), and when its focus can't be read; one that can't be read after a move is focus_error, not a guess. Native only: there is no \
+         stock path (simctl sends no input, and adb's injected input isn't known to reach TalkBack)",
+    ),
     (
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
@@ -3088,11 +3366,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
          one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
          dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \
-         language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is \
+         language) on an alert whose title or message contains the text (any alert without it), or {text_contains?, leave: true}, which leaves that alert \
+         showing for a test of the undecided state while the mode answers the others: a phase that ends on it says left: true and alert {kind, title, message}, with no warning; a match entry wins over the mode, and an ANR of a system process is \
          still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and \
          buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
          {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
          memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); \
+         on a device with an open broker session it is the session's, kept with it and gone when it ends (#5512); \
          `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`",
     ),
     (
@@ -3106,11 +3386,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "db_tables",
         "device, bundle_id, path, snapshot?; iOS: set?; Android: root?",
         "A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, \
-         read as db_query reads",
+         read as db_query reads. In a Core Data or SwiftData store a table also says its entities and a column its attribute, with its \
+         attribute_type or the entity its relationship leads to",
     ),
     (
         "db_query",
-        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?, core_data?; Android: root?",
         "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
          limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
          params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
@@ -3119,7 +3400,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
          poller re-reads only after the app commits. Android `root: true` (db_query and db_tables; #2563) is for an app that isn't debuggable, \
          which run-as refuses: it runs as root (adbd's own, else `su 0`; never `adb root`, which restarts adbd) and reads a copy made in \
-         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs",
+         /data/local/tmp, so the app's own files are never opened by root; a device with no root fails before anything runs. iOS `core_data: true` (#2518) reads a \
+         Core Data or SwiftData store by its model's names, which the store itself holds: every entity is a table in the first statement of sql, \
+         `SELECT title, publishedAt FROM BookEntry WHERE isRead = 0`, with its attributes, Z_PK (the row's id), a to-one relationship as the Z_PK it \
+         leads to, a date as ISO 8601 text and a UUID as text; the raw tables (ZBOOKENTRY) stay readable beside them. An attribute that shares \
+         its name with another entity's in the same table can't be told apart: it is left out and a note names it",
     ),
     (
         "db_exec",
@@ -3130,11 +3415,32 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "crash_reports",
-        "device; iOS: set?; Android: bundle_id?",
-        "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
-         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
+        "device, bundle_id?, details?(false), wait_ms?; iOS: set?",
+        "Crash reports for this device, newest first; bundle_id keeps that app's. iOS entries are host file paths of reports for programs in the device's \
+         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), or with details: true, `failures_watch`'s entries without the report's text: {at, kind, tag (the report's bug_type), \
+         process, pid, package (the bundle id), summary, path}, null for what a report doesn't say; a report that names no app is never bundle_id's. Android entries are report text, or with details: true, `failures_watch`'s entries, text included (report). Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
-         after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
+         after an `incomplete:` line (with details, an entry of kind incomplete, the note in its summary) when a tag's dump was cut. A report whose app had used something the \
+         device only stands in for says so under that first line, a `Stand-in: <feature>: <what the device does instead> (<time>)` line \
+         for each (`stand_ins`). wait_ms (at most 60000) waits for reports still to come (#4283), as after an app just crashed or \
+         before `session_close`: until a report names each process (bundle_id's, if given) that crashed in the 2 minutes before the call, and answers {reports (the list, always as without details, \
+         details: true's entries under details), pending, unreported: [{pid, process, reason}]} instead of the list. pending: true says the wait ended with the processes in `unreported` \
+         still without one; null, with why in pending_unknown, that the device's log couldn't be read (an iOS device that isn't booted), so nothing was waited for. A crash is \
+         known from that log. iOS: launchd's line for a process ended by a crash signal, or by the system with a crash log asked for; not one \
+         killed for not stopping in time, whose report isn't waited for. Android: the crash log buffer's Java and native crashes; not ANRs. macOS \
+         and DropBox drop the reports of a program that keeps crashing, so an unreported process may never get one. 0 looks without waiting",
+    ),
+    (
+        "stand_ins",
+        "device, bundle_id?, backend?(auto|native|stock)",
+        "What the apps of an Android device used that it only stands in for or lacks (#5473), so a failure that isn't the app's own \
+         says so: one entry per app and feature since the device booted, however often the app asked, oldest first. Each is {app, \
+         feature, instead (what the device does instead), evidence (the log line), at (the guest's time)}; an ordinary app has none. \
+         Seen: Google Play services or the Play Store missing, as the app's own Play services library logs it; a system service the \
+         device doesn't run (`getSystemService` answers null); an emulator's camera. Read from the log the device still holds, so a \
+         use whose line has left the log is gone, and sensors, keystore hardware and what an app checks without a log line can't \
+         be seen. `crash_reports` repeats a crashed app's. Not on iOS: a simulator's frameworks answer that a feature is missing \
+         inside the app's own process, and no log line known to simee names the app",
     ),
     (
         "failures_watch",
@@ -3143,7 +3449,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          failures: []} (where the feed stands now; `crash_reports` has the past); with the cursor, the failures \
          filed after it (Android: the crashes, ANRs and native crashes of the device's DropBox; iOS: the crash reports the host keeps for \
          the simulator, those `crash_reports` lists), oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor. Each failure is \
-         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread; incomplete says a \
+         {at, kind(crash|anr|native_crash; iOS: crash|watchdog), tag (iOS: the report's bug_type), process, pid, package, summary, report (its text), iOS: path}; bundle_id keeps one app's; missed_possible: true says the cursor is older than every entry DropBox still holds, or every report the host does, so some may have rotated out unread, or (Android) ahead of the device's clock, which was set back: the feed goes on from now; \
+         rebooted: true (Android) says the device booted since the cursor, which loses no failure (iOS reports no reboot: the host keeps the reports, so none is lost); incomplete says a \
          tag's dump was cut (as in crash_reports) and its newest failures may be missing: read `logs` for them. One path on each platform, as crash_reports. macOS files a report seconds after the crash (20 s measured), so wait_ms \
          on iOS should allow for that",
     ),
@@ -3153,7 +3460,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The log as a feed, a long poll: without a cursor it answers {cursor, lines: []} (where the log stands now; `logs` has the past); \
          with the cursor, the lines logged after it, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (at \
          most 2000 lines an answer; more: true says call again). Android: logcat as `logs` prints it, filtered as `logs` is, over adb \
-         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen and how many lines carry it. iOS: the \
+         (`logcat -T`), keeping no state on the host; the cursor is the newest timestamp seen, how many lines carry it and the boot. \
+         After a reboot the answer is the new boot's log from its oldest line, with rebooted: true and missed: true (what the old boot logged last is gone); \
+         missed: true alone says the device's clock was set back behind the cursor, and the feed goes on from now. Lines that rotated out of logcat's buffer unread aren't reported. iOS: the \
          device's kept `log stream` (one path, CoreSimulator): lines are numbered as they arrive, so a cursor never skips a late one, and \
          it is of one stream: after that stream ended or idled out (5 minutes unread) the answer starts again with missed: true, which \
          also says lines were dropped unread. A read keeps the stream alive. A physical iPhone refuses it",
@@ -3398,38 +3707,59 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "notifications",
-        "device, bundle_id?, backend?(auto|native|stock); iOS: set?",
+        "device, bundle_id?, backend?(auto|native|stock); iOS: source?(store|screen), set?",
         "The active notifications (#2471). Android: as `dumpsys notification --noredact` lists them: {count, notifications: [{key, bundle_id, id, tag, channel, \
-         importance, title, text, sub_text, ongoing, clearable, group_summary, picture, actions: [label]}]}, one app's with bundle_id. backend: stock is adb; native (API 30+) is simee's \
+         importance, title, text, sub_text, big_text, lines: [string], conversation_title, entries: [{sender, text}], ongoing, clearable, group_summary, picture, \
+         actions: [label], posted_ms, updated_ms: when it was first and last posted, by the device's clock}]}, one app's with bundle_id; big_text, lines, conversation_title and entries (a conversation's messages, oldest first; its owner's have no sender) are \
+         what the shade draws for a style (BigTextStyle, InboxStyle, MessagingStyle). backend: stock is adb; native (API 30+) is simee's \
          guest agent dumping the notification service through its binder, with no adb shell, read the same way; auto prefers native and runs \
-         stock when the agent can't run. iOS (iPhone and iPad): what Notification Center shows, which is opened, read through `observe`'s helper to its end and closed: \
-         {count, notifications: [{app: the name as the row shows it, title, text, time: as the row says it, stacked: it tops a stack of its app's, whose \
-         others aren't listed}]}; no service there lists them, so key, channel and the rest are Android's, a locked device is an error, and there is no stock path (simctl \
-         neither lists notifications nor gives input). `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+         stock when the agent can't run. iOS (iPhone and iPad): those the simulator keeps as delivered (#5632), newest first, read on the host, so nothing opens on the screen and a \
+         locked device answers: {count, source: \"store\", notifications: [{key, bundle_id, app: its name, identifier: the request's, title, subtitle, text, thread, posted_ms, updated_ms}]}; no stock path, since simctl lists none. \
+         With source: screen, or where that store can't be read (fallback_reason says why), the answer has source: \"screen\" and the rows are what Notification Center draws, opened for it and closed again: {app: the name as the row shows it, title, text, time: as the \
+         row says it, stacked: it tops a stack of its app's, whose others aren't listed}, without keys, and a locked device is an error. key names one notification until it is dismissed or opened, its app takes \
+         it back, or (iOS) the app is removed; one posted again under its Android id or iOS identifier keeps its key and gets a new updated_ms. `notification` finds, taps, dismisses, answers and clears them; `notification_post` posts one",
+    ),
+    (
+        "notifications_watch",
+        "device, bundle_id?, cursor?, wait_ms?, backend?(auto|native|stock); iOS: set?",
+        "The notifications as a feed (#5630), a long poll like failures_watch's that keeps no state on the host and opens no shade: without a cursor it answers \
+         {cursor, added: [], removed: []} (where the list stands now; `notifications` has what is there); with the cursor, what the list gained and lost after it, waiting up to wait_ms (at most 60000) for \
+         either, and the next cursor. added are as `notifications` lists them, each with again: true when it was there and has been posted again (a chat's next message, a progress bar's step); \
+         removed are {key, bundle_id}. bundle_id keeps one app's; the cursor is of the whole list either way. The list is read twice a second while it waits, so one posted and gone between two reads or \
+         two calls isn't told. `notification {action: wait}` takes the same cursor and waits for one match, or for none. backend as for `notifications`; on iOS a store that can't be read is an error",
     ),
     (
         "notification",
-        "device, action(find|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, backend?(auto|native|stock); iOS: set?",
-        "Finds, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (Android's, from `notifications`), bundle_id, title, text and \
-         contains (part of the title or the text) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
-         timeout_ms (5000, at most 60000); none is an error that names what is there. tap opens it, or with button presses the action button with that label; reply \
-         presses button (default `Reply`), types reply and sends it; dismiss swipes it away and is an error while the device still lists it; clear_all \
+        "device, action(find|wait|tap|dismiss|reply|clear_all), key?, bundle_id?, title?, text?, contains?, button?, reply?, timeout_ms?, cursor?, absent?, backend?(auto|native|stock); iOS: unlock?, set?",
+        "Finds, waits for, taps, dismisses or answers one notification, or clears them all (#2471), on a phone or tablet. key (from `notifications`), bundle_id, title, text and \
+         contains (part of the title or the text, on Android also of a big text, a line, a conversation's title, or a message or its sender, on iOS of the subtitle) say which, the first that matches all given; title and text ignore case and match whole before in part. It is waited for up to \
+         timeout_ms (5000, at most 60000); none is an error that names what is there. wait (#5630) is for one that arrives: posted, or posted again under its key, after cursor (from `notifications_watch` or \
+         an earlier wait; take it before the step that causes the notification), else after the call's start, so one that was there doesn't count; any will do without a matcher; timeout_ms may be 300000. \
+         With absent: true it succeeds when none arrives in all of timeout_ms and is an error that names the one that did. It reads the list twice a second, so one posted and gone in between isn't seen. tap opens it, or with button presses the action button with that label; reply \
+         presses button (default `Reply`), types reply and sends it (iOS shows no button for a notification's only action when it takes text: its field opens by itself, and `button` is left out of the answer); dismiss swipes it away and is an error while the device still lists it; clear_all \
          dismisses every one that matches (all without a matcher) and leaves those their app keeps there. The shade or Notification Center is opened for it and closed again, \
-         unless it was open (iOS closes it with Home), and find on Android opens nothing. \
-         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed (an iOS stack is one), kept?: how many Android's apps hold, \
+         unless it was open (iOS closes it with Home), and find and wait open nothing. \
+         Answers {action, notification: as `notifications` lists it, button?: the one pressed, cleared?: those dismissed, kept?: how many Android's apps hold, \
+         cursor?: where the list stands after a wait, absent?, locked?: true when unlock unlocked it, \
          waited_ms, warning?: the shade didn't close}. Android: listed by the notification service, acted on in the shade through `observe` and `act`, since the shell can't act on \
-         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: read and acted on in Notification Center \
-         (bundle_id by the name the device shows for the app); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
+         another app's notification; backend is theirs, stock opening the shade with `cmd statusbar` and swiping a row away. iOS: listed as `notifications` lists them, acted on in Notification Center: the row \
+         that is this notification is found by where it stands in its stack, so of two that read the same the one asked for is acted on, and it is an error when nothing tells them apart; find and wait work on a \
+         locked device, the rest need unlock: true there (wake_and_unlock first; a simulator has no passcode to ask for); no stock path, since simctl has no input. Not on a watch, whose stream isn't a shade",
     ),
     (
         "notification_post",
-        "device, text, title?, tag?, picture?, backend?(auto|native|stock)",
-        "Posts a local notification on Android (#2471): `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+        "device, text, title?, backend?(auto|native|stock); iOS: bundle_id, set?; Android: tag?, picture?, channel?, importance?(min|low|default|high), actions?",
+        "Posts a notification (#2471). This is injection: it tests what a notification does on the device, and can't show what a server sent or that it sent nothing ([push.md](push.md) is about real pushes). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
          `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
-         (16 MiB at most), shown as the big picture and read back as `picture: true`. The shell command has no option for a channel (its posts are in `shell_cmd`) or for action buttons. Posting needs the \
+         (16 MiB at most), shown as the big picture and read back as `picture: true`. channel (an id: letters, digits, `.`, `_`, `-`) is made when it isn't there, with importance (default `default`; one that is there can be lowered, never raised, \
+         which is an error with nothing posted); without it the post is in `shell_cmd`. actions are up to 3 buttons, [{label, intent}], intent an object with \
+         `intent`'s action, data, type, categories, component, bundle_id, extras, flags and kind. Both are read back, and go by the native path only, since the shell \
+         command has no option for them. Posting needs the \
          notification service's shell command: on a device where it isn't there the error says what the device printed. backend: stock is adb; \
-         native (API 30+) is simee's guest agent running the same command through the service's binder. Not on iOS",
+         native (API 30+) is simee's guest agent running the same command through the service's binder. iOS: a push, not a local notification, since \
+         no host tool posts one: an APNs payload with the title and text delivered to bundle_id (required) by `push`'s two paths, answering {via: `push`, bundle_id, note}; the app has to be allowed to \
+         show notifications, and one in front decides whether it is shown. `push` sends a payload of your own",
     ),
     (
         "app_compat",
@@ -3699,9 +4029,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to \
          31 for -51 dBm or more, shown as bars) and the voice and data registrations (data unregistered, searching or \
          denied drops guest IP traffic at the emulator's NAT: Wi-Fi is off by default, so that is all of it, DNS included, \
-         and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock only reports the change and passes \
-         traffic (checked in an API 36 guest, #160); on API 31+ the radio HAL reports data registration from voice's, so \
-         `dumpsys telephony.registry` shows only voice changes; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as \
+         and only adb keeps working; with EMU_VIRTIO_WIFI=1 Wi-Fi traffic is unaffected; stock lets the traffic through, #160). \
+         On API 31+ the guest has one state for voice and data, on stock too: either one off shows both out of service in \
+         `dumpsys telephony.registry` and suspends the mobile network, and calls still ring; API 30 shows them apart. network_shape offline \
+         (airplane mode) takes the whole device offline. Returns voice and data as \
          `gsm status` reports them (null for a state it calls unknown)",
     ),
     (
@@ -3789,7 +4120,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "prototype_launch",
         "device, bundle_id, args?, env?, backend?(auto|native|stock), set?",
         "iOS simulator only: launch an app (terminating it first) with AutoMobile's prototype agent inserted, the dylib \
-         `scripts/ondevice-build.sh ios:prototype-agent` builds (SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
+         `scripts/ondevice-build.sh ios:prototype-agent` builds (an app `prototype_stamp` made has it built in, so nothing is inserted; SIMEE_PROTOTYPE_AGENT in the server's environment, else the \
          newer of a copy beside simee and the checkout's ondevice/out), with its own loopback port and token, and check the agent's handshake. Apple's system \
          apps are refused. Returns {pid, prototype: {port, token, agent_version, protocol_version, capabilities, \
          app_instance_id?}, backend_used}: a client connects to 127.0.0.1:port and sends {type: \"hello\", token} first. \
@@ -3844,8 +4175,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the fold leaves in use shows, as rotate's does (laptop and tent stand hinge-level, the hinge on top: \
          landscape-right on the inner screen, landscape-left on the cover, where a tent from closed stands; the other landscape \
          makes either the book). Returns angle (where SpringBoard left the hinge \
-         when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
-         the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
+         when it says, else the target), angle_source (iOS: springboard, this fold's logged end; springboard_sweep, the target of a sweep SpringBoard finished without logging a pose, as it does for one that moves no content to the other screen; springboard_current, the hinge was there already by SpringBoard's log; screen, at closed or opened, the screen alone lit; requested: nothing read confirms the angle), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS posture by angle is SpringBoard's own boundaries: closed below 5°, opened from 176°, half-opened between; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
+         the screen in use, named in display), and on iOS display_source (what says which screen display and folded name: settled, that screen was read as the only one lit; springboard, SpringBoard logged the move to it; both are reads. fallback, neither within 3 s: check with screen before relying on it), motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
          before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
          Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
          continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
@@ -3906,9 +4237,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotary",
         "device, ticks | delta (Digital Crown units; iOS) | press:str(up|down|left|right|select); iOS: set?",
-        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown. Android Automotive: the car's rotary \
-         controller (`cmd car_service inject-rotary`), 1-50 ticks, positive clockwise; or press nudges it up, down, left or right, or \
-         selects",
+        "Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown; positive goes forward, down a list, \
+         and negative back. Android Automotive: the car's rotary controller (`cmd car_service inject-rotary`), 1-50 ticks, positive \
+         clockwise; or press nudges it up, down, left or right, or selects",
     ),
     (
         "vehicle",
@@ -3966,6 +4297,9 @@ pub struct Session {
     /// The devices the farm counts as running, instead of the host's.
     #[cfg(test)]
     pub(crate) fake_running: Option<Vec<Value>>,
+    /// Boots its devices instead of the backends, and says which run.
+    #[cfg(all(test, unix))]
+    pub(crate) fake_boots: Option<std::sync::Arc<FakeBoots>>,
     /// The state directory homes are recorded in. Under test the real one is never used, so a
     /// test that creates devices can't append its temp homes to the user's tooling registry
     /// (#951); `None` records nothing.
@@ -3993,6 +4327,54 @@ pub struct Session {
     pub(crate) fake_home: Option<std::path::PathBuf>,
 }
 
+/// The boots of the sessions that share it, and the devices that run.
+#[cfg(all(test, unix))]
+pub(crate) struct FakeBoots {
+    pub running: std::sync::Mutex<Vec<Value>>,
+    /// What booting a device does, before it runs or fails to.
+    pub boot: FakeBoot,
+}
+
+#[cfg(all(test, unix))]
+type FakeBoot = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+#[cfg(all(test, unix))]
+impl FakeBoots {
+    pub fn running(&self) -> Vec<Value> {
+        self.running.lock().expect("running").clone()
+    }
+
+    fn one(&self, id: &str) -> Result<(), String> {
+        (self.boot)(id)?;
+        self.running.lock().expect("running").push(json!({"id": id, "platform": "android", "form_factor": "phone"}));
+        Ok(())
+    }
+
+    /// `boot_many` of `p`'s devices, `concurrency` at once.
+    fn many(&self, p: &Value, hook: &dyn BootHook) -> Value {
+        let ids = crate::params::strings(p, "devices");
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let entries = std::sync::Mutex::new(vec![Value::Null; ids.len()]);
+        std::thread::scope(|scope| {
+            for _ in 0..p["concurrency"].as_u64().unwrap_or(1) {
+                scope.spawn(|| {
+                    while let Some((i, id)) =
+                        Some(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).and_then(|i| Some((i, ids.get(i)?)))
+                    {
+                        let booted = hook.start(i).and_then(|()| hook.launching(i)).and_then(|()| self.one(id));
+                        let entry = booted.map_or_else(|e| json!({"device": id, "error": e}), |()| json!({"device": id, "boot_s": 1.0}));
+                        hook.finished(i, &entry);
+                        entries.lock().expect("entries")[i] = entry;
+                    }
+                });
+            }
+        });
+        let devices = entries.into_inner().expect("entries");
+        let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
+        json!({"devices": devices, "failed": failed, "unsettled": 0})
+    }
+}
+
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
 /// finishes) and, lazily, an Android backend over a private AVD home and discovery directory
 /// ([`crate::host_android`]), so no test reads or resumes the user's devices (#3112).
@@ -4011,6 +4393,8 @@ impl Default for Session {
             fake_env_set: None,
             fake_farm_dir: None,
             fake_running: None,
+            #[cfg(unix)]
+            fake_boots: None,
             fake_state_dir: None,
             sets_noted: Default::default(),
             fake_processes: None,
@@ -4053,6 +4437,8 @@ impl sim_api_core::Methods for Session {
 
 /// Methods that work on every platform's devices (or need no device).
 const ALL_PLATFORMS: &[&str] = &[
+    // An app's screen with no device: an APK on host ART (`host_app.rs`, #4487), a simulator-built .app on the iOS runtime's libraries (`host_app_ios.rs`).
+    "host_app",
     // The host's tools: Android's SDK, AVD homes and goldens (#859), Apple's Xcodes, runtimes and
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
@@ -4080,13 +4466,16 @@ const ALL_PLATFORMS: &[&str] = &[
     "devices_usage",
     "form_factors",
     "devices",
+    "devices_partial",
     "runtimes",
+    "runtimes_partial",
     "create",
     "delete",
     "boot",
     "boot_many",
     "admission_check",
     "farm_status",
+    "ready",
     "farm_ceiling",
     // A spare held at no cost: iOS stops its process tree, Android freezes emu's guest clock (#2717).
     "park",
@@ -4114,6 +4503,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "app_export",
     "app_import",
     "shutdown",
+    "shutdown_all",
     // Device state, on Android over adb and the AVD's disks (#418).
     "erase",
     // A device back at its baseline in place (#2464).
@@ -4208,6 +4598,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Whether a real push can reach an app (#5631).
+    "push_readiness",
     // Android over `pm` (#2440); iOS through swcd's database (#3052).
     "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
@@ -4283,6 +4675,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "set_ui_state",
     // The active notifications, and one found, tapped, dismissed or answered (#2471).
     "notifications",
+    "notifications_watch",
     "notification",
     "share_sheet",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
@@ -4299,6 +4692,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "ime_action",
     // Focus moved to an element with the D-pad or Siri Remote (#2522).
     "focus_navigate",
+    // TalkBack and VoiceOver moved with their own gestures (#673).
+    "screen_reader_nav",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
@@ -4332,6 +4727,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
+    // A local one on Android, a push on iOS (#2471).
+    "notification_post",
     // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
@@ -4365,18 +4762,29 @@ const ALL_PLATFORMS: &[&str] = &[
     "pools",
     "pool_run",
     "pool_set",
+    "pool_drain",
     "pool_delete",
+    // Through CtrlProxy on Android and the prototype agent on iOS (#2529).
+    "prototype",
     // Writes code from a prototype spec on the host; no device (#2533).
     "prototype_export",
+    // Runs a prototype spec in this process; no device (#4061).
+    "prototype_run",
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
     // A project's app from Xcode, Gradle or Bazel, no device (`build_app.rs`, #4784).
     "build_app",
+    "requirement_resolve",
     "session_open",
     "session_close",
     "session_heartbeat",
+    "session_token",
+    "session_status",
+    "session_watch",
     "sessions",
+    // Emulators are followed; a simulator is here when a session lost it (#2469).
+    "device_incidents",
     // What an app's SDK answers over the SDK channel (`sdk_request.rs`, #3338).
     "sdk_capabilities",
     "sdk_request",
@@ -4391,9 +4799,15 @@ const ALL_PLATFORMS: &[&str] = &[
     "select",
     // Android swings the accelerometer; iOS posts UIKit's shake notification (#2486).
     "shake",
+    // An AVD to another AVD home, a simulator to another device set (#5613).
+    "relocate",
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // A prototype spec as an APK, made on the host; no device (`prototype_stamp.rs`, #4050).
+    "prototype_stamp",
+    // APKs read on the host, against a device when one is named (`apk_check.rs`, #5474).
+    "apk_check",
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -4419,8 +4833,6 @@ const ANDROID_ONLY: &[&str] = &[
     // App ops and the notification policy (#2472).
     "app_ops",
     "notification_policy",
-    // Posting a notification (#2471).
-    "notification_post",
     // Users and system properties (#2474).
     "users",
     "getprop",
@@ -4442,9 +4854,9 @@ const ANDROID_ONLY: &[&str] = &[
     "ble_peripheral",
     // An app's KeyStore keys and an attestation chain (#2517); iOS has the device's keychain (`reset_keychain`).
     "keystore",
-    // A prototype shown over CtrlProxy's WebSocket (#3330); iOS comes with its agent (#2528).
+    // What an app used that the device only stands in for, from its log (#5473).
+    "stand_ins",
     "keyboard_profiles",
-    "prototype",
     // Audio focus changes and interruptions (#2953); iOS comes with the in-process shim (#2948).
     "audio_event",
     "push_file",
@@ -4524,6 +4936,16 @@ pub(crate) fn ui_reader_running(s: &mut Session, p: &Value) -> Option<bool> {
 /// it exactly as it always has.
 pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), String> {
     let query = str_param(p, "device").unwrap_or("booted");
+    let found = resolve_query(s, p, query)?;
+    // A park asks which device this call is on, and `booted` may name another by then (#5719). A
+    // query given back as it is was handed to the iOS backend, which looks it up.
+    if found.1 != query {
+        crate::park::found(found.0, query, &found.1);
+    }
+    Ok(found)
+}
+
+fn resolve_query(s: &mut Session, p: &Value, query: &str) -> Result<(Platform, String), String> {
     let only = opt_platform(p)?;
     // An adb serial (`emulator-5730`) is the AVD running on that console port.
     if only != Some(Platform::Ios)
@@ -4586,7 +5008,7 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
 /// The simulators [`resolve`] and [`ios_device_exists`] select from: the host's, or under test the
 /// session's `fake_simulators` when a test sets them. Listing the host's asks the simulator
 /// service, which on a busy CI Mac can take past a test's timeout (#4141).
-fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
+pub(crate) fn simulators(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     #[cfg(test)]
     if let Some(sims) = &s.fake_simulators {
         return Ok(sims.clone());
@@ -4704,7 +5126,7 @@ pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Res
     let (platform, udid) = resolve(s, &named)?;
     if platform == Platform::Ios {
         // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
-        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query);
+        return pick_simulator(&simulators(s)?, query);
     }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
@@ -4738,9 +5160,9 @@ fn not_on_platform(platform: Platform, m: &str) -> String {
         Platform::Ios => match m {
             "touch_latency" => Some(crate::touch_latency::IOS_UNSUPPORTED_WHY),
             "audio_event" => Some(sim_core::audio_event::IOS_UNSUPPORTED_WHY),
+            "stand_ins" => Some(sim_core::stand_ins::IOS_UNSUPPORTED_WHY),
             "ble_peripheral" => Some("a simulator has no Bluetooth radio"),
-            "keystore" => Some("iOS keeps one keychain for the device, which `reset_keychain` empties, and simulators attest no keys"),
-            "prototype" => Some("an iOS prototype needs its on-device agent (#2528, `prototype_launch` inserts it)"),
+            "keystore" => Some("an iOS app's keychain items are `keychain_items`, and simulators attest no keys"),
             _ => None,
         },
     };
@@ -4848,22 +5270,37 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
-/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`).
+/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`); a server logs each
+/// that fails and counts the ones under way in its heartbeat (`call_log`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let trace = crate::call_trace::path();
-    if trace.is_none() && !crate::metrics::enabled() {
+    let log = crate::call_log::Call::enter(method, p);
+    if trace.is_none() && log.is_none() && !crate::metrics::enabled() {
         return call_untraced(s, method, p);
     }
+    let refused = crate::metrics::refused();
     let started = std::time::Instant::now();
     let result = call_untraced(s, method, p);
     if let Some(trace) = trace {
         crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
     }
-    crate::metrics::record_call(method, started.elapsed(), &result);
+    crate::metrics::record_call(method, started.elapsed(), &result, refused);
+    if let Some(log) = log {
+        log.finish(method, p, started.elapsed(), &result);
+    }
     result
 }
 
 fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    let result = call_in_session(s, method, p);
+    // The call is over for its session, so the session can end.
+    if let Err(e) = &result {
+        crate::session_broker::after_failed(s, p, e);
+    }
+    result
+}
+
+fn call_in_session(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
@@ -4872,11 +5309,17 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     // A parameter the method doesn't take is refused with the nearest one it does (#4204), and one
     // of the wrong type with the type it takes (#4846).
     crate::schema::check_params(method, p)?;
+    // Nor does one that would write to a drive that isn't mounted (#5615).
+    crate::drives::check(method)?;
     // A method a physical Android device can't do is refused with its reason (#3347).
     crate::physical::refuse(s, method, p)?;
     // A call that carries a broker session's owner keeps the session while it runs, its wait for the
     // device included (#5119).
     let _in_session = crate::session_broker::enter(method, p)?;
+    // And its files go to the session's artifact directory, when it has one (#4283).
+    let artifacts = crate::session_broker::saved::for_call(method, p);
+    let placed = artifacts.as_deref().map(|dir| crate::session_broker::saved::with_path(dir, method, p)).transpose()?.flatten();
+    let p = placed.as_ref().unwrap_or(p);
     // A mutating call on a device another owner has leased is refused; the rest take their turn, one
     // at a time per device (#2461). Held until the call ends.
     let _turn = crate::lease::admit(s, method, p)?;
@@ -4887,9 +5330,10 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let searched = set.clone().ok().flatten();
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).
-    let _aboard = sim_core::park::before(method).reaches().then(|| {
+    let _aboard = (sim_core::park::before(method).reaches() && !names_no_device(method, p)).then(|| {
         let query = str_param(p, "device").unwrap_or("booted");
-        crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
+        let platform = opt_platform(p).ok().flatten();
+        crate::park::board_call(method, query, set.clone().ok().flatten(), platform, s.android.backend().avd_home())
     });
     s.ios.use_set(set.clone());
     // Checked before anything is made; `create` checks its own (its AVD is written tagged).
@@ -4897,8 +5341,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let prior = ensure_unparked(s, method, p, passive)?;
     // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
     let journaled = crate::journal::before(s, method, p);
-    let result =
-        routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    let result = routed_around(s, method, p)
+        .map_err(|e| crate::drives::explain(explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home()))));
     crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
@@ -4907,6 +5351,13 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     if let Ok(made) = &result {
         remember_home(s, method, made, &set);
     }
+    let result = match (&artifacts, result) {
+        (Some(dir), Ok(answer)) => {
+            let mut export = |p: &Value| routed_around(s, "recording_export", p);
+            Ok(crate::session_broker::saved::keep(dir, method, answer, crate::session_broker::unix_now_ms(), &mut export))
+        }
+        (_, result) => result,
+    };
     match prior {
         Prior::Untouched => result,
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
@@ -4916,7 +5367,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
 }
 
 /// `result` with `warning` in its `warning`, after one the method made itself (joined with `; `).
-fn with_warning(result: Value, warning: &str) -> Value {
+pub(crate) fn with_warning(result: Value, warning: &str) -> Value {
     match result {
         Value::Object(mut o) => {
             let joined = match o.get("warning").and_then(Value::as_str) {
@@ -5056,21 +5507,42 @@ fn with_flag(result: Value, key: &str, null_too: bool) -> Value {
     }
 }
 
+/// Whether the call names no device and means none, so that no device is woken or kept from being
+/// parked for it: `booted` doesn't stand for a missing `device` in a method that takes none
+/// (#4689), an `apk_check` (#5474), a list of every device's records, or a call about a device type
+/// (`body`, #5719).
+fn names_no_device(method: &str, p: &Value) -> bool {
+    if !p.get("device").is_none_or(Value::is_null) {
+        return false;
+    }
+    match method {
+        "apk_check" | "recordings" | "camera_links" => true,
+        "scene_describe" | "scene_render" => str_param(p, "body").is_some(),
+        "device_finish" => str_param(p, "body").is_some() || p.get("bodies") == Some(&Value::Bool(true)),
+        _ => !crate::lease::takes_device(method),
+    }
+}
+
 /// What a parked device needs before `method` (#653, #2717, `sim_core::park::before`): continued
 /// first for a method that reaches it, left parked for a read the host answers, and a `passive`
 /// call that needs it refused. Costs one directory read when no device is parked.
 fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> Result<Prior, String> {
-    if sim_core::park::before(method) == sim_core::park::Before::Nothing || !crate::park::any_parked() {
+    if sim_core::park::before(method) == sim_core::park::Before::Nothing || names_no_device(method, p) || !crate::park::any_parked() {
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
         Ok((platform, query)) => {
             // Asked only of a call that would wake a parked device (#4541).
             let refuse = || crate::refuse_early::refuse(platform, method, p);
-            match platform {
+            let started = std::time::Instant::now();
+            let prior = match platform {
                 Platform::Ios => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive, &refuse),
                 Platform::Android => crate::android_park::ensure_unparked(&mut s.android, &query, method, passive, &refuse),
+            };
+            if let Ok(Prior::Unparked { .. }) = prior {
+                crate::farm_metrics::unparked(platform, started.elapsed());
             }
+            prior
         }
         _ => Ok(Prior::Untouched),
     }
@@ -5082,9 +5554,9 @@ fn routed(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "boot" | "boot_many" | "create" | "clone" => admitted(s, method, p),
         "admission_check" => {
             let (platform, form_factor, count) = check_params(p)?;
-            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default }; count];
+            let items = vec![Item { platform, form_factor: Some(form_factor), profile: Profile::Default, vcpus: None }; count];
             // Nothing says how many boot at once: all of them, the worst case.
-            serde_json::to_value(judge_now(s, &items, count)).map_err(|e| e.to_string())
+            serde_json::to_value(judge_boot(s, &items, count, &[], None).0).map_err(|e| e.to_string())
         }
         m if STEPPED.contains(&m) && has_call_hooks() => stepped(s, m, p),
         _ => dispatch(s, method, p),
@@ -5161,19 +5633,40 @@ fn wait_options(p: &Value) -> Result<Wait, String> {
 #[cfg(test)]
 thread_local! {
     /// Tests: how often a waiting boot on this thread asks the farm for its turn, in place of [`Wait::POLL`].
-    static TEST_ADMISSION_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_ADMISSION_POLL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The refusal `admission: "refuse"` fails with: the verdict and every reason.
 fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
     if mode == Mode::Refuse && a.verdict != Verdict::Admit {
-        return Err(format!(
+        let said = format!(
             "admission {}: {} (nothing was done; admission \"ignore\" goes ahead anyway)",
             verdict_name(a.verdict),
             a.reasons.join("; ")
-        ));
+        );
+        return Err(coded(refusal_code(a), said));
     }
     Ok(())
+}
+
+/// The error code of an admission that isn't `admit`: the host's backoff, else `device_cap` when the
+/// farm's ceiling or a cap on running devices refused it (`apply_ceiling` puts that reason first), else
+/// the host's hold, as for a cap on boots in progress: the device can have its turn soon.
+fn refusal_code(a: &Admission) -> &'static str {
+    if a.verdict == Verdict::Backoff {
+        "host_backoff"
+    } else if a.reasons.first().is_some_and(|r| r.starts_with("ceiling: ") || (r.starts_with("cap ") && !r.contains("_boots: "))) {
+        "device_cap"
+    } else {
+        "host_hold"
+    }
+}
+
+/// A boot whose wait for admission ended with nothing booted: `what` says how.
+fn never_admitted<R>(paced: &Paced<R>, last: &Admission, what: &str) -> String {
+    let said =
+        format!("admission: {what} {} s ({}: {}); nothing was booted", paced.waited_s, verdict_name(last.verdict), last.reasons.join("; "));
+    if paced.canceled { said } else { coded(refusal_code(last), said) }
 }
 
 /// The admission verdict on starting `items` on this host now, the farm's ceiling included
@@ -5182,15 +5675,47 @@ fn gate(mode: Mode, a: &Admission) -> Result<(), String> {
 fn judge_now(s: &mut Session, items: &[Item], concurrency: usize) -> Admission {
     observe(s);
     let mut a = host_admission(s, items, concurrency);
-    crate::farm::cap(s, &mut a);
+    crate::farm::cap(s, items, &mut a);
     a
 }
 
-/// `item` as the boot's `profile` makes it: only an iOS device has one that changes its cost.
+/// [`judge_now`] for a boot of `items`, `devices` beside them: the caps on boots in progress (#4244)
+/// apply too, and the devices other callers have on their way count (#5922): those before `place`, or
+/// with none yet all of them. Answers them beside the verdict.
+fn judge_boot(s: &mut Session, items: &[Item], concurrency: usize, devices: &[String], place: Option<&Place>) -> (Admission, Vec<Coming>) {
+    observe(s);
+    let mut a = host_admission(s, items, concurrency);
+    let coming = crate::farm::cap_boot(s, items, devices, place, &mut a);
+    (a, coming)
+}
+
+/// One look of a boot that waits: `judge`d without a place, so that it holds none while it only waits,
+/// and once it would be admitted judged again with the one it `take`s for that many. A place that isn't
+/// admitted is given back at once.
+fn judge_waiting(
+    s: &mut Session,
+    mut judge: impl FnMut(&mut Session, Option<&Place>) -> (Admission, Vec<Coming>),
+    take: impl FnOnce(&Session, usize) -> Option<Place>,
+) -> (Admission, Vec<Coming>, Option<Place>) {
+    let (a, coming) = judge(s, None);
+    if a.predicted.admissible == 0 {
+        return (a, coming, None);
+    }
+    let Some(mut place) = take(s, a.predicted.admissible) else { return (a, coming, None) };
+    let (a, coming) = judge(s, Some(&place));
+    if a.predicted.admissible == 0 {
+        return (a, coming, None);
+    }
+    place.admitted();
+    (a, coming, Some(place))
+}
+
+/// `item` as the boot's `profile` and `cores` make it: only an iOS device has a profile that changes
+/// its cost, only an Android one a number of vCPUs.
 fn with_profile(item: Item, p: &Value) -> Item {
     match item.platform {
         Platform::Ios => Item { profile: Profile::named(str_param(p, "profile")), ..item },
-        Platform::Android => item,
+        Platform::Android => Item { vcpus: p.get("cores").and_then(Value::as_u64).map(|n| n as u32).or(item.vcpus), ..item },
     }
 }
 
@@ -5288,7 +5813,8 @@ fn target(s: &mut Session, query: &str, platform: Option<&Value>) -> Result<Targ
     let info = dispatch(s, "info", &json!({"device": query, "platform": platform, "abis": false}))?;
     let d: DeviceInfo = serde_json::from_value(info["device"].clone()).map_err(|e| e.to_string())?;
     let running = matches!(d.state, DeviceState::Booted | DeviceState::Booting);
-    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default }, running })
+    let vcpus = if d.platform == Platform::Android { s.android.backend().vcpus(&d.udid) } else { None };
+    Ok(Target { udid: d.udid, item: Item { platform: d.platform, form_factor: d.form_factor, profile: Profile::Default, vcpus }, running })
 }
 
 /// `result` with `admission` (and `pacing`) in it; a `null` result becomes an object of them.
@@ -5347,7 +5873,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(f) = form_factor {
                 Kind::new(platform, f).map_err(|e| e.to_string())?;
             }
-            vec![Item { platform, form_factor, profile: Profile::Default }]
+            vec![Item { platform, form_factor, profile: Profile::Default, vcpus: None }]
         }
         _ => match target(s, str_param(p, "device").unwrap_or("booted"), p.get("platform")) {
             Ok(t) if method == "boot" && t.running => Vec::new(),
@@ -5364,37 +5890,60 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (doing, did) = phase_words(method);
     let subject = subject(method, p);
     call_step(doing, 0, 1, format!("{doing} {subject}"));
-    let mut a = judge_now(s, &items, 1);
+    let devices: Vec<String> = booting.iter().map(|(udid, _)| udid.clone()).collect();
+    let judge = |s: &mut Session, items: &[Item], place: Option<&Place>| {
+        if method == "boot" { judge_boot(s, items, 1, &devices, place) } else { (judge_now(s, items, 1), Vec::new()) }
+    };
+    let boot = crate::farm::Boot { method, items: &items, devices: &devices };
+    // The boot's place among the devices on their way (#5922), held until it has booted.
+    let mut place = if mode == Mode::Wait { None } else { crate::farm::place(s, boot) };
+    let (mut a, coming) = judge(s, &items, place.as_ref());
     gate(mode, &a)?;
+    if let Some(p) = place.as_mut() {
+        p.admitted();
+    }
+    // The boot's place under its platform's boots cap (#4244), held until it has booted.
+    let mut slot = None;
     let mut pacing = None;
     // A waiting boot takes its turn in the host's queue (#207), held until it has booted.
     let mut ticket = None;
     if mode == Mode::Wait && !items.is_empty() {
         let wait = wait_options(p)?;
-        let devices = booting.iter().map(|(udid, _)| udid.clone()).collect();
-        ticket = crate::farm::join(s, method, &items, devices);
+        ticket = crate::farm::join(s, method, &items, devices.clone());
         let paced = pace(
             &items,
             |_| true,
             &SystemClock::start(),
             wait,
             call_canceled,
-            |rest| crate::farm::queued(judge_now(s, rest, 1), ticket.as_ref()),
+            |rest| {
+                let judged = |s: &mut Session, place: Option<&Place>| {
+                    let (a, coming) = judge(s, rest, place);
+                    (crate::farm::queued(s, rest, a, ticket.as_ref()), coming)
+                };
+                let (mut a, coming, taken) = judge_waiting(s, judged, |s, _| crate::farm::place(s, boot));
+                place = taken;
+                if booting.is_some() && a.predicted.admissible > 0 {
+                    slot = crate::farm::start(s, boot, &coming, 1, false, &mut a).1;
+                    if a.predicted.admissible == 0 {
+                        place = None;
+                    }
+                }
+                a
+            },
             |_| (),
             |step| progress(method, step),
         );
         if paced.timed_out || paced.canceled {
             let last = paced.last.as_ref().unwrap_or(&a);
             let what = if paced.canceled { "canceled after waiting" } else { "the host didn't admit the boot within" };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, what));
         }
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
+    } else if booting.is_some() {
+        slot = crate::farm::start(s, boot, &coming, 1, mode == Mode::Ignore, &mut a).1;
+        gate(mode, &a)?;
     }
     if call_canceled() {
         return Err(format!("`{method}` was canceled before {doing} {subject}; nothing was done"));
@@ -5403,10 +5952,16 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let _ = t.booting();
     }
     let booted = booting.clone();
+    let timed =
+        booting.as_ref().and_then(|(udid, at)| crate::farm_metrics::Boot::begin(*at, udid, p, s.ios.set().ok()?, s.android.backend()));
     let result = match booting {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
+    drop((slot, place));
+    if let Some(timed) = timed {
+        timed.done(&result);
+    }
     if let Some((udid, platform)) = booted {
         crate::storage::note_booted(s, platform, &[udid]);
     }
@@ -5418,7 +5973,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "create" {
         let made = result["form_factor"].as_str().and_then(FormFactor::parse);
         if made.is_some() && items.first().is_some_and(|i| i.form_factor != made) {
-            a = judge_now(s, &[Item { platform: items[0].platform, form_factor: made, profile: Profile::Default }], 1);
+            a = judge_now(s, &[Item { form_factor: made, ..items[0] }], 1);
         }
     }
     Ok(with_admission(result, &a, pacing))
@@ -5450,7 +6005,7 @@ fn boot_many_cloned(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, Str
         o.insert("devices".into(), names.iter().map(|n| json!(n)).collect());
     }
     // The clones don't exist yet: each is the golden's kind, off.
-    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default }, &q);
+    let item = with_profile(Item { platform: Platform::Ios, form_factor: plan.form_factor(), profile: Profile::Default, vcpus: None }, &q);
     let targets: Vec<Target> = names.into_iter().map(|udid| Target { udid, item, running: false }).collect();
     let fleet = std::sync::Arc::new(Fleet { clones: Some(plan.clone()), ..(*Fleet::of(s)).clone() });
     match boot_many_targets(s, &q, mode, targets, fleet) {
@@ -5522,7 +6077,7 @@ fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
     let main = resolve(s, p)?;
     let (before, after) = crate::links::companions_of(s, &main)?;
     let mode = admission_mode("boot", p)?;
-    boot_set(&mut LiveSet { s, p: p.clone(), ticket: None }, p, mode, &main, &before, &after)
+    boot_set(&mut LiveSet { s, p: p.clone(), ticket: None, place: None }, p, mode, &main, &before, &after)
 }
 
 /// What [`boot_set`] asks of the host: tests answer it without booting anything.
@@ -5548,6 +6103,8 @@ struct LiveSet<'a> {
     p: Value,
     /// The group's place in the farm's queue while it waits and boots.
     ticket: Option<sim_host::farm::Ticket>,
+    /// The group's place among the devices on their way (#5922), while it boots.
+    place: Option<Place>,
 }
 
 impl SetHost for LiveSet<'_> {
@@ -5564,20 +6121,26 @@ impl SetHost for LiveSet<'_> {
             if let Ok(t) = target(self.s, id, Some(&json!(platform.as_str())))
                 && !t.running
             {
-                items.push(t.item);
+                // The call's own `profile` and `cores` are the main device's.
+                items.push(if t.udid == name { with_profile(t.item, &self.p) } else { t.item });
                 starting.push(t.udid);
             }
         }
         // The group's size as its concurrency: the cost judged is its members' sum.
         let n = items.len();
-        let a = judge_now(self.s, &items, n.max(1));
+        let boot = crate::farm::Boot { method: "boot", items: &items, devices: &starting };
+        self.place = if mode == Mode::Wait { None } else { crate::farm::place(self.s, boot) };
+        let (a, _) = judge_boot(self.s, &items, n.max(1), &starting, self.place.as_ref());
         gate(mode, &a)?;
+        if let Some(p) = self.place.as_mut() {
+            p.admitted();
+        }
         if mode == Mode::Refuse || n == 0 {
             return Ok(Some(json!({"admission": a})));
         }
         let wait = wait_options(&self.p)?;
         self.ticket = crate::farm::join(self.s, "boot", &items, starting.clone());
-        let (s, ticket) = (&mut *self.s, &self.ticket);
+        let (s, ticket, place) = (&mut *self.s, &self.ticket, &mut self.place);
         // All of it or none: an admission short of the whole group starts nothing.
         let paced = pace(
             &starting,
@@ -5586,10 +6149,16 @@ impl SetHost for LiveSet<'_> {
             wait,
             call_canceled,
             |_| {
-                let mut a = crate::farm::queued(judge_now(s, &items, n), ticket.as_ref());
-                if a.predicted.admissible < n {
-                    a.predicted.admissible = 0;
-                }
+                let judged = |s: &mut Session, place: Option<&Place>| {
+                    let (a, coming) = judge_boot(s, &items, n, &starting, place);
+                    let mut a = crate::farm::queued(s, &items, a, ticket.as_ref());
+                    if a.predicted.admissible < n {
+                        a.predicted.admissible = 0;
+                    }
+                    (a, coming)
+                };
+                let (a, _, taken) = judge_waiting(s, judged, |s, _| crate::farm::place(s, boot));
+                *place = taken;
                 a
             },
             |_| (),
@@ -5602,12 +6171,7 @@ impl SetHost for LiveSet<'_> {
             } else {
                 format!("the host didn't admit {name} and the devices linked to it within")
             };
-            return Err(format!(
-                "admission: {what} {} s ({}: {}); nothing was booted",
-                paced.waited_s,
-                verdict_name(last.verdict),
-                last.reasons.join("; ")
-            ));
+            return Err(never_admitted(&paced, last, &what));
         }
         if let Some(t) = self.ticket.as_mut() {
             let _ = t.booting();
@@ -5755,7 +6319,7 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     // admitted and paced as one, so a wait never starts a phone and leaves its watch waiting.
     let units: Vec<Vec<Target>> = if targets.len() > 1 {
         let ids: Vec<(Platform, String)> = targets.iter().map(|t| (t.item.platform, t.udid.clone())).collect();
-        let links = crate::links::device_links_of(s, None);
+        let links = crate::links::links_beside(s, Some(targets[0].item.platform));
         sim_core::link::boot_units(&ids, &links).into_iter().map(|u| u.into_iter().map(|i| targets[i].clone()).collect()).collect()
     } else {
         targets.into_iter().map(|t| vec![t]).collect()
@@ -5768,23 +6332,40 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
     }
     let new = |ts: &[Target]| -> Vec<Item> { ts.iter().filter(|t| !t.running).map(|t| with_profile(t.item, p)).collect() };
     let concurrency = crate::params::concurrency(p)?;
-    let tally = std::cell::RefCell::new(Tally { done: 0, failed: 0, total: targets.len() as u64 });
+    let tally = std::cell::RefCell::new(Tally { total: targets.len() as u64, ..Tally::default() });
     tally.borrow().step("booting", format!("0 of {} devices booted", targets.len()));
-    let a = judge_now(s, &new(&targets), concurrency);
+    let ids = |ts: &[Target]| -> Vec<String> { ts.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect() };
+    let (items, starting) = (new(&targets), ids(&targets));
+    let boot = crate::farm::Boot { method: "boot_many", items: &items, devices: &starting };
+    // The devices' places among those on their way (#5922), each held until its device has booted.
+    let mut place = if mode == Mode::Wait { None } else { crate::farm::place(s, boot) };
+    let (mut a, coming) = judge_boot(s, &items, concurrency, &starting, place.as_ref());
     gate(mode, &a)?;
     if mode != Mode::Wait {
-        let result = boot_window(&fleet, p, &targets, concurrency, &mut tally.borrow_mut())?;
+        if let Some(p) = place.as_mut() {
+            p.admitted();
+        }
+        // No more at once than the platform's boots cap leaves room for (#4244).
+        let (at_once, _slot) = crate::farm::start(s, boot, &coming, concurrency, mode == Mode::Ignore, &mut a);
+        gate(mode, &a)?;
+        tally.borrow_mut().place = place;
+        let mut result = boot_window(&fleet, p, &targets, at_once, &mut tally.borrow_mut())?;
+        let cap = "the farm's cap on boots in progress (`farm_ceiling`)";
+        result["concurrency_why"] = crate::params::concurrency_why(p, concurrency, at_once, cap).into();
         return Ok(with_admission(result, &a, None));
     }
     let wait = wait_options(p)?;
     let clock = SystemClock::start();
     // The devices not running take their turn in the host's queue (#207), held until the last
     // chunk has booted; `concurrency` of them still boot at once within the turn.
-    let starting: Vec<String> = targets.iter().filter(|t| !t.running).map(|t| t.udid.clone()).collect();
     let ticket =
-        std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &new(&targets), starting) });
+        std::cell::RefCell::new(if starting.is_empty() { None } else { crate::farm::join(s, "boot_many", &items, starting.clone()) });
     let session = std::cell::RefCell::new(s);
     let chunks = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    // The next chunk's places under the platform's boots cap (#4244): how many boot at once.
+    let slot = std::cell::RefCell::new((concurrency, None));
+    // The most that booted at once in any chunk.
+    let most = std::cell::Cell::new(0);
     let starts = |u: &[Target]| u.iter().filter(|t| !t.running).count();
     let paced = pace(
         &units,
@@ -5794,10 +6375,30 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         call_canceled,
         |rest| {
             let devices: Vec<Target> = rest.iter().flatten().cloned().collect();
-            let mut a = crate::farm::queued(judge_now(&mut session.borrow_mut(), &new(&devices), concurrency), ticket.borrow().as_ref());
-            // Whole units only: what the host admits, in units that fit in it.
+            let (items, starting) = (new(&devices), ids(&devices));
+            let mut s = session.borrow_mut();
             let each: Vec<usize> = rest.iter().map(|u| starts(u)).collect();
-            a.predicted.admissible = sim_core::link::whole_units(&each, a.predicted.admissible);
+            let judged = |s: &mut Session, place: Option<&Place>| {
+                let (a, coming) = judge_boot(s, &items, concurrency, &starting, place);
+                let mut a = crate::farm::queued(s, &items, a, ticket.borrow().as_ref());
+                // Whole units only: what the host admits, in units that fit in it.
+                a.predicted.admissible = sim_core::link::whole_units(&each, a.predicted.admissible);
+                (a, coming)
+            };
+            // The devices of the first `units` that start any: the chunk.
+            let chunk = |units: usize| -> usize { each.iter().filter(|n| **n > 0).take(units).sum() };
+            let of = |n: usize| crate::farm::Boot { method: "boot_many", items: &items[..n], devices: &starting[..n] };
+            let (mut a, coming, place) = judge_waiting(&mut s, judged, |s, units| crate::farm::place(s, of(chunk(units))));
+            let mut tally = tally.borrow_mut();
+            tally.place = place;
+            if a.predicted.admissible > 0 {
+                let want = concurrency.min(a.predicted.admissible);
+                let starting = &starting[..chunk(a.predicted.admissible)];
+                *slot.borrow_mut() = crate::farm::start(&s, of(starting.len()), &coming, want, false, &mut a);
+                // Fewer than it took a place for: the rest are given back.
+                let none = a.predicted.admissible == 0;
+                tally.give_back(|d| none || !starting.iter().any(|x| x == d));
+            }
             a
         },
         |chunk| {
@@ -5806,7 +6407,16 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
             }
             let devices: Vec<Target> = chunk.iter().flatten().cloned().collect();
             chunks.borrow_mut().push(devices.iter().map(|t| t.udid.clone()).collect());
-            boot_window(&fleet, p, &devices, concurrency, &mut tally.borrow_mut())
+            let (at_once, held) = slot.replace((concurrency, None));
+            most.set(at_once.max(most.get()));
+            let result = boot_window(&fleet, p, &devices, at_once, &mut tally.borrow_mut());
+            // Under a cap the next chunk waits for a place again, ahead of the boots queued behind.
+            if held.is_some()
+                && let Some(t) = ticket.borrow_mut().as_mut()
+            {
+                let _ = t.waiting();
+            }
+            result
         },
         |step| progress("boot_many", step),
     );
@@ -5834,7 +6444,11 @@ fn boot_many_targets(s: &mut Session, p: &Value, mode: Mode, targets: Vec<Target
         }
     }
     let all_s = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-    let mut result = json!({"concurrency": concurrency, "all_s": all_s, "failed": failed, "unsettled": unsettled, "devices": devices});
+    // Nothing started: what would have booted at once.
+    let at_once = if most.get() == 0 { concurrency } else { most.get() };
+    let why = crate::params::concurrency_why(p, concurrency, at_once, "the host's verdict or a cap of the farm (`pacing`)");
+    let mut result = json!({"concurrency": at_once, "concurrency_why": why, "all_s": all_s, "failed": failed, "unsettled": unsettled,
+        "devices": devices});
     if paced.canceled || paced.results.iter().any(|r| r.as_ref().is_ok_and(|r| r["canceled"] == true)) {
         result["canceled"] = true.into();
     }
@@ -5884,7 +6498,7 @@ trait Booter: Send + Sync + 'static {
 }
 
 #[derive(Clone)]
-struct Fleet {
+pub(crate) struct Fleet {
     android: sim_android::Android,
     /// The caller's iOS device set: a thread's own session works in it, not the default set.
     ios_set: Result<Option<String>, String>,
@@ -5892,22 +6506,34 @@ struct Fleet {
     check_guest: bool,
     /// `boot_many {clone_from}`'s planned clones, which its iOS boot slots make (#2733).
     clones: Option<std::sync::Arc<crate::ios::ClonePlan>>,
+    #[cfg(all(test, unix))]
+    fake_boots: Option<std::sync::Arc<FakeBoots>>,
 }
 
 impl Fleet {
-    fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
+    pub(crate) fn of(s: &mut Session) -> std::sync::Arc<Fleet> {
         std::sync::Arc::new(Fleet {
             android: s.android.backend().clone(),
             ios_set: s.ios.set(),
             check_guest: s.android.check_guest,
             clones: None,
+            #[cfg(all(test, unix))]
+            fake_boots: s.fake_boots.clone(),
         })
     }
 
-    fn session(&self) -> Session {
+    pub(crate) fn android(&self) -> &sim_android::Android {
+        &self.android
+    }
+
+    pub(crate) fn session(&self) -> Session {
         let mut s = Session::with_android(self.android.clone());
         s.ios.use_set(self.ios_set.clone());
         s.android.check_guest = self.check_guest;
+        #[cfg(all(test, unix))]
+        {
+            s.fake_boots = self.fake_boots.clone();
+        }
         s
     }
 }
@@ -5918,6 +6544,12 @@ impl Booter for Fleet {
     }
 
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String> {
+        #[cfg(all(test, unix))]
+        if let Some(b) = &self.fake_boots {
+            return Ok(b.many(p, hook));
+        }
+        let set = self.ios_set.clone().ok().flatten();
+        let hook = &crate::farm_metrics::Timed::new(hook, p, self.clones.is_some(), set, &self.android);
         match &self.clones {
             Some(plan) => crate::ios::boot_many_cloning(&mut self.session().ios, p, hook, plan),
             None => boot_many_hooked(&mut self.session(), p, hook),
@@ -5928,7 +6560,12 @@ impl Booter for Fleet {
         std::thread::scope(|scope| {
             for id in ids {
                 scope.spawn(move || {
-                    let _ = dispatch(&mut self.session(), "shutdown", &json!({"device": id, "platform": platform.as_str()}));
+                    // A boot that was called off: nothing in the guest to keep, and often no adb yet.
+                    let mut params = json!({"device": id, "platform": platform.as_str()});
+                    if platform == Platform::Android {
+                        params["sync"] = json!(false);
+                    }
+                    let _ = dispatch(&mut self.session(), "shutdown", &params);
                 });
             }
         });
@@ -5936,13 +6573,21 @@ impl Booter for Fleet {
 }
 
 /// How far a watched `boot_many` is: devices done (booted, or failed) and failed, of all.
+#[derive(Default)]
 struct Tally {
     done: u64,
     failed: u64,
     total: u64,
+    /// The place among the devices on their way (#5922) of those it is about to boot: their [`Window`] takes it.
+    place: Option<Place>,
 }
 
 impl Tally {
+    /// Gives back the places of the devices `over` names: they run, or won't.
+    fn give_back(&mut self, over: impl Fn(&str) -> bool) {
+        self.place = self.place.take().and_then(|p| p.without(over));
+    }
+
     fn step(&self, phase: &str, message: String) {
         call_step(phase, self.done, self.total, message);
     }
@@ -5960,6 +6605,8 @@ struct Window<B: Booter> {
     platform: Platform,
     ids: Vec<String>,
     state: std::sync::Mutex<WindowState>,
+    /// The devices' places among those on their way (#5922), each given back as its device finishes.
+    place: std::sync::Mutex<Option<Place>>,
 }
 
 struct WindowState {
@@ -5989,6 +6636,12 @@ impl<B: Booter> Window<B> {
 
     fn counts(&self) -> (u64, u64) {
         self.state().counts()
+    }
+
+    /// Gives back the places of the devices `over` names: they run, or won't.
+    fn give_back(&self, over: impl Fn(&str) -> bool) {
+        let mut place = self.place.lock().unwrap_or_else(|e| e.into_inner());
+        *place = place.take().and_then(|p| p.without(over));
     }
 
     /// Tells the caller the steps the backend reported since the last call.
@@ -6033,6 +6686,9 @@ impl<B: Booter> BootHook for Window<B> {
             }
             st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
         };
+        if let Some(id) = self.ids.get(i) {
+            self.give_back(|d| d == id);
+        }
         // Booted after its caller canceled (the shutdown then may have come too early to stop
         // it): this call started it, so it is shut down.
         if late && let Some(id) = self.ids.get(i) {
@@ -6081,6 +6737,7 @@ fn boot_window(
             stop: None,
             steps: Vec::new(),
         }),
+        place: std::sync::Mutex::new(tally.place.take()),
     });
     let mut q = p.clone();
     q["devices"] = ids.into_iter().map(Value::String).collect();
@@ -6109,8 +6766,11 @@ fn boot_window(
             }
             window.tell_steps(tally);
         },
-    )?;
-    if let Some(r) = got {
+    );
+    if !matches!(got, Ok(None)) {
+        window.give_back(|_| true);
+    }
+    if let Some(r) = got? {
         let r = r?;
         if heard(tally, &window) {
             tally.step("booted", format!("{} of {} done{}", tally.done, tally.total, tally.failed()));
@@ -6140,6 +6800,7 @@ fn boot_window(
         (devices, booting, st.counts())
     };
     fleet.shut_down(platform, &booting);
+    window.give_back(|_| true);
     (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
     tally.step("canceled", format!("canceled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
     let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
@@ -6236,7 +6897,7 @@ fn undo_made(s: &mut Session, method: &str, result: &Value) -> String {
 
 /// The long methods (past admission) a watched call reports the phases of, and stops before
 /// starting when canceled. Their work can't be interrupted from here once it runs.
-const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "mem_leaks", "mem_heap"];
+const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "relocate", "mem_leaks", "mem_heap"];
 
 /// What a long method is doing, and what it has done, in a step's message.
 fn phase_words(method: &str) -> (&'static str, &'static str) {
@@ -6250,6 +6911,7 @@ fn phase_words(method: &str) -> (&'static str, &'static str) {
         "shutdown" => ("shutting down", "shut down"),
         "export" => ("exporting", "exported"),
         "import" => ("importing", "imported"),
+        "relocate" => ("moving", "moved"),
         "mem_leaks" => ("finding the leaks of", "found the leaks of"),
         "mem_heap" => ("reading the heap of", "read the heap of"),
         _ => ("running", "ran"),
@@ -6263,8 +6925,8 @@ fn subject(method: &str, p: &Value) -> String {
     match method {
         "create" => get("name").to_owned(),
         "clone" => format!("{device} as {}", get("name")),
-        "install" => format!("{} on {device}", get("path")),
-        "export" => format!("{device} to {}", get("to")),
+        "install" => format!("{} on {device}", str_param(p, "existing").unwrap_or_else(|| get("path"))),
+        "export" | "relocate" => format!("{device} to {}", get("to")),
         "import" => format!("{} as {}", get("from"), get("name")),
         "mem_leaks" | "mem_heap" => match (crate::params::app_param(p), p.get("pid").and_then(Value::as_u64)) {
             (Some(app), _) => format!("{app} on {device}"),
@@ -6338,6 +7000,146 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
     }
 }
 
+/// One platform's side of a list over both. Its failure is the call's when `named` (the caller's
+/// `platform`) asks for that platform alone, and when the caller has no `missing` to put it in
+/// (`devices`, `runtimes`); else it goes there and the other platform's side is still listed.
+fn or_missing<T>(
+    side: Result<T, String>,
+    method: &str,
+    platform: Platform,
+    named: Option<Platform>,
+    missing: &mut Option<&mut Vec<Value>>,
+) -> Result<Option<T>, String> {
+    let e = match side {
+        Ok(v) => return Ok(Some(v)),
+        Err(e) if named.is_some() => return Err(e),
+        Err(e) => e,
+    };
+    match missing {
+        Some(missing) => {
+            missing.push(json!({"platform": platform.as_str(), "error": e}));
+            Ok(None)
+        }
+        None => Err(format!("{e} (`{method}_partial` lists the platform that answers)")),
+    }
+}
+
+/// `devices`, and with `missing` `devices_partial`'s rows.
+fn list_devices(s: &mut Session, p: &Value, mut missing: Option<&mut Vec<Value>>) -> Result<Value, String> {
+    let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
+    let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
+    let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
+    let mut ios_answered = true;
+    let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
+        Vec::new()
+    } else {
+        let listed = crate::ios::call(&mut s.ios, "devices", p);
+        let listed = or_missing(listed, "devices", Platform::Ios, platform, &mut missing)?;
+        ios_answered = listed.is_some();
+        listed.map_or(Ok(Vec::new()), serde_json::from_value).map_err(|e| e.to_string())?
+    };
+    // The AVDs are listed once: their links (below) read each one's file from this listing.
+    let avds = if platform == Some(Platform::Ios) {
+        None
+    } else {
+        let readable = s.android.backend().avds_readable();
+        or_missing(readable, "devices", Platform::Android, platform, &mut missing)?.map(|()| s.android.backend().listed_devices())
+    };
+    // An emulator found gone is an incident (#2469): one failed open for each AVD that is off.
+    s.android.backend().sweep_lost(avds.iter().flatten());
+    for d in avds.iter().flatten() {
+        if !booted || d.info.state == sim_core::device::DeviceState::Booted {
+            list.push(d.info.clone());
+        }
+    }
+    let keep = |d: &DeviceInfo| platform.is_none_or(|x| x == d.platform) && form_factor.is_none_or(|x| d.form_factor == Some(x));
+    let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
+    let booted: Vec<String> =
+        list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
+    // The host's process table is read only when some device has a ledger: the list
+    // watcher of every MCP client polls `devices` each second or two.
+    let any_parked = !brief && crate::park::any_parked();
+    let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
+    // Android's from its records, trusted while the emu that froze it runs: no console is asked.
+    let parked_avds = match &avds {
+        Some(avds) if any_parked => crate::android_park::parked_states(avds),
+        _ => Default::default(),
+    };
+    let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
+    if !brief {
+        // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
+        let check = s.android.checks_guest();
+        let blockers: std::collections::HashMap<String, String> = avds
+            .iter()
+            .flatten()
+            .filter(|a| check && a.running.is_none())
+            .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
+            .collect();
+        // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+        // Rows of Android alone don't wait for the simulator service, which has the watch pairs. A
+        // link with an iOS member isn't known without it: then no row says `links`, rather than none.
+        let ios_listed = platform != Some(Platform::Android) && ios_answered;
+        let links = match avds {
+            _ if list.is_empty() => None,
+            Some(avds) if !ios_listed => crate::links::android_links_of(s, avds, ios_answered),
+            avds => Some(crate::links::device_links_of(s, avds)),
+        };
+        // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
+        let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
+        for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+            if let Some(links) = &links {
+                crate::links::put_links(links, v);
+            }
+            if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
+                v["boot_blocker"] = json!(why);
+            }
+            if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
+                put_parked(v, parked_avds.get(&d.udid).copied());
+            }
+            if d.platform == Platform::Ios {
+                put_golden(v, goldens.by_udid(&d.udid));
+                put_parked(v, parked.get(&d.udid).copied());
+                if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
+                    v["displays"] = displays;
+                }
+            }
+        }
+    }
+    // Hosted devices open broker sessions hold (#4122) are listed, marked `remote`.
+    if platform != Some(Platform::Ios) && form_factor.is_none() {
+        let rows = crate::state_dir().map(|d| crate::session_broker::remote_device_rows(&d)).unwrap_or_default();
+        if let Some(list) = out.as_array_mut() {
+            list.extend(rows);
+        }
+    }
+    let held = crate::lease::all_held();
+    for row in out.as_array_mut().into_iter().flatten() {
+        held.put(row, "udid");
+    }
+    Ok(out)
+}
+
+/// `runtimes`, and with `missing` `runtimes_partial`'s rows.
+fn list_runtimes(s: &mut Session, p: &Value, mut missing: Option<&mut Vec<Value>>) -> Result<Value, String> {
+    let platform = opt_platform(p)?;
+    let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
+        Vec::new()
+    } else {
+        // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
+        let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
+        let listed = crate::ios::call(&mut s.ios, "runtimes", &json!({ "explain": explain }));
+        let listed = or_missing(listed, "runtimes", Platform::Ios, platform, &mut missing)?;
+        listed.map_or(Ok(Vec::new()), serde_json::from_value).map_err(|e| e.to_string())?
+    };
+    if platform != Some(Platform::Ios) {
+        let readable = s.android.backend().images_readable();
+        if or_missing(readable, "runtimes", Platform::Android, platform, &mut missing)?.is_some() {
+            list.extend(s.android.backend().runtimes());
+        }
+    }
+    serde_json::to_value(list).map_err(|e| e.to_string())
+}
+
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The result envelope's opt-in note (#4119): taken off before the method sees its parameters.
     let hint = crate::failure::hint_wanted(p)?;
@@ -6394,7 +7196,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     }
     // The device's links, as `devices` lists them (#427).
     if method == "info" && result["device"].is_object() {
-        let links = crate::links::device_links_of(s, None);
+        let links = crate::links::links_beside(s, Platform::parse(result["device"]["platform"].as_str().unwrap_or("")));
         crate::links::put_links(&links, &mut result["device"]);
     }
     Ok(result)
@@ -6418,7 +7220,16 @@ fn poke_watchers(s: &mut Session, method: &str, p: &Value) {
     }
 }
 
+/// A `screenshot`'s `captured_ns`, where its path didn't stamp the pixels before it encoded them.
+fn shot_time(method: &str, result: Result<Value, String>) -> Result<Value, String> {
+    if method == "screenshot" { crate::params::captured_at(sim_hostclock::mono_ns(), result) } else { result }
+}
+
 fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    #[cfg(all(test, unix))]
+    if let ("boot", Some(b)) = (method, s.fake_boots.clone()) {
+        return b.one(str_param(p, "device").unwrap_or_default()).map(|()| json!({"boot_s": 1.0}));
+    }
     // `camera_back` / `camera_front` are linked (and saved) first, so the boot passes them to emu.
     if method == "boot" {
         crate::camera::before_boot(s, p)?;
@@ -6445,10 +7256,23 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     if method == "screenshot" && crate::highlight::wanted(p)? {
         return crate::highlight::screenshot(s, p, |s, p| dispatch_method(s, method, p));
     }
+    // The frame and a picture of it (#5507).
+    if matches!(method, "observe" | "watch") && crate::observe_shot::wanted(p)? {
+        return crate::observe_shot::call(s, method, p, dispatch_method);
+    }
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
+        // A device that was deleted since still has its incidents: the literal name filters them.
+        "device_incidents" => {
+            let (resolved, note) = perf_params(s, p);
+            let mut out = crate::device_incidents::call(s, &resolved)?;
+            if let (Some(note), Some(obj)) = (note, out.as_object_mut()) {
+                obj.insert("note".into(), json!(note));
+            }
+            Ok(out)
+        }
         m if crate::perf::is_method(m) => {
             // Records are filed under a device's id (a UDID, an AVD name): a name or serial finds
             // them too. A device that no longer resolves filters on the literal value.
@@ -6466,7 +7290,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Resolves `device` itself, then reads its audio tap until the wait is met (#2951).
         m if crate::audio_wait::is_method(m) => crate::audio_wait::call(s, p),
         // Turns a prototype spec into code on the host; no device (#2533).
-        m if crate::prototype_export::is_method(m) => crate::prototype_export::call(p),
+        m if crate::prototype_export::is_method(m) => crate::prototype_export::call(s, p),
+        // Runs a prototype spec in this process; no device (#4061).
+        m if crate::prototype_run::is_method(m) => crate::prototype_run::call(p),
+        m if crate::prototype_stamp::is_method(m) => crate::prototype_stamp::call(p),
+        // Shown by an app this host's ART runs (#5769): no device is looked for.
+        "prototype" if crate::prototype::host_art::is_named(p) => crate::prototype::host_art::call(p),
         // Reads two images or two observe frames on the host; `device` only as a source of a fresh capture (#3044).
         m if crate::compare::is_method(m) => crate::compare::call(s, m, p),
         // Reads a device through existing read methods; no device when every check is an answer (#2563).
@@ -6482,9 +7311,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
+        // Runs an APK's activity on host ART for one call; no device (#4487).
+        m if crate::host_app::is_method(m) => crate::host_app::call(p),
         // Runs a module's tests on host ART or through Gradle; no device (#4486).
         "build_app" => crate::build_app::call(p),
         m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
+        // Files on the host; with a `device`, the Android backend's (#5474).
+        "apk_check" if names_no_device(method, p) => crate::apk_check::call(p, None),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -6505,7 +7338,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::storage::is_method(m) => crate::storage::call(s, m, p),
         // Resolves `device` itself: the kept file, and a capture only of a running device.
         m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
+        "ready" => crate::ready::call(s),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        // Lists the devices and shuts each down through the table; names none itself (#5618).
+        m if crate::shutdown_all::is_method(m) => crate::shutdown_all::call(s, p),
         m if crate::lease::is_method(m) => crate::lease::call(s, p),
         m if crate::journal::is_method(m) => crate::journal::call(s, m, p),
         // Records what it replaces under a lease, put back when the lease ends (#2463).
@@ -6524,8 +7360,9 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             crate::scene_layout::annotate(s, p, &mut out);
             Ok(out)
         }
+        "help" if opt_bool(p, "errors")?.unwrap_or(false) => Ok(sim_core::error_detail::table_json()),
         "help" => Ok(help_table().clone()),
-        "identity" => Ok(crate::identity().clone()),
+        "identity" => Ok(crate::table_hash::identity()),
         m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "doctor" => crate::doctor::call(s, p),
         m if crate::devtools::is_method(m) => crate::devtools::call(p),
@@ -6540,88 +7377,18 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 .map(|(_, _, row)| row.clone())
                 .collect())
         }
-        "devices" => {
-            let (platform, form_factor) = (opt_platform(p)?, opt_form_factor(p)?);
-            let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
-            let brief = p.get("brief").and_then(Value::as_bool).unwrap_or(false);
-            let mut list: Vec<DeviceInfo> = if platform == Some(Platform::Android) {
-                Vec::new()
-            } else {
-                serde_json::from_value(crate::ios::call(&mut s.ios, method, p)?).map_err(|e| e.to_string())?
-            };
-            // The AVDs are listed once: their links (below) read each one's file from this listing.
-            let avds = if platform == Some(Platform::Ios) { None } else { Some(s.android.backend().listed_devices()) };
-            for d in avds.iter().flatten() {
-                if !booted || d.info.state == sim_core::device::DeviceState::Booted {
-                    list.push(d.info.clone());
-                }
-            }
-            let keep = |d: &DeviceInfo| platform.is_none_or(|x| x == d.platform) && form_factor.is_none_or(|x| d.form_factor == Some(x));
-            let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
-            let booted: Vec<String> =
-                list.iter().filter(|d| d.platform == Platform::Ios && d.state == DeviceState::Booted).map(|d| d.udid.clone()).collect();
-            // The host's process table is read only when some device has a ledger: the list
-            // watcher of every MCP client polls `devices` each second or two.
-            let any_parked = !brief && crate::park::any_parked();
-            let parked = if any_parked { crate::ios::parked_states(&booted) } else { Default::default() };
-            // Android's from its records, trusted while the emu that froze it runs: no console is asked.
-            let parked_avds = match &avds {
-                Some(avds) if any_parked => crate::android_park::parked_states(avds),
-                _ => Default::default(),
-            };
-            let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
-            if !brief {
-                // A stopped AVD this host can't boot says why, before a `boot` would refuse it (#2366).
-                let check = s.android.checks_guest();
-                let blockers: std::collections::HashMap<String, String> = avds
-                    .iter()
-                    .flatten()
-                    .filter(|a| check && a.running.is_none())
-                    .filter_map(|a| Some((a.info.udid.clone(), a.boot_blocker()?)))
-                    .collect();
-                // Each device's links (#427), read from the files and the pairs only: no guest is asked.
-                let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
-                // Goldens (#1100) are labeled; the registry is read only when an iOS device is listed.
-                let goldens = if list.iter().any(|d| d.platform == Platform::Ios) { golden_registry(s) } else { Default::default() };
-                for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
-                    crate::links::put_links(&links, v);
-                    if let Some(why) = blockers.get(&d.udid).filter(|_| d.platform == Platform::Android) {
-                        v["boot_blocker"] = json!(why);
-                    }
-                    if d.platform == Platform::Android && d.state == DeviceState::Booted && any_parked {
-                        put_parked(v, parked_avds.get(&d.udid).copied());
-                    }
-                    if d.platform == Platform::Ios {
-                        put_golden(v, goldens.by_udid(&d.udid));
-                        put_parked(v, parked.get(&d.udid).copied());
-                        if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
-                            v["displays"] = displays;
-                        }
-                    }
-                }
-            }
-            // Hosted devices open broker sessions hold (#4122) are listed, marked `remote`.
-            if platform != Some(Platform::Ios) && form_factor.is_none() {
-                let rows = crate::state_dir().map(|d| crate::session_broker::remote_device_rows(&d)).unwrap_or_default();
-                if let Some(list) = out.as_array_mut() {
-                    list.extend(rows);
-                }
-            }
-            Ok(out)
+        "devices" => list_devices(s, p, None),
+        "runtimes" => list_runtimes(s, p, None),
+        // What answers, and which platform doesn't (#5902).
+        "devices_partial" => {
+            let mut missing = Vec::new();
+            let devices = list_devices(s, p, Some(&mut missing))?;
+            Ok(json!({"devices": devices, "missing": missing}))
         }
-        "runtimes" => {
-            let platform = opt_platform(p)?;
-            let mut list: Vec<RuntimeInfo> = if platform == Some(Platform::Android) {
-                Vec::new()
-            } else {
-                // `explain` reaches the iOS backend: the fix for each unavailable runtime (#2379).
-                let explain = p.get("explain").and_then(Value::as_bool).unwrap_or(false);
-                serde_json::from_value(crate::ios::call(&mut s.ios, method, &json!({ "explain": explain }))?).map_err(|e| e.to_string())?
-            };
-            if platform != Some(Platform::Ios) {
-                list.extend(s.android.backend().runtimes());
-            }
-            serde_json::to_value(list).map_err(|e| e.to_string())
+        "runtimes_partial" => {
+            let mut missing = Vec::new();
+            let runtimes = list_runtimes(s, p, Some(&mut missing))?;
+            Ok(json!({"runtimes": runtimes, "missing": missing}))
         }
         // `boot: true` (#2374): create, then boot, so one call goes from nothing to a running device.
         "create" if opt_bool(p, "boot")?.unwrap_or(false) => {
@@ -6741,7 +7508,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             if platform != Some(Platform::Ios) {
                 list.extend(sim_android::device_types());
             }
-            serde_json::to_value(list).map_err(|e| e.to_string())
+            let row = |t: DeviceTypeInfo| {
+                let families = sim_core::broker::requirement::families(t.platform, &t.identifier);
+                let mut row = serde_json::to_value(t).map_err(|e| e.to_string())?;
+                if !families.is_empty() {
+                    row["families"] = json!(families);
+                }
+                Ok(row)
+            };
+            list.into_iter().map(row).collect()
         }
         // An Android capture's id names its AVD (emu keeps the capture); an iOS one is a counter.
         "audio_capture_stop" if str_param(p, "capture_id").is_some_and(|id| id.starts_with(sim_android::audio::CAPTURE_ID_PREFIX)) => {
@@ -6767,6 +7542,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Finds `device` itself: a move being finished has taken it out of the listing (#5613).
+        "relocate" => crate::relocate::call(s, p),
         // Name no device: the device set's goldens (#1100).
         "golden_ensure" | "golden_list" => {
             if opt_platform(p)? == Some(Platform::Android) {
@@ -6782,6 +7559,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::sdk_events::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let udid = ios_state_id(s, platform, &udid)?;
             crate::sdk_events::call(platform, &udid, p)
         }
         m if crate::prefs::is_method(m) => {
@@ -6820,6 +7598,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             let result = crate::focus_navigate::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, method, result)
+        }
+        // The screen reader's gestures (#673): touches, and the UI reader for where its focus is.
+        "screen_reader_nav" => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let result = crate::screen_reader_nav::call(s, platform, &udid, p);
             note_input(s, platform, &udid, method, result)
         }
         // iOS's "Open in <app>?" (#4472): the URL is opened, then the prompt read and answered.
@@ -6889,11 +7674,11 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                             p[crate::keyboard::KEYBOARD_TOP] = json!(top);
                         }
                     }
-                    let result = crate::ios::call(&mut s.ios, m, &p);
+                    let result = shot_time(m, crate::ios::call(&mut s.ios, m, &p));
                     note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
                 Platform::Android => {
-                    let result = crate::android::call(&mut s.android, m, p, &udid);
+                    let result = shot_time(m, crate::android::call(&mut s.android, m, p, &udid));
                     note_input(s, platform, &udid, m, result)
                 }
             }
@@ -6986,11 +7771,11 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         };
         return crate::ui_state::run(&mut live, platform, p, &req);
     }
-    // Given as a part of the screen (#4785): sent as the same call in pixels.
-    if matches!(method, "tap" | "swipe")
+    // Given as a part of the screen (#4785, #5468): sent as the same call in pixels.
+    if matches!(method, "tap" | "swipe" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop")
         && let Some(max) = sim_core::coordinate_space::scale(p)?
     {
-        if crate::by_selector::wanted(method, p) {
+        if crate::by_selector::only_elements(method, p) {
             return Err(format!("`coordinate_space` says what `{method}`'s coordinates are; an element has none"));
         }
         crate::by_selector::check_points(method, p)?;
@@ -7005,7 +7790,7 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         let screen = sim_core::geometry::Size { width: side("width")?, height: side("height")? };
         return routed_around(s, method, &sim_core::coordinate_space::to_pixels(p, max, screen)?);
     }
-    // The tray (#2471): read by this session's `observe`, acted on by its gestures. iOS has no other list of notifications.
+    // The tray (#2471): read by this session's `observe`, acted on by its gestures. A simulator whose store of them can't be read is asked for the rows it draws.
     if method == "notification" || method == "notifications" {
         let req = (method == "notification").then(|| crate::notification::Request::parse(p)).transpose()?;
         let (platform, _) = resolve(s, p)?;
@@ -7020,8 +7805,16 @@ fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         if let Some(req) = req {
             return crate::notification::run(&mut live, platform, p, &req);
         }
+        let screen = crate::notification::from_screen(platform, p)?;
         if platform == Platform::Ios {
-            return crate::notification::list_ios(&mut live, p);
+            if screen {
+                return crate::notification::list_drawn(&mut live, p, None);
+            }
+            // `backend: native` is the store alone: what `notification` asks for.
+            return match routed(live.session, method, p) {
+                Err(e) if str_param(p, "backend").is_none_or(|b| b == "auto") => crate::notification::list_drawn(&mut live, p, Some(&e)),
+                answer => answer,
+            };
         }
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
@@ -7192,10 +7985,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_ios_prototype_is_unsupported_and_says_why() {
-        let err = not_on_platform(Platform::Ios, "prototype");
-        assert!(err.starts_with("`prototype` isn't available on iOS devices (it works on Android): "), "{err}");
-        assert!(err.contains("#2528"), "{err}");
+    fn an_ios_stand_ins_says_why_it_cant_be_seen() {
+        let err = not_on_platform(Platform::Ios, "stand_ins");
+        assert!(err.starts_with("`stand_ins` isn't available on iOS devices (it works on Android): an iOS simulator"), "{err}");
+        assert_eq!(platforms("stand_ins"), &[Platform::Android]);
     }
 
     #[test]
@@ -7204,6 +7997,33 @@ pub(crate) mod tests {
         let e = std::io::Error::other("too many open files");
         let m = unrecorded_message(&Err(e)).expect("message");
         assert!(m.contains("could not record") && m.contains("too many open files"), "{m}");
+    }
+
+    #[test]
+    fn a_missing_device_stands_for_booted_only_where_a_device_is_meant() {
+        for (method, p) in [
+            ("scene_describe", json!({"body": "pixel_9"})),
+            ("scene_render", json!({"body": "pixel_9", "device": null})),
+            ("device_finish", json!({"body": "pixel_9"})),
+            ("device_finish", json!({"bodies": true})),
+            ("recordings", json!({})),
+            ("recording_export", json!({"id": "r", "format": "har"})),
+            ("camera_links", json!({})),
+            ("audio_transcribe", json!({"path": "a.wav"})),
+            ("apk_check", json!({"path": "a.apk"})),
+        ] {
+            assert!(names_no_device(method, &p), "{method} {p}");
+        }
+        for (method, p) in [
+            ("scene_describe", json!({})),
+            ("device_finish", json!({"bodies": false})),
+            ("recordings", json!({"device": "p"})),
+            ("camera_links", json!({"device": "p"})),
+            ("tap", json!({"x": 1, "y": 2})),
+            ("clone", json!({"name": "b"})),
+        ] {
+            assert!(!names_no_device(method, &p), "{method} {p}");
+        }
     }
 
     /// `call` boards a call that needs its device running for as long as it runs, on its main
@@ -7390,7 +8210,7 @@ pub(crate) mod tests {
 
     /// [`android_session`]'s SDK and AVD home under `root`: sessions made over the same `root`
     /// share its files.
-    fn android_session_at(root: &std::path::Path) -> Session {
+    pub(crate) fn android_session_at(root: &std::path::Path) -> Session {
         // `delete` and `erase` forget the device's saved state (reset baselines, finishes,
         // highlights): in this process's own state dir, never the user's (#3107).
         crate::isolate_for_tests();
@@ -7455,6 +8275,151 @@ pub(crate) mod tests {
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "x", "form_factor": "tv"})).expect_err("no image fits");
         assert!(err.contains("installed:") && err.contains("emu -provision 36"), "{err}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    fn make_pixel(s: &mut Session) {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        call(s, "create", &json!({"platform": "android", "name": "pixel", "system_image": image})).expect("pixel");
+    }
+
+    /// The simulator service refusing every connection (#5902).
+    #[cfg(target_os = "macos")]
+    fn no_simulator_service(s: &mut Session) {
+        s.fake_env_set = Some(None);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(|_: Option<&str>| Err("the service doesn't answer".to_owned())));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_list_has_the_android_side_when_the_simulator_service_fails() {
+        let (mut s, _root) = android_session("partial-ios");
+        no_simulator_service(&mut s);
+        make_pixel(&mut s);
+        for (method, list) in [("devices", "devices"), ("runtimes", "runtimes")] {
+            let partial = format!("{method}_partial");
+            let r = call(&mut s, &partial, &json!({})).expect("partial");
+            assert_eq!(r["missing"].as_array().map(Vec::len), Some(1), "{r}");
+            assert_eq!(r["missing"][0]["platform"], "ios", "{r}");
+            assert!(r["missing"][0]["error"].as_str().is_some_and(|e| e.contains("doesn't answer")), "{r}");
+            assert!(r[list].is_array(), "{r}");
+            // Without a place to say it, the error names the method that has one.
+            let err = call(&mut s, method, &json!({})).expect_err("the whole list");
+            assert!(err.contains("doesn't answer") && err.contains(&partial), "{err}");
+            // A platform asked for by name that doesn't answer is the call's error.
+            let err = call(&mut s, &partial, &json!({"platform": "ios"})).expect_err("iOS alone");
+            assert!(err.contains("doesn't answer") && !err.contains(&partial), "{err}");
+            let android = call(&mut s, &partial, &json!({"platform": "android"})).expect("Android alone");
+            assert_eq!(android["missing"], json!([]), "{android}");
+        }
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
+        assert_eq!(r["devices"][0]["links"], json!([]), "read from its file alone: {r}");
+    }
+
+    /// Android's rows never wait for the simulator service, their links included (#5902).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_android_devices_leaves_the_simulator_service_alone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut s, _root) = android_session("android-alone");
+        s.fake_env_set = Some(None);
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("the service doesn't answer".to_owned())
+        }));
+        make_pixel(&mut s);
+        let xr = json!({"platform": "android", "name": "visor", "system_image": "system-images;android-34;google-xr;arm64-v8a"});
+        call(&mut s, "create", &xr).expect("visor");
+        let avds = s.android.backend().listed_devices();
+        let visor = avds.iter().find(|d| d.info.udid == "visor").expect("visor");
+        let dir = visor.state_dir().expect("state dir");
+        asked.store(0, Ordering::SeqCst);
+        let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the service was asked");
+        // `info` lists the same links as `devices`, from the same files.
+        let info = call(&mut s, "info", &json!({"device": "visor"})).expect("info");
+        assert_eq!(info["device"]["links"], json!([]), "{info}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "`info` asked the service");
+
+        // Linked with a simulator, whose state only the service knows.
+        let link = json!({"links": [{"id": "lnk-0000000a", "kind": "network", "mechanism": "udp", "rev": 1, "members": [
+            {"platform": "android", "device": "visor", "role": "peer"}, {"platform": "ios", "device": "SIM", "role": "peer"}]}]});
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::write(dir.join("links.json"), link.to_string()).expect("links.json");
+        call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        assert!(asked.load(Ordering::SeqCst) > 0, "the simulator's side needs the service");
+        asked.store(0, Ordering::SeqCst);
+        call(&mut s, "info", &json!({"device": "visor"})).expect("info");
+        assert!(asked.load(Ordering::SeqCst) > 0, "and `info`'s does");
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        assert!(r["devices"].as_array().is_some_and(|d| d.len() == 2 && d.iter().all(|d| d.get("links").is_none())), "{r}");
+    }
+
+    /// A service that takes the connection and never answers, under the watchdog real connects run
+    /// under, with a short limit: the Android side comes when the limit is up, and at once while
+    /// the abandoned connect is still stuck.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_partial_list_waits_once_for_a_simulator_service_that_never_answers() {
+        use sim_core::boot_watch::{IfStuck, Watchdog};
+        static W: Watchdog = Watchdog::new();
+        let limit = Duration::from_millis(300);
+        let (mut s, _root) = android_session("partial-hang");
+        make_pixel(&mut s);
+        // Held to the end of the test: the fake service's call returns when it is dropped.
+        let (_hold, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        s.fake_env_set = Some(None);
+        s.ios = crate::ios::Session::with_opener(std::sync::Arc::new(move |_: Option<&str>| {
+            let held = std::sync::Arc::clone(&held);
+            let hang = move || drop(held.lock().map(|h| h.recv()));
+            match W.within("svc", "connect", IfStuck::Refuse, limit, hang) {
+                Ok(()) => Err("the fake service answered".to_owned()),
+                Err(e) => Err(format!("{e:?}")),
+            }
+        }));
+        let mut list = || {
+            let start = std::time::Instant::now();
+            let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+            assert_eq!(r["devices"][0]["udid"], "pixel", "{r}");
+            assert_eq!(r["missing"][0]["platform"], "ios", "{r}");
+            (r["missing"][0]["error"].as_str().unwrap_or("").to_owned(), start.elapsed())
+        };
+        let (error, took) = list();
+        assert_eq!(error, "Deadline");
+        assert!(took >= limit, "{took:?}");
+        let (error, _) = list();
+        assert!(error.starts_with("Stuck"), "refused at once, not waited for again: {error}");
+        assert_eq!(W.stuck("svc").len(), 1, "one connect left behind");
+    }
+
+    /// The AVD folder: absent is no AVDs, one broken AVD is its own matter, unreadable is missing.
+    #[test]
+    fn a_partial_list_says_when_the_avd_folder_cannot_be_read() {
+        let (mut s, root) = android_session("partial-avds");
+        let android = json!({"platform": "android"});
+        let home = root.join("avd");
+        std::fs::remove_dir_all(&home).ok();
+        assert_eq!(call(&mut s, "devices", &android).expect("no folder"), json!([]));
+
+        make_pixel(&mut s);
+        std::fs::write(home.join("broken.ini"), "path=/nowhere/broken.avd\n").expect("broken");
+        let rows = call(&mut s, "devices", &android).expect("one broken AVD");
+        assert!(rows.as_array().is_some_and(|r| r.iter().any(|d| d["udid"] == "pixel")), "{rows}");
+
+        // A file in the folder's place can't be listed, whoever runs the test (root reads any mode).
+        std::fs::remove_dir_all(&home).expect("remove");
+        std::fs::write(&home, "").expect("file");
+        let err = call(&mut s, "devices", &android).expect_err("unreadable");
+        assert!(err.contains("can't read the AVD folder"), "{err}");
+        #[cfg(target_os = "macos")]
+        no_simulator_service(&mut s);
+        let r = call(&mut s, "devices_partial", &json!({})).expect("partial");
+        let platforms: Vec<_> = r["missing"].as_array().into_iter().flatten().filter_map(|m| m["platform"].as_str()).collect();
+        assert_eq!(platforms, if cfg!(target_os = "macos") { vec!["ios", "android"] } else { vec!["android"] }, "{r}");
     }
 
     /// #2374: a bare API level is the default tag on the host's ABI, and `install` leaves an
@@ -7696,6 +8661,19 @@ pub(crate) mod tests {
             .map(|d| (d["udid"].as_str().unwrap_or(""), d["sub_platform"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(labels, [("fold", "android"), ("watch", "wearos")]);
+        // Who holds each: a session, an owner of its own, or nobody.
+        let mut lease = |action: &str, owner: &str| {
+            let p = json!({"device": "fold", "action": action, "owner": owner, "ttl_s": 60, "persist": true});
+            call(&mut s, "device_lease", &p).expect(action);
+            let rows = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+            [rows[0]["lease"].clone(), rows[1]["lease"].clone()]
+        };
+        let [held, free] = lease("acquire", "session:ses_9");
+        assert_eq!((held["session"].as_str(), held["owner"].as_str(), free), (Some("ses_9"), Some("session:ses_9"), Value::Null));
+        lease("release", "session:ses_9");
+        let [held, _] = lease("acquire", "alice");
+        assert_eq!((held["owner"].as_str(), held.get("session")), (Some("alice"), None));
+        assert_eq!(lease("release", "alice"), [Value::Null, Value::Null]);
         // The brief list is the same rows without what is looked up per device.
         let mut plain = devices.clone();
         for row in plain.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -8344,9 +9322,17 @@ pub(crate) mod tests {
             assert!(fake.clock.lock().expect("clock").0, "{method}: the guest stays frozen");
             assert_eq!(clock_commands(), commands, "{method}: nothing was sent to the console's clock");
         }
-        // A method that takes no device isn't about the only one running (#4689).
-        call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
-        assert_eq!(records.read(AVD), Ok(Some(record.clone())), "storage never touches a device");
+        // A method that takes no device isn't about the only one running (#4689), nor is one that
+        // takes one and is given a device type or nothing to narrow a list by (#5719).
+        for (method, p) in [
+            ("storage", json!({"platform": "android", "sizes": false})),
+            ("scene_describe", json!({"body": "pixel_9"})),
+            ("device_finish", json!({"bodies": true})),
+            ("recordings", json!({})),
+        ] {
+            call(&mut s, method, &p).expect(method);
+            assert_eq!(records.read(AVD), Ok(Some(record.clone())), "{method} never touches a device");
+        }
         // `backend` is refused first, as it always was.
         assert!(call(&mut s, "tap", &json!({"device": AVD, "x": 1, "y": 2, "backend": "nope"})).is_err());
         assert_eq!(records.read(AVD), Ok(Some(record.clone())));
@@ -8361,6 +9347,24 @@ pub(crate) mod tests {
         assert_eq!(ok["unparked"], true, "{ok}");
         assert_eq!(records.read(AVD), Ok(None));
         assert!(!fake.clock.lock().expect("clock").0, "resumed");
+        // Nor does one with nothing to report answer null then: what checks replies takes that one too (#5971).
+        for (method, p) in [
+            ("touch", json!({"device": AVD, "x": 5, "y": 6, "phase": "down"})),
+            ("location", json!({"device": AVD, "latitude": 37.5, "longitude": -122.25})),
+        ] {
+            let fits = |schema: Value, reply: &Value| crate::outputs::mismatch(&schema, reply);
+            let plain = || crate::output_schema(method).expect(method);
+            let running = call(&mut s, method, &p).expect(method);
+            assert_eq!((&running, fits(plain(), &running)), (&Value::Null, None), "{method}");
+            call(&mut s, "park", &json!({"device": AVD, "force": true})).expect("park once more");
+            let woken = call(&mut s, method, &p).expect(method);
+            assert_eq!(woken["unparked"], true, "{method}: {woken}");
+            assert!(fits(plain(), &woken).is_some(), "{method}");
+            for reply in [&running, &woken] {
+                assert_eq!(fits(crate::outputs::with_unparked(method, plain()), reply), None, "{method}");
+            }
+            assert!(fits(crate::outputs::with_unparked(method, plain()), &json!({"other": 1})).is_some(), "{method}");
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -8476,6 +9480,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// #5468: the gestures' points too; a distance stays pixels, and a drag between elements has no point.
+    #[test]
+    fn gestures_take_parts_of_the_screen() {
+        use sim_android::testing::wait_for;
+        let (mut s, fake, _root) = running_foldable("gestures", false);
+        let screen = call(&mut s, "screen", &json!({"device": "fold"})).expect("screen");
+        let half = |k: &str| (screen[k].as_f64().expect("size") / 2.0).round();
+        let (x, y) = (half("width"), half("height"));
+        let path = json!({"device": "fold", "points": [{"x": 0.5, "y": 0.5}, {"x": 0, "y": 0, "duration_ms": 20}], "coordinate_space": "normalized"});
+        call(&mut s, "drag_path", &path).expect("drag_path");
+        assert_eq!(wait_for(&fake.display, 1)[0], format!("touch {x} {y} down"));
+        let pinch = json!({"device": "fold", "x": 50, "y": 50, "distance_start": 100, "distance_end": 200, "duration_ms": 20, "coordinate_space": "percent"});
+        assert_eq!(call(&mut s, "pinch", &pinch).expect("pinch")["distance_end"], 200.0);
+        for (method, p, says) in [
+            ("pinch", json!({"x": 101, "y": 1, "coordinate_space": "percent"}), "`x` must be between 0 and 100"),
+            ("multi_touch", json!({"action": "tap", "x": 2, "y": 1, "coordinate_space": "normalized"}), "`x` must be between 0 and 1"),
+            ("drag_path", json!({"points": [{"x": 0, "y": 5}], "coordinate_space": "normalized"}), "`points[0].y` must be between 0 and 1"),
+            ("drag_and_drop", json!({"from": {"x": 1, "y": 1}, "to": {"x": 1, "y": 200}, "coordinate_space": "percent"}), "`to.y`"),
+            ("drag_and_drop", json!({"from": {"text": "a"}, "to": {"text": "b"}, "coordinate_space": "percent"}), "an element has none"),
+            ("pinch", json!({"x": 1, "y": 1, "coordinate_space": "feet"}), "absolute, normalized or percent"),
+        ] {
+            let mut p = p;
+            p["device"] = json!("fold");
+            let e = call(&mut s, method, &p).expect_err("refused");
+            assert!(e.contains(says), "{method} {p}: {e}");
+        }
+    }
+
     /// One running Pixel Fold AVD named `fold` on a fake emulator (stock's or simee's), under /tmp
     /// (the fake display socket's path must fit a unix socket address).
     fn running_foldable(tag: &str, stock: bool) -> (Session, sim_android::testing::FakeEmulator, sim_core::scratch::Scratch) {
@@ -8583,7 +9615,7 @@ pub(crate) mod tests {
     }
 
     /// An `adb` in the session's SDK that says every device has booted (no real adb runs).
-    fn fake_adb(root: &std::path::Path) {
+    pub(crate) fn fake_adb(root: &std::path::Path) {
         let dir = root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
         sim_android::testing::write_script(&dir.join("adb"), "echo 1\n");
@@ -8716,6 +9748,7 @@ pub(crate) mod tests {
         let _fake = fake_emulator(s.android.backend(), "pixel");
         let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "concurrency": 2, "timeout_s": 20})).expect("boot_many");
         assert_eq!((r["concurrency"].as_u64(), r["failed"].as_u64(), r["unsettled"].as_u64()), (Some(2), Some(0), Some(0)), "{r}");
+        assert_eq!(r["concurrency_why"], "`concurrency` in the call");
         let d = &r["devices"][0];
         assert_eq!(d["device"], "pixel");
         let port = d["console_port"].as_u64().expect("port");
@@ -8769,7 +9802,8 @@ pub(crate) mod tests {
     pub(crate) fn fake_host(total_gib: u64, thermal: Option<sim_host::ThermalState>) -> HostState {
         use sim_host::{Level, MemReading, Reading, Thresholds, decide};
         let reading = Reading {
-            load1: Some(2.0),
+            load1: Some(sim_host::Steady::new(2.0)),
+            idle_pct: None,
             cpus: 16,
             mem: Some(MemReading { available_bytes: None, level: Level::Normal }),
             thermal,
@@ -8777,7 +9811,8 @@ pub(crate) mod tests {
         };
         HostState {
             cpus: 16,
-            load1: Some(2.0),
+            load1: Some(sim_host::Steady::new(2.0)),
+            idle_pct: None,
             memory_total_bytes: Some(total_gib << 30),
             memory_available_bytes: None,
             memory_free_pct: Some(59.0),
@@ -8843,7 +9878,7 @@ pub(crate) mod tests {
         let judged = |total_gib, thermal| {
             admit(
                 &fake_host(total_gib, thermal),
-                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default }],
+                &[Item { platform: Platform::Android, form_factor: None, profile: Profile::Default, vcpus: None }],
                 1,
                 seed,
                 &Limits::default(),
@@ -8857,7 +9892,8 @@ pub(crate) mod tests {
         assert_eq!(gate(Mode::Refuse, &admits), Ok(()));
         let err = gate(Mode::Refuse, &holds).expect_err("refused");
         assert!(
-            err.starts_with("admission hold: thermal: ") && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
+            err.starts_with("host_hold: admission hold: thermal: ")
+                && err.ends_with("(nothing was done; admission \"ignore\" goes ahead anyway)"),
             "{err}"
         );
         let mode = |m: &str, p: Value| admission_mode(m, &p);
@@ -8885,8 +9921,8 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "create", &create(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
-        assert!(s.android.devices().is_empty(), "a refusal creates nothing");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
+        assert!(s.android.backend().devices().is_empty(), "a refusal creates nothing");
         assert!(call(&mut s, "create", &create(json!({"admission": "wait"}))).is_err());
         // Ignore (the default) creates it and says what booting it would do.
         let d = call(&mut s, "create", &create(json!({}))).expect("created");
@@ -8896,7 +9932,7 @@ pub(crate) mod tests {
         assert!(a["reasons"][0].as_str().is_some_and(|r| r.starts_with("thermal: ")), "{a}");
         // Clone judges the template's kind before it copies anything.
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         s.fake_host = Some(fake_host(64, None));
         let err = call(&mut s, "clone", &json!({"device": "fold", "name": "copy", "admission": "refuse"})).expect_err("never booted");
         assert_eq!(err, "fold has no simee user data yet (boot it once with emu, then stop it)", "admitted: the clone itself answers");
@@ -8917,11 +9953,11 @@ pub(crate) mod tests {
             p
         };
         let err = call(&mut s, "boot_many", &many(json!({"admission": "refuse"}))).expect_err("refused");
-        assert!(err.starts_with("admission hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: thermal: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: thermal: "), "{err}");
         // Waiting past the timeout starts nothing and says so per device.
         let r = call(&mut s, "boot_many", &many(json!({"admission": "wait", "admission_timeout_s": 0}))).expect("paced");
         assert_eq!((r["failed"].as_u64(), r["pacing"]["timed_out"].as_bool()), (Some(1), Some(true)), "{r}");
@@ -8955,12 +9991,12 @@ pub(crate) mod tests {
         let _fake = fake_emulator(s.android.backend(), "pixel");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("the group is refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         assert!(s.android.backend().device("other").expect("other").running.is_none(), "nothing was started");
         // A wait that times out waits for the whole group, and starts none of it.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "admission": "wait", "admission_timeout_s": 0}))
             .expect_err("timed out");
-        assert!(err.starts_with("admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
+        assert!(err.starts_with("host_hold: admission: the host didn't admit pixel and the devices linked to it within 0 s"), "{err}");
         assert!(err.ends_with("nothing was booted"), "{err}");
         // Pin: `ignore` judges nothing up front; the companion's own boot is what fails here (no emulator to run).
         let r = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 1})).expect("the device runs");
@@ -8985,7 +10021,7 @@ pub(crate) mod tests {
         // The phone boots first and its headset after it: the two are judged together.
         let err = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
-        assert!(err.starts_with("admission hold: ceiling: 2 more devices"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 2 more devices"), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
@@ -9033,13 +10069,13 @@ pub(crate) mod tests {
         // The headset's phone boots before it: both are judged first, so a refusal starts neither.
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("refused");
-        assert!(err.starts_with("admission hold: "), "{err}");
+        assert!(err.starts_with("host_hold: admission hold: "), "{err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
         // Pin: the same call with no companions is refused the same way.
         let alone = call(&mut s, "boot", &json!({"device": "other", "admission": "refuse"})).expect_err("refused");
-        assert!(alone.starts_with("admission hold: "), "{alone}");
+        assert!(alone.starts_with("host_hold: admission hold: "), "{alone}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -9061,7 +10097,9 @@ pub(crate) mod tests {
         let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
             .expect_err("two devices past a ceiling of one");
         assert!(
-            err.starts_with("admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"),
+            err.starts_with(
+                "device_cap: admission hold: ceiling: 2 more devices would make 2 running devices, over the farm's ceiling of 1"
+            ),
             "{err}"
         );
         for name in ["pixel", "other"] {
@@ -9363,7 +10401,7 @@ pub(crate) mod tests {
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
         assert_eq!(
             call(&mut a, "farm_ceiling", &json!({})).expect("read"),
-            json!({"ceiling": null, "android": null, "ios": null, "by_form_factor": {}})
+            json!({"ceiling": null, "android": null, "ios": null, "android_vcpus": null, "android_boots": null, "ios_boots": null, "sleep_hold": "auto", "by_form_factor": {}})
         );
         // Set by one client, read and applied by the other.
         assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
@@ -9387,6 +10425,66 @@ pub(crate) mod tests {
         assert_eq!(call(&mut none, "farm_ceiling", &json!({"ceiling": 2})), Err(crate::farm::NO_STATE.to_owned()));
         assert_eq!(call(&mut none, "farm_status", &json!({})).expect("status")["dir"], Value::Null);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn farm_status_names_who_holds_each_device_and_counts_the_free_ones() {
+        let row = |id: &str, platform: &str, f: &str| json!({"id": id, "platform": platform, "form_factor": f});
+        let mut s = Session {
+            fake_host: Some(fake_host(64, None)),
+            fake_running: Some(vec![
+                row("farm-lease-a", "android", "phone"),
+                row("farm-lease-b", "android", "phone"),
+                row("farm-lease-c", "android", "phone"),
+                row("farm-lease-w", "android", "watch"),
+            ]),
+            ..Session::default()
+        };
+        // Straight into the table: these devices have no AVD for `device_lease` to find.
+        crate::lease::act_in_test("acquire", "farm-lease-a", "session:ses_1");
+        crate::lease::act_in_test("acquire", "farm-lease-b", "alice");
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        let of = |i: usize| st["devices"][i]["lease"].clone();
+        assert_eq!((of(0)["owner"].as_str(), of(0)["session"].as_str()), (Some("session:ses_1"), Some("ses_1")), "{st}");
+        assert!(of(0)["expires_in_s"].as_u64().is_some_and(|n| (1..=60).contains(&n)) && of(0)["persist"] == true, "{st}");
+        assert_eq!((of(1)["owner"].as_str(), of(1).get("session")), (Some("alice"), None), "{st}");
+        assert_eq!((st["devices"][2].get("lease"), of(3)), (Some(&Value::Null), Value::Null), "free");
+        let counts: Vec<_> = st["headroom"]
+            .as_array()
+            .expect("headroom")
+            .iter()
+            .filter(|h| h["platform"] == "android")
+            .map(|h| json!([h["form_factor"], h["booted"], h["held"], h["reusable"]]))
+            .collect();
+        assert_eq!(json!(counts), json!([["phone", 3, 2, 1], ["watch", 1, 0, 1]]));
+        // For a client limited to one of them, the counts are of that one.
+        let mine = call(&mut s, "farm_status", &json!({crate::WITHIN: {"devices": ["farm-lease-b"]}})).expect("status");
+        let android: Vec<_> = mine["headroom"].as_array().into_iter().flatten().filter(|h| h["platform"] == "android").collect();
+        assert_eq!(android.len(), 1, "no watch of its own: {mine}");
+        assert_eq!((&android[0]["booted"], &android[0]["held"], &android[0]["reusable"]), (&json!(1), &json!(1), &json!(0)));
+        crate::lease::act_in_test("release", "farm-lease-a", "session:ses_1");
+        crate::lease::act_in_test("release", "farm-lease-b", "alice");
+    }
+
+    /// `by_form_factor` is a map, with whatever form factors have a limit (#5635).
+    #[test]
+    fn farm_ceilings_replies_and_parameters_fit_its_published_schemas() {
+        let dir = farm_dir("ceiling-schema");
+        let mut s = Session { fake_farm_dir: Some(dir.to_path_buf()), ..Session::default() };
+        let output = crate::outputs::output_schema("farm_ceiling").expect("an output schema");
+        let input = crate::schema::input_schema("farm_ceiling").expect("an input schema");
+        for (p, limits) in [
+            (json!({}), json!({})),
+            (json!({"by_form_factor": {"tablet": 1, "phone": 2}}), json!({"tablet": 1, "phone": 2})),
+            (json!({"by_form_factor": {"tablet": 0}}), json!({"phone": 2})),
+        ] {
+            assert!(crate::outputs::conforms(&input, &p), "{p} against {input}");
+            let reply = call(&mut s, "farm_ceiling", &p).expect("farm_ceiling");
+            assert_eq!(reply["by_form_factor"], limits);
+            assert!(crate::outputs::conforms(&output, &reply), "{reply} against {output}");
+        }
+        assert!(!crate::outputs::conforms(&input, &json!({"by_form_factor": "tablet"})), "text was never taken");
+        assert!(!crate::outputs::conforms(&output, &json!({"by_form_factor": {"tablet": "one"}})));
     }
 
     #[test]
@@ -9449,6 +10547,117 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_android_vcpu_budget_refuses_and_queues_by_the_cores_a_boot_asks_for() {
+        let (mut s, root) = short_android_session("farm-vcpus");
+        fake_adb(&root);
+        let dir = farm_dir("vcpus");
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.to_path_buf());
+        s.fake_running = Some(vec![json!({"id": "a1", "platform": "android", "form_factor": "phone", "vcpus": 6})]);
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile, "cores": 3})).expect("pixel");
+        assert_eq!(s.android.backend().vcpus("pixel"), Some(3), "its config's");
+        let set = call(&mut s, "farm_ceiling", &json!({"android_vcpus": 8})).expect("set");
+        assert_eq!((set["android_vcpus"].as_u64(), set["android"].clone()), (Some(8), Value::Null));
+        let over = "cap android_vcpus: 3 more vCPUs would make 9 in use, over the farm's budget of 8 (farm_ceiling); 2 fit";
+        for (method, mut p) in [("boot", json!({"device": "pixel"})), ("boot_many", json!({"devices": ["pixel"]}))] {
+            p["admission"] = json!("refuse");
+            let err = call(&mut s, method, &p).expect_err("refused");
+            assert!(err.starts_with(&format!("device_cap: admission hold: {over}")), "{method}: {err}");
+        }
+        let wait = json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0});
+        let err = call(&mut s, "boot", &wait).expect_err("held");
+        assert!(err.contains(over) && err.ends_with("nothing was booted"), "{err}");
+        // The cores the boot asks for count, not the AVD's: two fit (the boot then fails, with no emulator to run).
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "cores": 2, "admission": "refuse", "timeout_s": 1}));
+        assert!(r.as_ref().err().is_none_or(|e| !e.starts_with("admission")), "{r:?}");
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        assert_eq!(st["limits"], json!([{"scope": "android_vcpus", "used": 6, "limit": 8, "remaining": 2}]));
+        assert!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": "many"})).is_err());
+        assert_eq!(call(&mut s, "farm_ceiling", &json!({"android_vcpus": 0})).expect("clear")["android_vcpus"], Value::Null);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_boots_cap_counts_every_callers_boots_in_progress() {
+        let (mut s, root) = short_android_session("farm-boots");
+        fake_adb(&root);
+        let dir = farm_dir("boots");
+        s.fake_host = Some(fake_host(64, None));
+        s.fake_farm_dir = Some(dir.to_path_buf());
+        s.fake_running = Some(running_rows(3));
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        let set = call(&mut s, "farm_ceiling", &json!({"android_boots": 1})).expect("set");
+        assert_eq!((set["android_boots"].as_u64(), set["ios_boots"].clone()), (Some(1), Value::Null));
+        let limits = |s: &mut Session| call(s, "farm_status", &json!({})).expect("status")["limits"].clone();
+        let free = json!([{"scope": "android_boots", "used": 0, "limit": 1, "remaining": 1}]);
+        assert_eq!(limits(&mut s), free, "devices running aren't boots");
+        // Another process boots an Android device, not through the queue.
+        let other = sim_host::farm::Farm::at(&dir);
+        let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
+        let first = other.start(entry, Platform::Android, 1, 1, false).expect("start").expect("a place");
+        assert_eq!(limits(&mut s), json!([{"scope": "android_boots", "used": 1, "limit": 1, "remaining": 0}]));
+        let over = "cap android_boots: 1 Android boots are in progress and the farm's cap is 1 (farm_ceiling)";
+        // `boot` takes `device`, `boot_many` `devices`.
+        let asks = |method: &str, mode: &str| {
+            let mut p = json!({"admission": mode, "timeout_s": 1});
+            if method == "boot" {
+                p["device"] = json!("pixel");
+            } else {
+                p["devices"] = json!(["pixel"]);
+            }
+            if mode == "wait" {
+                p["admission_timeout_s"] = json!(0);
+            }
+            p
+        };
+        for method in ["boot", "boot_many"] {
+            let err = call(&mut s, method, &asks(method, "refuse")).expect_err("refused");
+            assert!(err.starts_with(&format!("host_hold: admission hold: {over}")), "{method}: {err}");
+        }
+        let check = |platform: &str| json!({"platform": platform, "count": 1});
+        assert_eq!(call(&mut s, "admission_check", &check("android")).expect("check")["verdict"], "hold");
+        assert_eq!(call(&mut s, "admission_check", &check("ios")).expect("check")["verdict"], "admit");
+        let err = call(&mut s, "boot", &asks("boot", "wait")).expect_err("held");
+        assert!(err.contains(over) && err.ends_with("nothing was booted"), "{err}");
+        let r = call(&mut s, "boot_many", &asks("boot_many", "wait")).expect("paced");
+        assert!(r["devices"][0]["error"].as_str().is_some_and(|e| e.contains(over)), "{r}");
+        // A boot past the cap under `ignore` goes ahead (and fails, with no emulator to run), then leaves.
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "timeout_s": 1}));
+        assert!(r.as_ref().err().is_none_or(|e| !e.contains("admission")), "{r:?}");
+        // The other boot ends: both are admitted, and their places are given back.
+        drop(first);
+        for (method, mode) in [("boot", "refuse"), ("boot", "wait"), ("boot_many", "refuse"), ("boot_many", "wait")] {
+            let r = call(&mut s, method, &asks(method, mode));
+            assert!(!format!("{r:?}").contains("cap android_boots"), "{method} {mode}: {r:?}");
+            assert_eq!(limits(&mut s), free, "{method} {mode}");
+            if method == "boot_many" {
+                // The default is 2 at least; the cap lets one boot, and the answer says so (#5812).
+                let r = r.expect("boot_many answers with each device's error");
+                assert_eq!(r["concurrency"], 1, "{mode}: {r}");
+                assert!(
+                    r["concurrency_why"].as_str().is_some_and(|w| w.contains("a cap of the farm") || w.contains("`farm_ceiling`")),
+                    "{mode}: {r}"
+                );
+            }
+        }
+        // A queued boot already booting holds the next one only where no boots cap counts it.
+        let entry = sim_host::farm::Entry { pid: 4242, method: "boot".into(), ..Default::default() };
+        let mut head = other.join(entry).expect("join");
+        head.booting().expect("booting");
+        let r = call(&mut s, "boot", &asks("boot", "wait"));
+        assert!(!format!("{r:?}").contains("queue: "), "beside the head: {r:?}");
+        call(&mut s, "farm_ceiling", &json!({"android_boots": 0})).expect("clear");
+        let err = call(&mut s, "boot", &asks("boot", "wait")).expect_err("behind the head");
+        assert!(err.contains("queue: 1 boot ahead"), "{err}");
+        drop(head);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn a_refused_boot_past_the_ceiling_does_nothing() {
         let (mut s, root) = short_android_session("farm-refuse");
         fake_adb(&root);
@@ -9460,9 +10669,9 @@ pub(crate) mod tests {
         call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
         call(&mut s, "farm_ceiling", &json!({"ceiling": 1})).expect("set");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: 1 devices run and the farm's ceiling is 1"), "{err}");
         let err = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "refuse"})).expect_err("refused");
-        assert!(err.starts_with("admission hold: ceiling: "), "{err}");
+        assert!(err.starts_with("device_cap: admission hold: ceiling: "), "{err}");
         assert!(s.android.backend().device("pixel").expect("pixel").running.is_none(), "nothing was started");
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(root).ok();
@@ -9491,7 +10700,7 @@ pub(crate) mod tests {
         first.booting().expect("booting");
         let err = call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait", "admission_timeout_s": 0})).expect_err("held");
         assert!(
-            err.starts_with("admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
+            err.starts_with("host_hold: admission: the host didn't admit the boot within 0 s (hold: queue: 1 boot ahead of this one (first: pid 4242's boot of X, booting for "),
             "{err}"
         );
         let r = call(&mut s, "boot_many", &json!({"devices": ["pixel"], "admission": "wait", "admission_timeout_s": 0})).expect("paced");
@@ -9713,12 +10922,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_boots_slim_profile_is_what_admission_charges_an_iphone_for() {
-        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default };
+        let ios = Item { platform: Platform::Ios, form_factor: Some(FormFactor::Phone), profile: Profile::Default, vcpus: None };
         let android = Item { platform: Platform::Android, ..ios };
         assert_eq!(with_profile(ios, &json!({"profile": "slim"})).profile, Profile::Slim);
         assert_eq!(with_profile(ios, &json!({"profile": "automobile"})).profile, Profile::Default);
         assert_eq!(with_profile(ios, &json!({})).profile, Profile::Default);
         assert_eq!(with_profile(android, &json!({"profile": "slim"})).profile, Profile::Default, "Android has no slim profile");
+        assert_eq!(with_profile(android, &json!({"cores": 6})).vcpus, Some(6));
+        assert_eq!(with_profile(Item { vcpus: Some(2), ..android }, &json!({})).vcpus, Some(2), "else its own");
     }
 
     /// Android devices `d0`.. of which those in `running` run already.
@@ -9726,7 +10937,7 @@ pub(crate) mod tests {
         (0..n)
             .map(|i| Target {
                 udid: format!("d{i}"),
-                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default },
+                item: Item { platform: Platform::Android, form_factor: None, profile: Profile::Default, vcpus: None },
                 running: running.contains(&i),
             })
             .collect()
@@ -9764,7 +10975,7 @@ pub(crate) mod tests {
         for watched in [false, true] {
             let fleet = std::sync::Arc::new(FakeFleet { ms: ms.clone(), ..Default::default() });
             let heard = std::sync::Arc::default();
-            let mut tally = Tally { done: 0, failed: 0, total: 6 };
+            let mut tally = Tally { total: 6, ..Tally::default() };
             let run = |tally: &mut Tally| boot_window(&fleet, &json!({}), &targets(6, &[]), 2, tally);
             let r =
                 if watched { with_call_hooks(watching(&heard, |_| false).0, || run(&mut tally)) } else { run(&mut tally) }.expect("booted");
@@ -9802,7 +11013,7 @@ pub(crate) mod tests {
         let heard = std::sync::Arc::default();
         let (hooks, _) = watching(&heard, |_| false);
         let err =
-            with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { done: 0, failed: 0, total: 4 }));
+            with_call_hooks(hooks, || boot_window(&refused, &json!({}), &targets(4, &[]), 2, &mut Tally { total: 4, ..Tally::default() }));
         assert_eq!(err.expect_err("refused"), "`boot_many` takes `settle` for iOS devices only");
     }
 
@@ -9832,7 +11043,7 @@ pub(crate) mod tests {
         // telling the caller nothing for up to minutes, and parked them after a cancel.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![10, 10], after_ms: 300, ..Default::default() });
         let heard = std::sync::Arc::default();
-        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let mut tally = Tally { total: 2, ..Tally::default() };
         let (hooks, _) = watching(&heard, |_| false);
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("booted");
         assert_eq!(r.get("canceled"), None, "{r}");
@@ -9846,7 +11057,7 @@ pub(crate) mod tests {
         let heard = std::sync::Arc::default();
         let (hooks, canceled_at) = watching(&heard, |p| p.phase == "settling");
         let r =
-            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { done: 0, failed: 0, total: 2 }))
+            with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut Tally { total: 2, ..Tally::default() }))
                 .expect("canceled");
         let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
         assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
@@ -9874,7 +11085,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(300));
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
-        let mut tally = Tally { done: 0, failed: 0, total: 10 };
+        let mut tally = Tally { total: 10, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(10, &[5]), 4, &mut tally)).expect("partial");
         let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
         assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
@@ -9959,7 +11170,7 @@ pub(crate) mod tests {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![50, HOLD, HOLD], goes_live: Some(("d0", "d2")), ..Default::default() });
         let heard = std::sync::Arc::default();
         let hooks = canceling_after(&heard, &fleet, &["d0", "d1", "d2"]);
-        let mut tally = Tally { done: 0, failed: 0, total: 3 };
+        let mut tally = Tally { total: 3, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(3, &[]), 2, &mut tally)).expect("partial");
         let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
         assert_eq!(errors[0], "", "{r}");
@@ -9979,7 +11190,7 @@ pub(crate) mod tests {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD, HOLD], shut_ms: 200, ..Default::default() });
         let heard = std::sync::Arc::default();
         let hooks = canceling_after(&heard, &fleet, &["d0", "d1"]);
-        let mut tally = Tally { done: 0, failed: 0, total: 2 };
+        let mut tally = Tally { total: 2, ..Tally::default() };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("partial");
         let devices = r["devices"].as_array().expect("devices");
         assert!(devices.iter().all(|d| d["error"].as_str().is_some_and(|e| e.contains("shut down"))), "{r}");
@@ -10074,46 +11285,9 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// Whether `v` fits `schema`, as far as [`crate::output_schema`] writes them (type, enum,
-    /// properties, required, items, additionalProperties, anyOf): the path to the first misfit.
+    /// Where `v` doesn't fit `schema`, after `at`.
     pub(crate) fn misfit(schema: &Value, v: &Value, at: &str) -> Option<String> {
-        if let Some(alts) = schema["anyOf"].as_array() {
-            return if alts.iter().any(|a| misfit(a, v, at).is_none()) { None } else { Some(format!("{at}: none of anyOf fits {v}")) };
-        }
-        let kind = match v {
-            Value::Null => "null",
-            Value::Bool(_) => "boolean",
-            Value::Number(_) => "number",
-            Value::String(_) => "string",
-            Value::Array(_) => "array",
-            Value::Object(_) => "object",
-        };
-        let types: Vec<&str> = match &schema["type"] {
-            Value::String(t) => vec![t.as_str()],
-            Value::Array(ts) => ts.iter().filter_map(Value::as_str).collect(),
-            _ => vec![],
-        };
-        if !types.is_empty() && !types.contains(&kind) {
-            return Some(format!("{at}: {kind} isn't {types:?}"));
-        }
-        if schema["enum"].as_array().is_some_and(|e| !e.contains(v)) {
-            return Some(format!("{at}: {v} isn't one of {}", schema["enum"]));
-        }
-        match v {
-            Value::Array(items) => items.iter().enumerate().find_map(|(i, item)| misfit(&schema["items"], item, &format!("{at}[{i}]"))),
-            Value::Object(fields) => {
-                let missing =
-                    schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|k| !fields.contains_key(*k));
-                if let Some(k) = missing {
-                    return Some(format!("{at}: no `{k}`"));
-                }
-                fields.iter().find_map(|(k, field)| {
-                    let sub = schema["properties"].get(k).or_else(|| schema.get("additionalProperties"))?;
-                    misfit(sub, field, &format!("{at}.{k}"))
-                })
-            }
-            _ => None,
-        }
+        crate::outputs::mismatch(schema, v).map(|why| format!("{at}: {why}"))
     }
 
     /// What the methods return fits what their output schemas say, on fake Android devices and for
@@ -10137,6 +11311,8 @@ pub(crate) mod tests {
             ("form_factors", json!({})),
             ("devices", json!({})),
             ("runtimes", json!({"platform": "android"})),
+            ("devices_partial", json!({"platform": "android"})),
+            ("runtimes_partial", json!({"platform": "android"})),
             ("screen", json!({"device": d})),
             ("screenshot", json!({"device": d})),
             ("contrast_check", json!({"device": d})),
@@ -10406,7 +11582,7 @@ pub(crate) mod tests {
     }
 
     /// A value of the type the schema gives a parameter, to get past its "missing" error.
-    fn dummy(schema: &Value) -> Value {
+    pub(crate) fn dummy(schema: &Value) -> Value {
         if let Some(first) = schema["enum"].get(0).or(schema["examples"].get(0)) {
             return first.clone();
         }
@@ -10479,7 +11655,17 @@ pub(crate) mod tests {
             "install" => vec![("existing", json!("com.example.app"))],
             // Its native path is the guest agent, which the shared fake adb can't run, and it
             // requires nothing but one of a group, so only a call that works probes it.
-            "intent" | "ime" | "notification_policy" | "notifications" | "app_ops" | "users" | "widgets" | "system" | "clock" => {
+            "intent"
+            | "ime"
+            | "notification_policy"
+            | "notifications"
+            | "notifications_watch"
+            | "app_ops"
+            | "push_readiness"
+            | "users"
+            | "widgets"
+            | "system"
+            | "clock" => {
                 vec![("backend", json!("stock"))]
             }
             // A URI the dummy string isn't.
@@ -10488,6 +11674,8 @@ pub(crate) mod tests {
             "reset" => vec![("action", json!("forget"))],
             // `task | checks`: a check of the agent's answer, which reads no device; a dummy task is no file.
             "gym_check" => vec![("checks", json!([{"answer": {"equals": "x"}}]))],
+            // An invalid spec, so no app is made and no key.
+            "prototype_stamp" | "prototype_run" => vec![("spec", json!({"id": 3}))],
             "prototype_export" => vec![("spec", json!({"id": 3})), ("format", json!("compose"))],
             // The shipped clips and the benchmarks file: the call reads files, so it needs ones that exist.
             "demo_list" => vec![
@@ -10504,8 +11692,10 @@ pub(crate) mod tests {
             "plan_suite" | "plan_list" => vec![("dir", json!("/nonexistent/simee-plans"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
-            "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
-            "session_close" | "session_heartbeat" => vec![("session", json!("nosuchsession"))],
+            "requirement_resolve" | "session_open" => {
+                vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))]
+            }
+            "session_close" | "session_heartbeat" | "session_token" | "session_status" => vec![("session", json!("nosuchsession"))],
             // `bundle_id`, and `kind` for a request: no app is connected to the channel.
             "sdk_capabilities" => vec![("bundle_id", json!("com.example.app"))],
             "sdk_request" => vec![("bundle_id", json!("com.example.app")), ("kind", json!("screen_identity"))],
@@ -10626,8 +11816,20 @@ pub(crate) mod tests {
         ),
         ("erase", "refuses a running device, and reads no parameters"),
         (
+            "session_open",
+            "every parameter is optional (`requirements` only for a reissue) and its answer depends on the host's load: session_broker/tests.rs drives its parameters on a fake host",
+        ),
+        (
+            "session_status",
+            "names no device and reads one session, which must exist: session_broker/tests.rs runs it on sessions it opened",
+        ),
+        (
             "build_app",
             "names no device and builds the project it is given; build_app_tests.rs drives its parameters on a fake xcrun, gradlew and bazel",
+        ),
+        (
+            "host_app",
+            "names no device and runs the app it is given; host_app_tests.rs and host_app_ios_tests.rs drive its parameters on fakes",
         ),
         (
             "host_test",
@@ -10658,6 +11860,10 @@ pub(crate) mod tests {
         (
             "focus_navigate",
             "reads through the device's UI reader, which the shared fake adb can't run: focus_navigate_tests.rs runs it on a fake remote",
+        ),
+        (
+            "screen_reader_nav",
+            "reads through the device's UI reader, which the shared fake adb can't run: screen_reader_nav_tests.rs runs it on a fake form",
         ),
         (
             "ime_action",
@@ -10718,7 +11924,7 @@ pub(crate) mod tests {
         ),
         (
             "prototype",
-            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: android_prototype/tests.rs runs it on a fake CtrlProxy",
+            "its native path is CtrlProxy's WebSocket, which the fake emulator doesn't serve: prototype/tests.rs runs it on a fake CtrlProxy",
         ),
         (
             "haptics",
@@ -10753,6 +11959,10 @@ pub(crate) mod tests {
             "runs `dumpsys dropbox` in the guest, which the shared fake adb's host sh lacks: android_crash.rs runs it on a fake guest",
         ),
         (
+            "stand_ins",
+            "every parameter is optional, and it runs `logcat` in the guest, which the shared fake adb's host sh lacks: android.rs runs it on a fake log",
+        ),
+        (
             "logs_watch",
             "runs `logcat -T` in the guest, which the shared fake adb's host sh lacks: android_logs/watch_tests.rs runs it on a fake guest",
         ),
@@ -10782,6 +11992,7 @@ pub(crate) mod tests {
             "wants a `device`, an `output` and a `script` or a `demo`, and renders frames on a clock: scene_record/tests.rs runs it",
         ),
         ("shutdown", "signals the advertised process, which is this one"),
+        ("shutdown_all", "signals the advertised processes, this one among them: shutdown_all.rs runs it on ones that exit"),
         ("delete", "refuses a running device before it reads parameters"),
         ("create", "its required parameters depend on `platform`, and it creates a device"),
         ("clone", "creates a device from a golden that has booted"),

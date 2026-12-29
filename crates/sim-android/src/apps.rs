@@ -514,12 +514,16 @@ impl Adb {
     pub fn launcher(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<LauncherActivity, String> {
         use sim_core::intent::User;
         // An activity is looked up for one user: with `all`, the current one's.
-        let user = user.filter(|u| **u != User::All).map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
+        let one = user.filter(|u| **u != User::All);
+        let user = one.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
         for (leanback, intent) in [(false, LAUNCHER_INTENT), (true, LEANBACK_INTENT)] {
             let line = format!("cmd package query-activities --brief --components {user}{intent} {package}");
             if let Some(component) = launcher_component(&self.shell(&line, self.deadlines.query)?, package) {
                 return Ok(LauncherActivity { component, leanback });
             }
+        }
+        if let Ok(false) = self.is_installed_for(package, one) {
+            return Err(format!("`{package}` isn't installed on this device: `apps` lists the packages that are"));
         }
         Err(format!("{package} has no launcher activity (is it installed? `apps` lists what is)"))
     }
@@ -747,9 +751,17 @@ impl Adb {
         Ok((None, self.v1_signatures(&q, cd, cd_size)?))
     }
 
-    /// `len` bytes at `start` of the file `q` (shell-quoted); `tail -c +N` counts from 1.
+    /// The `len` bytes at `start` of the file `q` (shell-quoted); `tail -c +N` counts from 1. Fewer
+    /// are an error: `exec-out` exits 0 also when adb loses the device halfway (#5894).
     fn range(&self, q: &str, start: u64, len: u64) -> Result<Vec<u8>, String> {
-        self.exec_out(&format!("tail -c +{} {q} | head -c {len}", start + 1), len as usize + 1)
+        let read = self.exec_out(&format!("tail -c +{} {q} | head -c {len}", start + 1), len as usize + 1)?;
+        if read.len() as u64 != len {
+            return Err(format!(
+                "reading {q} gave {} of {len} bytes: adb may have lost its connection to the device. Try again",
+                read.len()
+            ));
+        }
+        Ok(read)
     }
 
     /// The v2/v3 signing block just before the central directory at `cd`; `None` when it has none.
@@ -759,8 +771,7 @@ impl Adb {
         let footer = self.range(q, footer_at, FOOTER_LEN)?;
         let Some(len) = block_len(&footer) else { return Ok(None) };
         let Some(start) = cd.checked_sub(len) else { return Ok(None) };
-        let block = self.range(q, start, len)?;
-        Ok((block.len() as u64 == len).then_some(block))
+        self.range(q, start, len).map(Some)
     }
 
     /// The `META-INF/*.RSA|DSA|EC` files of the APK `q`, inflated: the central directory, then
@@ -1103,14 +1114,23 @@ fn install_result(ok: bool, text: &str) -> Result<(), String> {
     Err(failure("adb", if reason.is_empty() { text } else { reason }))
 }
 
-/// An error from a command's output, its last line if it printed any.
+/// An error from a command's output, its last line if it printed any. `device_lost` when it is adb
+/// saying the device went away.
 pub(crate) fn failure(what: &str, text: &str) -> String {
     let text = text.trim();
+    let what = if adb_lost(text) { format!("device_lost: {what}") } else { what.to_owned() };
     if let Some(cause) = sim_core::shell_error::cause(text) {
         return format!("{what} failed: {cause}");
     }
     let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
     format!("{what} failed: {}", line.trim())
+}
+
+/// Whether adb's own error, not the command's output, says the device is gone.
+fn adb_lost(text: &str) -> bool {
+    text.lines()
+        .map(|l| l.trim().trim_start_matches("adb: ").trim_start_matches("error: "))
+        .any(|l| l == "device offline" || l == "no devices/emulators found" || (l.starts_with("device '") && l.ends_with("' not found")))
 }
 
 /// `package`'s first launcher component (`com.example.app/.MainActivity`) in `cmd package
@@ -1272,7 +1292,11 @@ mod tests {
             Err("adb failed: adb: failed to install a.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK]".into())
         );
         assert!(install_result(true, "").expect_err("silence isn't success").contains("no `Success`"));
-        assert!(install_result(false, "error: device offline").expect_err("offline").contains("device offline"));
+        for gone in ["error: device offline", "adb: device 'emulator-5554' not found", "error: no devices/emulators found"] {
+            let e = install_result(false, gone).expect_err("gone");
+            assert_eq!(e, format!("device_lost: adb failed: {gone}"));
+        }
+        assert!(failure("app", "opened device 'x' not found\nodd").starts_with("app failed: "));
     }
 
     #[test]
@@ -1452,11 +1476,13 @@ mod tests {
     fn launch_failures_say_why() {
         let f = fixture("launchfail");
         let none = f.adb.launch("com.missing.app", true).expect_err("not installed");
-        assert_eq!(none, "com.missing.app has no launcher activity (is it installed? `apps` lists what is)");
+        assert_eq!(none, "`com.missing.app` isn't installed on this device: `apps` lists the packages that are");
+        let hidden = f.adb.launch("com.work.app", true).expect_err("installed, for one user, with no launcher activity");
+        assert_eq!(hidden, "com.work.app has no launcher activity (is it installed? `apps` lists what is)");
         let gone = f.adb.launch("com.example.crash", true).expect_err("activity is gone");
         assert!(gone.starts_with("launching com.example.crash: Error: Activity class"), "{gone}");
         assert!(f.adb.launch("com.example;reboot", true).expect_err("not a package").contains("isn't a package name"));
-        assert_eq!(f.calls.calls().len(), 4, "the bad name never reached adb: {:?}", f.calls.calls());
+        assert_eq!(f.calls.calls().len(), 12, "the bad name never reached adb: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 

@@ -8,6 +8,8 @@
 //! gRPC (`sendPen`/`streamInputEvent`'s `pen_event`); simee adds the console command, whose words
 //! [`PenSample::parse`] reads and [`PenSample::console`] writes.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 /// What the pen does at a sample.
@@ -147,6 +149,29 @@ pub fn polyline(points: &[(i32, i32)], steps: u32, button: bool, eraser: bool) -
     out
 }
 
+/// `samples`, spread evenly over `duration`, with the moves between them that keep the pen moving at least every `step`.
+pub fn finer(samples: &[PenSample], duration: Duration, step: Duration) -> Vec<PenSample> {
+    let moves = samples.iter().filter(|s| s.phase == PenPhase::Move).count();
+    if step.is_zero() || moves == 0 {
+        return samples.to_vec();
+    }
+    // The downs, ups and leaves take a share of the time too.
+    let wanted = duration.as_nanos().div_ceil(step.as_nanos()).saturating_sub((samples.len() - moves) as u128);
+    let n = u32::try_from(wanted.div_ceil(moves as u128)).unwrap_or(1).max(1);
+    let mut out: Vec<PenSample> = Vec::with_capacity(samples.len());
+    for s in samples {
+        match out.last().map(|l| (l.x, l.y)) {
+            Some((x, y)) if s.phase == PenPhase::Move => {
+                let lerp =
+                    |a: i32, b: i32, i: u32| (f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(i) / f64::from(n)).round() as i32;
+                out.extend((1..=n).map(|i| PenSample { x: lerp(x, s.x, i), y: lerp(y, s.y, i), ..*s }));
+            }
+            _ => out.push(*s),
+        }
+    }
+    out
+}
+
 /// A tap with the pen at a point: down, up, out of range.
 pub fn tap(x: i32, y: i32, button: bool, eraser: bool) -> Vec<PenSample> {
     [PenPhase::Down, PenPhase::Up, PenPhase::Leave]
@@ -172,6 +197,18 @@ pub fn enqueue(queue: &mut Vec<PenSample>, sample: PenSample) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stroke_moves_at_least_every_step() {
+        let plan = polyline(&[(0, 0), (120, 0)], 10, false, false);
+        let ms = Duration::from_millis;
+        assert_eq!(finer(&plan, ms(60), ms(8)), plan, "often enough already");
+        assert_eq!(finer(&plan, ms(3000), ms(17)).len(), 1 + 10 * 18 + 2, "a slow stroke at 60 Hz");
+        let fast = finer(&plan, ms(300), ms(8));
+        assert_eq!(fast.len(), 1 + 10 * 4 + 2);
+        assert_eq!((fast[0], fast[4], fast[40]), (plan[0], plan[1], plan[10]));
+        assert!(ms(300) / fast.len() as u32 <= ms(8) && fast.windows(2).all(|w| w[1].x >= w[0].x));
+    }
 
     #[test]
     fn queued_moves_coalesce_and_downs_ups_and_leaves_stay() {

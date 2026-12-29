@@ -207,7 +207,7 @@ pub fn bundletool_failure(output: &str, secrets: &[&str]) -> String {
 }
 
 /// The first `INSTALL_FAILED_…` or `INSTALL_PARSE_FAILED_…` in `text`.
-fn failure_code(text: &str) -> Option<&str> {
+pub fn failure_code(text: &str) -> Option<&str> {
     let from = &text[["INSTALL_FAILED_", "INSTALL_PARSE_FAILED_"].iter().filter_map(|w| text.find(w)).min()?..];
     Some(&from[..from.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(from.len())])
 }

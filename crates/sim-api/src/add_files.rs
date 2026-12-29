@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::content_provider::{self as cp, Request};
-use sim_core::documents::{self as docs, Format, Location};
+use sim_core::documents::{self as docs, Location};
 use sim_core::media::{self, android as cmd};
 use sim_core::platform::Platform;
 
@@ -40,10 +40,16 @@ pub(crate) const METHODS: [&str; 1] = ["add_files"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostDoc {
     pub path: PathBuf,
-    pub format: Format,
+    pub format: &'static str,
+    pub mime: &'static str,
 }
 
-/// The files `p.paths` names, each an absolute path to a document, checked on the host before
+/// Whether `p.any_type` asks for files that aren't documents too (#5589), which is iOS's alone.
+fn any_type(p: &Value) -> Result<bool, String> {
+    Ok(crate::params::opt_bool(p, "any_type")?.unwrap_or(false))
+}
+
+/// The files `p.paths` names, each an absolute path to a document (with `any_type`, to any file), checked on the host before
 /// any device is touched: the first that isn't is an error naming it.
 pub(crate) fn host_documents(p: &Value) -> Result<Vec<HostDoc>, String> {
     let paths = match p.get("paths") {
@@ -59,10 +65,11 @@ pub(crate) fn host_documents(p: &Value) -> Result<Vec<HostDoc>, String> {
     if paths.len() > docs::MAX_FILES {
         return Err(format!("`paths` names {} files; add at most {} in one call", paths.len(), docs::MAX_FILES));
     }
-    paths.into_iter().map(|path| host_document(Path::new(path))).collect()
+    let any = any_type(p)?;
+    paths.into_iter().map(|path| host_document(Path::new(path), any)).collect()
 }
 
-fn host_document(path: &Path) -> Result<HostDoc, String> {
+fn host_document(path: &Path, any: bool) -> Result<HostDoc, String> {
     let shown = path.display();
     if !path.is_absolute() {
         return Err(format!("`{shown}` isn't an absolute path (the server's working directory isn't the caller's)"));
@@ -76,8 +83,9 @@ fn host_document(path: &Path) -> Result<HostDoc, String> {
         .and_then(|f| f.take(docs::HEAD_BYTES as u64).read_to_end(&mut head))
         .map_err(|e| format!("reading `{shown}`: {e}"))?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let format = docs::classify(&name, &head).map_err(|e| format!("{e} ({shown})"))?;
-    Ok(HostDoc { path: path.to_owned(), format })
+    let read = if any { docs::classify_any(&name, &head) } else { docs::classify(&name, &head).map(|f| (f.name(), f.mime())) };
+    let (format, mime) = read.map_err(|e| format!("{e} ({shown})"))?;
+    Ok(HostDoc { path: path.to_owned(), format, mime })
 }
 
 /// The location `p.location` names, `downloads` by default.
@@ -87,7 +95,7 @@ pub(crate) fn location(p: &Value) -> Result<Location, String> {
 
 /// What `add_files` reports for a file on any platform: its host path, format and MIME type.
 fn describe(f: &HostDoc) -> Value {
-    json!({"path": f.path.display().to_string(), "format": f.format.name(), "mime": f.format.mime()})
+    json!({"path": f.path.display().to_string(), "format": f.format, "mime": f.mime})
 }
 
 // --- Android ---
@@ -134,9 +142,15 @@ impl<T: Target, A: Agent> Target for AgentTarget<T, A> {
 
 /// Dispatches [`METHODS`] on Android through the declared backends.
 pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
+    if any_type(p)? {
+        return Err(
+            "`any_type` is only for iOS's Files app: on Android `add_media` adds photos and videos, and `push_file` any file".into()
+        );
+    }
     // Checked on the host first, so a bad file is named on a stopped device too.
     let files = host_documents(p)?;
     let location = location(p)?;
+    let replace = crate::android_media::replace(p)?;
     let known = d.avd.as_ref().and_then(|a| a.api_level());
     crate::backend::run(
         "add_files",
@@ -151,7 +165,7 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
                 let agent = crate::android_content::DeviceAgent { adb: adb.clone(), android };
                 Ok(AgentTarget { adb, agent })
             },
-            |_: &mut (), t| add(&t, known, &files, location, &HostClock),
+            |_: &mut (), t| add(&t, known, &files, location, replace, &HostClock),
         ),
         (
             |_: &mut ()| {
@@ -159,18 +173,25 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
                 adb.binary()?;
                 Ok(adb)
             },
-            |_: &mut (), adb| add(&adb, known, &files, location, &HostClock),
+            |_: &mut (), adb| add(&adb, known, &files, location, replace, &HostClock),
         ),
     )
 }
 
 /// Pushes `files` into `location`'s shared-storage directory, scans each and waits for the media
 /// store to list them.
-pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostDoc], location: Location, clock: &dyn Clock) -> Result<Value, String> {
+pub(crate) fn add(
+    t: &impl Target,
+    known: Option<u32>,
+    files: &[HostDoc],
+    location: Location,
+    replace: bool,
+    clock: &dyn Clock,
+) -> Result<Value, String> {
     let api = crate::android_media::api_level(t, known)?;
     let dir = location.android_dir();
     let described: Vec<(&Path, Value)> = files.iter().map(|f| (f.path.as_path(), describe(f))).collect();
-    let (added, commands) = crate::android_media::place(t, api, dir, &described, clock)?;
+    let (added, commands) = crate::android_media::place(t, api, dir, &described, replace, clock)?;
     let note = crate::android_media::index_note(
         &added,
         format!("each file is in the media store under {dir}; the system file picker (ACTION_OPEN_DOCUMENT) lists it"),
@@ -203,6 +224,7 @@ fn read_back(r: &Value) -> Vec<(String, String, bool)> {
 /// confirm each.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // iOS only; tested on every host
 pub(crate) fn ios(data: &Path, p: &Value) -> Result<Value, String> {
+    crate::android_media::refuse_ios_replace(p)?;
     let files = host_documents(p)?;
     let location = location(p)?;
     let groups = data.join("Containers/Shared/AppGroup");

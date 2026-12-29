@@ -39,6 +39,7 @@ ios_application(
     name = "Playground",
     app_icons = glob(["Sources/Assets.xcassets/AppIcon.appiconset/**"]),
     bundle_id = "dev.jasonpearson.automobile.Playground",
+    entitlements = "Playground.entitlements",
     extensions = [":PlaygroundShareSink"],
     families = FAMILIES,
     infoplists = ["Sources/Info.plist"],

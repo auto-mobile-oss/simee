@@ -247,7 +247,7 @@ impl Hid {
         if slot.as_ref().is_some_and(dtuhid::Connection::broken) {
             *slot = None;
             if !starts {
-                return Err(Error::Service { op: "dtuhidd", message: "the daemon dropped the connection during the gesture".into() });
+                return Err(Error::Disconnected { op: "dtuhidd", message: "the daemon dropped the connection during the gesture".into() });
             }
         }
         let connection = match &mut *slot {
