@@ -217,11 +217,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_xcode" => Destroy,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
-        | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
-        | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
-        | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "stand_ins" | "info"
-        | "defaults_read" | "network_state" | "network_flows" | "network_stats" | "network_env" | "audio_state" | "settle"
-        | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "devices_partial" | "runtimes" | "runtimes_partial" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail"
+        | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop"
+        | "processes" | "connections" | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch"
+        | "logs_watch" | "stand_ins" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_stats" | "network_env"
+        | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
         // Reads a WAV file on the host; the first call fetches the model into simee's state directory (#2952).
         "audio_transcribe" => Read,
         // Reads APKs on the host, and a device's properties and installed signer when one is named (#5474).
@@ -809,9 +809,10 @@ pub fn group(method: &str) -> Option<Group> {
         | "scene_record" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage"
         | "tooling_install" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
         | "tooling_xcode" | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
-        "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import" | "shutdown" | "shutdown_all" | "erase"
-        | "reset" | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        "form_factors" | "devices" | "devices_partial" | "runtimes" | "runtimes_partial" | "device_types" | "create" | "delete"
+        | "boot" | "boot_many" | "admission_check" | "settle" | "profile" | "clone" | "rename" | "relocate" | "export" | "import"
+        | "shutdown" | "shutdown_all" | "erase" | "reset" | "device_snapshot" | "info" | "park" | "unpark" | "device_lease" | "journal"
+        | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,

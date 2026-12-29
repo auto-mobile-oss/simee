@@ -364,6 +364,14 @@ Such a block is never copied (section 4): at another address of its page another
   with the TLB. A link from another page arrives at the target's outer entry, which compares one word with the target's own
   number. If the process maps something else there, they differ. (Comparing before the jump would need the constant and
   the displacement patched as one: a vCPU between the two could pass with the old number and take the new jump.)
+- **Two pages in one place.** The table has 4,096 places, and a page's is its number modulo 4,096. A page that another one puts out keeps its jumps until
+  a third one comes, so a link to it finds no number of its own and then its jump in the jump cache. Before, its jumps went with its number,
+  and two busy pages with one place took each other's at every change between them, each time a lookup and a walk: 196 ns a call in place
+  of 21 (EPYC 7763, `speed_of_calls_between_pages_that_share_a_place`, medians of 3; three pages in one place still take 248, 231 before). Addresses are
+  random, so this struck about one of 20 of Android's shells, whose own code and `libc`'s are the busy ones, until it ended. On API 36
+  with 4 vCPUs a loop in such a shell took 1.27 times as long as in others (1.22 to 1.34, at most 2.7, 100 of 1,920 calls), and takes 1.01 times
+  (1.00 to 1.02, at most 1.2, 93 of 1,920). The other shells take what they took (0.998), and a first boot too (0.987, from 0.941 to 1.015 by
+  round). EPYC 9V45 and 9V74, four alternated rounds on each, 2026-12-29, run 52463879437.
 - **Inside a page nothing is checked**: a vCPU running the page already has the mapping, and may use it until it
   executes an invalidation, which ends its block.
 - **The jump cache** is 4,096 entries of (guest address, host address) in each view, and one for the kernel.

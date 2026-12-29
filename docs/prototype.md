@@ -205,8 +205,9 @@ python3 -I scripts/bench/prototype-frame.py --template unshrunk=<template.apk> -
 
 It runs three specs of its own (a small app, a team chat, a professional network) three ways: `cold` with none of
 simee's caches, `new` as an agent's next spec finds them, and `again` for the same app in a new process. With `--patch` it also
-times a patch to each app [while it runs](#with-no-device-host-art): the whole call, and from the request's arrival in the app to
-the first and last frame with the change.
+times a patch to each app [while it runs](#with-no-device-host-art), the third one after the app starts: the whole call, and from the
+request's arrival to the first and last frame with the change. The numbers are in
+[benchmarks.md](benchmarks.md#prototypes-on-host-art-from-a-spec-to-the-first-frame-5729).
 
 ## Showing one on a device
 
@@ -747,6 +748,10 @@ its items go by their labels; `onScroll: minimize` leaves their icons, still nam
 surface unless `theme.colors` is set. A bar's
 `ios.bottomAccessory` is any node, drawn above the tabs; it is checked like the rest of the spec, except on Android, which never
 draws it. It stays above the tabs under `onScroll: minimize`, and on a node that isn't a bar it is ignored. Android's look is Material 3 either way.
+
+Reference pictures of this look are in `ondevice/goldens/prototype/`, one folder per platform and version.
+`scripts/prototype-goldens.py` shows each screen of `screens.json` on a device and compares it with its picture;
+`--record` replaces them. CI doesn't run it: it needs a device.
 
 `scroll.edgeEffect` is the system's scroll edge effect on iOS 26 and later. Before it, and on Android,
 it is a gradient fade of 24 dp (`soft`) or 8 dp (`hard`) at both ends of the scroll's axis, drawn only where

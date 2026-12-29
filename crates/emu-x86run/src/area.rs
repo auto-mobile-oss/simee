@@ -17,7 +17,7 @@ use emu_x86walk::physical;
 use emu_x86walk::tlb::{Entry, Flush};
 
 use crate::code::Mark;
-use crate::held::{CodePages, JUMPS_IN_LINE, Owners, page_size};
+use crate::held::{CodePages, JUMPS_IN_LINE, Numbered, Owners, page_size};
 use crate::second::{Gone, PAGE_MASK, SLOTS, SPACES, Second, WAYS, flag, set_of, turn_of};
 use crate::sys::{self, Mapping, PAGE, memfd};
 use crate::{Doorbell, Error, HostPage, Memory, RESERVED_REQUESTS, Serialized, enter, fault};
@@ -878,17 +878,35 @@ impl Area {
         let page = key.pc & PAGE_MASK;
         let slot = area::page_offset(page) / 4;
         let flags = flags_of(entry);
+        if self.code_pages(table).at(slot).page != page | flags || self.page_number(table, slot) != id.0 {
+            self.change_page(table, slot, page | flags, id.0);
+        }
+    }
+
+    /// Puts `page`, with its flags, in `slot`, where it isn't yet or has another number or kind. By itself, so that the many times it is
+    /// there have less to save.
+    #[inline(never)]
+    fn change_page(&mut self, table: Option<usize>, slot: usize, page: u64, id: u32) {
         let old = self.code_pages(table).at(slot).page;
-        if old == page | flags && self.page_number(table, slot) == id.0 {
-            return;
-        }
-        if old != 0 {
-            // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
-            // again, they say which invalidation drops it, and another number is another page's code.
+        // A jump cache entry stays only while its page has the number and the kind it was made under: they are how it is found
+        // again, they say which invalidation drops it, and another number is another page's code.
+        if old != 0 && (old ^ page) & PAGE_MASK == 0 {
             self.drop_jumps(table, slot);
+        } else if old != 0 {
+            let number = self.page_number(table, slot);
+            let aside = self.code_pages(table).take_aside(slot);
+            self.code_pages(table).put_aside(slot, number);
+            if let Some((it, number)) = aside {
+                if it.page == page && number == id {
+                    self.code_pages(table).put_back(slot, it);
+                    self.put_page_number(table, slot, id);
+                    return;
+                }
+                self.drop_jumps_of(table, it);
+            }
         }
-        self.code_pages(table).put(slot, page | flags);
-        self.put_page_number(table, slot, id.0);
+        self.code_pages(table).put(slot, page);
+        self.put_page_number(table, slot, id);
     }
 
     fn page_number(&self, table: Option<usize>, slot: usize) -> u32 {
@@ -985,15 +1003,28 @@ impl Area {
 
     /// Drops the numbers of the pages `va` is in the same guest page as.
     fn drop_code(&mut self, table: Option<usize>, va: u64, mine: bool, global: bool) {
-        for slot in self.code_pages(table).candidates(va, mine, global) {
-            let entry = self.code_pages(table).at(slot).page;
-            let goes = entry != 0
+        let goes = |entry: u64| {
+            entry != 0
                 && (entry ^ va) & !emu_x86walk::offset_mask(page_size(entry)) & PAGE_MASK == 0
-                && if entry & flag::GLOBAL != 0 { global } else { mine };
-            if goes {
+                && if entry & flag::GLOBAL != 0 { global } else { mine }
+        };
+        for slot in self.code_pages(table).candidates(va, mine, global) {
+            if let Some((it, _)) = self.code_pages(table).aside(slot)
+                && goes(it.page)
+            {
+                self.code_pages(table).take_aside(slot);
+                self.drop_jumps_of(table, it);
+            }
+            if goes(self.code_pages(table).at(slot).page) {
                 self.drop_jumps(table, slot);
-                self.code_pages(table).remove(slot);
-                self.put_page_number(table, slot, 0);
+                // An empty slot has nothing aside.
+                if let Some((it, number)) = self.code_pages(table).take_aside(slot) {
+                    self.code_pages(table).put_back(slot, it);
+                    self.put_page_number(table, slot, number);
+                } else {
+                    self.code_pages(table).remove(slot);
+                    self.put_page_number(table, slot, 0);
+                }
             }
         }
     }
@@ -1001,6 +1032,11 @@ impl Area {
     /// Drops the jumps to addresses in the page that is in `slot`.
     fn drop_jumps(&mut self, table: Option<usize>, slot: usize) {
         let was = self.code_pages(table).without_jumps(slot);
+        self.drop_jumps_of(table, was);
+    }
+
+    /// Drops the jumps to addresses in the page `was`.
+    fn drop_jumps_of(&mut self, table: Option<usize>, was: Numbered) {
         let (view, _, jumps) = self.code_tables(table);
         for line in was.lines() {
             // Wherever in it.
@@ -1014,13 +1050,16 @@ impl Area {
         }
     }
 
-    /// Empties a jump cache: the lines that have something.
+    /// Empties a jump cache: the lines that have something. The pages that were aside for their jumps go too.
     fn clear_jump_table(&mut self, table: Option<usize>) {
         let (view, _, jumps) = self.code_tables(table);
         let mut from = 0;
         while let Some(slot) = self.code_pages(table).next(from) {
-            for line in self.code_pages(table).without_jumps(slot).lines() {
-                self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
+            let aside = self.code_pages(table).take_aside(slot).map(|(it, _)| it);
+            for it in [Some(self.code_pages(table).without_jumps(slot)), aside].into_iter().flatten() {
+                for line in it.lines() {
+                    self.zero(view, jumps + line, 16 * JUMPS_IN_LINE);
+                }
             }
             from = slot + 1;
         }
