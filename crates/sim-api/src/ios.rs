@@ -6335,7 +6335,9 @@ fn boot_many_planned(
     let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
         "unsettled": unsettled});
     if spares > 0 {
-        r["parked"] = json!(crate::park::park_spares(&mut results, spares, |udid| park::park_now(s, udid)));
+        r["parked"] = json!(crate::park::park_spares(&mut results, spares, |udid| {
+            if hook.canceled() { Err("not parked: boot_many was canceled".into()) } else { park::park_now(s, udid) }
+        }));
     }
     r["devices"] = Value::Array(results);
     Ok(r)

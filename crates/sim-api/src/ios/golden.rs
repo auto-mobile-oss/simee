@@ -658,14 +658,22 @@ fn unsettled_warning(g: &Golden) -> Option<String> {
 /// Deletes the clones `plan` made but those in `keep`, when the boot that was to use them failed as a
 /// whole or was canceled. What it did; `None` when there were none, but for a boot that keeps none.
 pub(crate) fn discard_clones(s: &mut Session, plan: &ClonePlan, keep: &[String]) -> Option<String> {
-    let made = plan.slots().made().into_iter().map(|(_, udid, _)| udid.to_owned()).filter(|u| !keep.contains(u)).collect::<Vec<_>>();
-    if made.is_empty() && !keep.is_empty() {
-        return None;
-    }
+    let made = made_but(plan, keep)?;
     let Ok(ctx) = s.ctx() else { return Some("the clones it made couldn't be reached to delete them".into()) };
-    let outcomes: Vec<String> =
-        made.iter().filter(|udid| ctx.device(udid).is_ok()).map(|udid| discard(&Service(ctx), udid, true)).collect();
-    Some(clones_discarded(&outcomes, made.len()))
+    Some(discard_made(&Service(ctx), &made))
+}
+
+/// The clones `plan` made but those in `keep`; `None` when all of them are kept.
+fn made_but(plan: &ClonePlan, keep: &[String]) -> Option<Vec<String>> {
+    let made: Vec<String> = plan.slots().made().into_iter().map(|(_, udid, _)| udid.to_owned()).filter(|u| !keep.contains(u)).collect();
+    (!made.is_empty() || keep.is_empty()).then_some(made)
+}
+
+/// Shuts down and deletes the clones `made`, but those that are gone already; what became of them.
+fn discard_made(devices: &dyn Devices, made: &[String]) -> String {
+    let there = made.iter().filter(|udid| devices.is_off(udid).is_some());
+    let outcomes: Vec<String> = there.map(|udid| discard(devices, udid, true)).collect();
+    clones_discarded(&outcomes, made.len())
 }
 
 /// What [`discard_clones`] says, from each reachable clone's [`discard`] outcome: how many went,
@@ -970,6 +978,34 @@ mod tests {
         let goldens = reg::read(&state).expect("registry").goldens;
         assert_eq!((goldens.len(), goldens[0].udid.as_str(), goldens[0].settled), (1, "U-1", true));
         assert_lock_free(&state);
+    }
+
+    #[test]
+    fn a_canceled_boot_of_clones_deletes_those_it_does_not_keep() {
+        let names = ["c 1", "c 2", "c 3", "c 4"].map(str::to_owned);
+        let plan = ClonePlan {
+            golden_udid: "G".into(),
+            golden_name: "c".into(),
+            runtime_id: "r".into(),
+            unsettled: None,
+            form_factor: None,
+            slots: Mutex::new(Slots::new(names.to_vec())),
+            locks: Mutex::new(None),
+        };
+        let fake = Fake::default();
+        // The first runs and is kept, the second runs, the third was made as the call was canceled.
+        for (n, on) in [(1, true), (2, true), (3, false)] {
+            plan.record(&names[n - 1], Outcome::Made { udid: format!("clone-{n}"), clone_s: 1.0 });
+            fake.on.lock().expect("on").insert(format!("clone-{n}"), on);
+        }
+        plan.skip(&names[3]);
+        assert_eq!(plan.udid_of("c 2").as_deref(), Some("clone-2"));
+        let keep = ["clone-1".to_owned()];
+        let made = made_but(&plan, &keep).expect("two to delete");
+        assert_eq!(discard_made(&fake, &made), "2 of the 2 clones it made were deleted");
+        assert_eq!(fake.log(), ["shutdown clone-2", "delete clone-2", "delete clone-3"]);
+        assert_eq!(fake.is_off("clone-1"), Some(false), "kept");
+        assert_eq!(made_but(&plan, &[1, 2, 3].map(|n| format!("clone-{n}"))), None, "nothing to say");
     }
 
     #[test]

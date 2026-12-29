@@ -1075,8 +1075,8 @@ fn settle_spares(results: &mut [Value], n: usize, settle: impl Fn(&str) -> Resul
 /// `boot_many {park_spare}`'s work after the boot window: [`settle_spares`], then
 /// [`crate::park::park_spares`]; the number parked.
 /// Each settle and park is told to the caller as a step (`settling`, `parking`), and a caller that
-/// canceled gets no spare parked: a cancel before the settles skips them, one during them skips
-/// the parks (a settle already waiting finishes, it changes nothing), and each spare's entry says
+/// canceled gets no spare parked: a cancel before the settles skips them, one during them ends
+/// them and skips the parks, and each spare's entry says
 /// so in `park_error`.
 fn settle_and_park_spares(
     devices: &mut [Value],
@@ -1176,7 +1176,7 @@ pub(crate) fn boot_many(s: &mut Session, p: &Value, udids: &[String], hook: &dyn
             &mut devices,
             spares,
             hook,
-            |avd| settle(&android, &android.device(avd)?, &json!({})),
+            |avd| settle_unless(&android, &android.device(avd)?, &json!({}), &|| hook.canceled()),
             // Settled just now, so park's own settle check is skipped (it would wait for quiet again).
             |avd| crate::android_park::park(&android, &android.device(avd)?, &json!({}), |_| Ok(json!({}))),
         ));
@@ -1289,6 +1289,12 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    settle_unless(android, d, p, &|| false)
+}
+
+/// [`settle`] on a thread that doesn't hear its call's cancel itself: `canceled` ends the wait before its
+/// next sample.
+fn settle_unless(android: &Android, d: &sim_android::Device, p: &Value, canceled: &dyn Fn() -> bool) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
     crate::settle::options(p)?;
     if d.running.is_none() {
@@ -1306,7 +1312,8 @@ fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value
         Some((s.uptime_s, settle_tree(&s)))
     };
     let settler = crate::settle::settler(rule, false, traced);
-    let settled = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
+    let gate = || if canceled() { crate::settle::Gate::Abandoned } else { crate::settle::Gate::Open };
+    let settled = crate::settle::wait(settler, timeout, sample, &mut clock, gate);
     let Some(at) = settled.at else { return Err(settled.error(rule, timeout)) };
     let settler = settled.settler;
     let settle_s = crate::settle::round(at);

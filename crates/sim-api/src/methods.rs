@@ -6527,9 +6527,15 @@ trait Booter: Send + Sync + 'static {
     /// `boot_many` of `p`'s devices on a session of this thread's own, its backend's window asking
     /// and telling `hook` about each device.
     fn boot_many(&self, p: &Value, hook: &dyn BootHook) -> Result<Value, String>;
-    /// Shuts down these devices of `platform`, at once (each on its own thread), and says how each
-    /// went (one that isn't up yet may have nothing to stop).
-    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<(), String>>;
+    /// Shuts down these devices of `platform`, a parked one continued first, at once (each on its own
+    /// thread), and says of each whether there was anything to stop: a booting emulator that hasn't
+    /// advertised itself yet reads as off.
+    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>>;
+    /// Whether its `boot_many` makes the devices it boots: one may be half made, and not launched yet, when
+    /// the call is canceled.
+    fn makes_devices(&self) -> bool {
+        false
+    }
     /// The device a call knows as `id`: itself, but for a clone, planned by name.
     fn device_id(&self, id: &str) -> String {
         id.to_owned()
@@ -6583,7 +6589,8 @@ pub(crate) fn boot_undid_itself(error: &str) -> bool {
     ["so it was shut down", "so it was left", "nothing was done", "nothing was booted"].iter().any(|said| error.contains(said))
 }
 
-/// How often a shutdown that failed is tried again while the device's boot still runs.
+/// How often a shutdown that failed, or found nothing to stop yet, is tried again while the device's
+/// boot still runs.
 const SHUT_DOWN_AGAIN: Duration = Duration::from_secs(1);
 
 /// Shuts down the devices `ids`, which a canceled call started, and returns once each one's boot has
@@ -6594,14 +6601,18 @@ fn undo_boots(fleet: &impl Booter, platform: Platform, ids: &[String], ended: &d
     let held: Vec<_> = ids.iter().map(|id| crate::lease::hold_for_undo(platform, &fleet.device_id(id))).collect();
     let mut undone: Vec<Undone> =
         held.iter().map(|h| h.as_ref().map_or_else(|theirs| Undone::Theirs(theirs.clone()), |_| Undone::Down)).collect();
-    let stop = |which: &[usize], undone: &mut [Undone]| {
+    let mut stopped = vec![false; ids.len()];
+    let mut stop = |which: &[usize], undone: &mut [Undone]| {
         let names: Vec<String> = which.iter().map(|i| ids[*i].clone()).collect();
         for (i, r) in which.iter().zip(fleet.shut_down(platform, &names)) {
-            undone[*i] = r.map_or_else(Undone::Failed, |()| Undone::Down);
+            stopped[*i] = r == Ok(true);
+            undone[*i] = r.map_or_else(Undone::Failed, |_| Undone::Down);
         }
+        // Those with nothing stopped yet.
+        which.iter().copied().filter(|i| !stopped[*i]).collect::<Vec<_>>()
     };
     let mut waiting: Vec<usize> = (0..ids.len()).filter(|i| held[*i].is_ok()).collect();
-    stop(&waiting, &mut undone);
+    let mut again = stop(&waiting, &mut undone);
     let mut tried = std::time::Instant::now();
     while !waiting.is_empty() {
         let mut up = Vec::new();
@@ -6622,8 +6633,8 @@ fn undo_boots(fleet: &impl Booter, platform: Platform, ids: &[String], ended: &d
         }
         if tried.elapsed() >= SHUT_DOWN_AGAIN {
             held.iter().flatten().for_each(crate::lease::UndoLease::keep);
-            let failed: Vec<usize> = waiting.iter().copied().filter(|i| matches!(undone[*i], Undone::Failed(_))).collect();
-            stop(&failed, &mut undone);
+            again.retain(|i| waiting.contains(i));
+            again = stop(&again, &mut undone);
             tried = std::time::Instant::now();
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -6710,11 +6721,7 @@ impl Booter for Fleet {
         }
     }
 
-    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<(), String>> {
-        #[cfg(all(test, unix))]
-        if let Some(b) = &self.fake_boots {
-            return ids.iter().map(|id| (b.stop)(id)).collect();
-        }
+    fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
         std::thread::scope(|scope| {
             let stopping: Vec<_> = ids
                 .iter()
@@ -6725,12 +6732,23 @@ impl Booter for Fleet {
                         if platform == Platform::Android {
                             params["sync"] = json!(false);
                         }
-                        dispatch(&mut self.session(), "shutdown", &params).map(drop)
+                        let mut s = self.session();
+                        // A frozen device can't shut down.
+                        ensure_unparked(&mut s, "shutdown", &params, false)?;
+                        #[cfg(all(test, unix))]
+                        if let Some(b) = &self.fake_boots {
+                            return (b.stop)(id).map(|()| true);
+                        }
+                        dispatch(&mut s, "shutdown", &params).map(|done| !sim_core::already::is_already(&done))
                     })
                 })
                 .collect();
             stopping.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("its shutdown panicked".into()))).collect()
         })
+    }
+
+    fn makes_devices(&self) -> bool {
+        self.clones.is_some()
     }
 
     fn device_id(&self, id: &str) -> String {
@@ -6776,7 +6794,6 @@ impl Tally {
 /// why no more start. The window's threads reach it as their [`BootHook`].
 struct Window<B: Booter> {
     fleet: std::sync::Arc<B>,
-    platform: Platform,
     ids: Vec<String>,
     state: std::sync::Mutex<WindowState>,
     /// The devices' places among those on their way (#5922), each given back as its device finishes.
@@ -6893,7 +6910,6 @@ fn boot_window(
     let n = ids.len();
     let window = std::sync::Arc::new(Window {
         fleet: fleet.clone(),
-        platform,
         ids: ids.clone(),
         state: std::sync::Mutex::new(WindowState {
             started: vec![false; n],
@@ -6955,6 +6971,16 @@ fn boot_window(
         st.stop = Some("not started: boot_many was canceled".into());
         (st.started.clone(), st.ours.clone(), st.done.clone(), st.counts())
     };
+    let wait_for_job = || {
+        while !job.ended() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // With every device done, the backend may be parking spares: a device half frozen can't be shut
+    // down. It stops before the next one, and before any when a device was still booting.
+    if gone && then.iter().all(Option::is_some) {
+        wait_for_job();
+    }
     let undo: Vec<usize> = (0..n).filter(|i| ours[*i] && (then[*i].is_none() || (gone && up(&then[*i])))).collect();
     let undo_ids: Vec<String> = undo.iter().map(|i| targets[*i].udid.clone()).collect();
     let undone = undo_boots(&**fleet, platform, &undo_ids, &|id| {
@@ -6969,6 +6995,10 @@ fn boot_window(
             None => over.then_some(Ended::Off),
         }
     });
+    // A clone still being made isn't one to shut down, but its caller deletes what was made: all of it is by then.
+    if fleet.makes_devices() {
+        wait_for_job();
+    }
     let devices: Vec<Value> = targets
         .iter()
         .enumerate()
@@ -6978,6 +7008,7 @@ fn boot_window(
                 (Some(u), None, _) => json!({"device": t.udid, "error": format!("canceled while booting: {u}")}),
                 (Some(u), Some(_), _) => json!({"device": t.udid, "error": format!("canceled: its client has gone; {u}")}),
                 (None, Some(d), _) => d.clone(),
+                (None, None, true) if fleet.makes_devices() => json!({"device": t.udid, "error": "canceled before it was booted"}),
                 (None, None, true) => json!({"device": t.udid,
                     "error": "canceled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
                 (None, None, false) => json!({"device": t.udid, "error": "not started: boot_many was canceled"}),
@@ -11001,9 +11032,13 @@ pub(crate) mod tests {
         live: std::sync::Mutex<std::collections::BTreeSet<String>>,
         /// How long a shutdown takes; one that takes any time releases the held boots first.
         shut_ms: u64,
-        /// A shutdown finds nothing to stop until the held boots are released, as before an emulator
-        /// advertises itself.
+        /// A shutdown answers that the device is off already until the held boots are released, as before an
+        /// emulator advertises itself.
         deaf: bool,
+        /// Makes each device before it launches it, in 200 ms: those made.
+        makes: Option<std::sync::Mutex<Vec<String>>>,
+        /// Parks each device after the window, unless canceled, 200 ms each: `true` while one is being parked.
+        parks: Option<std::sync::Mutex<bool>>,
         /// The answer to a `boot_many`, instead of booting its devices.
         fail: Option<String>,
         /// `(when, who)`: as `when` begins booting, another call brings `who` up.
@@ -11079,6 +11114,11 @@ pub(crate) mod tests {
                                 continue;
                             }
                             let started_s = t0.elapsed().as_secs_f64();
+                            if let Some(made) = &self.makes {
+                                self.begun.lock().expect("begun").push(format!("making {id}"));
+                                std::thread::sleep(Duration::from_millis(200));
+                                made.lock().expect("made").push(id.clone());
+                            }
                             let booted = self.launch_and_boot(id, || hook.launching(i));
                             let done_s = t0.elapsed().as_secs_f64();
                             let d = match booted {
@@ -11091,6 +11131,16 @@ pub(crate) mod tests {
                     });
                 }
             });
+            for id in ids.iter().filter(|_| self.parks.is_some()) {
+                if hook.canceled() {
+                    break;
+                }
+                let parking = |on| *self.parks.as_ref().expect("parks").lock().expect("parking") = on;
+                parking(true);
+                self.begun.lock().expect("begun").push(format!("parking {id}"));
+                std::thread::sleep(Duration::from_millis(200));
+                parking(false);
+            }
             if self.after_ms > 0 {
                 hook.step("settling", format!("settling {} spares", ids.len()));
                 let until = std::time::Instant::now() + Duration::from_millis(self.after_ms);
@@ -11108,13 +11158,18 @@ pub(crate) mod tests {
             Ok(json!({"concurrency": k, "all_s": t0.elapsed().as_secs_f64(), "devices": devices, "failed": failed, "unsettled": 0}))
         }
 
-        fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<(), String>> {
+        fn makes_devices(&self) -> bool {
+            self.makes.is_some()
+        }
+
+        fn shut_down(&self, platform: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
+            assert!(!self.parks.as_ref().is_some_and(|p| *p.lock().expect("parking")), "shut down half parked");
             for id in ids.iter().filter(|_| self.deaf) {
                 let e = crate::lease::table_test_acquire(platform, id).expect_err("nobody can lease it while it is undone");
                 assert!(e.starts_with("device_owned_by_other: "), "{e}");
             }
             if self.deaf && !self.released.load(std::sync::atomic::Ordering::Relaxed) {
-                return ids.iter().map(|id| Err(format!("{id} isn't running"))).collect();
+                return vec![Ok(false); ids.len()];
             }
             if self.shut_ms > 0 {
                 self.released.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -11125,7 +11180,7 @@ pub(crate) mod tests {
                 live.remove(id);
             }
             self.shut.lock().expect("shut").extend(ids.iter().cloned());
-            vec![Ok(()); ids.len()]
+            vec![Ok(true); ids.len()]
         }
     }
 
@@ -11468,6 +11523,72 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shutdown_that_came_too_early_is_tried_again_while_the_device_boots() {
+        /// An emulator that is up only after a minute, and can be stopped from half a second on.
+        #[derive(Default)]
+        struct Slow {
+            since: std::sync::OnceLock<std::time::Instant>,
+            off: std::sync::atomic::AtomicBool,
+        }
+        impl Booter for Slow {
+            fn run(&self, _: &str, _: &Value) -> Result<Value, String> {
+                crate::progress::launching()?;
+                let since = *self.since.get_or_init(std::time::Instant::now);
+                while !self.off.load(std::sync::atomic::Ordering::SeqCst) && since.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err("the emulator exited".into())
+            }
+            fn boot_many(&self, _: &Value, _: &dyn BootHook) -> Result<Value, String> {
+                unreachable!("one device")
+            }
+            fn shut_down(&self, _: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
+                let heard = self.since.get().is_some_and(|s| s.elapsed() > Duration::from_millis(500));
+                self.off.store(heard, std::sync::atomic::Ordering::SeqCst);
+                vec![Ok(heard); ids.len()]
+            }
+        }
+        let fleet = std::sync::Arc::new(Slow::default());
+        let theirs = fleet.clone();
+        let hooks = CallHooks { canceled: Box::new(move || theirs.since.get().is_some()), progress: Box::new(|_| {}) };
+        let since = std::time::Instant::now();
+        let err = with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "slow"}), "slow".into(), Platform::Android));
+        assert!(err.expect_err("canceled").ends_with("so it was shut down"));
+        assert!(since.elapsed() < Duration::from_secs(20), "it didn't wait for the boot to end: {:?}", since.elapsed());
+    }
+
+    /// `boot_many` of two devices on `fleet`, whose client goes as `at` begins.
+    fn gone_at(fleet: &std::sync::Arc<FakeFleet>, at: &'static str) -> Value {
+        let begun = |fleet: &std::sync::Arc<FakeFleet>| {
+            let fleet = fleet.clone();
+            move || fleet.begun.lock().expect("begun").iter().any(|b| b == at)
+        };
+        let hooks = CallHooks { canceled: Box::new(begun(fleet)), progress: Box::new(|_| {}) };
+        let mut tally = Tally { total: 2, ..Tally::default() };
+        crate::progress::with_client_hooks(hooks, begun(fleet), || {
+            boot_window(fleet, &json!({}), &targets(2, &[]), 1, &mut tally).expect("partial")
+        })
+    }
+
+    #[test]
+    fn a_canceled_boot_many_ends_once_the_clone_under_way_is_made() {
+        // Canceled while d1 is made: it is there to delete when the call ends, and never launched.
+        let fleet = std::sync::Arc::new(FakeFleet { makes: Some(Default::default()), ..Default::default() });
+        let r = gone_at(&fleet, "making d1");
+        assert_eq!(*fleet.makes.as_ref().expect("makes").lock().expect("made"), ["d0", "d1"], "{r}");
+        assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"]);
+        assert_eq!((&r["failed"], fleet.live.lock().expect("live").len()), (&json!(2), 0), "{r}");
+    }
+
+    #[test]
+    fn a_client_that_goes_while_spares_are_parked_has_them_shut_down_after_the_park() {
+        let fleet = std::sync::Arc::new(FakeFleet { parks: Some(Default::default()), ..Default::default() });
+        let r = gone_at(&fleet, "parking d0");
+        assert_eq!(*fleet.shut.lock().expect("shut"), ["d0", "d1"], "{r}");
+        assert!(!fleet.begun.lock().expect("begun").iter().any(|b| b == "parking d1"), "none is parked after the cancel");
+    }
+
+    #[test]
     fn a_canceled_boot_leaves_a_device_another_owner_leased_meanwhile() {
         // `d00` and `d000` boot as `d0` does; the lease table is the process's.
         for (many, id) in [(false, "d00"), (true, "d000")] {
@@ -11541,9 +11662,9 @@ pub(crate) mod tests {
             Ok(json!({"devices": [device], "failed": 1, "unsettled": 0}))
         }
 
-        fn shut_down(&self, _: Platform, ids: &[String]) -> Vec<Result<(), String>> {
+        fn shut_down(&self, _: Platform, ids: &[String]) -> Vec<Result<bool, String>> {
             self.shut.lock().expect("shut").extend(ids.iter().cloned());
-            vec![Ok(()); ids.len()]
+            vec![Ok(true); ids.len()]
         }
     }
 

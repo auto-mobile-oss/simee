@@ -218,6 +218,9 @@ impl Methods for Table<'_> {
                 }
                 self.undone.push(method.to_owned());
                 self.host.stop(&id);
+                if method == "delete" {
+                    self.host.leases.lock().expect("leases").remove(&id);
+                }
                 Ok(Value::Null)
             }
             "device_lease" => {
@@ -228,7 +231,8 @@ impl Methods for Table<'_> {
                 match params["action"].as_str() {
                     Some("status") => Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))})),
                     Some("release") => {
-                        leases.insert(id, String::new());
+                        // One that was deleted isn't listed again.
+                        leases.entry(id).and_modify(String::clear);
                         Ok(json!({"released": true}))
                     }
                     _ if holder.is_some_and(|h| h != owner) => Err("device_owned_by_other".into()),
@@ -433,15 +437,21 @@ fn a_canceled_open_undoes_the_boot_it_waits_for() {
 #[test]
 fn an_open_canceled_after_its_boot_gives_the_device_back() {
     let host = Host::new("canceled-late", &[], &[], &json!({"ceiling": 1}));
-    let boots = host.boots.clone();
-    let hooks = crate::CallHooks { canceled: Box::new(move || !boots.running().is_empty()), progress: Box::new(|_| {}) };
+    // From the moment it runs, and for good.
+    let (boots, ran) = (host.boots.clone(), std::cell::Cell::new(false));
+    let canceled = move || {
+        ran.set(ran.get() || !boots.running().is_empty());
+        ran.get()
+    };
+    let hooks = crate::CallHooks { canceled: Box::new(canceled), progress: Box::new(|_| {}) };
     let mut t = host.table();
     let refused = crate::with_call_hooks(hooks, || open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000))
         .expect_err("canceled");
     assert!(refused.contains("canceled"), "{refused}");
+    assert_eq!(t.undone, ["shutdown", "delete"], "{refused}");
     assert_eq!((host.running(), host.places().len()), (0, 0), "{refused}");
     assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
-    // The name is free for the next one.
+    // Nothing is there for the next one to take.
     assert_eq!(host.open().expect("opens")["created"], true);
 }
 
@@ -484,6 +494,17 @@ fn a_client_that_hangs_up_on_a_boot_leaves_no_device_on() {
     let e = hang_up(&host, "boot", &json!({"device": "hang-x"}), || host.begun(1), real).expect_err("canceled");
     assert!(e.contains("canceled") && e.ends_with("this call had started it, so it was shut down"), "{e}");
     assert_eq!((host.running(), stopped(&host), host.places().len()), (0, vec!["hang-x".to_owned()], 0));
+
+    // One parked by then is unparked first.
+    let host = Host::new("hang-parked", &[], &["hang-w"], &json!({"ceiling": 3}));
+    host.set(None, Goes::Held);
+    let parked = || {
+        host.begun(1);
+        crate::android_park::record_in_test("hang-w");
+    };
+    hang_up(&host, "boot", &json!({"device": "hang-w"}), parked, real).expect_err("canceled");
+    let left = crate::android_park::Records::default_records().expect("records").read("hang-w");
+    assert_eq!((left.map(|r| r.is_some()), stopped(&host)), (Ok(false), vec!["hang-w".to_owned()]));
 
     // One is up by then, the other boots.
     let host = Host::new("hang-many", &[], &["hang-y", "hang-z"], &json!({"ceiling": 3}));

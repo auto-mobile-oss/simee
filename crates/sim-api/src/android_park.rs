@@ -89,6 +89,14 @@ impl Records {
     }
 }
 
+/// Records `avd` as parked by an emu that has gone, which any unpark clears.
+#[cfg(all(test, unix))]
+pub(crate) fn record_in_test(avd: &str) {
+    let record =
+        Record { avd: avd.into(), pid: i32::MAX, since_s: 1, lead_ns: 0, wall_skew_ms: None, wall_skew_s: None, balloon_before_mib: None };
+    Records::default_records().and_then(|r| r.write(&record)).expect("recorded");
+}
+
 /// Whether any Android device is parked, by its record.
 pub(crate) fn any_parked() -> bool {
     Records::default_records().is_ok_and(|r| r.any())
