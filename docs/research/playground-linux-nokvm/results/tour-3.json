@@ -1,0 +1,191 @@
+[
+ {
+  "step": "tap:Open List",
+  "call_ms": 568,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 8307,
+  "texts": [
+   "Product 1",
+   "Demo item 3A",
+   "$2",
+   "View",
+   "Product 2",
+   "Demo item 6A",
+   "$4",
+   "Product 3",
+   "Demo item 9A",
+   "$6",
+   "Product 4",
+   "Demo item 12A",
+   "$8",
+   "Product 5",
+   "Demo item 15A",
+   "$10",
+   "Performance List"
+  ]
+ },
+ {
+  "step": "swipe:up",
+  "call_ms": 977,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 2677,
+  "texts": [
+   "Product 8",
+   "Demo item 24A",
+   "$16",
+   "View",
+   "Product 9",
+   "Demo item 27A",
+   "$18",
+   "Product 10",
+   "Demo item 30A",
+   "$20",
+   "Product 11",
+   "Demo item 33A",
+   "$22",
+   "Product 12",
+   "Demo item 36A",
+   "$24",
+   "Performance List"
+  ]
+ },
+ {
+  "step": "shot:list",
+  "call_ms": 22,
+  "rc": 0
+ },
+ {
+  "step": "back",
+  "call_ms": 39,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 1677,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "tap:Open UX Flow",
+  "call_ms": 535,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 2013,
+  "texts": [
+   "Step 1: Start the exploration flow.",
+   "Use the buttons below to navigate through the d...",
+   "Continue to Details",
+   "UX Flow: Start"
+  ]
+ },
+ {
+  "step": "shot:uxflow",
+  "call_ms": 16,
+  "rc": 0
+ },
+ {
+  "step": "back",
+  "call_ms": 37,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 1418,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "tap:Open Startup",
+  "call_ms": 540,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 1984,
+  "texts": [
+   "This screen is used as a stable startup target.",
+   "When measuring startup, wait for the Ready sign...",
+   "Ready",
+   "UI is stable and interactive.",
+   "Startup Demo"
+  ]
+ },
+ {
+  "step": "back",
+  "call_ms": 40,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 2126,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "swipe:up",
+  "call_ms": 860,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 1875,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "Accessibility: Contrast",
+   "Intentional low-contrast UI examples.",
+   "Open Contrast",
+   "Accessibility: Tap Targets",
+   "Small target sizes and tight spacing.",
+   "Open Tap Targets",
+   "Accessibility: Semantic Links (View/XML)",
+   "ClickableSpan links, including duplicate inline...",
+   "Open View/XML Links",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "swipe:up",
+  "call_ms": 810,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 1998,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "LinkAnnotation links, including duplicate inlin...",
+   "Open Compose Links",
+   "Nested Selection",
+   "Two carts with duplicate item ids, quantity fie...",
+   "Open Nested Selection",
+   "Bug Reproduction",
+   "Toggleable bug to reproduce reliably.",
+   "Open Bug Demo",
+   "Handled Exceptions",
+   "Docs Demo Index"
+  ]
+ }
+]

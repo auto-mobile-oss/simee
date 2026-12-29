@@ -1,0 +1,14 @@
+{
+ "label": "b0-explore",
+ "avd": "base",
+ "opts": "",
+ "boot_completed_ms": 94423,
+ "launcher_ms": 108330,
+ "host_jiffies": {
+  "busy": 29563,
+  "idle": 14043,
+  "steal": 4,
+  "total": 43610
+ },
+ "emu_rss": "VmHWM:=2770668 VmRSS:=2770668 "
+}

@@ -1,0 +1,151 @@
+[
+ {
+  "step": "tap:Swipe",
+  "call_ms": 827,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 2889,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Swipeable Cards",
+   "Swipe Left/Right",
+   "Try swiping this card left or right to see the ...",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:Media",
+  "call_ms": 807,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 3603,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "00:32",
+   "AutoMobile Promo",
+   "Sample video for testing AutoMobile media player",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:Text",
+  "call_ms": 858,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 3709,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "INPUT TEXT SCREEN",
+   "Comprehensive text input and display components",
+   "Basic Text Fields",
+   "Basic Text Field",
+   "Email",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:IC Trace",
+  "call_ms": 829,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 3468,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "Type here with any keyboard",
+   "Scenario",
+   "unspecified",
+   "Include text",
+   "Clear",
+   "Export",
+   "0 events; 0 older events dropped",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:Chat",
+  "call_ms": 942,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 2943,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "AI",
+   "Chat Assistant",
+   "Online",
+   "Request Message",
+   "Hello! Welcome to the chat screen. This is an e...",
+   "What do you want to say?",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:Tap",
+  "call_ms": 929,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 5420,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "TAP SCREEN",
+   "Tap and long press widgets for testing gestures",
+   "Press Duration Tracker",
+   "Touch and hold to watch the timer update in rea...",
+   "Duration: 0ms",
+   "Tap and hold to begin",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "shot:tour-chat",
+  "call_ms": 22,
+  "rc": 0
+ }
+]

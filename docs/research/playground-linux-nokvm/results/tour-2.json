@@ -1,0 +1,102 @@
+[
+ {
+  "step": "tap:Discover",
+  "call_ms": 811,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": null,
+  "texts": [
+   "Tap",
+   "Swipe",
+   "Media",
+   "Text",
+   "IC Trace",
+   "Chat",
+   "TAP SCREEN",
+   "Tap and long press widgets for testing gestures",
+   "Press Duration Tracker",
+   "Touch and hold to watch the timer update in rea...",
+   "Duration: 0ms",
+   "Tap and hold to begin",
+   "Discover",
+   "Demos",
+   "Slides",
+   "Settings"
+  ]
+ },
+ {
+  "step": "tap:Demos",
+  "call_ms": 921,
+  "rc": 0,
+  "err": "",
+  "to_changed_screen_ms": 3733,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "shot:demos",
+  "call_ms": 44,
+  "rc": 0
+ },
+ {
+  "step": "tap:Slides",
+  "call_ms": 626,
+  "rc": 1,
+  "err": "Error: no element matches {\"text\":\"Slides\"}; nothing was sent. On screen: \"Back\", \"Home\", \"Recents\", \"3:28\\u{202f}PM\", \"Android System notification:\", \"T-Mobile, three bars.\", \"LTE\", \"Battery charging",
+  "to_changed_screen_ms": null,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "shot:slides",
+  "call_ms": 30,
+  "rc": 0
+ },
+ {
+  "step": "tap:Settings",
+  "call_ms": 559,
+  "rc": 1,
+  "err": "Error: no element matches {\"text\":\"Settings\"}; nothing was sent. On screen: \"Back\", \"Home\", \"Recents\", \"3:29\\u{202f}PM\", \"Android System notification:\", \"T-Mobile, three bars.\", \"LTE\", \"Battery chargi",
+  "to_changed_screen_ms": null,
+  "texts": [
+   "Use these screens for AutoMobile docs workflows.",
+   "UX Exploration Flow",
+   "Multi-screen path for navigation graph explorat...",
+   "Open UX Flow",
+   "Startup Performance",
+   "Stable screen used as startup target.",
+   "Open Startup",
+   "Scroll + Transition Performance",
+   "Long list with detail navigation for metrics.",
+   "Open List",
+   "Docs Demo Index"
+  ]
+ },
+ {
+  "step": "shot:settings",
+  "call_ms": 29,
+  "rc": 0
+ }
+]
