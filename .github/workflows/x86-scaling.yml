@@ -40,8 +40,7 @@ jobs:
           tar -xzf "$f" -C bin
           emu=$(find "$PWD/bin" -type f -name emu | head -1)
           echo "EMU=$emu" >> "$GITHUB_ENV"
-          # Both without KVM.
-          if [[ -e /dev/kvm ]]; then sudo rm /dev/kvm; fi
+          sudo chmod 666 /dev/kvm
           EMU_X86_BOARD=qemu "$emu" -provision 36 -tag default -abi x86_64 -accel off
           "$emu" -provision-renderer
           "$emu" -create-avd bench -sysdir system-images/android-36/default/x86_64 -no-golden -cores 4 -memory 2048 -lcd 720x1280@320
