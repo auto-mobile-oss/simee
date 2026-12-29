@@ -42,6 +42,10 @@ pub struct Library {
     pub path: CString,
     pub name: CString,
     /// Where it is. Its code and what replaced some of it is here.
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        allow(dead_code, reason = "held so that the pages stay; the Mac's handler of signals reads it")
+    )]
     pub image: Area,
     pub exports: Arc<Exports>,
     /// Its program headers, as in the file.
@@ -183,10 +187,6 @@ impl Part<'_> {
         };
         let image = image.finish(&file.headers.relro)?;
         let stubs = stubs.map(Thunks::finish).transpose()?;
-        // C++'s unwinder asks `dl_iterate_phdr` where the library's exception tables are. Last, after every step that can
-        // fail: a library that fails to link is unmapped, and must not be listed.
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        bionic::loaded::register(exports.base, &file.path, &file.headers.raw);
         Ok(Library {
             image,
             _stubs: stubs,

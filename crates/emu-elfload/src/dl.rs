@@ -84,13 +84,11 @@ pub unsafe extern "C" fn open_more_from(name: *const c_char, flags: c_int, more:
         // SAFETY: as `open`'s.
         return unsafe { open_from(name, flags, from) };
     }
-    let mut path = [0 as c_char; 1024];
-    // SAFETY: F_GETPATH writes at most that many bytes, with their end.
-    if unsafe { sys::fcntl(more.file, 50, path.as_mut_ptr()) } != 0 {
+    let Some(path) = sys::path_of(more.file) else {
         say(format!("dlopen failed: {} is no open file", more.file));
         return 0;
-    }
-    // SAFETY: the path just written.
+    };
+    // SAFETY: the path just made.
     unsafe { open_from(path.as_ptr(), flags, from) }
 }
 

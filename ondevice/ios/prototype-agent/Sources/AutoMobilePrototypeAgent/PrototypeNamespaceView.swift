@@ -41,6 +41,28 @@
         }
     }
 
+    /// The label of a button filled with `primary`: the system draws it white, which a dark theme's light
+    /// `primary` leaves unreadable. A disabled button keeps the system's gray.
+    struct PrototypeFilledButtonLabel: ViewModifier {
+        @Environment(\.isEnabled) private var isEnabled
+        let style: String?
+        let variant: String?
+        let color: Color
+
+        private var filled: Bool {
+            if let style = PrototypeNamespacePolicy.buttonStyle(
+                style, osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+            ) {
+                return style == "glassProminent"
+            }
+            return PrototypeNamespacePolicy.buttonChrome(variant) == .filled
+        }
+
+        func body(content: Content) -> some View {
+            if filled, isEnabled { content.foregroundStyle(color) } else { content }
+        }
+    }
+
     struct PrototypeNamespaceHover: ViewModifier {
         let effect: String?
 

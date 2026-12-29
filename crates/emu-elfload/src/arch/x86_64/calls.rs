@@ -4,6 +4,8 @@
 
 use std::arch::naked_asm;
 
+use crate::thunk;
+
 /// The size of the area that [`Registers`] begin with, the six general registers: `gp_offset` counts in it.
 const GENERAL: u32 = 48;
 /// The end of the vector registers' part, where `fp_offset` stops.
@@ -149,4 +151,11 @@ pub extern "C" fn variable() {
         "leave",
         "ret",
     )
+}
+
+/// What ART calls in place of a native method's `function`, for the library at `library` and the entry `next` to go on
+/// to: the code for it, or none (empty) for a critical one, which gets no environment and so has nothing to swap. A
+/// native method's arguments are in the same places on the host as on Android, so no signature is read.
+pub fn native_piece(_signature: &[u8], critical: bool, function: u64, library: u64, next: u64) -> Option<Vec<thunk::Unit>> {
+    Some(if critical { Vec::new() } else { thunk::native(function, library, next) })
 }

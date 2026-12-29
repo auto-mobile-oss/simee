@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
 use sim_core::broker::disposition::Outcome;
@@ -102,7 +102,7 @@ pub(super) struct Ready {
 }
 
 /// Whether an entry of `apps` is a file to install rather than an id that must be installed.
-fn is_file(app: &str) -> bool {
+pub(super) fn is_file(app: &str) -> bool {
     app.contains(['/', '\\'])
 }
 
@@ -137,6 +137,23 @@ fn rows<T: serde::de::DeserializeOwned>(t: &mut dyn Methods, method: &str, platf
     serde_json::from_value(v).map_err(|e| format!("{method}: {e}"))
 }
 
+/// The installed runtimes that run what [`plan`] would create for `req`, whatever its `os` (#5919).
+pub(super) fn runtimes_for(t: &mut dyn Methods, req: &Requirement) -> Result<Value, String> {
+    let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
+    let found = requirement::runtimes_for(req, &runtimes, &types, sim_core::form_factor::host_abi());
+    let row = |r: &RuntimeInfo| {
+        let mut row = json!({"runtime": r.identifier});
+        if let Some((release, _)) = requirement::release(r) {
+            row["release"] = json!(release);
+        }
+        if let Some(api) = requirement::api_of(&r.identifier) {
+            row["api_level"] = json!(api);
+        }
+        row
+    };
+    Ok(found.into_iter().map(row).collect())
+}
+
 /// What to create for `req` when no device matches it.
 pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, String> {
     let (runtimes, types) = (runtimes(t, req.platform)?, device_types(t, req.platform)?);
@@ -144,15 +161,14 @@ pub(super) fn plan(t: &mut dyn Methods, req: &Requirement) -> Result<Provision, 
         .map_err(|r| refuse(r.code.into(), format!("no device matches the requirement and none can be created: {}", r.message)))
 }
 
-/// Creates the device `req` asks for, named after the session, and returns its `devices` row.
-pub(super) fn create(t: &mut dyn Methods, req: &Requirement, session: &str) -> Result<Listed, String> {
-    let plan = plan(t, req)?;
-    let mut p = json!({"name": session, "platform": req.platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
-    let (hardware, runtime) = match req.platform {
+/// Creates the device `plan` says, named after the session, and returns its `devices` row.
+pub(super) fn create(t: &mut dyn Methods, platform: Platform, plan: &Provision, session: &str) -> Result<Listed, String> {
+    let mut p = json!({"name": session, "platform": platform, "form_factor": plan.form_factor, "created_by": CREATED_BY});
+    let (hardware, runtime) = match platform {
         Platform::Ios => ("device_type", "runtime"),
         Platform::Android => ("device", "system_image"),
     };
-    if let Some(h) = plan.hardware {
+    if let Some(h) = &plan.hardware {
         p[hardware] = json!(h);
     }
     p[runtime] = json!(plan.runtime);

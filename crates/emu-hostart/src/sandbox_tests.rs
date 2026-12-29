@@ -15,6 +15,56 @@ fn fake(dir: &Path, script: &str) -> Sandbox {
 }
 
 #[test]
+fn threads_that_confine_at_once_each_get_a_folder_of_their_own() {
+    let dir = Scratch::new("emu-hostart-sandbox-at-once");
+    let (threads, each) = (16, 50);
+    let start = std::sync::Barrier::new(threads);
+    let made: Vec<PathBuf> = std::thread::scope(|s| {
+        let make = || {
+            start.wait();
+            // Each at its first name: with no second try, two equal names would be an error.
+            let one = || {
+                let mut names = 0;
+                let made = fresh(&dir, || {
+                    names += 1;
+                    test_name()
+                });
+                assert_eq!(names, 1, "{made:?}");
+                made.expect("a folder")
+            };
+            (0..each).map(|_| one()).collect::<Vec<_>>()
+        };
+        let all: Vec<_> = (0..threads).map(|_| s.spawn(make)).collect();
+        all.into_iter().flat_map(|t| t.join().expect("a thread")).collect()
+    });
+    let different: std::collections::HashSet<_> = made.iter().collect();
+    assert_eq!((made.len(), different.len()), (threads * each, threads * each));
+}
+
+#[test]
+fn a_folder_that_is_there_already_is_left_alone() {
+    let dir = Scratch::new("emu-hostart-sandbox-taken");
+    for taken in ["0", "1"] {
+        std::fs::create_dir(dir.join(taken)).expect("dir");
+        std::fs::write(dir.join(taken).join("file"), "another run's\n").expect("file");
+    }
+    let mut n = 0..;
+    let made = fresh(&dir, || n.next().map_or_else(String::new, |i: u32| i.to_string())).expect("the next free name");
+    assert_eq!(made, dir.join("2"));
+    assert_eq!(std::fs::read_dir(&made).expect("made").count(), 0);
+    // A few names, not for ever; the error names the folder.
+    let mut asked = 0;
+    let e = fresh(&dir, || {
+        asked += 1;
+        "0".to_owned()
+    });
+    let e = e.expect_err("taken").to_string();
+    assert!(e.contains(&dir.join("0").display().to_string()), "{e}");
+    assert_eq!(asked, 8);
+    assert_eq!(std::fs::read_to_string(dir.join("0/file")).expect("still there"), "another run's\n");
+}
+
+#[test]
 fn a_run_that_cant_be_confined_is_refused_with_the_way_out() {
     let dir = Scratch::new("emu-hostart-sandbox");
     let inner = Command::new("/bin/sh");

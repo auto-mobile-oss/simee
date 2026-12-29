@@ -335,5 +335,28 @@
       ],
       "pending": []
     }
+  },
+  {
+    "name": "a live update is reported as promoted, anything else says nothing",
+    "snapshot": {
+      "permission": "granted",
+      "badge": 0,
+      "channels": [],
+      "posted": [
+        { "tag": "proto:up", "channel": "files", "title": "Upload", "ongoing": true, "progress": { "value": 0.5 }, "promoted": true, "postedAt": 1 },
+        { "tag": "proto:down", "channel": "files", "title": "Download", "promoted": false, "postedAt": 2 }
+      ],
+      "pending": []
+    },
+    "report": {
+      "permission": "granted",
+      "badge": 0,
+      "channels": [],
+      "active": [
+        { "id": "up", "channel": "files", "title": "Upload", "ongoing": true, "progress": { "value": 0.5 }, "promoted": true, "actions": [], "postedAt": 1 },
+        { "id": "down", "channel": "files", "title": "Download", "ongoing": false, "actions": [], "postedAt": 2 }
+      ],
+      "pending": []
+    }
   }
 ]

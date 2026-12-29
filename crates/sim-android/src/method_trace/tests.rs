@@ -113,6 +113,16 @@ fn a_missing_file_is_reported() {
     assert!(rig.trace("com.example.app").is_err_and(|e| e.contains("No such file")));
 }
 
+/// #5894: without the end mark the file didn't come whole, and that isn't the read's cap.
+#[test]
+fn a_trace_that_adb_cut_short_is_an_error() {
+    let rig = Rig::new("cut");
+    rig.fixture();
+    rig.set("cut", b"");
+    let e = rig.trace("com.example.app").expect_err("cut");
+    assert!(e.contains("ended early") && e.contains("adb lost its connection"), "{e}");
+}
+
 #[test]
 fn another_trace_version_is_named() {
     let rig = Rig::new("version");

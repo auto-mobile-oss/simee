@@ -7,9 +7,9 @@ pub mod arm64;
 #[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 pub mod x86_64;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use arm64::{caller_address, keeping_registers, native_entry, variadic};
+pub(crate) use arm64::{caller_address, calls, keeping_registers, native_entry, variadic};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use x86_64::{caller_address, native_entry, variadic};
+pub(crate) use x86_64::{caller_address, calls, native_entry, variadic};
 
 /// The machine whose libraries the host runs.
 #[cfg(target_arch = "aarch64")]

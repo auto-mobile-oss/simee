@@ -34,7 +34,7 @@ class AppShellLoaderTest {
         dev.jasonpearson.automobile.prototype.AutoMobilePrototype.capabilities,
     )
     org.junit.Assert.assertTrue("prototype_platform_notifications_v1" in capabilities)
-    org.junit.Assert.assertFalse("prototype_platform_notifications_scheduled_v1" in capabilities)
+    org.junit.Assert.assertTrue("prototype_platform_notifications_scheduled_v1" in capabilities)
   }
 
   @Test

@@ -208,6 +208,7 @@
     "notify-limits-at-boundary.json",
     "notify-post-messaging.json",
     "notify-post-styles.json",
+    "notify-promote.json",
     "notify-push.json",
     "notify-schedule.json",
     "ns-accessory-chart.json",
@@ -3155,6 +3156,7 @@
       "prototype_platform_v1"
     ],
     "notify-post-styles.json": ["prototype_platform_notifications_v1", "prototype_platform_v1"],
+    "notify-promote.json": ["prototype_platform_notifications_v1", "prototype_platform_v1"],
     "notify-push.json": [
       "prototype_data_actions_v1",
       "prototype_data_model_v1",
