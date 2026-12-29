@@ -3456,9 +3456,11 @@ version = "0.7.0"
 dependencies = [
  "crc32fast",
  "flate2",
+ "hmac",
  "libc",
  "lzma-rust2",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

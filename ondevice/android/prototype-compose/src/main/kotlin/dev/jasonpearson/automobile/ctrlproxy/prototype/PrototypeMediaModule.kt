@@ -46,7 +46,8 @@ import kotlinx.serialization.json.put
  * The `media` module (#4078): players on a host's [PrototypeVideoEngine], for the spec's
  * `media.players` and for `videoPlayer` nodes with a source of their own. A host that registers it
  * advertises `prototype_platform_media_v1` and, for a video over the whole window,
- * [FULLSCREEN_CAPABILITY]; queues are another capability, which it doesn't.
+ * [FULLSCREEN_CAPABILITY]; one with a [PrototypePictureInPicture] also advertises [PIP_CAPABILITY].
+ * Queues are another capability, which it doesn't.
  *
  * The registered value is a template: each runtime gets its own [PrototypeMediaSession], and
  * closing the runtime releases every player of it.
@@ -56,10 +57,11 @@ class PrototypeMediaModule(
   private val engine: PrototypeVideoEngine,
   private val files: PrototypeMediaUris = PrototypeMediaUris.None,
   private val main: CoroutineDispatcher? = null,
+  private val pictureInPicture: PrototypePictureInPicture? = null,
 ) : PrototypePlatformModule, PrototypePerRuntimeModule {
   override val name = NAME
   override val capability = CAPABILITY
-  override val callCapabilities = setOf(FULLSCREEN_CAPABILITY)
+  override val callCapabilities = callCapabilities(pictureInPicture)
   override val events = emptyFlow<PlatformEvent>()
   override val state = MutableStateFlow(JsonObject(emptyMap())).asStateFlow()
 
@@ -69,7 +71,7 @@ class PrototypeMediaModule(
     mediaFailure(PlatformErrorCode.UNAVAILABLE, "media calls run on a prototype runtime's session")
 
   override fun session(scope: CoroutineScope): PrototypePlatformModule =
-    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate)
+    PrototypeMediaSession(engine, files, main ?: Dispatchers.Main.immediate, pictureInPicture)
 
   override fun close() = Unit
 
@@ -77,6 +79,10 @@ class PrototypeMediaModule(
     const val NAME = "media"
     const val CAPABILITY = "prototype_platform_media_v1"
     const val FULLSCREEN_CAPABILITY = "prototype_platform_media_fullscreen_v1"
+    const val PIP_CAPABILITY = "prototype_platform_media_pip_v1"
+
+    internal fun callCapabilities(pictureInPicture: PrototypePictureInPicture?) =
+      setOfNotNull(FULLSCREEN_CAPABILITY, PIP_CAPABILITY.takeIf { pictureInPicture != null })
   }
 }
 
@@ -130,6 +136,8 @@ internal class PrototypeVideoSlot(
   internal var view: TextureView? = null
   /** The full-screen layer's view while there is one; the player draws there rather than here. */
   internal var fullView: TextureView? = null
+  /** Whether the layer is the whole of a picture-in-picture window, which takes no touches. */
+  internal var small by mutableStateOf(false)
   internal val drawn
     get() = fullView ?: view
   internal var fraction = 0.0
@@ -149,6 +157,7 @@ internal constructor(
   private val engine: PrototypeVideoEngine,
   private val files: PrototypeMediaUris,
   private val main: CoroutineDispatcher,
+  private val pictureInPicture: PrototypePictureInPicture? = null,
 ) :
   PrototypePlatformModule,
   PrototypePerRuntimeModule,
@@ -157,7 +166,7 @@ internal constructor(
   PrototypeForegroundAwareModule {
   override val name = PrototypeMediaModule.NAME
   override val capability = PrototypeMediaModule.CAPABILITY
-  override val callCapabilities = setOf(PrototypeMediaModule.FULLSCREEN_CAPABILITY)
+  override val callCapabilities = PrototypeMediaModule.callCapabilities(pictureInPicture)
   override val supportsSimulation = true
 
   // Its own scope, not the runtime's: releasing the players must run after the runtime's is gone.
@@ -177,13 +186,24 @@ internal constructor(
   /** The one player over the whole window, as long as a node draws it. */
   private var full: Entry? = null
   private val mutableFullscreen = MutableStateFlow<PrototypeVideoSlot?>(null)
-  /** The node whose player the content draws over everything else. */
+  /** The node whose player the content draws over everything else, in either kind of window. */
   internal val fullscreen = mutableFullscreen.asStateFlow()
+  /** The player in the small window, and the one a call or a button asked it for. */
+  private var small: Entry? = null
+  private var wanted: Entry? = null
+  internal val hasPictureInPicture
+    get() = pictureInPicture?.available == true
 
   private val mutableEvents = MutableSharedFlow<PlatformEvent>(extraBufferCapacity = EVENT_BUFFER)
   override val events = mutableEvents.asSharedFlow()
   private val mutableState = MutableStateFlow(JsonObject(emptyMap()))
   override val state = mutableState.asStateFlow()
+
+  init {
+    pictureInPicture?.let { window ->
+      owner.launch { window.active.collect(::windowChanged) }
+    }
+  }
 
   override fun availability() =
     if (closed) PlatformAvailability.Unavailable("Media module closed")
@@ -325,7 +345,7 @@ internal constructor(
     entry.slot = slot
     entry.captions = slot.captions
     followCaptions(entry)
-    if (full === entry) mutableFullscreen.value = slot
+    drawLayer()
     options.muted?.let { entry.muted = it }
     options.loop?.let { setLoop(entry, it) }
     if (entry.positionMs == 0L && !entry.started && options.startMs > 0) {
@@ -347,7 +367,7 @@ internal constructor(
   /** The node left the screen: its own player is released, a declared one plays on undrawn. */
   internal fun leave(slot: PrototypeVideoSlot) = onMain {
     for (entry in entries.filter { it.slot === slot }) {
-      if (full === entry) fill(null)
+      uncover(entry)
       if (entry.owner != null) remove(entry)
       else {
         entry.slot = null
@@ -376,7 +396,9 @@ internal constructor(
 
   /** How much of a `whenVisible` node shows, and where it is: the topmost wins a tie. */
   internal fun visible(slot: PrototypeVideoSlot, fraction: Double, top: Float) = onMain {
-    if (closed || (slot.fraction == fraction && slot.top == top)) return@onMain
+    // The page isn't in the small window: what shows of it there says nothing.
+    if (closed || small != null) return@onMain
+    if (slot.fraction == fraction && slot.top == top) return@onMain
     slot.fraction = fraction
     slot.top = top
     allocateFeed()
@@ -517,7 +539,7 @@ internal constructor(
   }
 
   private fun remove(entry: Entry) {
-    if (full === entry) fill(null)
+    uncover(entry)
     drop(entry, keepPosition = false)
     entries -= entry
     if (feedPlaying === entry) feedPlaying = null
@@ -526,7 +548,7 @@ internal constructor(
   private fun fail(entry: Entry, code: String, note: String) {
     drop(entry, keepPosition = true)
     // The node says what is wrong, in its place.
-    if (full === entry) fill(null)
+    uncover(entry)
     entry.status = ERROR
     entry.error = code
     entry.note = note
@@ -570,23 +592,82 @@ internal constructor(
     val before = full
     if (before === entry) return
     full = entry
-    mutableFullscreen.value = entry?.slot
+    drawLayer()
     before?.let { emit(FULLSCREEN_CHANGED, it) { put("fullscreen", false) } }
     entry?.let { emit(FULLSCREEN_CHANGED, it) { put("fullscreen", true) } }
   }
 
-  /** Why [entry] can't fill the window, or null when it now does. */
-  private fun enterFullscreen(entry: Entry): PlatformCallResult? {
+  /** The small window's player goes before the one that fills the whole one. */
+  private fun drawLayer() {
+    for (entry in entries) entry.slot?.small = entry === small
+    mutableFullscreen.value = (small ?: full)?.slot
+  }
+
+  /** [entry]'s node, or its file, is gone: its picture covers nothing any more. */
+  private fun uncover(entry: Entry) {
+    if (small === entry) shrink(null)
+    if (wanted === entry) wanted = null
+    if (full === entry) fill(null)
+  }
+
+  /** Makes [entry]'s picture all of the small window; null gives the page back. */
+  private fun shrink(entry: Entry?) {
+    val before = small
+    if (before === entry) return
+    small = entry
+    drawLayer()
+    before?.let { emit(PIP_CHANGED, it) { put("pictureInPicture", false) } }
+    entry?.let { emit(PIP_CHANGED, it) { put("pictureInPicture", true) } }
+  }
+
+  /** The host went into the small window, on a call or as the person left the app, or out of it. */
+  private fun windowChanged(active: Boolean) {
+    if (closed) return
+    shrink(if (active) wanted ?: leaving() else null)
+    wanted = null
+    publish()
+  }
+
+  /** The player that goes on in the small window when the person leaves the app. */
+  private fun leaving(): Entry? {
+    fun Entry.stays() = playing && slot?.node?.pictureInPicture == true
+    return small ?: full?.takeIf { it.stays() } ?: entries.lastOrNull { it.stays() }
+  }
+
+  /** Why [entry]'s picture can't leave its place, or null. */
+  private fun stuck(entry: Entry): PlatformCallResult? {
     entry.note?.let {
       return mediaFailure(PlatformErrorCode.UNAVAILABLE, "${entry.error}: $it")
     }
-    if (entry.slot == null)
-      return mediaFailure(
-        PlatformErrorCode.UNAVAILABLE,
-        "no videoPlayer on screen shows '${entry.id}'",
-      )
+    if (entry.slot != null) return null
+    return mediaFailure(
+      PlatformErrorCode.UNAVAILABLE,
+      "no videoPlayer on screen shows '${entry.id}'",
+    )
+  }
+
+  /** Why [entry] can't fill the window, or null when it now does. */
+  private fun enterFullscreen(entry: Entry): PlatformCallResult? {
+    stuck(entry)?.let {
+      return it
+    }
     fill(entry)
     return null
+  }
+
+  /** Why [entry] can't have the small window, or null when it does or soon will. */
+  private fun enterPictureInPicture(entry: Entry): PlatformCallResult? {
+    stuck(entry)?.let {
+      return it
+    }
+    if (small != null) {
+      shrink(entry)
+      return null
+    }
+    wanted = entry
+    if (pictureInPicture?.enter(entry.aspect) == true) return null
+    wanted = null
+    return mediaFailure(PlatformErrorCode.UNAVAILABLE, "the system refused picture-in-picture")
   }
 
   private fun setLoop(entry: Entry, loop: Boolean) {
@@ -666,6 +747,8 @@ internal constructor(
       entry.slot?.picture = entry.picture()
     }
     mutableState.value = buildJsonObject { put("players", JsonObject(players)) }
+    val leaving = leaving()
+    pictureInPicture?.follow(leaving?.aspect, leaving != null)
     if (ticker?.isActive != true && entries.any { it.playing }) {
       ticker = owner.launch {
         while (entries.any { it.playing }) {
@@ -685,6 +768,7 @@ internal constructor(
     put("status", status)
     error?.let { put("error", it) }
     put("fullscreen", full === this@json)
+    put("pictureInPicture", small === this@json)
     put("captionTrack", captionTrack)
     put("rate", rate)
   }
@@ -717,6 +801,10 @@ internal constructor(
   /** The full-screen button of the node, and of the layer that covers it. */
   internal fun toggleFullscreen(slot: PrototypeVideoSlot) =
     control(slot) { if (full === it) fill(null) else enterFullscreen(it) }
+
+  /** The picture-in-picture button of the node, and of the layer that covers it. */
+  internal fun startPictureInPicture(slot: PrototypeVideoSlot) =
+    control(slot) { enterPictureInPicture(it) }
 
   /** Back, while a video fills the window. */
   internal fun exitFullscreen() = onMain {
@@ -791,6 +879,10 @@ internal constructor(
           return it
         }
       "media.exitFullscreen" -> if (full === entry) fill(null)
+      "media.enterPictureInPicture" ->
+        enterPictureInPicture(entry)?.let {
+          return it
+        }
       else -> return mediaFailure(PlatformErrorCode.UNSUPPORTED, "$call isn't supported here yet")
     }
     entry.player?.setVolume(entry.loudness())
@@ -816,7 +908,7 @@ internal constructor(
         "media.error" -> {
           if (code !in PrototypeMediaError.CODES) return@withContext false
           drop(entry, keepPosition = true)
-          if (full === entry) fill(null)
+          uncover(entry)
           entry.status = ERROR
           entry.error = code
           entry.note = "simulated"
@@ -847,6 +939,7 @@ internal constructor(
   override fun detach() = onMain {
     if (closed) return@onMain
     entries.toList().forEach(::remove)
+    pictureInPicture?.follow(null, onLeave = false)
     closed = true
     owner.cancel()
   }
@@ -855,6 +948,7 @@ internal constructor(
 
   internal companion object {
     private const val FULLSCREEN_CHANGED = "media.fullscreenChanged"
+    private const val PIP_CHANGED = "media.pictureInPictureChanged"
     const val IDLE = "idle"
     const val LOADING = "loading"
     const val READY = "ready"

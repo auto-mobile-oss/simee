@@ -5,7 +5,7 @@ Decision (2026-12-04): no agent in the device or the app on either platform.
 | Platform | Source | Cost per call | Notes |
 | --- | --- | --- | --- |
 | iOS 27.2 simulator | `AXPTranslator` (AccessibilityPlatformTranslation) driven through `-[SimDevice sendAccessibilityRequestAsync:completionQueue:completionHandler:]` by a bridge-token delegate | first call in a process 3.3 s (framework and service load), then 8-10 ms for a 9-node tree | `sim-coresim`'s `ax.rs`; frames are points, scaled to screen pixels |
-| Android API 36 `google_apis` AVD (4 vCPU) | `uiautomator dump --compressed` over `adb exec-out` | 1.93-2.06 s, five calls, 12-node tree, an animation running (none failed) | the time is the JVM start, not the tree size |
+| Android API 36 `google_apis` AVD (4 vCPU) | `uiautomator dump --compressed` over `adb exec-out` | 1.93-2.06 s, five calls, 12-node tree, an animation running (none failed) | the time isn't the tree's size: `uiautomator` printing only its usage took 0.93 s of a 1.94 s dump (medians of 6, 2026-12-29, same image, 4 vCPU, Mac in use), so about half is its start and half is the wait for a still screen and the read |
 
 Numbers are smoke numbers from one host (the research comment on #671, simee 4279b39a, 2026-12-04),
 not a benchmark-protocol run; they are not in `docs/benchmarks.md`.
@@ -17,6 +17,13 @@ lacks the heading flag, state description, pane title and accessibility focus. I
 `a11y_tree` and for the audit (#672). The follow-up decision stands: a small accessibility service that
 simee installs and talks to over adb is the real fix for speed and for those fields. Until then the
 fields are null and `docs/api.md` says so.
+
+Decision (2026-12-29, the owner, #5160): `a11y_tree`, `a11y_element` and `a11y_audit` on Android read
+through observe's UiAutomation server by default (`native/SimeeUi.java`, #2104), started for the call and
+stopped after it when none runs: a program in `/data/local/tmp`, no APK and no accessibility service. The
+dump stays as `backend: stock`, and `auto` falls back to it when the server can't be started or read. The
+two trees differ in their windows, node ids and audit findings, so baselines recorded from a dump may need
+recording again.
 
 ## TalkBack
 

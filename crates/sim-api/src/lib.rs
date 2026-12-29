@@ -112,6 +112,7 @@ mod duo;
 mod environment;
 #[cfg(all(test, unix))]
 mod error_codes_tests;
+mod in_set;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 pub use pool_timer::run_pools;

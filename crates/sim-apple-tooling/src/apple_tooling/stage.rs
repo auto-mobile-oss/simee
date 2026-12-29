@@ -91,13 +91,18 @@ pub struct Wanted {
     pub reason: Option<String>,
 }
 
+/// Whether pairing `m` is missing its runtime and a download is the fix.
+pub(super) fn is_download(m: &Value) -> bool {
+    m["status"] == "missing" && m["fix"].as_str().is_some_and(|f| f.starts_with("xcodebuild -downloadPlatform"))
+}
+
 /// The runtimes `tooling_stage {platform: ios}` stages when no `items` are named: each SDK pairing
 /// the inventory calls `missing` whose fix is a download (a mismatch an installed runtime of the
 /// same version can serve is a `match set`, not a download, and is left alone).
 pub fn wanted(inventory: &Value) -> Vec<Wanted> {
     let mut out: Vec<Wanted> = Vec::new();
     for m in inventory["mismatches"].as_array().into_iter().flatten() {
-        if m["status"] != "missing" || !m["fix"].as_str().is_some_and(|f| f.starts_with("xcodebuild -downloadPlatform")) {
+        if !is_download(m) {
             continue;
         }
         let Some(os) = m["platform"].as_str().and_then(|p| OSES.iter().find(|o| o.as_str() == p)) else { continue };
@@ -153,9 +158,12 @@ pub fn match_set_argv(sdk: &str, build: &str) -> Vec<String> {
 /// it with the new one. Nothing when the build isn't installed. simee reports these and doesn't
 /// run them: a pairing is CoreSimulator's setting for every tool, which the user chose to change.
 pub fn match_after_add(inventory: &Value, item: &Item) -> Vec<Value> {
-    if installed(inventory, item).is_none() {
-        return Vec::new();
-    }
+    let Some(added) = installed(inventory, item) else { return Vec::new() };
+    // A runtime for one device model is never what every build of an SDK should run on (#6022).
+    let general = match added["device_specific"].as_bool() {
+        Some(true) => return Vec::new(),
+        general => general.is_some(),
+    };
     let mut out: Vec<Value> = Vec::new();
     for m in inventory["mismatches"].as_array().into_iter().flatten() {
         if m["platform"] != item.os.as_str() || m["sdk_build"].as_str() != Some(item.build.as_str()) || m["status"] == "match" {
@@ -168,11 +176,17 @@ pub fn match_after_add(inventory: &Value, item: &Item) -> Vec<Value> {
         if uses == default {
             continue;
         }
-        let fix = command(&match_set_argv(sdk, &item.build));
-        if out.iter().any(|o| o["fix"] == fix.as_str()) {
+        if out.iter().any(|o| o["sdk"] == sdk) {
             continue;
         }
-        out.push(serde_json::json!({"sdk": sdk, "xcode": m["xcode"], "uses": m["runtime"], "fix": fix}));
+        let mut row = serde_json::json!({"sdk": sdk, "xcode": m["xcode"], "uses": m["runtime"]});
+        if general {
+            row["fix"] = command(&match_set_argv(sdk, &item.build)).into();
+        } else {
+            row["no_fix"] =
+                "which devices the new runtime runs couldn't be read, so pairing every build of the SDK with it isn't offered".into();
+        }
+        out.push(row);
     }
     out
 }
@@ -294,6 +308,7 @@ mod tests {
 
     // The fixtures stay with `sim_core::apple_runtime`'s own.
     const RUNTIMES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-list-xcode27.2.json");
+    const TYPES: &str = include_str!("../../../sim-core/testdata/simctl-list-runtimes-types-xcode27.2.json");
     const MATCHES: &str = include_str!("../../../sim-core/testdata/simctl-runtime-match-list-xcode27.2.json");
     const DEVICES: &str = include_str!("../../../sim-core/testdata/simctl-list-devices-xcode27.2.json");
 
@@ -317,6 +332,7 @@ mod tests {
             &Inventory {
                 xcodes: vec![xcode],
                 runtimes: parse_runtimes(RUNTIMES),
+                device_types: super::super::parse_device_types(TYPES),
                 sets,
                 sizes: false,
                 goldens: Vec::new(),
@@ -359,12 +375,19 @@ mod tests {
         let mut inv = fixture();
         assert_eq!(match_after_add(&inv, &item), Vec::<Value>::new());
         let items = inv["items"].as_array_mut().expect("items");
-        items.push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2"}));
+        items.push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2", "device_specific": false}));
         let m = match_after_add(&inv, &item);
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!(m[0]["sdk"], "iphoneos27.2");
         assert_eq!(m[0]["uses"], "24B8117");
         assert_eq!(m[0]["fix"], "xcrun simctl runtime match set iphoneos27.2 24B8118");
+        // For one device model only: never; not known: said, with no command.
+        let last = inv["items"].as_array().expect("items").len() - 1;
+        inv["items"][last]["device_specific"] = true.into();
+        assert_eq!(match_after_add(&inv, &item), Vec::<Value>::new());
+        inv["items"][last]["device_specific"] = Value::Null;
+        let m = match_after_add(&inv, &item);
+        assert!(m[0].get("fix").is_none() && m[0]["no_fix"].is_string(), "{m:?}");
         // Another OS's build, or one no SDK was made with, pairs nothing.
         assert!(match_after_add(&inv, &parse_item("tvos:24B8118").expect("item")).is_empty());
         assert!(match_after_add(&inv, &parse_item("ios:24B9999").expect("item")).is_empty());
@@ -377,7 +400,7 @@ mod tests {
         inv["items"]
             .as_array_mut()
             .expect("items")
-            .push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2"}));
+            .push(serde_json::json!({"kind": "sim_runtime", "platform": "ios", "revision": "24B8118", "version": "27.2", "device_specific": false}));
         let row = |inv: &mut Value| {
             inv["mismatches"].as_array_mut().expect("rows").iter_mut().find(|m| m["sdk"] == "iphoneos27.2").expect("row").take()
         };

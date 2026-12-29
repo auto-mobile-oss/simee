@@ -12,7 +12,7 @@
     <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" tools:ignore="MissingClass"/>
     <!-- The renderer's debug dependency includes a Compose test host, not app UI. -->
     <activity android:name="androidx.activity.ComponentActivity" tools:node="remove"/>
-    <activity android:name="dev.jasonpearson.automobile.prototype.appshell.PrototypeAppActivity" android:exported="true" android:launchMode="singleTask" android:enableOnBackInvokedCallback="true" tools:ignore="UnusedAttribute">
+    <activity android:name="dev.jasonpearson.automobile.prototype.appshell.PrototypeAppActivity" android:exported="true" android:launchMode="singleTask" android:supportsPictureInPicture="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:enableOnBackInvokedCallback="true" tools:ignore="UnusedAttribute">
       <meta-data android:name="automobile.prototype.linkSchemes" android:value="amp-template"/>
       <intent-filter>
         <action android:name="android.intent.action.VIEW"/>

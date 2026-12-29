@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +59,8 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
@@ -189,7 +192,10 @@ private fun PrototypeVideoSurface(
 internal fun PrototypeFullscreenVideo(session: PrototypeMediaSession, slot: PrototypeVideoSlot) {
   val picture = slot.picture
   val tag = slot.node?.let { it.testTag ?: it.id } ?: slot.playerId
-  HidePrototypeSystemBars()
+  // A video that filled the window keeps the bars hidden through the small one, which has none: asked
+  // on the way back, that window says there is nothing to hide.
+  val filled = remember(slot) { !slot.small }
+  if (filled) HidePrototypeSystemBars()
   Box(
     Modifier.fillMaxSize()
       .background(Color.Black)
@@ -207,12 +213,32 @@ internal fun PrototypeFullscreenVideo(session: PrototypeMediaSession, slot: Prot
     }
     val poster = slot.node?.poster
     if (poster != null && !picture.started) PrototypeVideoPoster(poster, "fit")
-    Column(
+    if (!slot.small) Column(
       Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       picture.caption?.let { PrototypeVideoCaption(it, tag) }
       PrototypeVideoControls(session, slot, tag, fullscreen = true)
+    }
+  }
+}
+
+/**
+ * Keeps the page at the size it had while [small], and only cuts it off: laid out again for the
+ * small window, a list could scroll the node away whose player is in it.
+ */
+@Composable
+internal fun Modifier.keepSizeWhile(small: Boolean): Modifier {
+  val kept = remember { arrayOfNulls<Constraints>(1) }
+  return layout { measurable, constraints ->
+    val before = kept[0].takeIf { small }
+    if (before == null) kept[0] = constraints
+    val placeable = measurable.measure(before ?: constraints)
+    layout(
+      constraints.constrainWidth(placeable.width),
+      constraints.constrainHeight(placeable.height),
+    ) {
+      placeable.place(0, 0)
     }
   }
 }
@@ -364,6 +390,17 @@ private fun PrototypeVideoControls(
     )
     if (slot.captions.isNotEmpty())
       PrototypeVideoCaptionsButton(picture, tag, slot.captions) { session.nextCaptions(slot) }
+    if (slot.node?.pictureInPicture == true && session.hasPictureInPicture)
+      IconButton(
+        onClick = { session.startPictureInPicture(slot) },
+        modifier = Modifier.semantics { testTag = "$tag/pictureInPicture" },
+      ) {
+        Icon(
+          Icons.Default.PictureInPictureAlt,
+          contentDescription = "Picture in picture",
+          tint = Color.White,
+        )
+      }
     if (fullscreen != null)
       IconButton(
         onClick = { session.toggleFullscreen(slot) },
