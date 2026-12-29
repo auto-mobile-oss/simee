@@ -20,8 +20,11 @@ use crate::sys;
 unsafe extern "C" {
     #[link_name = "vsnprintf"]
     fn glibc_vsnprintf(to: *mut c_char, size: usize, format: *const c_char, list: *mut Arguments) -> c_int;
-    #[link_name = "vswprintf"]
-    fn glibc_vswprintf(to: *mut u32, size: usize, format: *const u32, list: *mut Arguments) -> c_int;
+    #[link_name = "vfwprintf"]
+    fn glibc_vfwprintf(file: *mut c_void, format: *const u32, list: *mut Arguments) -> c_int;
+    fn open_wmemstream(text: *mut *mut u32, length: *mut usize) -> *mut c_void;
+    fn fclose(file: *mut c_void) -> c_int;
+    fn free(p: *mut c_void);
     fn fwrite(from: *const c_void, size: usize, n: usize, file: *mut c_void) -> usize;
     fn malloc(size: usize) -> *mut c_void;
     fn newlocale(mask: c_int, name: *const c_char, base: *mut c_void) -> *mut c_void;
@@ -91,10 +94,6 @@ impl Unit for u8 {
     }
 }
 
-/// EILSEQ: glibc's `vswprintf` says -1 both for a text that doesn't fit and for a character it can't write, and only
-/// the second sets this.
-const EILSEQ: c_int = 84;
-
 impl Unit for u32 {
     fn from_ascii(c: u8) -> u32 {
         u32::from(c)
@@ -105,26 +104,24 @@ impl Unit for u32 {
     unsafe fn by_glibc(format: &[u32], list: &mut Arguments, saved: c_int) -> Option<Vec<u32>> {
         let format: Vec<u32> = format.iter().copied().chain([0]).collect();
         with_utf8(saved, || {
-            let mut room = format.len() * 2 + 64;
-            loop {
-                let mut probe = *list;
-                let mut made = vec![0u32; room];
-                // SAFETY: this thread's errno, a format that ends, the arguments it asks for (on a copy of the list, so a
-                // second try starts again), and `room` characters to write in.
-                let n = unsafe {
-                    *errno() = saved;
-                    glibc_vswprintf(made.as_mut_ptr(), room, format.as_ptr(), &mut probe)
-                };
-                if let Ok(n) = usize::try_from(n) {
-                    made.truncate(n);
-                    *list = probe;
-                    return Some(made);
-                }
-                // SAFETY: this thread's errno.
-                if unsafe { *errno() } == EILSEQ || room > 1 << 28 {
-                    return None;
-                }
-                room *= 4;
+            // A stream that grows as it is written to: no size is guessed, and a -1 is glibc's own failure.
+            let (mut text, mut length): (*mut u32, usize) = (std::ptr::null_mut(), 0);
+            // SAFETY: a place for the stream's text and its length, which glibc fills when the stream is closed.
+            let file = unsafe { open_wmemstream(&mut text, &mut length) };
+            if file.is_null() {
+                return None;
+            }
+            // SAFETY: this thread's errno, the stream just made, a format that ends, and the arguments it asks for.
+            let n = unsafe {
+                *errno() = saved;
+                glibc_vfwprintf(file, format.as_ptr(), list)
+            };
+            // SAFETY: closing the stream makes `text` and `length` final; the text is glibc's `malloc`, which is freed.
+            unsafe {
+                fclose(file);
+                let made = (n >= 0 && !text.is_null()).then(|| std::slice::from_raw_parts(text, length).to_vec());
+                free(text.cast());
+                made
             }
         })
     }
