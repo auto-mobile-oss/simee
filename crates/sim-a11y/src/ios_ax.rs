@@ -705,6 +705,23 @@ pub fn upright_on(o: &mut Observation, panel: Panel) {
     }
 }
 
+/// Puts SpringBoard's windows on the screen not in use behind all others. An unfolded iPhone Duo's
+/// SpringBoard keeps a window of most classes on each screen, and Notification Center left open on
+/// the outer one stays the topmost of all (iOS 27.2, #3055). A window is the dark screen's when
+/// another of its class fills the screen in use, `shown`, and it has another size at the same corner.
+fn dark_screen_last(o: &mut Observation, shown: (i32, i32)) {
+    let class = |w: &Window| w.root.native.get("class").and_then(Value::as_str).map(str::to_owned);
+    let fills = |w: &Window| w.bounds.is_some_and(|b| (b.x, b.y, b.width, b.height) == (0, 0, shown.0, shown.1));
+    let system = |w: &Window| w.kind == WindowKind::System;
+    let lit: Vec<Option<String>> = o.windows.iter().filter(|w| system(w) && fills(w)).map(class).collect();
+    let dark = |w: &Window| {
+        let class = class(w);
+        system(w) && !fills(w) && w.bounds.is_some_and(|b| (b.x, b.y) == (0, 0)) && class.is_some() && lit.contains(&class)
+    };
+    // Stable: the rest keep their order, front first.
+    o.windows.sort_by_key(dark);
+}
+
 /// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
 pub(crate) fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
     let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
@@ -983,6 +1000,9 @@ impl AppOrder {
                 let (w, h) = if panel.turn % 2 == 1 { (panel.raw.1, panel.raw.0) } else { panel.raw };
                 let shown = i32::try_from(w).ok().zip(i32::try_from(h).ok());
                 self.apply_in(o, 0, shown);
+                if let Some(shown) = shown {
+                    dark_screen_last(o, shown);
+                }
             }
             None => self.apply(o, rotation),
         }
