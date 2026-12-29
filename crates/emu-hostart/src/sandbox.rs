@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(all(test, unix), all(target_os = "linux", target_arch = "x86_64")))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -215,7 +215,7 @@ impl Outside {
 
 /// A name for the test's folder that no other thread of this process gets, as two can read the same time. The time is
 /// there for a name that nobody else can take beforehand.
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(all(test, unix), all(target_os = "linux", target_arch = "x86_64")))]
 fn test_name() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
@@ -224,7 +224,7 @@ fn test_name() -> String {
 
 /// Makes a folder in `parent` that wasn't there, with the first free one of a few names. One that is there already isn't
 /// ours, so it is never used or emptied: a run that was killed may have left it, under a process id that is ours now.
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(all(test, unix), all(target_os = "linux", target_arch = "x86_64")))]
 fn fresh(parent: &Path, mut name: impl FnMut() -> String) -> Result<PathBuf> {
     const TRIES: u32 = 8;
     let mut tried = 1;
