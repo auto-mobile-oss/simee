@@ -9,7 +9,9 @@
 //! `simctl runtime match list` says which runtime build each of an Xcode's SDKs is paired with
 //! (`chosenRuntimeBuild`). A pairing to a build that isn't installed is a mismatch: on the Mac the
 //! fixtures come from, the tvOS 27.2 SDK (24K122) is paired with 24K122, but the installed tvOS
-//! 27.2 runtime is 24K150.
+//! 27.2 runtime is 24K150. A point release's SDK is different (#6022): Xcode 26.6's iOS SDK is 26.5.1
+//! (23F81a), a build Apple publishes no runtime for, and it runs on the 26.5 runtime (23F77), so the
+//! installed general runtime of the same major.minor is a `substitute`.
 //!
 //! [`stage`] holds what staging and adding a runtime decide (#867).
 
@@ -21,6 +23,8 @@ use serde_json::{Value, json};
 use sim_core::apple_runtime::{Runtime, os_of_platform, text, unix_time, version_of};
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
+
+use crate::runtime_catalog::{Arch, Catalog};
 
 /// The OS xcodes names in its headings and lines (`iOS`, `tvOS`, `watchOS`, `visionOS`).
 fn os_of_label(label: &str) -> Option<AppleOs> {
@@ -70,10 +74,11 @@ pub fn parse_matches(json: &str) -> Result<Vec<SdkMatch>, String> {
 pub enum MatchStatus {
     /// The SDK's own build is installed and chosen.
     Match,
-    /// Another installed build is chosen (simctl's default, or `match set`): it works, but isn't
-    /// the build the SDK was made with.
+    /// Another installed build is used: chosen (simctl's default, or `match set`), or of the SDK's
+    /// release where the chosen one isn't installed. It works, but isn't the build the SDK was made
+    /// with.
     Substitute,
-    /// The chosen build isn't installed (or nothing is chosen).
+    /// The chosen build isn't installed (or nothing is chosen), and no other is known to serve.
     Missing,
 }
 
@@ -97,10 +102,67 @@ pub struct MatchCheck {
     pub reason: Option<String>,
     /// A command that would fix it (simee runs none).
     pub fix: Option<String>,
+    /// The installed build that serves the SDK in place of a paired one that isn't installed.
+    pub served_by: Option<String>,
+    /// Whether Apple's catalog lists the SDK's build, when a download is the only fix left; `None`:
+    /// not asked.
+    pub published: Option<bool>,
+}
+
+/// The device types each runtime runs, by runtime identifier.
+pub type DeviceTypes = BTreeMap<String, Vec<String>>;
+
+/// `simctl list runtimes -j`: each runtime's `supportedDeviceTypes` (`simctl runtime list` has none).
+pub fn parse_device_types(json: &str) -> Result<DeviceTypes, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| format!("simctl list runtimes -j: {e}"))?;
+    let list = v.get("runtimes").and_then(Value::as_array).ok_or("simctl list runtimes -j: no `runtimes`")?;
+    Ok(list
+        .iter()
+        .filter_map(|r| {
+            let types = r.get("supportedDeviceTypes")?.as_array()?;
+            Some((text(r, "identifier")?, types.iter().filter_map(|t| text(t, "identifier")).collect()))
+        })
+        .collect())
+}
+
+/// What judging a pairing reads besides the runtimes installed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known<'a> {
+    /// `None`: couldn't be read, so no runtime is shown to be a general one.
+    pub device_types: Option<&'a DeviceTypes>,
+    /// Apple's catalog and the architecture of the Mac that would run its runtimes; `None`: not
+    /// asked, so whether a build is published isn't known.
+    pub catalog: Option<(&'a Catalog, Arch)>,
+}
+
+impl Known<'_> {
+    fn types(&self, r: &Runtime) -> Option<&Vec<String>> {
+        self.device_types?.get(&r.runtime_id).filter(|t| !t.is_empty())
+    }
+
+    /// Whether `r` serves only special hardware: its identifier names a model
+    /// (`iOS-27-2-iPhone19-4`), or it runs a single device type or only folding ones (the 27.1
+    /// runtime 24A94425 is named `iOS-27-1` and runs only the iPhone Duo). visionOS has one model, so
+    /// one type there is every device. `None`: its device types aren't known.
+    pub fn device_specific(&self, r: &Runtime) -> Option<bool> {
+        if r.device_specific() {
+            return Some(true);
+        }
+        let types = self.types(r)?;
+        Some(r.os != Some(AppleOs::VisionOs) && (types.len() == 1 || types.iter().all(|t| sim_core::duo::folds(t))))
+    }
+
+    /// The models `r` runs, for a sentence.
+    fn models(&self, r: &Runtime) -> String {
+        match self.types(r) {
+            Some(t) => t.iter().map(|t| t.rsplit('.').next().unwrap_or(t).replace('-', " ")).collect::<Vec<_>>().join(", "),
+            None => "one device model".to_owned(),
+        }
+    }
 }
 
 /// Each SDK of `matches` against the `runtimes` installed.
-pub fn check_matches(matches: &[SdkMatch], runtimes: &[Runtime]) -> Vec<MatchCheck> {
+pub fn check_matches(matches: &[SdkMatch], runtimes: &[Runtime], known: &Known) -> Vec<MatchCheck> {
     matches
         .iter()
         .map(|m| {
@@ -110,42 +172,125 @@ pub fn check_matches(matches: &[SdkMatch], runtimes: &[Runtime]) -> Vec<MatchChe
             let label = m.os.map_or("an unknown platform's", AppleOs::label);
             let wanted = m.chosen_build.as_deref().or(m.default_build.as_deref());
             let have = |b: &str| same_os.iter().any(|r| r.build == b);
+            // Another build serves only when simctl can use it.
+            let serves = |b: &str| same_os.iter().any(|r| r.build == b && ready(r));
             let (status, reason, fix) = match wanted {
                 Some(b) if have(b) && b == m.sdk_build => (MatchStatus::Match, None, None),
-                Some(b) if have(b) => (
+                Some(b) if serves(b) => (
                     MatchStatus::Substitute,
                     Some(format!("the {label} {} SDK ({}) uses runtime {b}, not its own build", m.sdk_version, m.sdk_build)),
                     None,
                 ),
-                _ => {
-                    let list = if installed.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        installed.iter().map(|(v, b)| format!("{v} ({b})")).collect::<Vec<_>>().join(", ")
-                    };
-                    let wants = wanted.map_or_else(|| "no runtime".to_owned(), |b| format!("runtime {b}"));
-                    // A device-specific runtime (`iOS-27-2-iPhone19-4`) only serves that device: never the fix.
-                    let same_version = same_os.iter().find(|r| r.version == m.sdk_version && !r.device_specific());
-                    let fix = match (same_version, m.os) {
-                        (Some(r), _) => Some(stage::command(&stage::match_set_argv(&m.sdk, &r.build))),
-                        (None, Some(os)) => {
-                            Some(format!("xcodebuild -downloadPlatform {} -buildVersion {}", download_name(os), m.sdk_build))
-                        }
-                        (None, None) => None,
-                    };
-                    (
-                        MatchStatus::Missing,
-                        Some(format!(
-                            "the {label} {} SDK ({}) is paired with {wants}, which isn't installed; installed {label} runtimes: {list}",
-                            m.sdk_version, m.sdk_build
-                        )),
-                        fix,
-                    )
-                }
+                _ => return not_installed(m, wanted, &same_os, installed, known),
             };
-            MatchCheck { sdk: m.clone(), status, installed, reason, fix }
+            MatchCheck { sdk: m.clone(), status, installed, reason, fix, served_by: None, published: None }
         })
         .collect()
+}
+
+/// Whether simctl can use `r`.
+fn ready(r: &Runtime) -> bool {
+    r.state == "Ready"
+}
+
+/// The verdict on an SDK whose paired build (`wanted`) isn't installed (or can't be used), from
+/// `same_os`, the installed runtimes of its OS, newest first.
+fn not_installed(m: &SdkMatch, wanted: Option<&str>, same_os: &[&Runtime], installed: Vec<(String, String)>, known: &Known) -> MatchCheck {
+    let label = m.os.map_or("an unknown platform's", AppleOs::label);
+    let list = if installed.is_empty() {
+        "none".to_owned()
+    } else {
+        installed.iter().map(|(v, b)| format!("{v} ({b})")).collect::<Vec<_>>().join(", ")
+    };
+    let wants = wanted.map_or_else(|| "no runtime".to_owned(), |b| format!("runtime {b}"));
+    let paired = same_os.iter().find(|r| Some(r.build.as_str()) == wanted);
+    let missing = paired.map_or_else(|| "isn't installed".to_owned(), |r| format!("simctl says is {}", r.state));
+    let mut reason = format!(
+        "the {label} {} SDK ({}) is paired with {wants}, which {missing}; installed {label} runtimes: {list}",
+        m.sdk_version, m.sdk_build
+    );
+    let sdk = version_of(&m.sdk_version);
+    // The release (27.2) is what pairs: a point release's SDK (26.5.1) runs on the 26.5 runtime.
+    let same_release: Vec<&Runtime> = same_os
+        .iter()
+        .copied()
+        .filter(|r| {
+            r.version == m.sdk_version || sdk.zip(version_of(&r.version)).is_some_and(|(a, b)| (a.major, a.minor) == (b.major, b.minor))
+        })
+        .collect();
+    let general = |r: &&&Runtime| ready(r) && known.device_specific(r) == Some(false);
+    let exact = same_release.iter().filter(|r| r.version == m.sdk_version).find(general);
+    let mut out =
+        MatchCheck { sdk: m.clone(), status: MatchStatus::Missing, installed, reason: None, fix: None, served_by: None, published: None };
+    if let Some(r) = exact {
+        out.fix = Some(stage::command(&stage::match_set_argv(&m.sdk, &r.build)));
+    } else if let Some(r) = same_release.iter().find(general) {
+        out.status = MatchStatus::Substitute;
+        out.served_by = Some(r.build.clone());
+        reason = format!(
+            "the {label} {} SDK ({}) is paired with {wants}, which {missing}; the installed {label} {} runtime ({}) is the same release and serves it",
+            m.sdk_version, m.sdk_build, r.version, r.build
+        );
+    } else {
+        // One that may serve once it can be read or used: a download would fetch what is there.
+        let mut unsure = false;
+        for r in &same_release {
+            // One device model's never serves the SDK, whatever its state.
+            if !ready(r) && known.device_specific(r) != Some(true) {
+                unsure = true;
+                reason.push_str(&format!(
+                    "; simctl says {} ({}) is {}: {}",
+                    r.version,
+                    r.build,
+                    r.state,
+                    sim_core::runtime_why::image_fix(label)
+                ));
+                continue;
+            }
+            unsure |= known.device_specific(r).is_none();
+            reason.push_str(&match known.device_specific(r) {
+                Some(_) => format!("; {} ({}) runs only {}, so pairing the SDK with it isn't offered", r.version, r.build, known.models(r)),
+                None => {
+                    format!("; which devices {} ({}) runs couldn't be read, so pairing the SDK with it isn't offered", r.version, r.build)
+                }
+            });
+        }
+        if unsure {
+            reason.push_str("; no download is offered until that is known");
+        } else if let Some(os) = m.os {
+            out.published = known.catalog.map(|(c, _)| c.lists(os, &m.sdk_build));
+            if out.published == Some(false) {
+                reason.push_str(&format!(
+                    "; Apple's runtime catalog lists no {label} build {}, so there is no download to offer",
+                    m.sdk_build
+                ));
+                if let Some((build, stability)) = known
+                    .catalog
+                    .zip(sdk)
+                    .and_then(|((c, arch), v)| c.release_build(os, v, arch))
+                    .filter(|(b, _)| !same_os.iter().any(|r| r.build == *b))
+                {
+                    reason.push_str(&format!(
+                        "; it does list {build}{} for that release (`tooling_stage` with items [\"{}:{build}\"])",
+                        stability.note(),
+                        os.as_str()
+                    ));
+                }
+            } else if known.catalog.is_some_and(|(c, arch)| !c.runs_on(os, &m.sdk_build, arch)) {
+                reason.push_str(&format!(
+                    "; Apple publishes {label} build {} for Apple silicon only, so there is no download for this Mac",
+                    m.sdk_build
+                ));
+            } else {
+                if out.published.is_none() {
+                    reason.push_str("; whether Apple publishes that build wasn't checked (`tooling_check` asks)");
+                }
+                out.fix = Some(format!("xcodebuild -downloadPlatform {} -buildVersion {}", download_name(os), m.sdk_build));
+            }
+        }
+    }
+    out.reason = Some(reason);
+    out
 }
 
 /// One simulator device (`simctl list devices -j`).
@@ -249,6 +394,8 @@ pub struct Inventory {
     pub xcodes: Vec<Xcode>,
     /// The installed runtimes, or why they couldn't be read.
     pub runtimes: Result<Vec<Runtime>, String>,
+    /// The device types each runtime runs, or why they couldn't be read.
+    pub device_types: Result<DeviceTypes, String>,
     pub sets: Vec<DeviceSet>,
     /// Whether to report sizes (`sizes: false` drops them).
     pub sizes: bool,
@@ -284,6 +431,12 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
             &[]
         }
     };
+    if let Err(e) = &inv.device_types {
+        errors.push(e.clone());
+    }
+    let known = Known { device_types: inv.device_types.as_ref().ok(), catalog: None };
+    // The runtimes that serve an SDK whose paired build isn't installed: (OS, build, SDK, Xcode).
+    let mut serving: Vec<(Option<AppleOs>, String, String, String)> = Vec::new();
     let size = |b: Option<u64>| if inv.sizes { b } else { None };
     // Every device in every listed set, with its set, and whether any set couldn't be listed.
     let mut devices: Vec<(&str, &SimDevice)> = Vec::new();
@@ -311,7 +464,10 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
         let mut sdks = Vec::new();
         match &x.matches {
             Ok(m) => {
-                for c in check_matches(m, runtimes) {
+                for c in check_matches(m, runtimes, &known) {
+                    if let Some(b) = &c.served_by {
+                        serving.push((c.sdk.os, b.clone(), c.sdk.sdk.clone(), x.id()));
+                    }
                     sdks.push(json!({"sdk": c.sdk.sdk, "status": c.status.as_str(), "runtime": c.sdk.chosen_build}));
                     if c.status != MatchStatus::Match {
                         mismatches.push(match_json(&x.id(), &c));
@@ -350,6 +506,9 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
                 }
             }
         }
+        for (_, _, sdk, xcode) in serving.iter().filter(|(os, b, ..)| *os == r.os && *b == r.build) {
+            referenced_by.push(json!({"kind": "sdk", "id": sdk, "xcode": xcode}));
+        }
         let booted: Vec<String> = on.iter().filter(|(_, d)| d.booted()).map(|(_, d)| d.udid.clone()).collect();
         let in_use = if !booted.is_empty() {
             json!(true)
@@ -372,6 +531,7 @@ pub fn inventory(inv: &Inventory, kind: Option<&str>) -> Value {
             "in_use": in_use,
             "in_use_by": booted,
             "managed": r.deletable,
+            "device_specific": known.device_specific(r),
         });
         if let Some(t) = r.last_used_unix {
             item["last_used_unix"] = json!(t);
@@ -491,6 +651,11 @@ fn mark_golden(item: &mut Value, mark: &GoldenMark, d: &SimDevice, runtimes: Opt
     }
 }
 
+/// Whether a check's answer offers a runtime download as the fix of a pairing.
+pub fn wants_download(check: &Value) -> bool {
+    check["matches"].as_array().into_iter().flatten().any(stage::is_download)
+}
+
 fn match_json(xcode: &str, c: &MatchCheck) -> Value {
     let mut v = json!({
         "xcode": xcode,
@@ -507,6 +672,15 @@ fn match_json(xcode: &str, c: &MatchCheck) -> Value {
     }
     if let Some(f) = &c.fix {
         v["fix"] = json!(f);
+    }
+    if let Some(b) = &c.served_by {
+        v["served_by"] = json!(b);
+    }
+    if let Some(p) = c.published {
+        v["published"] = json!(p);
+    }
+    if c.published.is_none() && stage::is_download(&v) {
+        v["fix_unverified"] = json!(true);
     }
     v
 }
@@ -621,8 +795,9 @@ fn dotted(v: Version) -> String {
 /// per OS the newest installed runtime against the newest downloadable one, statuses as Android's:
 /// `update`, `up_to_date`, `ahead`, `unknown`), `matches` (every SDK pairing, judged), `updates`
 /// and `mismatches` (counts). Never a downgrade: an install newer than anything offered is
-/// `ahead`. A prerelease Xcode follows prereleases; a release one, and every runtime, releases only.
-pub fn check(xcodes: &[Xcode], runtimes: &[Runtime], available: &Available) -> Value {
+/// `ahead`. With a catalog in `known`, a pairing's download is offered only for a build Apple
+/// publishes. A prerelease Xcode follows prereleases; a release one, and every runtime, releases only.
+pub fn check(xcodes: &[Xcode], runtimes: &[Runtime], available: &Available, known: &Known) -> Value {
     let (rel_x, rel_r, why) = match available {
         Available::Lists { xcodes, runtimes } => (xcodes.as_ref().ok(), runtimes.as_ref().ok(), {
             let errs: Vec<&String> = [xcodes.as_ref().err(), runtimes.as_ref().err()].into_iter().flatten().collect();
@@ -681,7 +856,7 @@ pub fn check(xcodes: &[Xcode], runtimes: &[Runtime], available: &Available) -> V
     let matches: Vec<Value> = xcodes
         .iter()
         .flat_map(|x| match &x.matches {
-            Ok(m) => check_matches(m, runtimes).iter().map(|c| match_json(&x.id(), c)).collect(),
+            Ok(m) => check_matches(m, runtimes, known).iter().map(|c| match_json(&x.id(), c)).collect(),
             Err(e) => vec![json!({"xcode": x.id(), "status": "unknown", "reason": e})],
         })
         .collect();
@@ -716,6 +891,7 @@ mod tests {
 
     // The fixtures stay with `sim_core::apple_runtime`'s own.
     const RUNTIMES: &str = include_str!("../../sim-core/testdata/simctl-runtime-list-xcode27.2.json");
+    const TYPES: &str = include_str!("../../sim-core/testdata/simctl-list-runtimes-types-xcode27.2.json");
     const MATCHES: &str = include_str!("../../sim-core/testdata/simctl-runtime-match-list-xcode27.2.json");
     const DEVICES: &str = include_str!("../../sim-core/testdata/simctl-list-devices-xcode27.2.json");
     const EMPTY_SET: &str = include_str!("../../sim-core/testdata/simctl-list-devices-empty-set-xcode27.2.json");
@@ -734,10 +910,19 @@ mod tests {
         }
     }
 
+    fn types() -> DeviceTypes {
+        parse_device_types(TYPES).expect("fixture")
+    }
+
+    fn known(types: &DeviceTypes) -> Known<'_> {
+        Known { device_types: Some(types), catalog: None }
+    }
+
     fn fixture_inventory(sizes: bool) -> Inventory {
         Inventory {
             xcodes: vec![xcode(parse_matches(MATCHES))],
             runtimes: parse_runtimes(RUNTIMES),
+            device_types: parse_device_types(TYPES),
             sets: vec![
                 DeviceSet {
                     path: "/Users/USER/Library/Developer/CoreSimulator/Devices".into(),
@@ -766,7 +951,8 @@ mod tests {
 
     #[test]
     fn the_tvos_sdk_is_paired_with_a_build_that_isnt_installed() {
-        let checks = check_matches(&parse_matches(MATCHES).expect("fixture"), &parse_runtimes(RUNTIMES).expect("fixture"));
+        let types = types();
+        let checks = check_matches(&parse_matches(MATCHES).expect("fixture"), &parse_runtimes(RUNTIMES).expect("fixture"), &known(&types));
         let by: BTreeMap<&str, MatchStatus> = checks.iter().map(|c| (c.sdk.sdk.as_str(), c.status)).collect();
         assert_eq!(
             by,
@@ -795,10 +981,12 @@ mod tests {
             default_build: Some("25N1".into()),
             chosen_build: None,
         };
-        let c = &check_matches(&[m], &[])[0];
+        let c = &check_matches(&[m], &[], &Known::default())[0];
         assert_eq!(c.status, MatchStatus::Missing);
         assert_eq!(c.fix.as_deref(), Some("xcodebuild -downloadPlatform visionOS -buildVersion 25N1"));
-        assert!(c.reason.as_deref().is_some_and(|r| r.ends_with("runtimes: none")), "{c:?}");
+        // No catalog was read, so the download is offered as one nobody checked.
+        let end = "runtimes: none; whether Apple publishes that build wasn't checked (`tooling_check` asks)";
+        assert!(c.reason.as_deref().is_some_and(|r| r.ends_with(end)), "{c:?}");
     }
 
     #[test]
@@ -968,7 +1156,7 @@ mod tests {
         let available =
             Available::Lists { xcodes: Ok(parse_xcodes_list(XCODES_LIST)), runtimes: Ok(parse_xcodes_runtimes(XCODES_RUNTIMES)) };
         let runtimes = parse_runtimes(RUNTIMES).expect("fixture");
-        let v = check(&[xcode(parse_matches(MATCHES))], &runtimes, &available);
+        let v = check(&[xcode(parse_matches(MATCHES))], &runtimes, &available, &known(&types()));
         let items = v["items"].as_array().expect("items");
         let x = &items[0];
         // 27.3 is only in beta: a release Xcode follows releases.
@@ -987,7 +1175,7 @@ mod tests {
         new.version = Some(Version::new(28, 0, 0));
         new.build = Some("28A1".into());
         let tv: Vec<Runtime> = runtimes.iter().filter(|r| r.os == Some(AppleOs::TvOs) && r.version == "26.5").cloned().collect();
-        let v = check(&[old, new], &tv, &available);
+        let v = check(&[old, new], &tv, &available, &Known::default());
         let s: Vec<&str> = v["items"].as_array().expect("items").iter().filter_map(|i| i["status"].as_str()).collect();
         assert_eq!(s, ["update", "ahead", "update"]);
         assert_eq!(v["items"][2]["fix"], "xcodebuild -downloadPlatform tvOS");
@@ -999,7 +1187,7 @@ mod tests {
         let available = Available::Lists { xcodes: Ok(parse_xcodes_list(XCODES_LIST)), runtimes: Ok(vec![]) };
         let mut beta = xcode(Ok(vec![]));
         beta.build = Some("27B5038j".into());
-        let v = check(&[beta], &[], &available);
+        let v = check(&[beta], &[], &available, &Known::default());
         assert_eq!((v["items"][0]["channel"].as_str(), v["items"][0]["status"].as_str()), (Some("prerelease"), Some("update")));
         assert_eq!(v["items"][0]["newest"]["version"], "27.3.0");
     }
@@ -1011,6 +1199,7 @@ mod tests {
             &[xcode(parse_matches(MATCHES))],
             &runtimes,
             &Available::Unavailable("xcodes isn't installed (brew install xcodes)".into()),
+            &known(&types()),
         );
         assert!(
             v["items"]
@@ -1037,7 +1226,7 @@ mod tests {
         x.app = app.into();
         x.version = Some(Version::new(27, 3, 0));
         x.build = Some(build.into());
-        let v = check(&[x], &[], &Available::Lists { xcodes: Ok(listed), runtimes: Ok(vec![]) });
+        let v = check(&[x], &[], &Available::Lists { xcodes: Ok(listed), runtimes: Ok(vec![]) }, &Known::default());
         let i = &v["items"][0];
         (i["status"].as_str().unwrap_or_default().to_owned(), i["newest"]["prerelease"].as_str().map(str::to_owned))
     }
@@ -1081,7 +1270,12 @@ mod tests {
         let rc = release((27, 3, 0), Some("Release Candidate"), "27C48");
         let mut x = xcode(Ok(vec![]));
         x.version = Some(Version::new(27, 2, 0));
-        let v = check(&[x], &[], &Available::Lists { xcodes: Ok(vec![release((27, 2, 0), None, "27B52"), rc]), runtimes: Ok(vec![]) });
+        let v = check(
+            &[x],
+            &[],
+            &Available::Lists { xcodes: Ok(vec![release((27, 2, 0), None, "27B52"), rc]), runtimes: Ok(vec![]) },
+            &Known::default(),
+        );
         assert_eq!((v["items"][0]["status"].as_str(), v["items"][0]["channel"].as_str()), (Some("up_to_date"), Some("release")));
     }
 
@@ -1120,13 +1314,168 @@ mod tests {
         let runtimes = parse_runtimes(RUNTIMES).expect("fixture");
         let mut m = parse_matches(MATCHES).expect("fixture").into_iter().find(|m| m.sdk == "iphoneos27.2").expect("ios");
         m.chosen_build = Some("24B0000".into());
-        let c = &check_matches(&[m.clone()], &runtimes)[0];
+        let types = types();
+        let c = &check_matches(&[m.clone()], &runtimes, &known(&types))[0];
         assert_eq!(c.status, MatchStatus::Missing);
         assert_eq!(c.installed[0].1, "24B91016s");
         assert_eq!(c.fix.as_deref(), Some("xcrun simctl runtime match set iphoneos27.2 24B8117"));
         // Only a device-specific runtime of the SDK's version: download the general one.
         let only: Vec<Runtime> = runtimes.into_iter().filter(|r| r.build == "24B91016s").collect();
-        let c = &check_matches(&[m], &only)[0];
+        let c = &check_matches(&[m], &only, &known(&types))[0];
         assert_eq!(c.fix.as_deref(), Some("xcodebuild -downloadPlatform iOS -buildVersion 24B8118"));
+    }
+
+    // The host of #6022: Xcode 26.6 beside 27.1, and four iOS runtimes, 27.1's only for the iPhone Duo.
+    const HOST: &str = include_str!("../testdata/pairings-xcode26.6-27.1.json");
+
+    fn host() -> (Vec<Xcode>, Vec<Runtime>, DeviceTypes) {
+        let v: Value = serde_json::from_str(HOST).expect("fixture");
+        let xcodes = v["xcodes"]
+            .as_array()
+            .expect("xcodes")
+            .iter()
+            .map(|x| Xcode {
+                app: x["app"].as_str().expect("app").into(),
+                version: x["version"].as_str().and_then(version_of),
+                build: text(x, "build"),
+                bytes: None,
+                selected: false,
+                simee: false,
+                matches: parse_matches(&x["matches"].to_string()),
+            })
+            .collect();
+        (
+            xcodes,
+            parse_runtimes(&v["runtime_list"].to_string()).expect("runtimes"),
+            parse_device_types(&v["list_runtimes"].to_string()).expect("types"),
+        )
+    }
+
+    fn host_inventory(device_types: Result<DeviceTypes, String>) -> Value {
+        let (xcodes, runtimes, _) = host();
+        let runtimes = Ok(runtimes);
+        inventory(&Inventory { xcodes, runtimes, device_types, sets: vec![], sizes: false, goldens: vec![], goldens_error: None }, None)
+    }
+
+    fn row<'a>(rows: &'a Value, sdk: &str) -> &'a Value {
+        rows.as_array().expect("rows").iter().find(|m| m["sdk"] == sdk).expect("the SDK's row")
+    }
+
+    #[test]
+    fn a_point_release_sdk_is_served_by_the_runtime_of_its_release() {
+        let inv = host_inventory(Ok(host().2));
+        let m = row(&inv["mismatches"], "iphoneos26.5");
+        assert_eq!(
+            (m["status"].as_str(), m["served_by"].as_str(), m["runtime"].as_str()),
+            (Some("substitute"), Some("23F77"), Some("23F81a"))
+        );
+        assert!(m.get("fix").is_none(), "{m}");
+        assert!(m["reason"].as_str().is_some_and(|r| r.contains("23F81a") && r.contains("26.5 runtime (23F77)")), "{m}");
+        // What serves an SDK is needed by it: a cleanup must not offer it.
+        let r = inv["items"].as_array().expect("items").iter().find(|i| i["revision"] == "23F77").expect("23F77");
+        assert_eq!(r["referenced_by"], json!([{"kind": "sdk", "id": "iphoneos26.5", "xcode": "Xcode 26.6.0 (17F113)"}]));
+        let kept = crate::apple_cleanup::runtime_kept(r, crate::apple_cleanup::Context::of(&inv));
+        assert!(kept.as_deref().is_some_and(|k| k.contains("iphoneos26.5")), "{kept:?}");
+    }
+
+    #[test]
+    fn a_runtime_for_one_device_type_is_never_the_match_set() {
+        let inv = host_inventory(Ok(host().2));
+        let m = row(&inv["mismatches"], "iphoneos27.1");
+        assert_eq!(m["status"], "missing");
+        assert!(m["reason"].as_str().is_some_and(|r| r.contains("24A94425) runs only iPhone Duo")), "{m}");
+        assert!(!inv["mismatches"].to_string().contains("match set"), "{}", inv["mismatches"]);
+        let specific = |b: &str| {
+            inv["items"].as_array().expect("items").iter().find(|i| i["revision"] == b).expect("runtime")["device_specific"].clone()
+        };
+        assert_eq!((specific("24A94425"), specific("24A434")), (json!(true), json!(false)));
+        // Two folding types are special hardware too; one visionOS type is every Vision Pro.
+        let (_, runtimes, mut types) = host();
+        let duo = runtimes.iter().find(|r| r.build == "24A94425").expect("duo");
+        let list = types.get_mut(&duo.runtime_id).expect("types");
+        list.push(list[0].clone());
+        assert_eq!(known(&types).device_specific(duo), Some(true));
+        let mut vision = runtime("xrOS-27-2", "27.2", "24N120");
+        vision.os = Some(AppleOs::VisionOs);
+        types.insert(vision.runtime_id.clone(), vec!["com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro".into()]);
+        assert_eq!(known(&types).device_specific(&vision), Some(false));
+    }
+
+    #[test]
+    fn device_types_that_cannot_be_read_offer_no_match_set_and_say_so() {
+        let inv = host_inventory(Err("simctl list runtimes -j: no answer".into()));
+        for sdk in ["iphoneos26.5", "iphoneos27.1"] {
+            let m = row(&inv["mismatches"], sdk);
+            assert_eq!(m["status"], "missing");
+            assert!(m["reason"].as_str().is_some_and(|r| r.contains("couldn't be read")), "{m}");
+            assert!(m.get("fix").is_none(), "gigabytes that may be there already: {m}");
+        }
+        assert!(!inv["mismatches"].to_string().contains("match set"));
+        assert!(inv["errors"].to_string().contains("no answer"));
+    }
+
+    #[test]
+    fn a_build_apple_does_not_publish_has_no_download_and_says_why() {
+        let (xcodes, mut runtimes, types) = host();
+        // A fresh host: no runtime of either release.
+        runtimes.retain(|r| r.build == "24A434");
+        let mut catalog = crate::runtime_catalog::parse(include_str!("../testdata/index2-pairings.plist")).expect("catalog");
+        let none = Available::Unavailable("xcodes isn't installed".into());
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::Arm64)) });
+        let m = row(&v["matches"], "iphoneos26.5");
+        assert_eq!((m["status"].as_str(), m["published"].as_bool()), (Some("missing"), Some(false)));
+        assert!(m.get("fix").is_none(), "{m}");
+        let why = m["reason"].as_str().expect("reason");
+        assert!(why.contains("lists no iOS build 23F81a") && why.contains("ios:23F77"), "{why}");
+        // The catalog's only 27.1 build is the iPhone Duo's: not pointed to.
+        let m = row(&v["matches"], "iphoneos27.1");
+        assert!(m["published"] == false && !m.to_string().contains("24A94425"), "{m}");
+        // An Intel Mac can't run 23F77, whose image is arm64's alone: not pointed to there.
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::X86_64)) });
+        let m = row(&v["matches"], "iphoneos26.5");
+        assert_eq!((m["published"].as_bool(), m.get("fix")), (Some(false), None));
+        assert!(!m.to_string().contains("23F77"), "{m}");
+        // Listed: the download stays. Not asked: it stays too, and nothing is claimed.
+        catalog.assets.iter_mut().find(|a| a.build == "24A94425").expect("27.1").build = "24A9275".into();
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::Arm64)) });
+        let m = row(&v["matches"], "iphoneos27.1");
+        assert_eq!(
+            (m["published"].as_bool(), m["fix"].as_str()),
+            (Some(true), Some("xcodebuild -downloadPlatform iOS -buildVersion 24A9275"))
+        );
+        // Listed, but not for this Mac.
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::X86_64)) });
+        let m = row(&v["matches"], "iphoneos27.1");
+        assert_eq!((m["published"].as_bool(), m.get("fix")), (Some(true), None));
+        assert!(m["reason"].as_str().is_some_and(|r| r.contains("for Apple silicon only")), "{m}");
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: None });
+        let m = row(&v["matches"], "iphoneos26.5");
+        assert!(m["fix"].is_string() && m.get("published").is_none(), "{m}");
+        assert!(m["fix_unverified"] == true && m["reason"].as_str().is_some_and(|r| r.contains("wasn't checked")), "{m}");
+        // A beta is named as one.
+        for a in catalog.assets.iter_mut().filter(|a| a.build == "23F77") {
+            a.stability = crate::runtime_catalog::Stability::Beta;
+        }
+        let v = check(&xcodes, &runtimes, &none, &Known { device_types: Some(&types), catalog: Some((&catalog, Arch::Arm64)) });
+        assert!(row(&v["matches"], "iphoneos26.5")["reason"].as_str().is_some_and(|r| r.contains("23F77 (a beta)")));
+    }
+
+    #[test]
+    fn a_runtime_simctl_cannot_use_serves_no_sdk() {
+        let (xcodes, mut runtimes, types) = host();
+        for r in runtimes.iter_mut().filter(|r| r.build == "23F77") {
+            r.state = "Unusable".into();
+        }
+        let none = Available::Unavailable("xcodes isn't installed".into());
+        let v = check(&xcodes, &runtimes, &none, &known(&types));
+        let m = row(&v["matches"], "iphoneos26.5");
+        assert_eq!((m["status"].as_str(), m.get("fix"), m.get("served_by")), (Some("missing"), None, None), "{m}");
+        assert!(m["reason"].as_str().is_some_and(|r| r.contains("is Unusable") && r.contains("restart the simulator service")), "{m}");
+        // The iPhone Duo's own runtime, unusable, holds up no download of the general one.
+        for r in runtimes.iter_mut().filter(|r| r.build == "24A94425") {
+            r.state = "Unusable".into();
+        }
+        let v = check(&xcodes, &runtimes, &none, &known(&types));
+        assert!(row(&v["matches"], "iphoneos27.1")["fix"].as_str().is_some_and(|f| f.contains("-downloadPlatform iOS")));
     }
 }

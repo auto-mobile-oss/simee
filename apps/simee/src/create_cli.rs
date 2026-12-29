@@ -86,6 +86,7 @@ pub fn create(mut params: Value, extras: Extras, call: Call, err: &mut dyn Write
                 xcode: None,
                 runtimes: vec![os.to_owned()],
                 select: false,
+                try_sudo: false,
                 platform: None,
                 api: None,
                 tag: None,

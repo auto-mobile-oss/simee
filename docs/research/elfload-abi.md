@@ -137,7 +137,7 @@ numbers show the shared files assume (from reading `src/`, not run):
 - `bionic/threads.rs` makes a host object per bionic one, sized for the Mac's; the objects' alignment differs on glibc.
 - `bionic/text.rs` names `uint64x2_t` (arm64's vector type).
 - `errno.rs` maps the Mac's numbers to Android's; on Linux the two sides share the kernel's.
-- `bionic/mod.rs`'s `sysconf` maps bionic's names to the Mac's, a table that does not apply as it is. (On x86-64 Linux, `os/linux/bionic/sysconf.rs` has since taken bionic's numbers and values from its source, #5877; likewise `sem.rs` for `sem_t` and `signal.rs` for `sigset_t` and `struct sigaction`.)
+- `bionic/mod.rs`'s `sysconf` maps bionic's names to the Mac's, a table that does not apply as it is. (On x86-64 Linux, `os/linux/bionic/sysconf.rs` has since taken bionic's numbers and values from its source, #5877; likewise `sem.rs` for `sem_t` and `signal.rs` for `sigset_t` and `struct sigaction`; `net.rs` for `struct addrinfo` and the `EAI_*`, `AI_*` and `NI_*` numbers, `jump.rs` for `sigjmp_buf`, `scan.rs` for `scanf` and `printf.rs` for the wide `printf`, #6087.)
 
 ## Regenerating
 
