@@ -1021,6 +1021,45 @@ fn control_center_is_above_the_app_and_covers_it() {
     assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(open));
 }
 
+/// An open cover sheet over an app iOS 26.5 still lists (#5850): above the app, under the keyboard a
+/// reply is typed on. One that shows nothing of its own is closed, and changes nothing.
+#[test]
+fn an_open_cover_sheet_is_between_the_app_and_the_keyboard() {
+    let with_sheet = |marker: &str, editing: bool| {
+        let mut o = with_springboard(app(vec![row(0, 800, 200)], true));
+        let mut cell = boxed(Role::Button, "Order, Ready", "sheet/cell", (24, 900, 1158, 220), vec![]);
+        cell.identifier = Some(marker.into());
+        cell.focused = editing;
+        let root = boxed(Role::Group, "", "com.apple.springboard/SBCoverSheetWindow[0]", (0, 0, 1206, 2622), vec![cell]);
+        let sheet = o.windows.last().expect("a window").clone();
+        o.windows.push(Window { class: Some("SBCoverSheetWindow".into()), root, ..sheet });
+        o
+    };
+    let id = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).into_iter().find(|w| w.0 == i).expect("listed").1;
+    let press = |o: &Observation, i: usize, n: &A11yNode| press_point(o, id(o, i), n, IPHONE_17, 0);
+
+    let mut o = with_sheet("ListCell", false);
+    let sheet = o.windows.len() - 1;
+    let place = |o: &Observation, i: usize| crate::ios_wire::window_ids(o).iter().position(|w| w.0 == i).expect("listed");
+    assert!(place(&o, sheet) < place(&o, 0), "above the app");
+    assert_eq!(press(&o, sheet, &o.windows[sheet].root.children[0]), Ok((603, 1010)));
+    let c = covered_by(press(&o, 0, &o.windows[0].root.children[0].children[0]));
+    assert_eq!(c.label.as_deref(), Some("Order, Ready"), "{c:?}");
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(sheet));
+
+    let keyboard = Window { kind: WindowKind::Keyboard, ..o.windows[0].clone() };
+    o.windows.push(keyboard);
+    assert!(place(&o, sheet + 1) < place(&o, sheet), "under the keyboard");
+
+    let mut o = with_sheet("ListCell", true);
+    assert!(crate::ios_ax::focus(&mut o.windows).is_some_and(|f| f.window == sheet && f.key.is_some()), "the reply's field");
+
+    let mut o = with_sheet("", false);
+    assert!(place(&o, 0) < place(&o, sheet), "a closed one is under the app");
+    assert!(press(&o, 0, &o.windows[0].root.children[0].children[0]).is_ok());
+    assert_eq!(crate::ios_ax::focus(&mut o.windows).map(|f| f.window), Some(0));
+}
+
 /// An iPad's context menu as iOS 27.2 draws it (#5498): its glass comes after its list, and takes no touches.
 #[test]
 fn a_menus_glass_covers_none_of_its_entries() {
