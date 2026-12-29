@@ -1910,6 +1910,27 @@ on branch `bench/hot-shaders-native`, which is not merged.
 | Warm boot, s | 7.36 | 7.36 | no clear change (-3 to +1) | 18 |
 | RSS of the process tree, MB | 2406 | 2398 | -0.3% (-0.5 to -0.2) | 18 |
 
+### Linux with KVM: the guest's log through a port (#2720)
+
+One build of emu (9cc65a896) on its own x86 board: the guest's log through its terminal, as the image has it (`EMU_GUEST_LOG=stock`), against the default, a
+virtio port. What the default changes: [android.md](android.md#what-emu-changes-in-the-android-image). The SDK emulator was not in the run. API 36
+`google_apis` x86_64, 720x1280@320, 4 vCPUs and 2 GB, no GPU, each boot the first of a new clone of a golden, 2026-12-29 UTC. 92 pairs: 15 or 16 on each of 6
+`ubuntu-24.04` runners (4 vCPUs; 3 with an EPYC 7763, 2 Xeon 6975P-C, 1 EPYC 9V74), the order rotating with a third arm that keeps no log. No boot failed and no
+pair was dropped. "Quiet" is when emu uses under half a core over the next 4 s.
+[Run 52421030032](https://github.com/auto-mobile-oss/simee/actions/runs/52421030032), by `scripts/ci/post-boot-arms.sh` on branch `bench/log-port`, which is not
+merged.
+
+| Measure | Terminal | Port | Change (95% interval) | Pairs |
+| --- | --- | --- | --- | --- |
+| Start to `boot_completed`, s | 6.20 | 6.10 | -1.8% (-2.2 to -1.4) | 92 |
+| `boot_completed` to quiet, s | 16.55 | 13.96 | -7.4% (-9.1 to -5.8) | 92 |
+| emu's CPU, first 40 s after the boot, CPU-s | 61.4 | 54.6 | -7.0% (-8.3 to -5.7) | 92 |
+| The guest's processes, same 40 s, CPU-s | 48.1 | 43.2 | -8.3% (-9.7 to -6.8) | 92 |
+| The guest's `logcat`, same 40 s, CPU-s | 3.60 | 0.22 | -94% (-94.3 to -93.9) | 92 |
+| lavapipe's drawing threads, same 40 s, CPU-s | 6.04 | 5.80 | no clear change (-2.0 to +6.5) | 92 |
+
+With no log at all, the time to quiet changed by -8.8% (-10.4 to -7.3) and emu's CPU by -7.9% (-9.0 to -6.8).
+
 ### Linux with KVM: Android's graphics driver sleeps while it waits (#5470)
 
 One build of emu (dd99aad09) on its own x86 board: the driver's waits as the image ships them (`EMU_GUEST_WAITS=stock`), against the default. What the

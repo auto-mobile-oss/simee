@@ -175,7 +175,8 @@ With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same bu
 A line of a stack trace is four such stops. On API 31 and later, when there is a log stream, emu gives the guest a plain virtio port, number 11, and changes the service's line in
 `/vendor/etc/init/hw/init.ranchu.rc` to write there. The port takes an entry of any number of lines whole, and nothing waits for it. The new line has the path of the modem's port, which the guest
 publishes, with a `1` after it; where that isn't published it is `/dev/hvc1` again. It takes its room from the file's comments, and an image whose file can't be read or has another line keeps it (`emu_avd::log_port`). `EMU_GUEST_LOG=stock` turns it off.
-NUMBERS_HERE
+On x86_64 Linux without a GPU, a new API 36 `google_apis` device is quiet 1.2 s sooner after its boot and costs emu 4.5 CPU-seconds less in its first 40 s,
+close to what it saves to keep no log at all ([benchmarks.md](benchmarks.md#linux-with-kvm-the-guests-log-through-a-port-2720)). A Mac isn't measured.
 
 **The rest**, each where it is described: longer timeouts on an emulated CPU, by a file added to the ramdisk and, on API 37.2, one byte
 of `/vendor/build.prop` ([software mode](#software-mode-linux-without-kvm)), the
@@ -3608,6 +3609,19 @@ SurfaceFlinger (0.13). None of the work the issue suspected shows up: no `dex2oa
 dexopt doesn't run in the tail), the media provider under 0.35 CPU-s, no package scan. The older
 "20-90 s at 100-200%" in [farm-android.md](farm-android.md#settled-and-the-benchmark) is from a
 loaded Linux host and an older build.
+
+**On x86_64 Linux without a GPU** (2026-12-28, GitHub's `ubuntu-24.04` runners with KVM, API 36 `google_apis`, 4 vCPUs, 720x1280, each arm a new clone of a golden in every
+round; quiet: emu under half a core over the next 4 s). With 2 GB and the log as it was, emu is quiet a median 12.9 s after `boot_completed`. Paired changes with twice
+their standard error, 63 rounds on 6 runners ([run](https://github.com/auto-mobile-oss/simee/actions/runs/52404475773)):
+
+| Change | Quiet, s | emu's CPU in the first 40 s, CPU-s |
+|---|---|---|
+| 2.5 GB of memory | -0.71 ± 0.23 | -2.41 ± 0.49 |
+| 3 GB of memory | -1.26 ± 0.25 | -4.45 ± 0.55 |
+| no log | -0.87 ± 0.23 | -3.22 ± 0.53 |
+
+The log was the part that could go without giving something up: it now leaves through a port instead of a terminal
+([the log's own port](#what-emu-changes-in-the-android-image)). The default stays at 2 GB, as more memory is a cost for every device on the host; `-memory 3072` buys the time back.
 
 Each top job, and what was done:
 
