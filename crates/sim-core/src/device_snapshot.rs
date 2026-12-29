@@ -96,6 +96,7 @@ impl Manifest {
             captured_unix: self.time_ms / 1000,
             apps: self.installed.iter().cloned().collect(),
             settings: self.settings.clone(),
+            files: None,
         };
         let mut plan = device_baseline::plan(&was, now, &Keep { apps: BTreeSet::new(), driver: true });
         plan.put.retain(|r| !is_denied(&r.key));

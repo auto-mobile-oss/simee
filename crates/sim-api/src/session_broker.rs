@@ -681,6 +681,7 @@ fn open_session(
     };
     let mut tried = Vec::new();
     loop {
+        let looked_ms = sim_host::farm::now_ms();
         let (code, why, devices, another) = match attempt(t, &opening, &mut turn, &mut tried) {
             Ok(opened) => return Ok(opened),
             Err(Halt::Refused(refusal)) => return Err(refusal),
@@ -689,7 +690,7 @@ fn open_session(
         if !turn.waits() {
             return Err(refuse(code, why));
         }
-        turn.waiting(code, devices, another);
+        turn.waiting(code, devices, another.then_some(looked_ms));
         crate::progress::call_progress(&format!("waiting for a device: {why}"));
         std::thread::sleep(queue::LOOK_AGAIN.min(std::time::Duration::from_millis(deadline.left_ms())));
         if crate::progress::call_canceled() {
@@ -726,6 +727,16 @@ struct Look {
     baselines: BTreeMap<String, Baseline>,
     /// The devices open sessions have.
     open_devices: Vec<String>,
+    /// Those that opens under way are making or booting, by id or name.
+    in_places: Vec<String>,
+}
+
+impl Look {
+    /// Whether another session has `d`, or is being given it: no lease says the latter yet.
+    fn taken(&self, d: &Listed) -> bool {
+        let is = |id: &String| d.id.eq_ignore_ascii_case(id) || d.row["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(id));
+        self.open_devices.contains(&d.id) || self.in_places.iter().any(is)
+    }
 }
 
 fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_>) -> Result<Look, String> {
@@ -735,6 +746,10 @@ fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_
     };
     let (kept, devices): (Vec<Listed>, Vec<Listed>) =
         list_devices(t, req.platform)?.into_iter().filter(|d| within.may_take(&d.id)).partition(|d| is_golden(d, &goldens));
+    // After the devices and before any lease is asked for: a device made for a session is in its open's
+    // place before it is listed, and the place lasts until the lease is taken (#5960). A book that can't
+    // be read holds nothing: the lease still decides.
+    let in_places = crate::places::of_sessions(&crate::places::book(&store.state)).unwrap_or_default();
     let records = store.read()?;
     let open_devices = in_sessions(&records).into_iter().map(str::to_owned).collect();
     // The rows name a runtime, not its release: that is read only when the requirement asks for one.
@@ -777,7 +792,7 @@ fn look(t: &mut dyn Methods, store: &Store, req: &Requirement, within: Within<'_
         .as_ref()
         .and_then(|g| kept.iter().find(|d| g.golden.as_ref() == Some(&d.id)))
         .and_then(|d| d.row["form_factor"].as_str().and_then(FormFactor::parse));
-    Ok(Look { want, runtimes, matches, golden, golden_form_factor, baselines, open_devices })
+    Ok(Look { want, runtimes, matches, golden, golden_form_factor, baselines, open_devices, in_places })
 }
 
 /// The order an open takes devices in: a pool's idle ones, the longest idle first, then the booted
@@ -866,7 +881,7 @@ fn make(
     turn: &mut Turn,
     look: &Look,
     what: Another,
-    mut place: place::Place,
+    mut place: crate::places::Place,
 ) -> Result<Value, NotMade> {
     let deadline = open.deadline;
     let failed = |refusal: String| NotMade { refusal, device: deadline.left_ms() > 0 && !crate::progress::call_canceled() };
@@ -874,6 +889,8 @@ fn make(
     ready.phases.admission_wait_ms = turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
     turn.took(None, true);
     let started = deadline.now();
+    // Before the device is there: whoever lists it finds it taken.
+    place.is_for(open.session);
     let made = match &what {
         Another::Clone(golden) => state::clone(t, golden, open.session).map_err(failed)?,
         Another::New(plan) => prepare::create(t, open.req.platform, plan, open.session).map_err(failed)?,
@@ -915,25 +932,23 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         });
     }
     // A place for one more boot, behind the boots queued ahead.
-    let place = |t: &mut dyn Methods, form_factor: Option<FormFactor>| match &ahead.boots {
+    let place = |t: &mut dyn Methods, form_factor: Option<FormFactor>, device: Option<&str>| match &ahead.boots {
         Some(why) => Err(place::Held { verdict: Verdict::Hold, by: Some(why.clone()) }),
-        None => place::take(t, &open.store.state, place::Kind { platform: req.platform, form_factor }),
+        None => place::take(t, &open.store.state, place::Kind { platform: req.platform, form_factor }, device),
     };
     let wait_ms = |turn: &Turn| turn.waits().then(|| deadline.now().saturating_sub(open.started_at_ms));
     let mut look = look(t, open.store, req, open.within)?;
     if look.matches.is_empty() {
         may_make(open.within, open.make)?;
         let what = first_of(t, &look)?;
-        let place = place(t, what.form_factor(&look))
+        let place = place(t, what.form_factor(&look), None)
             .map_err(|held| host_busy(held.verdict, &held.by.into_iter().collect::<Vec<_>>(), Vec::new()))?;
         return Ok(make(t, open, turn, &look, what, place).map_err(|not| not.refusal)?);
     }
     let mut baselines = std::mem::take(&mut look.baselines);
     let matches = &look.matches;
-    let mut candidates: Vec<&Listed> = matches
-        .iter()
-        .filter(|d| !look.open_devices.contains(&d.id) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id))
-        .collect();
+    let mut candidates: Vec<&Listed> =
+        matches.iter().filter(|d| !look.taken(d) && !ahead.devices.contains(&d.id) && !tried.iter().any(|x| x.id == d.id)).collect();
     order(&mut candidates, &open.store.state, req.platform);
     let mut verdict = Verdict::Admit;
     let mut reasons: Vec<String> = tried.iter().map(|x| x.why.clone()).collect();
@@ -946,11 +961,8 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
         }
         let mut booting = None;
         if !d.booted {
-            match place(t, d.row["form_factor"].as_str().and_then(FormFactor::parse)) {
-                Ok(mut place) => {
-                    place.is_for(&d.id);
-                    booting = Some(place);
-                }
+            match place(t, d.row["form_factor"].as_str().and_then(FormFactor::parse), Some(&d.id)) {
+                Ok(place) => booting = Some(place),
                 Err(held) => {
                     verdict = held.verdict;
                     reasons.extend(held.by);
@@ -994,7 +1006,7 @@ fn attempt(t: &mut dyn Methods, open: &Opening<'_>, turn: &mut Turn, tried: &mut
                 room_only = true;
                 reasons.push("no other is made: a session ahead waits for the host's room to make one".into());
             }
-            Ok(what) => match place(t, what.form_factor(&look)) {
+            Ok(what) => match place(t, what.form_factor(&look), None) {
                 Ok(place) => match make(t, open, turn, &look, what, place) {
                     Ok(opened) => return Ok(opened),
                     Err(NotMade { refusal, device: false }) => return Err(refusal.into()),
@@ -1356,7 +1368,7 @@ fn finish(
     };
     // The apps the open put there: a reset without a baseline, or one whose baseline is later than
     // them, leaves them behind.
-    let apps_left = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
+    let (apps_gone, apps_left) = prepare::remove_apps(t, &record.device, &record.owner, &record.installed);
     // `reset` ran and says what it couldn't put back.
     let reason = if record.remote.is_some() { Some(Reason::Remote) } else { Reason::of(&reset, !apps_left.is_empty()) };
     let unclean = reset.as_ref().ok().filter(|r| r["clean"] == false).map(|r| json!({"missing": r["missing"], "failed": r["failed"]}));
@@ -1405,6 +1417,9 @@ fn finish(
     if let Some(reason) = reason {
         end["reset_reason"] = json!(reason.as_str());
     }
+    if record.remote.is_none() {
+        took_away(&mut end, reset.as_ref().unwrap_or(&Value::Null), apps_gone);
+    }
     if let Some(unclean) = unclean {
         end["reset_left"] = unclean;
     }
@@ -1424,6 +1439,20 @@ fn finish(
     })?;
     store.live.remove(session);
     closed.as_ref().map(record_json).ok_or_else(|| format!("session `{session}` vanished from the store"))
+}
+
+/// What the close took off the device, so its caller needn't ask a device that is no longer its own (#5587): the
+/// reset's lists, with the apps the open installed that went after it.
+fn took_away(end: &mut Value, reset: &Value, apps_gone: Vec<String>) {
+    let mut uninstalled: Vec<Value> = reset["uninstalled"].as_array().cloned().unwrap_or_default();
+    uninstalled.extend(apps_gone.into_iter().map(Value::from));
+    end["uninstalled"] = json!(uninstalled);
+    // `files_removed: null`: nothing to compare with (no names in the baseline, or no listing now), so files may be left.
+    for list in ["cleared", "failed", "files_removed"] {
+        if let Some(value) = reset.get(list) {
+            end[list] = value.clone();
+        }
+    }
 }
 
 fn no_session(session: &str) -> String {

@@ -89,6 +89,17 @@ pub(crate) fn refuse_ios_album(p: &Value) -> Result<(), String> {
     }
 }
 
+/// Whether `p.replace` asks for a file of the same name to be overwritten (#5585).
+pub(crate) fn replace(p: &Value) -> Result<bool, String> {
+    Ok(crate::params::opt_bool(p, "replace")?.unwrap_or(false))
+}
+
+/// iOS refuses `replace`: Photos has no file names to go by, and the Files app's folder isn't swept yet.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn refuse_ios_replace(p: &Value) -> Result<(), String> {
+    if replace(p)? { Err("`replace` is Android's: on iOS a file added again is another item".into()) } else { Ok(()) }
+}
+
 /// The album `p.album` names, or the default.
 pub(crate) fn album(p: &Value) -> Result<String, String> {
     media::album(str_param(p, "album"))
@@ -130,7 +141,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
     let files = host_files(p, Platform::Android, known)?;
     let album = album(p)?;
     let adb = d.adb(android)?;
-    add(&adb, known, &files, &album, &HostClock)
+    add(&adb, known, &files, &album, replace(p)?, &HostClock)
 }
 
 /// The device's API level: the AVD's image's, else the guest's own `ro.build.version.sdk`.
@@ -145,6 +156,8 @@ pub(crate) fn api_level(sh: &impl Shell, known: Option<u32>) -> Result<u32, Stri
 
 /// One file on its way into shared storage.
 pub(crate) struct Placed {
+    /// It took the place of a file of that name (`replace`).
+    pub replaced: bool,
     /// What the call reports of the host file.
     pub described: Value,
     pub name: String,
@@ -155,22 +168,32 @@ pub(crate) struct Placed {
 
 /// Pushes each `(host path, description)` of `files` into `dir` (under `/sdcard`) under a safe
 /// name that replaces nothing already there (`/sdcard` ignores case), scans each and waits for the
-/// media store to list them: what was placed, and the commands that ran. `add_media` and
+/// media store to list them: what was placed, and the commands that ran. With `replace` a file of
+/// the same name is overwritten instead, though never one this call put there. `add_media` and
 /// `add_files` both put files here.
 pub(crate) fn place(
     t: &impl Target,
     api: u32,
     dir: &str,
     files: &[(&Path, Value)],
+    replace: bool,
     clock: &dyn Clock,
 ) -> Result<(Vec<Placed>, Vec<String>), String> {
     let mut commands = Vec::new();
-    let (listed, _) = t.run(&cmd::list(dir))?;
-    let mut taken = media::parse_list(&listed);
+    let (listed, _) = t.run(&if replace { cmd::list_marked(dir) } else { cmd::list(dir) })?;
+    // The files a name given here may overwrite: with `replace` those that were there, but no folder.
+    let (mut taken, mut there) = (media::parse_list(&listed), std::collections::HashSet::new());
+    if replace {
+        there = taken.iter().filter(|name| !name.ends_with('/')).cloned().collect();
+        taken = taken.iter().map(|name| name.trim_end_matches('/').to_owned()).collect();
+    }
     let mut added: Vec<Placed> = Vec::new();
     for (path, described) in files {
         let fallback = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = media::unique_name(&media::safe_name(&fallback), &mut taken);
+        let name = media::safe_name(&fallback);
+        // Once: a second file of that name in the call gets a number no file has.
+        let replaced = there.remove(&name.to_ascii_lowercase());
+        let name = if replaced { name } else { media::unique_name(&name, &mut taken) };
         let remote = format!("{dir}/{name}");
         t.push(path, &remote).map_err(|e| partial(&added, e))?;
         commands.push(format!("adb push {} {remote}", path.display()));
@@ -179,7 +202,7 @@ pub(crate) fn place(
         let (line, taken) = t.scan(api, &remote)?;
         commands.push(line.clone());
         let scanned_by = taken.then_some(line);
-        added.push(Placed { described: described.clone(), name, remote, scanned_by, uri: None });
+        added.push(Placed { replaced, described: described.clone(), name, remote, scanned_by, uri: None });
     }
     // From API 30 the provider also indexes what is written to shared storage when it is closed:
     // the store is the judge of whether pickers see a file, whether or not a scan was taken.
@@ -212,7 +235,14 @@ pub(crate) fn index_note(added: &[Placed], listed: String) -> String {
 }
 
 /// Pushes `files` into `album`, scans each and waits for the media store to list them.
-pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album: &str, clock: &dyn Clock) -> Result<Value, String> {
+pub(crate) fn add(
+    t: &impl Target,
+    known: Option<u32>,
+    files: &[HostFile],
+    album: &str,
+    replace: bool,
+    clock: &dyn Clock,
+) -> Result<Value, String> {
     let api = api_level(t, known)?;
     if known.is_none() {
         // The AVD didn't say: the formats are checked again against the guest's own level.
@@ -222,7 +252,7 @@ pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album
     }
     let dir = media::album_dir(album);
     let described: Vec<(&Path, Value)> = files.iter().map(|f| (f.path.as_path(), describe(f))).collect();
-    let (added, commands) = place(t, api, &dir, &described, clock)?;
+    let (added, commands) = place(t, api, &dir, &described, replace, clock)?;
     let note = index_note(&added, format!("each file is in the media store's {album} album under /sdcard/DCIM; photo pickers list it"));
     Ok(json!({
         "added": added.iter().map(entry).collect::<Vec<_>>(),
@@ -236,6 +266,9 @@ pub(crate) fn add(t: &impl Target, known: Option<u32>, files: &[HostFile], album
 pub(crate) fn entry(a: &Placed) -> Value {
     let mut v = a.described.clone();
     v["name"] = json!(a.name);
+    if a.replaced {
+        v["replaced"] = json!(true);
+    }
     v["device_path"] = json!(a.remote);
     v["scan"] = json!(a.scanned_by);
     v["uri"] = json!(a.uri);
@@ -317,10 +350,11 @@ mod tests {
             };
             Ok(match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["getprop", "ro.build.version.sdk"] => (format!("{}\n", self.sdk), Some(0)),
-                ["ls", "-1", dir] => {
+                ["ls", flags @ ("-1" | "-1p"), dir] => {
                     let prefix = format!("{dir}/");
-                    let names: Vec<String> =
-                        self.files.borrow().keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned)).collect();
+                    // A key that ends in `/` is a folder; only `-p` marks it.
+                    let shown = |k: &str| if *flags == "-1p" { k.to_owned() } else { k.trim_end_matches('/').to_owned() };
+                    let names: Vec<String> = self.files.borrow().keys().filter_map(|k| k.strip_prefix(&prefix).map(shown)).collect();
                     if names.is_empty() {
                         (format!("ls: {dir}: No such file or directory\n"), Some(1))
                     } else {
@@ -401,7 +435,7 @@ mod tests {
 
     fn go(g: &Guest, known: Option<u32>, p: Value) -> Result<Value, String> {
         let files = host_files(&p, Platform::Android, known.or(Some(g.sdk)))?;
-        add(g, known, &files, &album(&p)?, &Fake::default())
+        add(g, known, &files, &album(&p)?, replace(&p)?, &Fake::default())
     }
 
     #[test]
@@ -493,6 +527,34 @@ mod tests {
     }
 
     #[test]
+    fn replace_overwrites_a_file_of_the_same_name_but_never_this_calls_own() {
+        let f = Files::new("replace");
+        let a = f.put("a.jpg", JPEG);
+        let g = Guest { sdk: 34, ..Guest::default() };
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a.jpg".into(), b"theirs".to_vec());
+        let r = go(&g, Some(34), json!({"paths": [&a, &a], "replace": true})).expect("add");
+        let names: Vec<(&str, bool)> =
+            r["added"].as_array().expect("added").iter().map(|e| (e["name"].as_str().expect("name"), e["replaced"] == true)).collect();
+        assert_eq!(names, [("a.jpg", true), ("a-2.jpg", false)]);
+        assert_eq!(g.files.borrow().get("/sdcard/DCIM/simee/a.jpg").map(Vec::as_slice), Some(JPEG));
+        // Two of one name in a call: the second gets a number that no file on the device has.
+        let twin = f.0.join("twin");
+        std::fs::create_dir_all(&twin).expect("dir");
+        std::fs::write(twin.join("a.jpg"), JPEG).expect("file");
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/a-2.jpg".into(), Vec::new());
+        let r = go(&g, Some(34), json!({"paths": [&a, twin.join("a.jpg")], "replace": true})).expect("add");
+        let got: Vec<_> = r["added"].as_array().expect("added").iter().map(|a| (a["name"].clone(), a["replaced"].clone())).collect();
+        assert_eq!(got, [(json!("a.jpg"), json!(true)), (json!("a-3.jpg"), Value::Null)], "{r}");
+        // A folder of that name keeps it.
+        let b = f.put("b.jpg", JPEG);
+        g.files.borrow_mut().insert("/sdcard/DCIM/simee/b.jpg/".into(), Vec::new());
+        let r = go(&g, Some(34), json!({"paths": [&b], "replace": true})).expect("add");
+        assert_eq!((&r["added"][0]["name"], &r["added"][0]["replaced"]), (&json!("b-2.jpg"), &Value::Null), "{r}");
+        assert!(go(&g, Some(34), json!({"paths": [&a], "replace": "yes"})).is_err());
+        assert!(refuse_ios_replace(&json!({"replace": true})).is_err() && refuse_ios_replace(&json!({})).is_ok());
+    }
+
+    #[test]
     fn a_file_the_store_never_lists_is_reported_not_hidden() {
         let f = Files::new("never");
         let a = f.put("a.jpg", JPEG);
@@ -542,7 +604,7 @@ mod tests {
         // The guest's own level is the judge when the AVD doesn't say.
         let g = Guest { sdk: 27, ..Guest::default() };
         let files = host_files(&json!({"paths": [&heic]}), Platform::Android, None).expect("unknown level");
-        assert!(add(&g, None, &files, "simee", &Fake::default()).expect_err("27").contains("API 27"));
+        assert!(add(&g, None, &files, "simee", false, &Fake::default()).expect_err("27").contains("API 27"));
         assert!(g.files.borrow().is_empty());
     }
 
@@ -586,7 +648,7 @@ esac"#,
             native: None,
         };
         let files = host_files(&json!({"paths": [a]}), Platform::Android, Some(34)).expect("files");
-        let r = add(&adb, Some(34), &files, "simee", &Fake::default()).expect("add");
+        let r = add(&adb, Some(34), &files, "simee", false, &Fake::default()).expect("add");
         assert_eq!(r["added"][0]["device_path"], "/sdcard/DCIM/simee/a_b.jpg", "{r}");
         assert_eq!(r["added"][0]["uri"], "content://media/external/file/5", "{r}");
         assert_eq!(std::fs::read(root.join("sd/sdcard/DCIM/simee/a_b.jpg")).expect("pushed"), JPEG);
