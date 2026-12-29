@@ -1714,6 +1714,8 @@ AutoMobile leaves it out: `act` there answers `stale`. Limits:
   window context is drawn at a few points of each. A window that can't be told (three of one size, two of
   them covered) is left out and `errors` says so.
 - A window of an app that isn't drawn (closed to the switcher) is left out, on every iOS device.
+- An app whose windows are parked at the screen's edges, as Home does in Windowed Apps, is left out without an error (#5929):
+  the home screen is in front. The parked window's card stays an element of SpringBoard's window.
 - What one background window covers of another stays in the frame.
 - An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
   window.

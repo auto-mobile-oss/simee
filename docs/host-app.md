@@ -142,6 +142,17 @@ animation that never stops is given 1.5.
 A step that can't be done ends the run, and the ones after it are not in the answer. Every step says what the
 window's texts are, which activity is on top and whether the app went `home`.
 
+## Later starts
+
+Where an APK's code is packed so that Android's runtime can't map it, `host_app` starts from a copy it keeps under
+`simee/host-art/host-app/apks` in the SDK. The runtime checks every byte of an app's code when it opens it. Once it has
+done that for such a copy, simee leaves a note beside it (`.dm`), and later starts skip that pass, as a phone does it once,
+when it installs the app. Each class is still verified when it is first used.
+
+The note holds for that copy and that version of the runtime only: if the copy, the note or the runtime changed, all of
+the code is checked again. Changes are told by the copy's size, inode, times and the checksums its directory lists, not by
+reading it whole, so damage to the disk that changes none of them goes unnoticed. An APK used where it is gets no note.
+
 ## What stood in for the system
 
 `stood_in` lists what got only a default answer, at the start and then for the step that used it first:
