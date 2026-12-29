@@ -8,7 +8,15 @@ Run 52412950711: not met, 0.76 and 0.70.
 This one asks why, by what was written before it ran. LOAD is four shell loops at once, which no guest makes serial, so its gain is the CPU's own.
 - KVM's boots gain no more than soft's, and LOAD gains as much on soft as in QEMU: a boot has no more to give to a faster CPU.
 - LOAD gains less on soft than in QEMU: translated code loses more where vCPUs share a core or a cache, and that is ours to fix.
-- KVM's boots gain clearly more than soft's: something of ours is serial, and THREADS (each thread's time on a CPU, and waiting for one) says where."""
+- KVM's boots gain clearly more than soft's: something of ours is serial, and THREADS (each thread's time on a CPU, and waiting for one) says where.
+Run 52428891405: KVM's boots gain less than soft's (first 1.36 and 1.54, soft over KVM 1.13, 1.05 to 1.21). LOAD said nothing: the guest's shell counts in 32 bits.
+
+`load` measures LOAD again, its times subtracted here. By what was written before it ran, of a ratio's geometric mean and 95% interval:
+- LOAD's gain, soft's over QEMU's: as much when the interval's lower end is 0.95 or more, less when the mean is below 0.95, else undecided.
+- SHARE is the time of two loops on one core's two hardware threads over that on two cores. Soft's over KVM's 1.05 or less at the interval's upper end:
+  what translated code loses on a shared core is what any code loses there, and QEMU gains more because its code leaves more of a core idle.
+  A mean above 1.05: ours loses more than native code, and that is ours to fix. Else undecided.
+Neither changes the rule above, or that it isn't met."""
 
 import math
 import os
@@ -52,17 +60,48 @@ def threads(pid):
     return f"all {sum(g[0] for g in got):.1f}+{sum(g[1] for g in got):.1f} " + " ".join(f"{c.replace(' ', '_')}={a:.1f}+{b:.1f}" for a, b, c in got[:9])
 
 
-def load():
-    """Four loops at once, in ms by the guest's clock; the least of three."""
-    adb = os.environ["ANDROID_HOME"] + "/platform-tools/adb"
+def load(loops=4):
+    """So many loops at once, in ms by the guest's clock; the least of three."""
+    adb = [os.environ["ANDROID_HOME"] + "/platform-tools/adb", "-s", "emulator-5554"]
     one = "(i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done) &"
-    said = subprocess.run([adb, "-s", "emulator-5554", "shell", f"for n in 1 2 3; do a=$(date +%s%N); {one * 4} wait; b=$(date +%s%N); echo $(((b-a)/1000000)); done"],
-                          capture_output=True, text=True, timeout=600)
-    times = [int(x) for x in said.stdout.split()]
-    if len(times) != 3:
+    subprocess.run(adb + ["wait-for-device"], check=True, timeout=300)
+    # The times are subtracted here: the guest's shell counts in 32 bits.
+    said = subprocess.run(adb + ["shell", f"for n in 1 2 3; do date +%s%N; {one * loops} wait; date +%s%N; done"], capture_output=True, text=True, timeout=1200)
+    at = [int(x) for x in said.stdout.split()]
+    if len(at) != 6:
         print("LOAD failed", said, flush=True)
         return None
+    times = [(b - a) / 1e6 for a, b in zip(at[::2], at[1::2])]
+    assert min(times) > 0, times
     return min(times)
+
+
+def pin(pid, cpus):
+    """Every thread of emu and of what it started, on these CPUs."""
+    rows = [r.split() for r in subprocess.run(["ps", "-eo", "pid,ppid"], capture_output=True, text=True).stdout.splitlines()[1:]]
+    below = {str(pid)}
+    for _ in range(4):
+        below |= {a for a, b in rows if b in below}
+    for d in below:
+        subprocess.run(["taskset", "-a", "-p", "-c", ",".join(map(str, cpus)), d], stdout=subprocess.DEVNULL)
+
+
+def loads(pid, cores):
+    """ms by name: four loops, and with 4 vCPUs also one, and two on one core and on two."""
+    got = {"load": load()}
+    if cores == 4:
+        every = sorted(os.sched_getaffinity(0))
+        cpu = [sorted(int(x) for x in re.split("[,-]", Path(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list").read_text().strip())) for c in every]
+        pairs = sorted({tuple(c) for c in cpu})
+        got["one"] = load(1)
+        if len(pairs) == 2 and all(len(p) == 2 for p in pairs):
+            for name, cpus in (("shared", pairs[0]), ("apart", (pairs[0][0], pairs[1][0])), ("shared2", pairs[1]), ("apart2", (pairs[0][1], pairs[1][1]))):
+                pin(pid, cpus)
+                got[name] = load(2)
+            pin(pid, every)
+        else:
+            print("PAIRS", pairs, flush=True)
+    return got
 
 
 def stat():
@@ -85,13 +124,13 @@ def boot(emu, cpu, cores, log, loaded):
             break
         time.sleep(0.25)
     all1, steal1 = stat()
-    said, ms = (threads(p.pid), None) if took else ("", None)
+    said, ms = (threads(p.pid), {}) if took else ("", {})
     right = p.poll() is None and qemu_below(p.pid) == (cpu == "qemu")
     if p.poll() is None:
         # What a boot starts is over by then.
         time.sleep(45 if took and loaded else 10)
         if took and loaded:
-            ms = load()
+            ms = loads(p.pid, cores)
         p.send_signal(signal.SIGINT)
         try:
             p.wait(120)
@@ -102,27 +141,27 @@ def boot(emu, cpu, cores, log, loaded):
     return took, 100 * (steal1 - steal0) / max(all1 - all0, 1), said, ms
 
 
-def measure(emu, runner, rounds):
+def measure(emu, runner, rounds, loaded=("second",)):
     avd = Path(os.environ["ANDROID_AVD_HOME"])
     for n in range(rounds):
         k = (2 * runner + n) % 6
         for cpu, cores in ARMS[k:] + ARMS[:k]:
             shutil.rmtree(avd / "bench.avd", ignore_errors=True)
             subprocess.run(["cp", "-r", "--sparse=always", avd / "bench.virgin", avd / "bench.avd"], check=True)
-            for which in ("first", "second"):
+            for which in ("first", "second") if "second" in loaded else loaded:
                 time.sleep(5)
-                took, steal, said, ms = boot(emu, cpu, cores, f"out/{n}-{cpu}{cores}-{which}.log", which == "second")
+                took, steal, said, ms = boot(emu, cpu, cores, f"out/{n}-{cpu}{cores}-{which}.log", which in loaded)
                 print(f"BOOT\t{runner}\t{n}\t{cpu}\t{cores}\t{which}\t{took and round(took, 1)}\tsteal {steal:.1f} %", flush=True)
                 print(f"THREADS\t{runner}\t{n}\t{cpu}\t{cores}\t{which}\t{said}", flush=True)
-                if which == "second":
-                    print(f"BOOT\t{runner}\t{n}\t{cpu}\t{cores}\tload\t{ms}\tms", flush=True)
+                for name, t in ms.items():
+                    print(f"BOOT\t{runner}\t{n}\t{cpu}\t{cores}\t{name}\t{t and round(t, 1)}\tms", flush=True)
 
 
 def table(lines):
     got = {}
     for m in re.finditer(r"BOOT\t(\d+)\t(\d+)\t(\w+)\t(\d)\t(\w+)\t([\d.]+|None)", lines):
         got[m[5], m[1], m[2], m[3], m[4]] = None if m[6] == "None" else float(m[6])
-    for which, other in [(w, o) for w in ("first", "second", "load") for o in ("qemu", "kvm")]:
+    for which, other in [(w, o) for w in ("first", "second", "load") for o in ("qemu", "kvm") if any(k[0] == w for k in got)]:
         ratios, gains = [], {"soft": [], other: []}
         for r, n in sorted({k[1:3] for k in got}):
             t = {(c, v): got.get((which, r, n, c, v)) for c in gains for v in "14"}
@@ -134,15 +173,35 @@ def table(lines):
                 gains[c].append(g[c])
             ratios.append(math.log(g["soft"] / g[other]))
         k = len(ratios)
+        if k < 2:
+            print(which, other, "too few rounds")
+            continue
         mean = sum(ratios) / k
         half = T95[k] * math.sqrt(sum((x - mean) ** 2 for x in ratios) / (k - 1) / k)
         med = lambda c, v: sorted(x for key, x in got.items() if key[0] == which and key[3:] == (c, v) and x)[k // 2]
         g = {c: math.exp(sum(map(math.log, gains[c])) / k) for c in gains}
         print(f"{which}: {k} rounds; medians soft {med('soft', '1')} -> {med('soft', '4')}, {other} {med(other, '1')} -> {med(other, '4')}; "
               f"gain soft {g['soft']:.2f}, {other} {g[other]:.2f}; soft over {other} {math.exp(mean):.3f} ({math.exp(mean - half):.3f} to {math.exp(mean + half):.3f})")
+    share = {}
+    for r, n, c in {(k[1], k[2], k[3]) for k in got if k[0] == "shared"}:
+        t = [got.get((w, r, n, c, "4")) for w in ("shared", "shared2", "apart", "apart2")]
+        if None in t:
+            print("share", r, n, c, "incomplete:", t)
+        else:
+            share[r, n, c] = math.log((t[0] + t[1]) / (t[2] + t[3]))
+    for c in ("soft", "qemu", "kvm"):
+        rows = [v for k, v in share.items() if k[2] == c]
+        if rows:
+            print(f"share {c}: {len(rows)} rounds, {math.exp(sum(rows) / len(rows)):.3f}")
+    for other in ("kvm", "qemu"):
+        d = [v - share[k[0], k[1], other] for k, v in share.items() if k[2] == "soft" and (k[0], k[1], other) in share]
+        if len(d) > 1:
+            mean = sum(d) / len(d)
+            half = T95[len(d)] * math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1) / len(d))
+            print(f"share, soft over {other}: {math.exp(mean):.3f} ({math.exp(mean - half):.3f} to {math.exp(mean + half):.3f})")
 
 
 if sys.argv[1] == "table":
     table(sys.stdin.read())
 else:
-    measure(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))
+    measure(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), tuple(sys.argv[4:]) or ("second",))
