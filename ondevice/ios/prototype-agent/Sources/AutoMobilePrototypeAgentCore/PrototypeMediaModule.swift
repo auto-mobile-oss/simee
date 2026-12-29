@@ -54,6 +54,14 @@ final class PrototypeMediaModule: PrototypePlatformModule {
     let supportsSimulation = true
     nonisolated static let fullscreenCapability = "prototype_platform_media_fullscreen_v1"
 
+    /// No host here has it: the overlay never may, and an app of its own has no video player yet.
+    nonisolated static let pictureInPictureCapability = "prototype_platform_media_pip_v1"
+
+    /// Whether a node asks for the button that `pictureInPictureCapability` gates.
+    nonisolated static func asksForPictureInPicture(_ node: [String: JSONValue]) -> Bool {
+        node["type"] == .string("videoPlayer") && node["pictureInPicture"] == .bool(true)
+    }
+
     /// Whether a node asks for the button that `fullscreenCapability` gates.
     nonisolated static func asksForFullscreen(_ node: [String: JSONValue]) -> Bool {
         node["type"] == .string("videoPlayer") && node["fullscreen"] == .bool(true)
@@ -598,6 +606,7 @@ final class PrototypeMediaModule: PrototypePlatformModule {
                 "status": .string(entry.picture.status),
                 "captionTrack": .string(entry.picture.captionTrack),
                 "fullscreen": .bool(full === entry),
+                "pictureInPicture": .bool(false),
                 "rate": .number(entry.rate),
             ]
             if let error = entry.error { fields["error"] = .string(error.rawValue) }

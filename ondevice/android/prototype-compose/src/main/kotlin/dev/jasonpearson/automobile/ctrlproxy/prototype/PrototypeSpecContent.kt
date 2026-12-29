@@ -317,6 +317,7 @@ fun PrototypeSpecContent(
           PrototypeModalPage(
             modals,
             covered = signIn != null || purchase != null || video != null,
+            modifier = Modifier.keepSizeWhile(video?.small == true),
           ) {
             RenderPrototypeNode(root, interact, windowRoot = true)
             PrototypeAnchorLayer(remember(root) { layeredPrototypeAnchors(root) }, interact)

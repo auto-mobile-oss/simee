@@ -52,6 +52,7 @@ internal object PrototypeBundleNodeCapabilities {
     mark("platform_namespace_v1", PrototypeGlassRules.needsNamespace(n))
     mark("window_motion_v1", (n["repeat"] as? JsonObject)?.get("stagger") != null)
     mark("platform_media_fullscreen_v1", PrototypeMediaQueue.fullscreen(n))
+    mark("platform_media_pip_v1", PrototypeMediaQueue.pictureInPicture(n))
     mark("platform_media_items_v1", PrototypeMediaItemBindings.usedBy(n))
     mark("shared_element_v1", "sharedKey" in n)
     mark("shared_element_v2", "shared" in n)

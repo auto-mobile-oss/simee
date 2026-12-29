@@ -80,6 +80,9 @@ enum PrototypeBundleCapabilities {
             if PrototypeMotionV3.required(node) { names.insert(PrototypeMotionV3.capability) }
             if PrototypeM3Expressive.required(node) { names.insert(PrototypeM3Expressive.capability) }
             if PrototypeMediaModule.asksForFullscreen(node) { names.insert(PrototypeMediaModule.fullscreenCapability) }
+            if PrototypeMediaModule.asksForPictureInPicture(node) {
+                names.insert(PrototypeMediaModule.pictureInPictureCapability)
+            }
             if PrototypeMediaItems.usedBy(node) { names.insert(PrototypeMediaItems.capability) }
             if node["shared"] != nil { names.insert("prototype_shared_element_v2") }
             let type = node["type"]?.stringValue ?? ""
