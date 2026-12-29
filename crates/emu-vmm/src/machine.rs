@@ -10,6 +10,7 @@ use emu_hvf::GuestRam;
 use crate::bus::Bus;
 use crate::config::MachineConfig;
 use crate::graphics::{self, GpuPlace, Renderers, attach_gpu, settled};
+use crate::guest_kernel::Release;
 use crate::hv::Hypervisor;
 use crate::irq::IrqLine;
 use crate::layout::*;
@@ -75,6 +76,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     if cfg.launched.is_some() {
         eprintln!("emu: kernel {:?}, {} MiB in {} ms", kernel.source, kernel.len >> 20, t.elapsed().as_millis());
     }
+    let release = Release::in_ram(&mem, kernel.entry, kernel.len);
     crate::launch::mark("kernel loaded");
     let initrd = match &cfg.initrd {
         Some(bytes) => {
@@ -200,7 +202,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     // guest that needs one here.
     #[cfg(not(target_os = "macos"))]
     let gl_backend: Option<Arc<dyn pipe::opengles::GlBackend>> = None;
-    if let Some(registry) = guest_devices::pipes(&cfg, &mut slots, as_area.as_ref(), on_last_ref, gl_backend) {
+    if let Some(registry) = guest_devices::pipes(&cfg, release, &mut slots, as_area.as_ref(), on_last_ref, gl_backend) {
         // Graphics pipes never use vsock; they need the goldfish pipe device.
         if cfg.gpu.is_some() {
             let gp = devices::goldfish_pipe::GoldfishPipe::new(mem.clone(), registry, spi(GOLDFISH_PIPE_SPI));

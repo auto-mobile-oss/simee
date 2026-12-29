@@ -29,7 +29,7 @@ fn publish(url: &str, options: WhipOptions) -> Result<simee_rtc::WhipSession, Er
 #[test]
 fn publishes_frames_over_https_and_deletes_the_resource() {
     if !simee_rtc::crypto_available() {
-        eprintln!("SKIP: no DTLS backend in this build (Linux needs --features rust-crypto)");
+        eprintln!("SKIP: no DTLS backend in this build (a cross-lint cfg left it out)");
         return;
     }
     let (handler, viewers) = whip_handler();

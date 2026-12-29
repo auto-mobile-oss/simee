@@ -200,6 +200,8 @@ pub(crate) struct Plan<'a> {
     pub sync: &'a str,
     /// The last frame held to the span's end ([`hold_for`]).
     pub hold: Option<Hold>,
+    /// The size every picture is fitted in, for a recording whose picture changed size ([`fit_for`]).
+    pub fit: Option<(u32, u32)>,
 }
 
 /// The recording's audio (#1057): its PCM segments laid out from the video's first frame
@@ -228,6 +230,27 @@ impl Hold {
         let secs = |ns: u64| format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000);
         format!("tpad=stop_mode=clone:stop=1,setpts=if(gt(PTS*TB\\,{})\\,{}/TB\\,PTS)", secs(self.last_ns + 1_000_000), secs(self.end_ns))
     }
+}
+
+/// The size a video of `video/`'s segments has when its picture changed size on the way (the device
+/// turned, or was folded): the first picture's, which the manifest names. `None` when it never did.
+pub(crate) fn fit_for(video: &Path) -> Option<(u32, u32)> {
+    let size = |init: &str| {
+        let init = fmp4_read::read_init(&fs::read(video.join(init)).ok()?).ok()?;
+        (init.width > 0 && init.height > 0).then_some((init.width, init.height))
+    };
+    let mut sizes = index_runs(video).ok()?.into_iter().filter_map(|(init, _)| size(&init));
+    let first = sizes.next()?;
+    sizes.any(|s| s != first).then_some(first)
+}
+
+/// The filter that shows each picture whole and in its own shape, centered on black: a video has one
+/// size, and ffmpeg stretches a later picture of another shape to it.
+pub(crate) fn fit_filter((width, height): (u32, u32)) -> String {
+    format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+         pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
 }
 
 /// The hold a take needs: none while its last sample is within a frame of the end (what the check
@@ -300,8 +323,9 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     // grid that coarse. A WebM keeps milliseconds, so the encoder does too.
     a.extend(["-enc_time_base:v", "1/1000"].map(String::from));
     // In every pass: a second pass reads the first's statistics frame by frame.
-    if let Some(hold) = plan.hold {
-        a.extend(["-vf".into(), hold.filter()]);
+    let filters: Vec<String> = plan.fit.map(fit_filter).into_iter().chain(plan.hold.map(Hold::filter)).collect();
+    if !filters.is_empty() {
+        a.extend(["-vf".into(), filters.join(",")]);
     }
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
@@ -973,7 +997,7 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
         fate = AudioFate::Kept("audio_kept:no Opus encoder".into());
     }
     let audio = audio_pcm.as_ref().filter(|_| !encoder.is_empty()).map(|(pcm, rate)| AudioIn { pcm, rate: *rate, encoder: &encoder });
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold };
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio, sync, hold, fit: fit_for(&dir.join("video")) };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));

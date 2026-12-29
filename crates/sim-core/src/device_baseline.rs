@@ -83,6 +83,10 @@ pub struct Baseline {
     /// Each settings namespace's rows; empty in an iOS record from before simee captured any there.
     #[serde(default)]
     pub settings: BTreeMap<String, Rows>,
+    /// Android: the files in shared storage ([`crate::shared_files`]). `None` where they weren't read (iOS, a record
+    /// from before #5585): a reset then removes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeSet<String>>,
 }
 
 /// What the device holds now, read the way the baseline was.
@@ -329,6 +333,7 @@ mod tests {
                 ("system".to_owned(), rows(&[("font_scale", Some("1.0")), ("nulled", None), ("same", Some("x"))])),
                 ("global".to_owned(), rows(&[("airplane_mode_on", Some("0"))])),
             ]),
+            files: None,
         }
     }
 

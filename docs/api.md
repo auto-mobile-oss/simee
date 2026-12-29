@@ -586,6 +586,12 @@ A selector is an object, with the keys and the rules a plan step has (AutoMobile
 - `type` takes a text field that matches before anything else, one whose hint has the text included: a caption may say the same.
 - A text never finds a key of the soft keyboard: on Android at all, on iOS while the app has a match.
 - `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?, merged?}`; `merged` has the keys of other matches a `unique` selector counted as this one (iOS rows listed twice, [observe.md](observe.md)).
+- On iOS an app that was just launched may drop a touch, or move its rows, for about half a second after it can first be read
+  (#5927). The first `tap` by selector (or `type`'s own tap) after a `launch` by the same server, up to 30 s after it, therefore waits until the
+  element has kept its place for 0.5 s. It answers `after_launch {held_still, waited_ms, reads}`. After 4 s it taps all the same, with
+  `held_still: false`. Later taps don't wait. **A tap by `x` and `y` isn't covered**, nor one after a launch by another process
+  (`simee launch` without a server): there, `observe` until the app shows, then wait about a second. `wait_idle` alone isn't enough:
+  the launch picture is still too.
 - `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
   `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
 - `type {mode: "ime"}` on Android commits the text through CtrlProxy's input method, as a soft keyboard does: an
@@ -3116,7 +3122,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   PCM there, which an MP4 can't hold: the host's ffmpeg encodes it as AAC, and without one the file is
   silent and `warnings` has `audio_dropped`. Once the transcode has replaced the segments with a WebM, or when the
   picture changed size mid-recording, ffmpeg encodes the video again (`copied: false`; libx264, else
-  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. A `range` starts at the
+  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. One video has one
+  size, the first picture's: a later picture of another shape is shown whole inside it, on black, there and in the WebM. A `range` starts at the
   keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
   file has sound. As with `webm`, the video is never redacted.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by

@@ -43,8 +43,8 @@ env:
 
 jobs:
   # The WebRTC publisher against a real MediaMTX (tests/mediamtx/mediamtx.yml), and the rest of
-  # `simee-rtc`'s end-to-end tests: ci.yml's `linux` job builds without the `rust-crypto` DTLS
-  # backend, so those skip there. MediaMTX is the release pinned in scripts/mediamtx-fetch.sh,
+  # `simee-rtc`'s end-to-end tests: ci.yml's `linux` job has no MediaMTX, so those that
+  # need one skip there. MediaMTX is the release pinned in scripts/mediamtx-fetch.sh,
   # checked against its SHA-256 on every run (the download is about a second; an Actions cache
   # entry would cost as much to restore and evict other entries from the full cache). ci.yml's
   # `lint-test` runs the same tests on macOS (it tests simee-rtc already). Setting
@@ -66,7 +66,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The toolchain, and ci.yml's `linux` entry (the same prefix and paths), restore-only: the
       # repository's Actions cache is near its limit, and a second Linux entry saved from main would
-      # evict older ones. What `linux` didn't build (aws-lc, for `rust-crypto`) compiles each run.
+      # evict older ones. What `linux` didn't build compiles each run.
       - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
@@ -93,7 +93,7 @@ jobs:
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
-      - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto
+      - run: cargo test --locked --profile ci -p simee-rtc
       # The Chromium WHEP playback tests (#268, crates/sim-whep-tests): a synthetic device published
       # through the MediaMTX above and played by a headless Chromium, the pinned Chrome for Testing
       # build checked against its SHA-256 like MediaMTX (scripts/chrome-fetch.sh; its ~200 MB

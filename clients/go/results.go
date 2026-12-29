@@ -177,6 +177,7 @@ type AddFilesResultAddedItem struct {
 	Mime       string  `json:"mime"`
 	Name       string  `json:"name"`
 	Path       string  `json:"path"`
+	Replaced   *bool   `json:"replaced,omitzero"`
 	Scan       *string `json:"scan,omitzero"`
 	URI        *string `json:"uri"`
 }
@@ -199,6 +200,7 @@ type AddMediaResultAddedItem struct {
 	Name       *string `json:"name,omitzero"`
 	Path       string  `json:"path"`
 	Reason     *string `json:"reason,omitzero"`
+	Replaced   *bool   `json:"replaced,omitzero"`
 	Scan       *string `json:"scan,omitzero"`
 	URI        *string `json:"uri,omitzero"`
 	Warning    *string `json:"warning,omitzero"`
@@ -377,6 +379,7 @@ type AppInfoResult struct {
 	Entitlements       map[string]any                   `json:"entitlements,omitzero"`
 	Executable         *string                          `json:"executable,omitzero"`
 	FallbackReason     *string                          `json:"fallback_reason,omitzero"`
+	Hidden             *bool                            `json:"hidden,omitzero"`
 	InstallTime        *string                          `json:"install_time"`
 	IntentFilters      []AppInfoResultIntentFiltersItem `json:"intent_filters,omitzero"`
 	LauncherActivities []string                         `json:"launcher_activities,omitzero"`
@@ -387,6 +390,7 @@ type AppInfoResult struct {
 	Platform   string               `json:"platform"`
 	SDK        *string              `json:"sdk,omitzero"`
 	Signing    AppInfoResultSigning `json:"signing"`
+	Suspended  *bool                `json:"suspended,omitzero"`
 	TargetSDK  *float64             `json:"target_sdk,omitzero"`
 	UpdateTime *string              `json:"update_time,omitzero"`
 	URLSchemes []string             `json:"url_schemes,omitzero"`
@@ -6365,6 +6369,10 @@ type ResetResult struct {
 	DefaultAction   *bool                   `json:"default_action,omitzero"`
 	Device          string                  `json:"device"`
 	Failed          []ResetResultFailedItem `json:"failed,omitzero"`
+	Files           *float64                `json:"files,omitzero"`
+	FilesError      *string                 `json:"files_error,omitzero"`
+	FilesMs         *float64                `json:"files_ms,omitzero"`
+	FilesRemoved    []string                `json:"files_removed,omitzero"`
 	Forgot          *bool                   `json:"forgot,omitzero"`
 	Ignored         []string                `json:"ignored,omitzero"`
 	Kept            []string                `json:"kept,omitzero"`
@@ -7086,17 +7094,20 @@ type SensorResult2 struct {
 // SessionCloseResult is part of a result.
 type SessionCloseResult struct {
 	// One of "reuse", "create".
-	Admission     string                     `json:"admission"`
-	AlreadyClosed *bool                      `json:"already_closed,omitzero"`
-	Clean         bool                       `json:"clean"`
-	CloseReason   string                     `json:"close_reason"`
-	Created       *bool                      `json:"created,omitzero"`
-	Device        string                     `json:"device"`
-	Installed     []string                   `json:"installed,omitzero"`
-	Label         *string                    `json:"label,omitzero"`
-	Lease         SessionCloseResultLease    `json:"lease"`
-	Liveness      SessionCloseResultLiveness `json:"liveness"`
-	Owner         string                     `json:"owner"`
+	Admission     string                         `json:"admission"`
+	AlreadyClosed *bool                          `json:"already_closed,omitzero"`
+	Clean         bool                           `json:"clean"`
+	Cleared       []string                       `json:"cleared,omitzero"`
+	CloseReason   string                         `json:"close_reason"`
+	Created       *bool                          `json:"created,omitzero"`
+	Device        string                         `json:"device"`
+	Failed        []SessionCloseResultFailedItem `json:"failed,omitzero"`
+	FilesRemoved  []string                       `json:"files_removed,omitzero"`
+	Installed     []string                       `json:"installed,omitzero"`
+	Label         *string                        `json:"label,omitzero"`
+	Lease         SessionCloseResultLease        `json:"lease"`
+	Liveness      SessionCloseResultLiveness     `json:"liveness"`
+	Owner         string                         `json:"owner"`
 	// One of "android", "ios".
 	Platform    string         `json:"platform"`
 	Receipt     map[string]any `json:"receipt"`
@@ -7111,6 +7122,14 @@ type SessionCloseResult struct {
 	// One of "closed", "failed".
 	State             string         `json:"state"`
 	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string       `json:"uninstalled,omitzero"`
+}
+
+// SessionCloseResultFailedItem is part of a result.
+type SessionCloseResultFailedItem struct {
+	Error  string `json:"error"`
+	Step   string `json:"step"`
+	Target string `json:"target"`
 }
 
 // SessionCloseResultLease is part of a result.
@@ -7186,14 +7205,17 @@ type SessionOpenResultReceipt struct {
 // SessionStatusResult is part of a result.
 type SessionStatusResult struct {
 	// One of "reuse", "create".
-	Admission   *string                     `json:"admission,omitzero"`
-	Clean       *bool                       `json:"clean,omitzero"`
-	CloseReason *string                     `json:"close_reason,omitzero"`
-	Device      string                      `json:"device"`
-	Label       *string                     `json:"label,omitzero"`
-	Lease       SessionStatusResultLease    `json:"lease"`
-	Liveness    SessionStatusResultLiveness `json:"liveness"`
-	Owner       string                      `json:"owner"`
+	Admission    *string                         `json:"admission,omitzero"`
+	Clean        *bool                           `json:"clean,omitzero"`
+	Cleared      []string                        `json:"cleared,omitzero"`
+	CloseReason  *string                         `json:"close_reason,omitzero"`
+	Device       string                          `json:"device"`
+	Failed       []SessionStatusResultFailedItem `json:"failed,omitzero"`
+	FilesRemoved []string                        `json:"files_removed,omitzero"`
+	Label        *string                         `json:"label,omitzero"`
+	Lease        SessionStatusResultLease        `json:"lease"`
+	Liveness     SessionStatusResultLiveness     `json:"liveness"`
+	Owner        string                          `json:"owner"`
 	// One of "android", "ios".
 	Platform    string         `json:"platform"`
 	Receipt     map[string]any `json:"receipt"`
@@ -7208,12 +7230,20 @@ type SessionStatusResult struct {
 	// One of "open", "closed", "failed".
 	State             string         `json:"state"`
 	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string       `json:"uninstalled,omitzero"`
 }
 
 // SessionStatusResult2 is part of a result.
 type SessionStatusResult2 struct {
 	// One of "opening".
 	State string `json:"state"`
+}
+
+// SessionStatusResultFailedItem is part of a result.
+type SessionStatusResultFailedItem struct {
+	Error  string `json:"error"`
+	Step   string `json:"step"`
+	Target string `json:"target"`
 }
 
 // SessionStatusResultLease is part of a result.
@@ -7278,14 +7308,17 @@ type SessionsResult struct {
 // SessionsResultSessionsItem is part of a result.
 type SessionsResultSessionsItem struct {
 	// One of "reuse", "create".
-	Admission   *string                            `json:"admission,omitzero"`
-	Clean       *bool                              `json:"clean,omitzero"`
-	CloseReason *string                            `json:"close_reason,omitzero"`
-	Device      string                             `json:"device"`
-	Label       *string                            `json:"label,omitzero"`
-	Lease       SessionsResultSessionsItemLease    `json:"lease"`
-	Liveness    SessionsResultSessionsItemLiveness `json:"liveness"`
-	Owner       string                             `json:"owner"`
+	Admission    *string                                `json:"admission,omitzero"`
+	Clean        *bool                                  `json:"clean,omitzero"`
+	Cleared      []string                               `json:"cleared,omitzero"`
+	CloseReason  *string                                `json:"close_reason,omitzero"`
+	Device       string                                 `json:"device"`
+	Failed       []SessionsResultSessionsItemFailedItem `json:"failed,omitzero"`
+	FilesRemoved []string                               `json:"files_removed,omitzero"`
+	Label        *string                                `json:"label,omitzero"`
+	Lease        SessionsResultSessionsItemLease        `json:"lease"`
+	Liveness     SessionsResultSessionsItemLiveness     `json:"liveness"`
+	Owner        string                                 `json:"owner"`
 	// One of "android", "ios".
 	Platform    string         `json:"platform"`
 	Receipt     map[string]any `json:"receipt"`
@@ -7300,6 +7333,14 @@ type SessionsResultSessionsItem struct {
 	// One of "open", "closed", "failed".
 	State             string         `json:"state"`
 	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string       `json:"uninstalled,omitzero"`
+}
+
+// SessionsResultSessionsItemFailedItem is part of a result.
+type SessionsResultSessionsItemFailedItem struct {
+	Error  string `json:"error"`
+	Step   string `json:"step"`
+	Target string `json:"target"`
 }
 
 // SessionsResultSessionsItemLease is part of a result.
@@ -7914,9 +7955,10 @@ type SystemResultAnimationScales struct {
 
 // TapResult is part of a result.
 type TapResult struct {
-	BackendUsed    *string `json:"backend_used,omitzero"`
-	Checked        *bool   `json:"checked,omitzero"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
+	AfterLaunch    map[string]any `json:"after_launch,omitzero"`
+	BackendUsed    *string        `json:"backend_used,omitzero"`
+	Checked        *bool          `json:"checked,omitzero"`
+	FallbackReason *string        `json:"fallback_reason,omitzero"`
 	// One of "already-checked".
 	Skipped *string        `json:"skipped,omitzero"`
 	Target  map[string]any `json:"target,omitzero"`

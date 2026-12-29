@@ -364,7 +364,7 @@ pub(crate) const M3_EXPRESSIVE: Gate = Gate {
             device_android_first(r),
             first(fields),
             more(fields),
-            if android(r) { UPDATE_PROXY } else { "The iOS agent does not draw Material 3 Expressive components yet" }
+            update_android_first(r)
         )
     },
 };

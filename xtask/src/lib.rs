@@ -920,7 +920,8 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
             Planned::Run(_) => {}
         }
     }
-    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let granted = std::env::var(lanes::GRANTED_CORES_VAR).ok();
+    let cpus = lanes::cores(granted.as_deref(), std::thread::available_parallelism().map_or(2, std::num::NonZero::get));
     let all_tests = std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     let outcomes = lanes::schedule(
         steps,

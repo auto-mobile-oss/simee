@@ -6,7 +6,8 @@ their own repositories. What a user does with them: [install.md](install.md).
 
 Homebrew and Scoop install the desktop with the CLI, and `simee ui` opens it: it looks beside the
 CLI (`<exe dir>/../simee.app`, `<exe dir>/../libexec/simee.app`), then in `/Applications` and
-`~/Applications`.
+`~/Applications`. The app starts the `emu` of its own package, `<prefix>/libexec/emu` beside
+`simee.app`, so it needs no `PATH`; without one there it takes the `emu` on the `PATH`.
 
 ## Assets
 
@@ -39,6 +40,24 @@ as the `dist-<target>` (CLI) and `desktop-<target>` artifacts; a release also at
 GitHub release. That dry run is the real test of these jobs. A release pull request (`release/v*`) runs it
 too; another pull request that changes `release.yml` or `scripts/release/` runs it without the Macs (#5627).
 
+## Not built twice
+
+A release pull request's dry run builds, starts and installs every file. The merge ships those files, and builds nothing, when
+its source tree is the one the dry run built (`scripts/release/reuse-dry-run.sh`, from the `version` job): the run is release.yml's, green,
+on the last commit of the pull request merged as this commit, from a `release/v<version>` branch of this repository. That last commit
+contains the main it was merged into and has this commit's tree, so its merge with any earlier main, which is what the run built,
+is this tree too: git shows it, not a note of the run. A tree covers every tracked file, the workflow and the lockfiles too; no
+binary holds the commit's id. When main moved past the release branch before the merge, or anything can't be read, the release
+builds as before, and the `version` job's log says why. Two things differ from a second build: signing secrets set after the dry run
+aren't used (rerun the dry run first), and the files are as old as the dry run. GitHub keeps them 90 days and the
+container image 7; with one of them gone, the release builds again. The client libraries are always built by the release itself (`clients`).
+
+Not tried in a real release yet (2026-12-29): the choice was checked against v0.7.0's own merge on GitHub, whose dry run's files it
+would have shipped, and with stand-ins for the cases that build again. Until a release has shipped this way, read the `version`
+job's log and the files' names after the merge.
+
+`github-release` checks each file against its `.sha256` before it attaches any, and stops at a file that has none.
+
 ## When a job fails
 
 `publish` puts the crates on crates.io, and everything else a user can download follows it. It waits until every job that builds
@@ -48,7 +67,7 @@ exception: without it the Linux `emu` is built the plain way, and the run warns.
 
 Press "Re-run failed jobs" on the run (or `gh run rerun <run> --failed`). GitHub repeats the failed jobs and the ones after them, `publish`
 too; the jobs that passed keep their files. If the job fails for a reason in the code, fix it on main and release that:
-until `publish` has run, the version isn't used up.
+until `publish` has run, the version isn't used up. A release that ships its dry run's files has only `clients` to wait for.
 
 The same button is right when `publish` or a later job fails. `scripts/publish.sh` skips the crates that are already on
 crates.io, `github-release` replaces the files of a release that exists, and jobs that passed don't run again.
@@ -60,9 +79,9 @@ run that isn't skipped, dry runs included, boots an API 36 device in it on the r
 as the run's `oci-image` artifact (`docker load -i simee-image.tar.gz`). The release waits for it.
 
 `image-push` pushes that same image as `ghcr.io/auto-mobile-oss/simee:<version>` while the repository variable
-`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. The first release after that pushes the first image.
-GitHub makes it private: the owner then makes the package public, and
-[install.md](install.md#linux-a-container-image), which says there is none, changes. The image has no Google
+`PUBLISH_OCI_IMAGE` is `true`, which it has been since 2026-12-28. v0.7.0's was the first. The package is public since
+2026-12-29, so a new version's image is too. To test a published image as a user gets it, pulled with no sign-in:
+`gh workflow run oci-image.yml -f published=0.7.0`. The image has no Google
 package in it; [install.md](install.md#linux-a-container-image) says why.
 
 The base image is pinned by digest in the Dockerfile. To move it to today's `ubuntu:24.04`, take the digest that
