@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-hostart"
-description = "Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind host_test, which runs a module's JUnit tests on it. Safe Rust; no unsafe."
+description = "Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind host_test, which runs a module's JUnit tests on it. Safe Rust but for the Linux sandbox's system calls (sandbox_linux.rs)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,9 +28,20 @@ zip.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 # `scratch::Scratch`, the test directories.
 sim-core = { workspace = true, features = ["testing"] }
 
-[lints]
-workspace = true
+[lints.rust]
+# `unsafe` is for `sandbox_linux.rs` alone (repo-rules.toml): Landlock, seccomp and `close_range` have no safe wrapper.
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"
