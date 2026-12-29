@@ -7,4 +7,4 @@
 - **MCP toolsets:** `host`
 - **Parameters:** none
 
-This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when they all match its own
+This process: version (semver, `0.5.1`), build (that version, `+` and a hash of the method table with its help), table_hash (what the methods take and answer, without the help: a generated client warns when it is another than its own), executable and environment (hashed), app (`simee`, or `simee-desktop` for the window), state_dir, and directories: each directory simee uses with its path (null: none) and set_by, the variable that named it or `default`. The CLI forwards a command to a server only when they all match its own

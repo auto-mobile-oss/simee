@@ -56,6 +56,54 @@ It finds the server the same way and, with `Options.Start`, starts one when none
 ([below](#find-install-and-start-simee)). A failed call returns a
 `*simee.APIError` with the same fields. The client's README has the rest.
 
+## Results
+
+Both clients take a result's types from the method's `output_schema`, so they say what the server sends:
+
+| In the schema | Go | Python |
+| --- | --- | --- |
+| `integer`: a count, bytes, a port, a pid, a whole `*_ms` | `int64` | `int` |
+| `number`: a point, a percentage, a rate, a duration measured as a fraction (`boot_s`, `stop_ms`) | `float64` | `float` |
+| one of a closed set of strings | a string type with constants and `IsKnown()` | a `Literal` |
+| a key that may be missing or null | a pointer, slice or map that is nil for both | `Optional`, and maybe not there |
+| an object whose keys vary | `map[string]any` | `Dict[str, Any]` |
+
+- **A string the client doesn't know**, from a newer server, still decodes: in Go the value holds it and `IsKnown()` is
+  false (`verdict == simee.VerdictAdmit`, `verdict.IsKnown()`).
+- **Null and absent** both mean that there is no value, and the generated type says so on each field that can be both. The
+  exception is `lease` in `devices` and `devices_partial`: null is a free device, and absent means the leases couldn't be read,
+  so take the device as held. In Go it is a `simee.Nullable[simee.Lease]`, whose `Present` tells the two apart.
+- **Another method table.** A client carries the hash of the table it was generated from (`simee.TABLE_HASH`,
+  `simee.TableHash()`) and, when it first connects, compares it with `table_hash` in the server's `identity`. When they differ
+  it says so once in a process for each other table: a `simee.TableMismatchWarning` in Python, a line on stderr or a call of
+  `Options.Warn` in Go. It is never on stdout and never fails a call, waits at most 2 seconds for the answer, and a server from before `table_hash` gets no warning.
+  `Client(table_check=False)` and `Options.SkipTableCheck` leave the question out.
+
+### Example replies and a validator
+
+For the tests of a program that uses simee, each client has every method's output schema, an example reply that fits it and a
+check of a reply against it:
+
+```python
+from simee import schema
+
+reply = schema.example("farm_status")
+schema.check("farm_status", reply)  # raises schema.SchemaMismatch, which says where
+```
+
+```go
+import "simee.dev/go/schema"
+
+reply := schema.Example("farm_status") // JSON
+err := schema.Check("farm_status", reply) // a *schema.Mismatch, which says where
+```
+
+The common methods' examples are as a server answers. The others are made from the schema and show every key a reply can
+have, where a real one has those that apply. The check lets an unknown key pass, and refuses a string outside a closed set and
+a fraction (`5.0` too) or more than 64 bits for an integer. It takes `{"unparked": true}` from a method that otherwise
+answers null, which is how a call says that it unparked its device first: in Go, a method that returns only an error leaves it
+out, and one with a result returns an otherwise empty one. The client itself never checks a reply. Go programs that don't import the package don't carry it.
+
 ## Find, install and start simee
 
 On macOS and Linux both clients find the `simee` to start, install a release of it when the program asks for that,
@@ -141,14 +189,17 @@ asset, so a client can pin a version and a diff between two versions shows what 
   `deprecated`, `input_schema` and `output_schema` (null for a method whose result has no schema yet).
 - `defs`: the types several results share; an output schema names one as `{"$ref": "#/defs/device"}`.
 - `errors`: every error code with its `class`, `retryable`, `same_device` and meaning.
-- `table_hash`, only in a release's file: the hash of every method's name, parameters and description. (The one in the
-  repository leaves it out: it changes with every method, so any two open changes would conflict.) A server's `identity` answers
-  `build` as `<version>+<table_hash>`, so a client can tell whether the server has the table it was made for.
+- `table_hash`, only in a release's file: the hash of what every method takes and answers (its name and both schemas, without
+  the descriptions). (The one in the repository leaves it out: it changes with every method, so any two open changes would
+  conflict.) A server's `identity` answers its own as `table_hash`, so a client can tell whether the server has the table it was
+  made for. (In v0.7.0's file and before, it was the hash in `identity`'s `build`, after the `+`, which covers the help texts too.)
 
 ## Keeping the generated files current
 
-`clients/methods.json`, `_methods.py` and `results.py` in `clients/python/src/simee/`, and `methods.go` and
-`results.go` in `clients/go/` come from `crates/sim-mcp/src/client_gen.rs` and `client_go.rs`. After changing an API
+`clients/methods.json`; `_methods.py`, `results.py` and `schemas.json` in `clients/python/src/simee/`; and `methods.go`,
+`results.go`, `enums.go`, `table.go` and `schema/schemas.json` in `clients/go/` come from `crates/sim-mcp/src/client_gen.rs`,
+`client_go.rs` and `client_examples.rs`. A new method needs its line in `OUTPUTS` (`crates/sim-api/src/outputs.rs`) and nothing
+else: write `integer` there only for a value the server keeps in an integer, because Go can't decode 1.5 or 5.0 into an `int64`. After changing an API
 method run `cargo xtask docs` (it regenerates these files with the docs blocks) and commit the result. `generated_clients_are_current`
 (part of `cargo t`) fails when they are stale; after a merge conflict in one, regenerate it
 and never merge by hand. The Python tests run with

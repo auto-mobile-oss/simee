@@ -5,7 +5,7 @@
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 use sim_core::spans::span;
@@ -239,7 +239,7 @@ const SET: &str = "set";
 /// ZIP file such as an `.apkm`, `.xapk` or `.apks`) that fit this host's screen, in a directory of their own.
 pub fn app(from: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let app = match parts(from)? {
-        None => one(from, dir, canceled),
+        None => one(from, dir, SystemTime::now(), canceled),
         Some(parts) => bundle(from, &parts, dir, canceled),
     }?;
     for apk in apks(&app)?.iter().filter(|a| is_copy(a)) {
@@ -393,15 +393,65 @@ pub fn apks(app: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// `apk` when ART can map its dex files, else a copy whose dex files it can, under `dir` by the hash of the APK. The
-/// other entries stay as they are, compressed ones too.
-fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    let bad = |e: zip::result::ZipError| Error::Setup(format!("{}: {e}", apk.display()));
-    let bytes = span("copy.read", || std::fs::read(apk)).map_err(Error::io(apk))?;
-    let mut from = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(bad)?;
-    if mappable(&mut from) {
+/// other entries stay as they are, compressed ones too. Which copy is an APK's is kept in a note, so that one that didn't
+/// change isn't read again.
+fn one(apk: &Path, dir: &Path, now: SystemTime, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let known = source(apk, now).map(|id| dir.join(format!("{id}.{OF}")));
+    if let Some(copy) = known.as_deref().and_then(|note| noted(note, dir)) {
+        return Ok(copy);
+    }
+    if mappable(&mut open(apk)?) {
         return Ok(apk.to_owned());
     }
-    let sha: String = span("copy.hash", || Sha256::digest(&bytes)).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let bytes = span("copy.read", || std::fs::read(apk)).map_err(Error::io(apk))?;
+    let copy = hashed(apk, &bytes, dir, canceled)?;
+    // Not of a file that changed while it was read. Without a note the next run reads it again.
+    if let (Some(note), Some(name)) = (known, copy.file_name())
+        && source(apk, now).is_some_and(|id| note.file_stem().is_some_and(|was| was == id.as_str()))
+    {
+        let part = dir.join(format!(".note-{}", std::process::id()));
+        let _ = std::fs::write(&part, name.as_encoded_bytes()).and_then(|()| std::fs::rename(&part, &note));
+    }
+    Ok(copy)
+}
+
+/// The extension of the note that names the copy of an APK, itself named by [`source`].
+const OF: &str = "of";
+
+/// How old an APK's last change has to be: another one so soon after it could have the same time.
+#[cfg(unix)]
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// What an APK is told by without reading it. The time of its last change is the system's own: writing to a file sets it, and no
+/// program can set it back, unlike the time of modification.
+#[cfg(unix)]
+fn source(apk: &Path, now: SystemTime) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let of = std::fs::metadata(apk).ok()?;
+    let changed = Duration::new(of.ctime().try_into().ok()?, of.ctime_nsec().try_into().ok()?);
+    if now.duration_since(SystemTime::UNIX_EPOCH).ok()?.checked_sub(changed)? < SETTLED {
+        return None;
+    }
+    let what = format!("{} {} {} {}.{} {:?}", of.dev(), of.ino(), of.size(), of.mtime(), of.mtime_nsec(), changed);
+    Some(Sha256::digest(what).iter().take(16).map(|b| format!("{b:02x}")).collect())
+}
+
+/// No system without those runs host ART.
+#[cfg(not(unix))]
+fn source(_apk: &Path, _now: SystemTime) -> Option<String> {
+    None
+}
+
+/// The copy a note names, while it is there.
+fn noted(note: &Path, dir: &Path) -> Option<PathBuf> {
+    let name = std::fs::read_to_string(note).ok()?;
+    let copy = dir.join(&name);
+    (!name.contains('/') && is_copy(&copy) && copy.is_file()).then_some(copy)
+}
+
+/// The copy of `apk`, which holds `bytes`: the one that is there, or made now.
+fn hashed(apk: &Path, bytes: &[u8], dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    let sha: String = span("copy.hash", || Sha256::digest(bytes)).iter().take(16).map(|b| format!("{b:02x}")).collect();
     let out = dir.join(format!("{sha}-2.apk"));
     if out.is_file() {
         return Ok(out);
@@ -411,7 +461,7 @@ fn one(apk: &Path, dir: &Path, canceled: &dyn Fn() -> bool) -> Result<PathBuf> {
         return Ok(out);
     }
     let part = dir.join(".part");
-    rewrite(apk, &bytes, &part)?;
+    rewrite(apk, bytes, &part)?;
     std::fs::rename(&part, &out).map_err(Error::io(&out))?;
     forget(dir);
     Ok(out)
@@ -496,7 +546,7 @@ fn rewrite(apk: &Path, bytes: &[u8], part: &Path) -> Result<()> {
     to.finish().map_err(bad)?.flush().map_err(Error::io(part))
 }
 
-/// Removes the oldest copies in `dir` past the last [`APPS`], none younger than [`APP_KEPT`].
+/// Removes the oldest copies in `dir` past the last [`APPS`], none younger than [`APP_KEPT`], and the notes of copies that are gone.
 fn forget(dir: &Path) {
     let Ok(files) = std::fs::read_dir(dir) else { return };
     let mut copies: Vec<(Duration, PathBuf)> = files
@@ -508,6 +558,11 @@ fn forget(dir: &Path) {
     for (_, path) in copies.iter().skip(APPS).filter(|(age, _)| *age > APP_KEPT) {
         let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         let _ = std::fs::remove_file(path.with_extension(NOTE));
+    }
+    for note in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()) {
+        if note.extension().is_some_and(|e| e == OF) && noted(&note, dir).is_none() {
+            let _ = std::fs::remove_file(note);
+        }
     }
 }
 
@@ -653,6 +708,58 @@ mod tests {
         std::fs::write(own.with_extension("dm"), "theirs").expect("write");
         only_true_notes(&own, "r1").expect("ok");
         assert!(own.with_extension("dm").exists() && std::fs::metadata(&own).expect("file").permissions() == mode);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_apk_that_did_not_change_is_not_read_again() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-known");
+        let copies = dir.join("apks");
+        std::fs::create_dir(&copies).expect("folder");
+        let apk = dir.join("a.apk");
+        let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        jar(&apk, &[("classes.dex", &dex(1, 300))], packed);
+        let later = |s| SystemTime::now() + Duration::from_secs(s);
+        let notes = || {
+            let all = std::fs::read_dir(&copies).expect("copies").flatten().map(|f| f.path());
+            all.filter(|p| p.extension().is_some_and(|e| e == OF)).collect::<Vec<_>>()
+        };
+
+        let first = one(&apk, &copies, SystemTime::now(), &|| false).expect("copy");
+        assert!(notes().is_empty(), "it changed a moment ago, and may again within the clock's step");
+        assert_eq!(one(&apk, &copies, later(10), &|| false).expect("copy"), first);
+        let [note] = notes().try_into().expect("one note");
+
+        // Told by the note alone: one that names another copy gets that one.
+        let other = copies.join(format!("{}-2.apk", "0".repeat(32)));
+        std::fs::write(&other, "another").expect("file");
+        std::fs::write(&note, other.file_name().expect("name").as_encoded_bytes()).expect("note");
+        assert_eq!(one(&apk, &copies, later(10), &|| false).expect("copy"), other);
+        // A copy that is gone, or a name that is none, is no answer.
+        std::fs::remove_file(&other).expect("removed");
+        assert_eq!(one(&apk, &copies, later(10), &|| false).expect("copy"), first);
+        std::fs::write(&note, "../a.apk").expect("note");
+        assert_eq!(one(&apk, &copies, later(10), &|| false).expect("copy"), first);
+
+        // Changed in place, to the same size, and given its old time back.
+        let was = std::fs::metadata(&apk).expect("apk");
+        std::thread::sleep(Duration::from_millis(30));
+        let mut bytes = std::fs::read(&apk).expect("apk");
+        let at = bytes.windows(11).rposition(|w| w == b"classes.dex").expect("the name") - 46 + 12;
+        bytes[at] ^= 1; // The date the archive says the entry has.
+        let mut file = std::fs::OpenOptions::new().write(true).open(&apk).expect("apk");
+        file.write_all(&bytes).expect("written");
+        file.set_modified(was.modified().expect("time")).expect("set back");
+        drop(file);
+        let now = std::fs::metadata(&apk).expect("apk");
+        assert_eq!((now.len(), now.modified().ok()), (was.len(), was.modified().ok()));
+        assert_ne!(one(&apk, &copies, later(10), &|| false).expect("copy"), first);
+
+        // Notes go with their copies.
+        assert_eq!(notes().len(), 2);
+        std::fs::remove_file(&first).expect("removed");
+        forget(&copies);
+        assert_eq!(notes().len(), 1);
     }
 
     #[test]

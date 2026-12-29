@@ -13,6 +13,7 @@
 //! - [`framework`]: an API 35 system image's boot jars and layoutlib's natives as a
 //!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
 //! - [`app`]: `host_app`'s program: the checked-in `HostApp.dex` and the native library it needs, built here on first use.
+//! - `app_code`: the compiled code of an app of simee's own, from a recording like that (unix only).
 //! - `boot_profile`: makes one, from a recording of a run of simee's own sample screen (unix only).
 //! - `image`: boot images made on this machine, whole and unchanged or not used (unix only).
 //! - [`inputs`]: the input files checked: dex, or a jar or APK holding dex.
@@ -25,6 +26,8 @@
 //! (`runner/build.sh`), and a test fails while the two disagree.
 
 pub mod app;
+#[cfg(unix)]
+pub mod app_code;
 #[cfg(unix)]
 pub mod boot_profile;
 pub mod framework;
