@@ -116,10 +116,9 @@ jobs:
       # OpenH264's x86 assembly (#2024), as in ci.yml's `desktop-windows`: windows-latest doesn't
       # ship nasm.
       - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: ../scripts/ci/nasm.sh
+        timeout-minutes: 10
       # Restores the entry ci.yml's `desktop-windows` saves on main (the same `ci` profile build);
       # this job never saves one, so it adds nothing to the repository's 10 GB cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

@@ -1297,6 +1297,12 @@
                 }
             }
             .overlay {
+                if let slot = model.fullscreenVideo, let media = model.media {
+                    PrototypeFullscreenVideo(slot: slot, media: media, model: model)
+                        .reportFrame(key: "modal.video", model: model)
+                }
+            }
+            .overlay {
                 if let chooser = model.signInChooser {
                     PrototypeSignInSheet(chooser: chooser, model: model)
                         .reportFrame(key: "modal.signIn", model: model)

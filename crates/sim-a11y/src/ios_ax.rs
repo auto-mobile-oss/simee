@@ -214,6 +214,8 @@ struct Answer {
     #[serde(default)]
     automation: Option<bool>,
     #[serde(default)]
+    voiceover: Option<bool>,
+    #[serde(default)]
     screen: Option<LiveScreen>,
     #[serde(default)]
     processes: Vec<RawProcess>,
@@ -463,6 +465,9 @@ pub struct Observation {
     /// Whether the device's automation mode was on at the read (`ios_automation`); `None` from a
     /// helper that doesn't say.
     pub automation: Option<bool>,
+    /// Whether VoiceOver was switched on at the read; `None` from a helper that can't say.
+    #[serde(skip)]
+    pub voiceover: Option<bool>,
     /// How long the helper took, in milliseconds.
     pub helper_ms: f64,
     /// The interface's turn over the read, from who made it (`turn_over_read`); `None` when it
@@ -591,6 +596,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         errors,
         enabled_app_accessibility: answer.enabled_app_accessibility,
         automation: answer.automation,
+        voiceover: answer.voiceover,
         helper_ms: answer.ms,
         turn: None,
         card_hits: answer.card_hits,
@@ -910,6 +916,22 @@ pub fn app_depth(bundle_id: &str) -> u8 {
 pub fn covers_apps(w: &Window) -> bool {
     control_center(w) || cover_sheet(w)
 }
+
+/// Whether Control Center is open.
+pub fn control_center_open(o: &Observation) -> bool {
+    o.windows.iter().any(control_center)
+}
+
+/// Whether Notification Center is open: a cover sheet that isn't the lock screen, which has the lock.
+pub fn notification_center_open(o: &Observation) -> bool {
+    fn lock(n: &A11yNode) -> bool {
+        n.identifier.as_deref() == Some(LOCK_INDICATOR) || n.children.iter().any(lock)
+    }
+    o.windows.iter().any(cover_sheet) && !o.windows.iter().any(|w| lock(&w.root))
+}
+
+/// The lock screen's lock, which may sit in a window beside the cover sheet's.
+pub const LOCK_INDICATOR: &str = "proud-lock";
 
 /// Control Center, which is over the keyboard too.
 pub(crate) fn control_center(w: &Window) -> bool {

@@ -17,9 +17,11 @@ dc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dc)
 
 # Arms: each kind, the same one twice, and what is refused.
-assert dc.arms(['pinned+lavapipe', 'pinned+lavapipe']) == [('A:pinned+lavapipe', 'pinned', 'lavapipe', '-'), ('B:pinned+lavapipe', 'pinned', 'lavapipe', '-')]
-assert dc.arm(2, 'simee-2026.12.29+lavapipe-26.2.8-12') == ('C:simee-2026.12.29+lavapipe-26.2.8-12', 'simee-2026.12.29', 'lavapipe', 'lavapipe-26.2.8-12')
-assert dc.arm(0, 'google+swiftshader')[1:] == ('google', 'swiftshader', '-')
+assert dc.arms(['pinned+lavapipe', 'pinned+lavapipe']) == [('A:pinned+lavapipe', 'pinned', 'lavapipe', '-', '-'), ('B:pinned+lavapipe', 'pinned', 'lavapipe', '-', '-')]
+assert dc.arm(2, 'simee-2026.12.29+lavapipe-26.2.8-12') == ('C:simee-2026.12.29+lavapipe-26.2.8-12', 'simee-2026.12.29', 'lavapipe', 'lavapipe-26.2.8-12', '-')
+assert dc.arm(0, 'google+swiftshader')[1:] == ('google', 'swiftshader', '-', '-')
+assert dc.arm(1, 'pinned+lavapipe+dmabuf') == ('B:pinned+lavapipe+dmabuf', 'pinned', 'lavapipe', '-', 'dmabuf')
+assert dc.arm(0, 'pinned+lavapipe-26.2.8-12+software')[1:] == ('pinned', 'lavapipe', 'lavapipe-26.2.8-12', 'software')
 
 
 def refused(f, given):
@@ -30,7 +32,8 @@ def refused(f, given):
     raise AssertionError(f'{given} was accepted')
 
 
-for bad in ('pinned', 'pinned+', 'pinned+radv', 'simee-2026+lavapipe', 'google+lavapipe-26.2.8-12', 'pinned+lavapipe-1;ls', '../x+lavapipe'):
+for bad in ('pinned', 'pinned+', 'pinned+radv', 'simee-2026+lavapipe', 'google+lavapipe-26.2.8-12', 'pinned+lavapipe-1;ls', '../x+lavapipe',
+            'pinned+lavapipe+', 'pinned+lavapipe+kvm', 'pinned+lavapipe+x11+dmabuf', 'pinned++x11'):
     refused(lambda s: dc.arm(0, s), bad)
 refused(dc.arms, ['pinned+lavapipe'])
 refused(dc.arms, ['pinned+lavapipe'] * 7)
@@ -105,6 +108,7 @@ refuses() { # words of the reason, then the arguments
 refuses '2 to 6 arms'
 refuses '2 to 6 arms' --arms pinned+lavapipe
 refuses 'expected the driver' --arms 'pinned+lavapipe pinned+radv'
+refuses 'expected the mode' --arms 'pinned+lavapipe pinned+lavapipe+radv'
 refuses 'needs a value' --arms
 refuses 'take numbers' --api abc --arms 'pinned+lavapipe pinned+lavapipe'
 refuses 'image tag' --tag ../x --arms 'pinned+lavapipe pinned+lavapipe'

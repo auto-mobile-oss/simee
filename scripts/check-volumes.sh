@@ -8,8 +8,23 @@
 # case-sensitive APFS, exFAT.
 #
 #   scripts/check-volumes.sh [cargo nextest options, as --cargo-profile ci]
+#
+# Every run below selects the same packages, so they are compiled once: the ones the tests are in, or what the options
+# select when they name packages or --workspace (CI, whose tests before this one built that). A selection of its own for each run gave
+# simee-core other features each time, and it and all above it were compiled again, four times.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+packages=(-p simee-emu -p simee-emu-avd -p simee-emu-sdk -p simee-emu-vmm -p simee-recording)
+for option in "$@"; do
+  if [ "$option" = --workspace ] || [ "$option" = -p ]; then packages=(); fi
+done
+# tests FILTER [OPTIONS]: runs the ignored tests it names.
+tests() {
+  local filter=$1
+  shift
+  cargo nextest run ${packages[@]+"${packages[@]}"} --run-ignored only --no-capture "$@" -E "$filter"
+}
 
 # A short path: sockets are made below it.
 work=$(mktemp -d /tmp/simee-vol.XXXXXX)
@@ -109,16 +124,15 @@ else
   add nfs
 fi
 
-SIMEE_TEST_VOLUMES=$volumes cargo nextest run -p simee-emu-avd --run-ignored only --no-capture "$@" \
-  -E 'test(=volume::tests::every_mounted_file_system)'
+SIMEE_TEST_VOLUMES=$volumes tests 'package(=simee-emu-avd) & test(=volume::tests::every_mounted_file_system)' "$@"
 
 # One with a size of its own; each is unmounted and removed at the end.
 if [ "$(uname)" = Darwin ]; then full=$work/apfs; else full=$work/ext4; fi
-SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-vmm --run-ignored only --no-capture "$@" \
-  -E 'test(=virtio::blk::tests::a_really_full_disk)'
+SIMEE_TEST_FULL_DISK=$full tests 'package(=simee-emu-vmm) & test(=virtio::blk::tests::a_really_full_disk)' "$@"
 # The same disk filled under a clone, a download and a recording.
-SIMEE_TEST_FULL_DISK=$full cargo nextest run -p simee-emu-avd -p simee-emu-sdk -p simee-recording --no-fail-fast --run-ignored only --no-capture "$@" \
-  -E 'test(a_really_full_disk_) | test(=tests::a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes)'
+filling='((package(=simee-emu-avd) | package(=simee-recording)) & test(a_really_full_disk_))'
+filling+=' | (package(=simee-emu-sdk) & test(=tests::a_disk_that_fills_during_a_download_says_so_and_the_next_run_resumes))'
+SIMEE_TEST_FULL_DISK=$full tests "$filling" --no-fail-fast "$@"
 
 # Last: this one is gone afterwards, by force, as an unplugged drive is.
 if [ "$(uname)" = Darwin ]; then
@@ -126,8 +140,8 @@ if [ "$(uname)" = Darwin ]; then
 else
   lost=$work/xfs-plain away="sudo umount -l $work/xfs-plain"
 fi
-SIMEE_TEST_LOSE_DRIVE=$lost SIMEE_TEST_LOSE_WITH=$away cargo nextest run -p simee-emu --run-ignored only --no-capture "$@" \
-  -E 'test(=drive::tests::a_drive_that_goes_away_stops_the_device)'
+SIMEE_TEST_LOSE_DRIVE=$lost SIMEE_TEST_LOSE_WITH=$away \
+  tests 'package(=simee-emu) & test(=drive::tests::a_drive_that_goes_away_stops_the_device)' "$@"
 for i in "${!mounted[@]}"; do
   if [ "${mounted[$i]}" = "$lost" ]; then unset "mounted[$i]"; fi
 done

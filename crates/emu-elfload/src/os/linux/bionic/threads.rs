@@ -10,7 +10,7 @@
 //!
 //! What differs for a mutex is what a static initializer means: bionic's recursive and error-checking mutexes begin with
 //! their type in the object's first word, where glibc keeps its lock, so such a mutex is made glibc's on its first use
-//! here, and only while the rest of the object is what the initializer leaves. Semaphores are not here: bionic's is 16
+//! here, and only while the rest of the object is what the initializer leaves. Semaphores are in `sem.rs`: bionic's is 16
 //! bytes and glibc's 32, so glibc's can't live in it.
 
 use std::ffi::{c_int, c_void};

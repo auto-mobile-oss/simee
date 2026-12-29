@@ -25,6 +25,23 @@ struct Form {
     refuses: Option<Acted>,
     /// A row put in above the form after each gesture, which moves every key: how many.
     above: Option<usize>,
+    /// Whether the page scrolls when a tap moves the focus.
+    scrolls: bool,
+    /// The element a tap moves the focus to when it isn't the one under the finger.
+    lands: Option<usize>,
+    /// Whether that tap presses the app too: VoiceOver isn't there to take it.
+    tap_presses: bool,
+    /// Whether an action the app refuses runs all the same.
+    late: bool,
+    /// Whether a double tap's taps come too far apart.
+    slow: bool,
+    /// Whether the reads leave out the element with the focus, until that moves.
+    left_out: bool,
+    /// The third element's label; whether all three are switches; one more element; a banner over it all.
+    third: &'static str,
+    all_switches: bool,
+    extra: bool,
+    banner: bool,
     clock: Duration,
 }
 
@@ -44,6 +61,16 @@ fn form(reader: sr::Reader, at: Option<usize>) -> Form {
         reads: None,
         refuses: None,
         above: None,
+        scrolls: false,
+        lands: None,
+        tap_presses: false,
+        late: false,
+        slow: false,
+        left_out: false,
+        third: "Wi-Fi",
+        all_switches: false,
+        extra: false,
+        banner: false,
         clock: Duration::ZERO,
     }
 }
@@ -69,6 +96,7 @@ impl Remote for Form {
             self.next = (left > 0).then(|| (to, left - 1));
             if left == 0 {
                 self.at = Some(to);
+                self.left_out = false;
             }
         }
         let node = |i: usize, role: &str, label: &str, more: Value| {
@@ -78,7 +106,7 @@ impl Remote for Form {
             for (k, v) in more.as_object().unwrap() {
                 n[k.as_str()] = v.clone();
             }
-            if self.at == Some(i) && self.unread.is_none() {
+            if self.at == Some(i) && self.unread.is_none() && !self.left_out {
                 n["native"]["flags"] = json!(["focusable", sr::FOCUS_FLAG]);
                 match self.reader {
                     // As Android lists them: the node that has the focus can only clear it.
@@ -91,15 +119,29 @@ impl Remote for Form {
         let nodes = [
             node(0, "text_field", "Name", json!({"value": "Ada"})),
             node(1, "text_field", "Password", json!({"hint": "At least 8 letters"})),
-            node(2, "switch", "Wi-Fi", json!({"checked": self.on})),
+            node(2, "switch", self.third, json!({"checked": self.on})),
         ];
-        let v = json!({
+        let mut nodes = nodes.to_vec();
+        if self.all_switches {
+            nodes.iter_mut().for_each(|n| n["role"] = json!("switch"));
+        }
+        if self.extra {
+            nodes.push(json!({"key": "more", "role": "text", "label": "New", "bounds": {"x": 0, "y": 1900, "width": 10, "height": 10}, "children": []}));
+        }
+        let banner = json!({"id": 9, "kind": "alert", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 9,
+            "active": false, "focused": false, "pip": false, "hash": "b", "root": {"key": "banner", "role": "group", "label": "Low battery",
+                "bounds": {"x": 0, "y": 0, "width": 1000, "height": 700}, "children": []}});
+        let mut v = json!({
             "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 0, "source": "test",
             "read_ms": 0, "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 2.0, "rotation": 0}],
             "windows": [{"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0,
                 "active": true, "focused": true, "pip": false, "hash": "h", "root": {"key": "root", "role": "group", "children": nodes}}]
         });
-        Ok((ObserveFrame::from_value(&v).map_err(|e| e.to_string())?, self.unread.map(str::to_owned)))
+        if self.banner {
+            v["windows"].as_array_mut().unwrap().insert(0, banner);
+        }
+        let unread = self.unread.or(self.left_out.then_some(sr::LEFT_OUT));
+        Ok((ObserveFrame::from_value(&v).map_err(|e| e.to_string())?, unread.map(str::to_owned)))
     }
 
     fn gesture(&mut self, gesture: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
@@ -117,12 +159,21 @@ impl Remote for Form {
             }
             Gesture::TopTap { .. } => self.go(0),
         }
-        Ok(None)
+        Ok(self.slow.then(|| "the two taps started 400 ms apart".into()))
+    }
+
+    fn tap(&mut self, (_, y): (f64, f64)) -> Result<(), String> {
+        self.log.push("tap".into());
+        self.page += usize::from(self.scrolls);
+        self.on |= self.tap_presses;
+        self.go(self.lands.unwrap_or((y / 100.0) as usize));
+        Ok(())
     }
 
     fn act(&mut self, window: i64, key: &str, action: &str) -> Result<Acted, String> {
         assert_eq!(window, 1);
         self.log.push(format!("{action} {key}"));
+        self.on |= self.late;
         if let Some(refusal) = &self.refuses {
             return Ok(refusal.clone());
         }
@@ -297,6 +348,9 @@ fn a_focus_that_cant_be_read_is_never_guessed() {
         fn gesture(&mut self, g: Gesture, size: (f64, f64), at: (f64, f64)) -> Result<Option<String>, String> {
             self.0.gesture(g, size, at)
         }
+        fn tap(&mut self, _: (f64, f64)) -> Result<(), String> {
+            unreachable!()
+        }
         fn act(&mut self, _: i64, _: &str, _: &str) -> Result<Acted, String> {
             unreachable!()
         }
@@ -366,4 +420,127 @@ fn gestures_are_the_touch_calls_a_reader_takes() {
     }
     assert!(slow_taps(Duration::from_millis(120)).is_none());
     assert!(slow_taps(Duration::from_millis(480)).unwrap().contains("480 ms apart"));
+}
+
+/// [`press`] on the switch, `k2`, as `was` showed it when the app refused.
+fn press_switch(f: &mut Form, was: &mut Form) -> Result<Pressed, String> {
+    let frame = was.read().unwrap().0;
+    press(f, &Refused::of(&frame, 1, "k2", Some("e2")).unwrap(), (200, 240))
+}
+
+fn voiceover(at: Option<usize>) -> Form {
+    form(sr::Reader::VoiceOver, at)
+}
+
+#[test]
+fn a_press_puts_voiceovers_focus_on_the_node_and_then_double_taps_it() {
+    // Its focus is elsewhere, on an element the read left out, or nowhere.
+    for f in [voiceover(Some(0)), Form { left_out: true, ..voiceover(Some(0)) }, voiceover(None)] {
+        let mut f = f;
+        assert_eq!(press_switch(&mut f, &mut voiceover(None)), Ok(Pressed::Sent((200, 240))));
+        assert_eq!(f.log, ["tap", "double_tap"]);
+        assert_eq!((f.tapped, f.on), (Some((200.0, 240.0)), true));
+        assert!(f.clock >= SELECT_GAP, "never three taps in a row");
+    }
+    // It is there already.
+    let mut f = voiceover(Some(2));
+    assert_eq!(press_switch(&mut f, &mut voiceover(None)), Ok(Pressed::Sent((200, 240))));
+    assert_eq!((f.log.as_slice(), f.on), (["double_tap".to_owned()].as_slice(), true));
+    // The app's own point for the node is kept.
+    let mut f = voiceover(Some(2));
+    let frame = voiceover(None).read().unwrap().0;
+    assert_eq!(press(&mut f, &Refused::of(&frame, 1, "k2", None).unwrap(), (380, 250)), Ok(Pressed::Sent((380, 250))));
+}
+
+#[test]
+fn a_node_that_isnt_as_the_refusal_left_it_gets_no_touch() {
+    let nothing = |mut f: Form, why: &str| {
+        match press_switch(&mut f, &mut voiceover(None)) {
+            Ok(Pressed::Nothing(said)) => assert!(said.contains(why), "{said}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert!(f.log.is_empty(), "{why}: {:?}", f.log);
+    };
+    // With the focus elsewhere, and with it on the node already.
+    for at in [0, 2] {
+        let on = || voiceover(Some(at));
+        nothing(Form { above: Some(1), ..on() }, "changed or moved");
+        nothing(Form { third: "Bluetooth", ..on() }, "changed or moved");
+        nothing(Form { page: 1, ..on() }, "changed or moved");
+        nothing(Form { on: true, ..on() }, "changed or moved");
+        nothing(Form { extra: true, ..on() }, "changed or moved");
+        nothing(Form { banner: true, ..on() }, "Low battery");
+        nothing(Form { reads: Some(0), ..on() }, "went away");
+    }
+    nothing(Form { unread: Some("AX error -25205"), ..voiceover(Some(0)) }, "-25205");
+}
+
+#[test]
+fn another_row_with_the_same_label_is_told_by_its_identity() {
+    let twins = || Form { third: "Password", ..voiceover(Some(2)) };
+    let press_as = |f: &mut Form, element: &str| {
+        let frame = Form { at: None, ..twins() }.read().unwrap().0;
+        press(f, &Refused::of(&frame, 1, "k2", Some(element)).unwrap(), (200, 240))
+    };
+    // The password field has the label but not the role.
+    assert_eq!(press_as(&mut twins(), "e9"), Ok(Pressed::Sent((200, 240))));
+    let same = || Form { all_switches: true, ..twins() };
+    let frame = Form { at: None, ..same() }.read().unwrap().0;
+    let node = |element| Refused::of(&frame, 1, "k2", Some(element)).unwrap();
+    assert_eq!(press(&mut same(), &node("e2"), (200, 240)), Ok(Pressed::Sent((200, 240))));
+    let mut f = same();
+    assert!(matches!(press(&mut f, &node("e9"), (200, 240)), Ok(Pressed::Nothing(why)) if why.contains("same label")));
+    assert!(f.log.is_empty());
+}
+
+#[test]
+fn a_selecting_tap_that_may_have_pressed_is_an_error() {
+    let unsure = |mut f: Form, why: &str| {
+        let e = press_switch(&mut f, &mut voiceover(None)).unwrap_err();
+        assert!(e.contains(why), "{e}");
+        assert_eq!(f.log, ["tap"], "{why}");
+    };
+    unsure(Form { lag: 100, ..voiceover(Some(0)) }, "the focus didn't move within 2 s");
+    unsure(Form { lag: 100, ..voiceover(None) }, "the focus didn't move");
+    unsure(Form { reads: Some(2), ..voiceover(Some(0)) }, "went away");
+    unsure(Form { scrolls: true, ..voiceover(Some(0)) }, "the screen changed");
+    unsure(Form { tap_presses: true, ..voiceover(Some(0)) }, "the screen changed");
+    unsure(Form { tap_presses: true, lag: 100, ..voiceover(Some(0)) }, "didn't move");
+    // VoiceOver took it and the screen is as it was: nothing was pressed.
+    let mut f = Form { lands: Some(1), ..voiceover(Some(0)) };
+    let other = press_switch(&mut f, &mut voiceover(None));
+    assert!(matches!(other, Ok(Pressed::Nothing(why)) if why.contains("another element")) && f.log == ["tap"]);
+}
+
+#[test]
+fn a_double_tap_that_may_have_read_as_two_taps_is_an_error() {
+    let mut f = Form { slow: true, ..voiceover(Some(2)) };
+    assert!(press_switch(&mut f, &mut voiceover(None)).unwrap_err().contains("400 ms apart"));
+}
+
+#[test]
+fn a_refused_activate_is_double_tapped_only_while_the_element_is_as_it_was() {
+    let refusing = |f: Form| Form { refuses: Some(Acted::Refused), ..f };
+    for (f, why) in
+        [(Form { late: true, ..voiceover(Some(2)) }, "changed or moved"), (Form { banner: true, ..voiceover(Some(2)) }, "Low battery")]
+    {
+        let mut f = refusing(f);
+        let e = go(&mut f, json!({"action": "activate"})).unwrap_err();
+        assert!(e.contains(why) && e.contains("via: gesture") && f.log == ["click k2"], "{e}: {:?}", f.log);
+    }
+    // The caller's own gesture is sent whatever is over the element.
+    let mut f = Form { banner: true, ..voiceover(Some(2)) };
+    go(&mut f, json!({"action": "activate", "via": "gesture"})).unwrap();
+    assert_eq!((f.log.as_slice(), f.tapped), (["double_tap".to_owned()].as_slice(), Some((200.0, 240.0))));
+}
+
+#[test]
+fn the_read_kept_after_a_refusal_is_what_the_node_is_checked_against() {
+    let frame = serde_json::to_value(voiceover(None).read().unwrap().0).unwrap();
+    let kept = (frame, Some("e2".to_owned()));
+    let node = Refused::kept(Some(&kept), 1, "k2").unwrap();
+    assert_eq!((node.look.label.as_deref(), node.look.states[0], node.element.as_deref()), (Some("Wi-Fi"), Some(false), Some("e2")));
+    assert_eq!(press(&mut voiceover(Some(2)), &node, (200, 240)), Ok(Pressed::Sent((200, 240))));
+    assert!(Refused::kept(Some(&kept), 1, "gone").is_err_and(|e| e.contains("doesn't show the element")));
+    assert!(Refused::kept(None, 1, "k2").is_err_and(|e| e.contains("wasn't kept")));
 }

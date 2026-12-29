@@ -20,12 +20,4 @@ set_option maxRecDepth 2048
 
 namespace simee.peermem
 
-/-- [simee_emu_peermem::RingLens]
-    Source: 'crates/emu-peermem/src/lib.rs', lines 51:0-58:1
-    Visibility: public -/
-structure RingLens where
-  desc : Std.U64
-  avail : Std.U64
-  used : Std.U64
-
 end simee.peermem

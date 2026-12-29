@@ -395,9 +395,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
@@ -532,9 +535,12 @@ jobs:
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+      - if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -645,7 +651,8 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: scripts/check-volumes.sh --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -705,9 +712,12 @@ jobs:
             target
             ${{ runner.temp }}/simee-cache-stamp
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       - name: Workspace crates' mtimes
@@ -732,7 +742,10 @@ jobs:
       - run: scripts/ci/apt-install.sh xfsprogs btrfs-progs exfatprogs nfs-kernel-server
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/check-volumes.sh --locked --cargo-profile ci --hide-progress-bar
+      # The tests' own selection and features, already built above: another one compiles simee-core and what needs it again.
+      - run: |
+          read -ra select <<< "$(scripts/ci/linux-host-tests.sh --select)"
+          scripts/check-volumes.sh --locked "${select[@]}" --cargo-profile ci --hide-progress-bar
         if: steps.scope.outputs.run == 'true'
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -880,9 +893,12 @@ jobs:
       - run: rustup component add llvm-tools-preview
         if: steps.scope.outputs.run == 'true'
       # nasm: OpenH264's x86_64 assembly (the coverage run has the off-by-default features on).
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+      - if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -1006,9 +1022,12 @@ jobs:
             target
             ${{ runner.temp }}/simee-cache-stamp
         if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
-      - run: scripts/ci/apt-install.sh nasm mold
+      - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+      - if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true' && steps.scope.outputs.host_app == 'true'
       - name: Compile host_app's tests in the background
@@ -1277,14 +1296,12 @@ jobs:
       # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
       # is about 2.4x slower. windows-latest doesn't ship it.
       - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        shell: bash
+        run: scripts/ci/nasm.sh
+        timeout-minutes: 10
       - name: nasm version
         shell: pwsh
         run: |
-          $env:PATH = "C:\Program Files\NASM;$env:PATH"
           nasm -v
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -1473,7 +1490,10 @@ jobs:
       # cc-rs looks for `llvm-ar` (blake3's C build script) and cargo-xwin for `clang-cl`; the
       # runner has clang but not the unversioned LLVM tools. aws-lc-sys assembles with nasm.
       - if: steps.scope.outputs.run == 'true'
-        run: scripts/ci/apt-install.sh llvm clang lld nasm
+        run: scripts/ci/apt-install.sh llvm clang lld
+        timeout-minutes: 10
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/nasm.sh
         timeout-minutes: 10
       # The MSVC sysroot cargo-xwin unpacks (1.1 GB; the download took 9 m 46 s on a runner, 80 s
       # elsewhere), kept under a key of its own: it doesn't change with the lockfile, so the deps

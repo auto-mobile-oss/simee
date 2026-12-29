@@ -39,10 +39,11 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   slots are glibc's thread descriptor, its dynamic vectors and its pointer guard here, so `arch/x86_64/thread_pointer.rs`
   decodes each section of code (`emu-x86dec`) and refuses a library with any other `%fs` operand, naming the instruction.
   It is not a guard against hostile code (an instruction that starts inside another is not seen); the sandbox confines that.
-  **Cost, rough, from the x86-64 VM this was written on:** 32 MB of code (a library with the C++ runtime inside it, its code
-  repeated; a large app's libraries have about that much) takes 0.58 s in a release build and 1.0 s in a debug one
-  (`cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`). That is over 100 ms for the largest apps, once
-  per library at load: #5888 has it. Not optimized here.
+  **Cost (#5888):** the scan is a sweep of every section's code with a full decode. It runs on several threads, each over a
+  chunk of 512 KiB from the chunk's first byte (a guess), and the true sweep from the chunk before is joined to that guess at
+  the first position both visit, so the answers are those of one sweep from the start (a test keeps the old scan and compares
+  them on the test libraries, generated code and random bytes). It builds an instruction only when one of its bytes is 0x64.
+  The timing test is `cargo test --release -p simee-emu-elfload -- --ignored how_long_the_scan`.
   Bionic's slot numbers (`SELF` 0, `THREAD_ID` 8, `APP` 0x10, `OPENGL`, `OPENGL_API`, `STACK_GUARD` 0x28, `SANITIZER`,
   `ART_THREAD_SELF`, `DTV`, `BIONIC_TLS`, `NATIVE_BRIDGE_GUEST_STATE`) are from `bionic/tls.h` as read earlier, not
   re-checked against a source here; the refusal is by offset, the name only helps whoever reads it.
@@ -81,7 +82,8 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
 
 The loader itself: `mmap` of anonymous private memory read and write, `mprotect` of it to read, read and write, or read and
 execute (never write and execute together, `emu-elfmath`'s `Layout` proves it), `munmap`; `write` and `fcntl(F_DUPFD_CLOEXEC)`
-for what it says; `_exit`. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
+for what it says; `_exit`. The scan of a library's code (#5888) also starts threads (`clone3` or `clone`, `futex`, `madvise` for their stacks, `sched_getaffinity`
+to count them); where it can't, it runs on the calling thread and says the same. It maps no file, calls no `memfd_create` or `execve`, and needs no executable file mapping. The
 library's own calls are glibc's, so whatever a library calls needs the system calls glibc makes for it. The kernel here has no
 Landlock, so none of this ran inside it.
 

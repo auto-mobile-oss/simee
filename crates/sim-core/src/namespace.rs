@@ -1,8 +1,9 @@
 //! One namespace for a job's simee (#4243): `SIMEE_NAMESPACE=<name>` (or `--namespace`) derives a
 //! private socket, state directory, Android console-port block and iOS device set, so a CI job or
 //! test worker sets one value instead of four that must agree. Any of the existing variables still
-//! overrides its part. The pure half: the derivation, the port-block choice and the shared-server
-//! guard. The CLI's `namespace.rs` does the file I/O (port claims) and applies the result.
+//! overrides its part. Here: the derivation, the port-block choice and the shared-server guard, which
+//! read nothing but which device sets are there ([`device_set`]). The CLI's `namespace.rs` claims the
+//! ports and applies the result.
 
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
@@ -24,8 +25,11 @@ pub const BLOCK: u16 = 16;
 /// default server's devices live.
 pub const POOL: RangeInclusive<u16> = 6000..=6511;
 
-/// The iOS device set's directory in a namespace's state directory.
-pub const DEVICE_SET: &str = "ios-set";
+/// The iOS device set's directory in a namespace's state directory. Spotlight skips a directory named
+/// `.noindex` (#6026).
+pub const DEVICE_SET: &str = "ios-set.noindex";
+/// What simee called it before #6026. One that is there is used where it is ([`device_set`]).
+pub const OLD_DEVICE_SET: &str = "ios-set";
 
 /// A socket path the longest platform limit allows (macOS: 103 bytes).
 const SOCKET_LIMIT: usize = 103;
@@ -38,7 +42,7 @@ pub struct Derived {
     pub hash: String,
     pub socket: PathBuf,
     pub state_dir: PathBuf,
-    /// The iOS device set's directory, inside the state directory.
+    /// The iOS device set's directory, inside the state directory ([`device_set`]).
     pub device_set: PathBuf,
     /// The console ports, as `SIMEE_EMU_PORTS` takes them.
     pub ports: RangeInclusive<u16>,
@@ -116,11 +120,54 @@ pub fn derive(name: &str, tmp: &Path, short: &Path, user_state: Option<&Path>, p
     Ok(Derived {
         name: name.to_owned(),
         socket: socket_path(tmp, short, &hash),
-        device_set: state_dir.join(DEVICE_SET),
+        device_set: device_set(&state_dir).path,
         state_dir,
         hash,
         ports,
     })
+}
+
+/// A namespace's iOS device set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSet {
+    pub path: PathBuf,
+    /// The set under the other name, when it has devices too: a front end names it, so that they
+    /// aren't lost from sight.
+    pub other: Option<PathBuf>,
+}
+
+/// The iOS device set of the namespace whose state directory is `state` (#6026): [`DEVICE_SET`],
+/// unless only [`OLD_DEVICE_SET`] is there or only it has devices. Neither is ever renamed, since the
+/// simulator service may have it open. Both have devices only when an older simee and this one made
+/// some in turn (or someone moved a set): then it is [`DEVICE_SET`], and [`DeviceSet::other`] is the old one.
+pub fn device_set(state: &Path) -> DeviceSet {
+    let (new, old) = (state.join(DEVICE_SET), state.join(OLD_DEVICE_SET));
+    let one = |path| DeviceSet { path, other: None };
+    match (has_devices(&new), has_devices(&old)) {
+        (None, Some(_)) | (Some(false), Some(true)) => one(old),
+        // One set under both names (a link) has no other.
+        (Some(true), Some(true)) if new.canonicalize().ok() != old.canonicalize().ok() => DeviceSet { path: new, other: Some(old) },
+        _ => one(new),
+    }
+}
+
+/// Whether the device set at `dir` has devices; `None` when it isn't there. One that can't be read may.
+fn has_devices(dir: &Path) -> Option<bool> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Some(true) };
+    // A deleted device can leave its directory behind, without the plist.
+    let device =
+        |e: std::fs::DirEntry| e.file_name().to_str().is_some_and(crate::device::is_udid) && e.path().join("device.plist").is_file();
+    Some(entries.flatten().any(device))
+}
+
+/// Whether a device set of the namespace whose state directory is `state` has the device `udid`, under
+/// either name: the sessions there are one list for both sets, and a command lists the devices of one.
+pub fn has_device(state: &Path, udid: &str) -> bool {
+    let kept = |set| state.join(set).join(udid).join("device.plist").is_file();
+    crate::device::is_udid(udid) && [DEVICE_SET, OLD_DEVICE_SET].into_iter().any(kept)
 }
 
 /// The shared-server guard: a client in an isolated environment (a namespace, or `SIMEE_STATE_DIR`)
@@ -166,8 +213,43 @@ mod tests {
         assert_ne!(a.ports, b.ports);
         assert_eq!(a.hash.len(), 10);
         assert_eq!(a.socket, PathBuf::from(format!("/tmp/simee-{}.sock", a.hash)));
-        assert_eq!(a.device_set, PathBuf::from("/s/namespaces/a/ios-set"));
+        assert_eq!(a.device_set, PathBuf::from("/s/namespaces/a/ios-set.noindex"));
         assert_eq!(a, d("a", 6000..=6015), "stable");
+    }
+
+    /// #6026: a new set is out of Spotlight's index, and no set with devices goes unseen.
+    #[test]
+    fn an_older_device_set_stays_in_use_where_it_is() {
+        let state = crate::scratch::Scratch::new("simee-6026");
+        let (new, old) = (state.join("ios-set.noindex"), state.join("ios-set"));
+        let device = |set: &Path, udid: &str| {
+            std::fs::create_dir_all(set.join(udid)).unwrap();
+            std::fs::write(set.join(udid).join("device.plist"), "").unwrap();
+        };
+        let udid = "409409A0-0000-4000-8000-000000000409";
+        let chosen = |path: &Path, other: Option<&Path>| {
+            assert_eq!(device_set(&state), DeviceSet { path: path.to_owned(), other: other.map(Path::to_owned) });
+        };
+        chosen(&new, None);
+        assert!(!new.exists() && !old.exists(), "asking makes nothing");
+        std::fs::create_dir_all(&old).unwrap();
+        chosen(&old, None);
+        // Both are there and neither has a device; what a deleted one left isn't one.
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(old.join(udid)).unwrap();
+        chosen(&new, None);
+        device(&old, udid);
+        chosen(&old, None);
+        device(&new, "509409A0-0000-4000-8000-000000000409");
+        chosen(&new, Some(&old));
+        assert!(old.join(udid).join("device.plist").is_file(), "nothing is moved");
+        std::fs::remove_dir_all(&old).unwrap();
+        chosen(&new, None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&new, &old).unwrap();
+            chosen(&new, None);
+        }
     }
 
     #[test]

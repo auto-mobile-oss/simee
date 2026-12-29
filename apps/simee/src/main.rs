@@ -4515,7 +4515,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             } else {
                 let devices = &r["devices"];
                 if items(devices).is_empty() && items(&r["missing"]).is_empty() {
-                    writeln!(out, "no devices")?;
+                    let unmade = set
+                        .as_deref()
+                        .filter(|s| !s.is_empty() && platform.as_deref() != Some("android") && !std::path::Path::new(s).exists());
+                    match unmade {
+                        Some(set) => writeln!(out, "no devices (nothing has made the iOS device set {set} yet: `create` does)")?,
+                        None => writeln!(out, "no devices")?,
+                    }
                 }
                 write!(out, "{}", list_text(devices)?)?;
             }
@@ -9654,6 +9660,13 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// [`Transport::open`] on a server the test runs itself. Its answer can take longer than a command would wait
+    /// (`sim_api::HANDSHAKE_TIMEOUT`) when the machine is busy with the other tests.
+    #[cfg(unix)]
+    fn answering(socket: &std::path::Path) -> Transport {
+        Transport { handshake: Duration::from_secs(30), ..Transport::open(socket) }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_server_and_this_process_print_the_same_bytes() {
@@ -9662,8 +9675,8 @@ mod tests {
         let server_root = root.clone();
         sim_api::serve_in_background_with(socket.clone(), move || android_session(&server_root)).expect("serve");
         let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
-        let mut server = Transport::open(&socket);
-        assert!(server.connected(), "a listening server of this build is used");
+        let mut server = answering(&socket);
+        assert!(server.connected(), "a listening server of this build is used: {:?}", server.unused);
         let image = "system-images;android-36;google_apis;arm64-v8a";
         assert_eq!(outputs(&mut local, &["create", "pixel", "--platform", "android", "--system-image", image]).0, "pixel\n");
         assert_eq!(
@@ -9723,7 +9736,7 @@ mod tests {
         );
         let png = std::fs::read(&file).expect("the file");
         assert!(png.starts_with(b"\x89PNG"), "{png:?}");
-        let mut server = Transport::open(&socket);
+        let mut server = answering(&socket);
         assert_eq!(output_bytes(&mut local, &["screenshot", "pixel", "-"]), (png.clone(), None), "in this process");
         assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", "-"]), (png.clone(), None), "on the server");
         assert!(server.server.is_some(), "it was forwarded");
@@ -9812,7 +9825,7 @@ mod tests {
         // A matching server satisfies it.
         let live = root.join("live.sock");
         sim_api::serve_in_background(live.clone()).expect("serve");
-        let mut transport = Transport { require: true, ..Transport::open(&live) };
+        let mut transport = Transport { require: true, ..answering(&live) };
         assert!(outputs(&mut transport, &["form-factors"]).2.is_none());
         assert!(transport.server.is_some());
         std::fs::remove_dir_all(root).ok();
@@ -9869,7 +9882,7 @@ mod tests {
         assert_eq!(outputs(&mut transport, &["form-factors", "--platform", "android"]).2, None);
         assert_eq!(count.load(Ordering::SeqCst), 1, "one start per command");
         // The next command finds it answering: no start.
-        let mut next = Transport { autostart: Some(counting_starter(&count)), ..Transport::open(&socket) };
+        let mut next = Transport { autostart: Some(counting_starter(&count)), ..answering(&socket) };
         assert!(next.connected());
         assert_eq!(count.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(root).ok();
@@ -10511,7 +10524,7 @@ mod tests {
             let socket = root.join(format!("{i}.sock"));
             let (seen, params) =
                 fake_server_params(&socket, Some(|m| Ok(if m == "identity" { sim_api::identity().clone() } else { Value::Null })));
-            let mut transport = Transport { set: command_set(flag, env), ..Transport::open(&socket) };
+            let mut transport = Transport { set: command_set(flag, env), ..answering(&socket) };
             assert_eq!(outputs(&mut transport, &["shutdown", "booted"]).2, None, "{flag:?} {env:?}");
             assert_eq!(*seen.lock().expect("lock"), ["identity", "shutdown"], "{flag:?} {env:?}: forwarded");
             assert_eq!(params.lock().expect("lock")[1], json!({"device": "booted", "set": sent}), "{flag:?} {env:?}");
@@ -10588,7 +10601,7 @@ mod tests {
         let root = android_root("boot");
         let socket = root.join("api.sock");
         let seen = fake_server(&socket, Some(|m| Ok(if m == "identity" { sim_api::identity().clone() } else { json!([]) })));
-        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::open(&socket) };
+        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..answering(&socket) };
         // Resolved and rejected by this process's (empty) AVD home: nothing is started.
         let err = transport.call("boot", json!({"device": "nope", "platform": "android"})).expect_err("no such AVD");
         assert!(err.to_string().starts_with("no device matches `nope` (searched the Android AVDs in `"), "{err}");

@@ -331,6 +331,34 @@ pub unsafe extern "C" fn strtold(s: *const c_char, end: *mut *const c_char) -> _
     }
 }
 
+/// `strtold_l`: Android has the one locale, and its decimal point is `.`: the locale is not looked at.
+#[allow(improper_ctypes_definitions, reason = "Android returns a long double in xmm0, as this type is")]
+pub unsafe extern "C" fn strtold_l(s: *const c_char, end: *mut *const c_char, _locale: *mut c_void) -> __m128i {
+    // SAFETY: as `strtold`.
+    unsafe { strtold(s, end) }
+}
+
+/// `wcstold`: the text is read as `strtold` reads it, and no number has a character that isn't ASCII, so one that isn't
+/// ends it.
+#[allow(improper_ctypes_definitions, reason = "Android returns a long double in xmm0, as this type is")]
+pub unsafe extern "C" fn wcstold(s: *const u32, end: *mut *const u32) -> __m128i {
+    // SAFETY: a wide string that ends.
+    let wide = unsafe { (0..).map(|i| s.add(i).read()).take_while(|&c| c != 0).collect::<Vec<u32>>() };
+    let text: Vec<u8> = wide.iter().map(|&c| if c < 0x80 { c as u8 } else { 1 }).collect();
+    let p = quad::parse(&text);
+    if p.range {
+        // SAFETY: this thread's errno.
+        unsafe { *errno() = 34 };
+    }
+    // SAFETY: the caller's place for one, or none, and the text has that many characters.
+    unsafe {
+        if !end.is_null() {
+            end.write(s.add(p.length));
+        }
+        std::mem::transmute::<u128, __m128i>(p.value)
+    }
+}
+
 unsafe extern "C" {
     #[link_name = "__errno_location"]
     fn errno() -> *mut c_int;

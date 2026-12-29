@@ -291,6 +291,15 @@ fn media_queue_fields(spec: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Each `videoPlayer` that asks for a full-screen button.
+fn media_fullscreen_fields(spec: &Tree<'_>) -> Vec<String> {
+    spec.nodes()
+        .iter()
+        .filter(|(node, _)| is_type(node, "videoPlayer") && node.get("fullscreen") == Some(&Value::Bool(true)))
+        .map(|(_, path)| format!("{path}.fullscreen"))
+        .collect()
+}
+
 /// `prototypeRuntimeRefusalGuidance` with no runtime named: the platform's default.
 fn device(r: Option<Renderer>) -> &'static str {
     if r == Some(Renderer::Android) { "connected CtrlProxy" } else { "connected iOS prototype agent" }
@@ -519,11 +528,18 @@ pub(crate) fn module_gates() -> Vec<TableGate> {
         if queue {
             what.push_str(" or a media player `queue`");
         }
+        let fullscreen = capability == "prototype_platform_media_fullscreen_v1";
+        if fullscreen {
+            what.push_str(" or a video player's `fullscreen` button");
+        }
         let (name, message_capability) = (capability.clone(), capability.clone());
         gates.push(gate(
             &capability,
             Box::new(move |spec, _| {
                 let mut paths = if queue { media_queue_fields(spec) } else { Vec::new() };
+                if fullscreen {
+                    paths.extend(media_fullscreen_fields(spec));
+                }
                 paths.extend(unique(
                     spec.uses()
                         .iter()

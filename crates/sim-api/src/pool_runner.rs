@@ -126,7 +126,12 @@ pub(crate) struct Pass {
 
 /// Brings the book in line with what `devices` lists and who holds each member's lease.
 fn refresh(t: &mut dyn Methods, config: &PoolConfig, book: &mut Book, now: u64, pass: &mut Pass) {
-    let listing = match t.call("devices", &json!({"platform": platform_name(config.platform), "brief": true})) {
+    let mut list = || t.call("devices", &json!({"platform": platform_name(config.platform), "brief": true}));
+    let listed = match config.platform {
+        Platform::Ios => crate::methods::listed_in(&crate::default_device_set(), list),
+        Platform::Android => list(),
+    };
+    let listing = match listed {
         Ok(v) => v,
         Err(e) => {
             pass.errors.push(format!("devices: {e}"));
