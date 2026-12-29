@@ -47,7 +47,8 @@
         let fraction: Double
         func body(content: Content) -> some View {
             PrototypeBarClipLayout(fraction: fraction) { content }
-                .clipped()
+                // A bar at rest keeps the shadow of its glass; only one that slides away is cut at its edges.
+                .clipShape(Rectangle().inset(by: fraction > 0 ? 0 : -60))
                 .allowsHitTesting(fraction < 1)
                 .accessibilityHidden(fraction >= 1)
         }
