@@ -257,8 +257,9 @@ on the network and a native library that doesn't load here always make a run ine
   nothing there.
 - An app can draw by itself with a `Canvas` in a `SurfaceView` or a `TextureView`, and from its native library (on a Mac or on Linux) in a window
   or surface (`ANativeWindow_lock`, OpenGL ES), as an activity in a library (`NativeActivity`) does. A screenshot shows them all, and an
-  `ImageReader` gets each picture drawn into its surface. An app can't yet use a `SurfaceTexture`'s pictures in its own OpenGL
-  (`updateTexImage`, [#5841](https://github.com/auto-mobile-oss/simee/issues/5841)). `observe` lists nothing inside such a picture, as on a
+  `ImageReader` gets each picture drawn into its surface. On a Mac an app can use a `SurfaceTexture`'s pictures in its own
+  OpenGL (`updateTexImage`), each copied there; the time it gives for one is when it was drawn, also where an app set another
+  (`eglPresentationTimeANDROID`). `observe` lists nothing inside such a picture, as on a
   phone.
 - A broadcast reaches the app's own receivers as on a phone: an ordered one by priority, each with the result of the one
   before, and only those its permissions allow; a sticky one is kept. Reaching none is on the reviewed list unless the app asked

@@ -4,10 +4,13 @@
 //! performed on its AX identity. What UIKit has no accessibility action for runs through simee's
 //! HID input: `long_click` and `press_and_hold` are a press held on the node, and a `click` or
 //! `focus` the app refuses (an element whose `accessibilityActivate` answers no) is a tap on it, so
-//! `via: hid` means a second attempt. A press lands only where the node is on top in a fresh read
-//! (`sim_a11y::ios_act::press_point`: no keyboard, alert, tab bar or other element over it); the
-//! tap after a refusal also needs the node unchanged in a read after the refusal, since an action
-//! that answered a failure may still have run. Otherwise nothing is pressed: a long press is
+//! `via: hid` means a second attempt. With VoiceOver on, where one tap only selects, that is
+//! VoiceOver's double tap (`screen_reader_nav::press_ios`, #6046), or nothing.
+//!
+//! A press lands only where the node is on top in a fresh read (`sim_a11y::ios_act::press_point`: no
+//! keyboard, alert, tab bar or other element over it); the tap after a refusal also needs the node
+//! unchanged in a read after the refusal, since an action that answered a failure may still have run.
+//! Otherwise nothing is pressed: a long press is
 //! refused naming what covers the node, and a refused `click` answers `no_tap` with why. The
 //! action numbers are sent only on the runtimes they were checked on
 //! (`ios_act::runtime_refusal`). `global_action` runs through the HID input too: the App
@@ -26,6 +29,7 @@ use sim_core::platform::Platform;
 use super::{Session, input};
 use crate::observe::{IosActed, Reader, code, coded};
 use crate::params::{need_str, str_param};
+use crate::screen_reader_nav::{Pressed, press_ios};
 
 /// Why `backend: stock` can't act on a node.
 const NO_STOCK: &str = "act has no stock path on iOS: simctl has no accessibility actions; use backend native or auto";
@@ -76,6 +80,7 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     };
     let mut no_tap = None;
     let mut pressed = None;
+    let mut double_tap = false;
     let (accepted, via) = match (&act.plan, &acted.press) {
         (Plan::Hold(ms), Some(Ok(at))) => {
             tap(s, *at, Some(*ms))?;
@@ -87,9 +92,40 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
         // The app refused the activation (or the focus): tap where a finger would, as XCUITest's
         // tap does, once a read after the refusal showed the node unchanged and on top there.
         (_, Some(Ok(at))) if act.taps_when_refused() && !acted.accepted => {
-            tap(s, *at, None)?;
-            pressed = Some(*at);
-            (true, "hid")
+            let how = touch(acted.voiceover, || {
+                let p = json!({"device": udid});
+                let runs = super::voiceover_runs(s, &p)?;
+                Ok((runs, if runs { super::voiceover_ignores_touches(s, &p)? } else { None }))
+            });
+            let sent = match how {
+                Touch::Tap => tap(s, *at, None).map(|()| None)?,
+                Touch::DoubleTap => {
+                    let node = (act.window, act.press_key(acted.owner.as_ref()));
+                    let done = press_ios(s, reader, udid, node, acted.refused_in.as_ref(), *at).map_err(|e| {
+                        coded(code::AMBIGUOUS, format!("VoiceOver's double tap on the element may or may not have pressed: {e}"))
+                    })?;
+                    Some(match done {
+                        Pressed::Nothing(why) => Pressed::Nothing(format!("{NOT_SENT}: {why}")),
+                        sent => sent,
+                    })
+                }
+                Touch::Nothing(why) => Some(Pressed::Nothing(why)),
+            };
+            match sent {
+                Some(Pressed::Nothing(why)) => {
+                    no_tap = Some(why);
+                    (false, "ax")
+                }
+                Some(Pressed::Sent(at)) => {
+                    pressed = Some(at);
+                    double_tap = true;
+                    (true, "hid")
+                }
+                None => {
+                    pressed = Some(*at);
+                    (true, "hid")
+                }
+            }
         }
         (_, Some(Err(why))) => {
             no_tap = Some(why.clone());
@@ -106,7 +142,37 @@ fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -
     if let Some((x, y)) = pressed {
         out["at"] = json!({"x": x, "y": y});
     }
+    if double_tap {
+        out["gesture"] = json!("double_tap");
+        out["note"] = json!("VoiceOver is on, so a tap put its focus on the element unless it was there, and its double tap was sent");
+    }
     Ok(out)
+}
+
+const NOT_SENT: &str = "VoiceOver is on, where one tap only selects, and its double tap wasn't sent";
+
+/// How a refused `click` or `focus` is pressed instead.
+#[derive(Debug, PartialEq)]
+enum Touch {
+    Tap,
+    /// VoiceOver takes the touches: one tap would only select (#6046).
+    DoubleTap,
+    /// VoiceOver runs, or may, and a double tap can't be sent: why.
+    Nothing(String),
+}
+
+/// Which it is. `switched_on` is what the read after the refusal said of VoiceOver, so with it off
+/// nothing more is asked; else `ask` says whether it runs, and why it would leave touches to the app.
+fn touch(switched_on: Option<bool>, ask: impl FnOnce() -> Result<(bool, Option<String>), String>) -> Touch {
+    if switched_on == Some(false) {
+        return Touch::Tap;
+    }
+    match ask() {
+        Ok((false, _)) => Touch::Tap,
+        Ok((true, None)) => Touch::DoubleTap,
+        Ok((true, Some(why))) => Touch::Nothing(format!("{NOT_SENT}: {why}")),
+        Err(e) => Touch::Nothing(format!("whether VoiceOver runs couldn't be read, so no tap was sent: {e}")),
+    }
 }
 
 /// `act`'s answer: Android's `{accepted, offered, window, key, action}` plus `via`, the AX error
@@ -251,6 +317,18 @@ mod tests {
         let act = IosAct::parse(&json!({"window": 3, "key": "k", "action": "custom:Today"})).expect("custom");
         let acted = IosActed { offered: false, ax_error: Some(0), custom_actions: Some(vec!["Edit mode".into()]), ..IosActed::default() };
         assert_eq!(answer(&act, &acted, false, "ax")["custom_actions"], json!(["Edit mode"]));
+    }
+
+    #[test]
+    fn voiceover_makes_the_press_a_double_tap_and_costs_nothing_when_off() {
+        assert_eq!(touch(Some(false), || panic!("asked though the read said it is off")), Touch::Tap);
+        for said in [Some(true), None] {
+            assert_eq!(touch(said, || Ok((true, None))), Touch::DoubleTap);
+            assert_eq!(touch(said, || Ok((false, None))), Touch::Tap, "switched on, but it doesn't run");
+            let ignored = touch(said, || Ok((true, Some("started another way".into()))));
+            assert_eq!(ignored, Touch::Nothing(format!("{NOT_SENT}: started another way")));
+            assert!(matches!(touch(said, || Err("no launchctl".into())), Touch::Nothing(why) if why.contains("no launchctl")));
+        }
     }
 
     #[test]

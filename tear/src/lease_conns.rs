@@ -203,7 +203,7 @@ impl Table {
                 let (device, owner) = (DEVICES[usize::from(dev) % 2], OWNERS[usize::from(owner) % 2]);
                 let conn = bound.then(|| conn_of(conn));
                 let held = self.live(dev);
-                let (new, previous) = self.real.force(device, owner, conn, ttl(true), now);
+                let (new, previous) = self.real.force(device, owner, conn, ttl(true), now).expect("no undo in this model");
                 let was = previous.map(|p| (p.owner, p.conn, p.expires_ms));
                 if was != held.map(|h| (h.owner.to_owned(), h.conn, h.expires_ms)) {
                     return Err(("one-holder", format!("force of {device} replaced {was:?}, which isn't who held it")));

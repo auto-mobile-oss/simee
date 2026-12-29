@@ -47,7 +47,7 @@ simee boot Watch --companions                # also boots its linked phone first
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
-simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units)
+simee rotary Watch 20                        # the Digital Crown, forward: down a list (--delta for raw crown units, 10 a tick; a snapping list needs 8 ticks at once)
 simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface

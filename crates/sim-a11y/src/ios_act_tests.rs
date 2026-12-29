@@ -251,6 +251,7 @@ fn app(rows: Vec<A11yNode>, tabs: bool) -> Observation {
         errors: vec![],
         enabled_app_accessibility: false,
         automation: Some(true),
+        voiceover: None,
         helper_ms: 1.0,
         turn: None,
         card_hits: vec![],

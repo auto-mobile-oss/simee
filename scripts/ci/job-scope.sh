@@ -18,10 +18,8 @@
 #        pull request, comma-separated: they don't run), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
 #        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list),
 #        RUST_DIFF_FILE (a path to write the diff of crates/ and apps/ Rust files to, for the same script).
-#        A job mek owns that has a report (below) also reads GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head),
-#        MEK_REPORT_WAIT (seconds to wait for mek's check, default 900) and MEK_CHECK (default scripts/ci/mek-check.sh).
 #        bash scripts/ci/job-scope.sh --mek-verdict    prints `true` when `ci-ok` must take mek's whole verdict: MEK_JOBS names
-#        a job with no report (or `all`); `false` when it is empty or every job in it has its own check.
+#        a job no route waits for (scripts/ci/mek-route.sh), or `all`; else `false`.
 set -uo pipefail
 
 # Whether mek (tinkworks/mek#161) owns JOB here: on a pull request, the jobs the repository variable
@@ -29,36 +27,26 @@ set -uo pipefail
 # A push, a merge group and a dispatch still run them.
 owned() { [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n $1 && (",${MEK_JOBS:-}," == *",$1,"* || ",${MEK_JOBS:-}," == *",all,"*) ]]; }
 
-# The jobs mek reports on their own: JOB's `report:` name in mek/pull-request.js, the check `mek / <name>` that mek
-# posts the moment that job ends (tinkworks/mek#455). This is the one place that maps a job to its check; a job not
-# here has no check of its own, and `ci-ok` takes mek's verdict (the check `mek`, every job of the pipeline) for it.
-report() {
-  case $1 in
-    ondevice-android) echo ondevice-android ;;
-    *) ;;
-  esac
-}
-
 # The jobs `mek-route` answers for (scripts/ci/mek-route.sh): it waited for mek's checks before JOB could start, so a
 # JOB that starts is one mek had no answer for, and it runs as if mek didn't own it.
 routed() { [[ -n $1 && -n $(bash "$(dirname "${BASH_SOURCE[0]}")/mek-route.sh" --checks "$1") ]]; }
 
-# Whether `ci-ok` must take mek's whole verdict: MEK_JOBS hands over a job with no report of its own, or `all`.
+# Whether `ci-ok` must take mek's whole verdict: MEK_JOBS hands over a job no route waits for, or `all`.
 verdict_needed() {
   local j
   [[ -n ${MEK_JOBS:-} ]] || return 1
   for j in ${MEK_JOBS//,/ }; do
-    [[ $j == all ]] || { [[ -z $(report "$j") ]] && ! routed "$j"; } && return 0
+    [[ $j == all ]] || ! routed "$j" && return 0
   done
   return 1
 }
 
 # decide JOB SCOPES: `true` or `false`, the scopes each job reads (the rules the jobs' own
-# conditions in ci.yml carried before #4218). An unknown job runs. A job mek owns doesn't, unless mek reports it
-# on its own: that job's steps stay on for the scope, and the end of this file asks mek's check whether they can go.
+# conditions in ci.yml carried before #4218). An unknown job runs. A job mek owns doesn't, unless a
+# route waited for mek's answer: that job starts only when there was none.
 decide() {
   local job=$1 scopes=$2 tests
-  if owned "$job" && [[ -z $(report "$job") ]] && ! routed "$job"; then
+  if owned "$job" && ! routed "$job"; then
     echo false
     return
   fi
@@ -78,8 +66,8 @@ decide() {
         is linux && echo true || echo false
       fi
       ;;
-    # host_app's end-to-end tests are a step of it, and start the Playground it builds.
-    ondevice-android) { is ondevice || is host_app; } && echo true || echo false ;;
+    ondevice-android) is ondevice && echo true || echo false ;;
+    host-app) is host_app && echo true || echo false ;;
     kvm-arm64-smoke) is arm64 && echo true || echo false ;;
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;
     windows-cross-lint) is lint && echo true || echo false ;;
@@ -132,27 +120,7 @@ fi
 sha=$(git rev-parse HEAD 2>/dev/null || true)
 run=
 [[ -z $job ]] || run=$(decide "$job" "$scopes")
-rc=0
-# A job mek owns and reports (tinkworks/mek#455): when the change reaches it, its result is mek's own check. A passed
-# check (success, neutral when mek's `when` skipped it) means the steps are not needed; a red one is red, never a
-# fallback; no finished check in MEK_REPORT_WAIT seconds (mek down, slow, or never made the call) runs the job here,
-# so a mek that is late costs time and never a red `ci-ok`.
-if owned "$job" && [[ -n $(report "$job") && $run == true ]]; then
-  name=$(report "$job")
-  mek_rc=0
-  MEK_WAIT=${MEK_REPORT_WAIT:-900} bash "${MEK_CHECK:-scripts/ci/mek-check.sh}" "$name" >&2 || mek_rc=$?
-  case $mek_rc in
-    0)
-      echo "::notice::mek ran $job (its check mek / $name passed): the steps are skipped" >&2
-      run=false
-      ;;
-    3) echo "::warning::mek posted no finished check mek / $name: running $job here" >&2 ;;
-    *)
-      echo "::error::mek ran $job and its check mek / $name is red: no fallback, see that check" >&2
-      run=false rc=1
-      ;;
-  esac
-elif owned "$job" && ! routed "$job"; then
+if owned "$job" && ! routed "$job"; then
   echo "::notice::mek owns $job on pull requests (MEK_JOBS): its steps are skipped and ci-ok takes mek's verdict" >&2
 fi
 {
@@ -160,4 +128,3 @@ fi
   echo "sha=$sha"
   [[ -z $job ]] || echo "run=$run"
 } | if [[ -n ${GITHUB_OUTPUT:-} ]]; then tee -a "$GITHUB_OUTPUT"; else cat; fi
-exit "$rc"

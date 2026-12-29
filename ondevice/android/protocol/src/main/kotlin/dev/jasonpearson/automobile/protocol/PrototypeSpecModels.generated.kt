@@ -1965,6 +1965,7 @@ data class PrototypeVideoPlayerNode(
   val resumePosition: Boolean? = null,
   val captions: List<JsonObject>? = null,
   val fullscreen: Boolean? = null,
+  val pictureInPicture: Boolean? = null,
 ) : PrototypeNode()
 
 @SerialName("map")

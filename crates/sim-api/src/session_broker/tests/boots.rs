@@ -28,6 +28,8 @@ struct Boots {
     of: BTreeMap<String, Goes>,
     rest: Option<Goes>,
     begun: Vec<String>,
+    /// The devices a canceled boot shut down.
+    stopped: Vec<String>,
     booting: usize,
     /// The most devices that ran or booted at once.
     most: usize,
@@ -51,9 +53,12 @@ impl Host {
     fn new(tag: &str, running: &[&str], off: &[&str], limits: &Value) -> Host {
         let root = sim_core::scratch::Scratch::short(&format!("sim-api-places-{tag}"));
         fake_adb(&root);
+        let state = state_dir(&format!("places-{tag}"));
+        let table: &'static _ = Box::leak(Box::new(sim_core::device_lease_store::Store::new(state.join("leases"))));
         let how: Arc<(Mutex<Boots>, Condvar)> = Arc::default();
         let boots = Arc::new_cyclic(|this: &std::sync::Weak<FakeBoots>| {
             let (this, how) = (this.clone(), how.clone());
+            let (stopped, ended) = (this.clone(), how.clone());
             FakeBoots {
                 running: Mutex::new(running.iter().map(|id| phone(id)).collect()),
                 boot: Box::new(move |id| {
@@ -69,10 +74,22 @@ impl Host {
                     assert!(!late.timed_out(), "{id} was never let go");
                     if goes(&b) == Goes::Fails { Err("the emulator exited".into()) } else { Ok(()) }
                 }),
+                stop: Box::new(move |id| {
+                    stopped.upgrade().expect("the host").running.lock().expect("running").retain(|r| r["id"] != id);
+                    let mut b = ended.0.lock().expect("boots");
+                    // One still booting ends.
+                    if b.of.get(id).copied().or(b.rest) == Some(Goes::Held) {
+                        b.of.insert(id.to_owned(), Goes::Fails);
+                    }
+                    b.stopped.push(id.to_owned());
+                    ended.1.notify_all();
+                    Ok(())
+                }),
+                leases: table,
             }
         });
         let leases = running.iter().chain(off).map(|id| ((*id).to_owned(), "someone".to_owned())).collect();
-        let host = Host { state: state_dir(&format!("places-{tag}")), root, boots, how, leases: Arc::new(Mutex::new(leases)) };
+        let host = Host { state, root, boots, how, leases: Arc::new(Mutex::new(leases)) };
         let mut s = host.session();
         for id in off {
             crate::methods::call(&mut s, "create", &json!({"platform": "android", "name": id, "system_image": IMAGE, "cores": 4}))
@@ -82,8 +99,9 @@ impl Host {
         host
     }
 
-    /// A caller of its own, as another process is.
+    /// A caller of its own, as another process is, whose thread uses this host's lease table.
     fn session(&self) -> Session {
+        crate::lease::use_table_in_test(Some(self.boots.leases));
         let mut s = android_session_at(&self.root);
         s.fake_host = Some(fake_host(512, None));
         s.fake_farm_dir = Some(self.state.join("farm"));
@@ -93,7 +111,7 @@ impl Host {
     }
 
     fn table(&self) -> Table<'_> {
-        Table { host: self, s: self.session(), booted: Vec::new() }
+        Table { host: self, s: self.session(), booted: Vec::new(), undone: Vec::new() }
     }
 
     fn limit(&self, limits: &Value) {
@@ -115,6 +133,7 @@ impl Host {
 
     fn open_as(&self, p: &Value) -> Result<Value, String> {
         let start = Instant::now();
+        let _call = crate::undo::in_call();
         open_clocked(&mut self.table(), &self.state, &mut FakeProviders(None), p, &|| 1_000 + start.elapsed().as_millis() as u64)
     }
 
@@ -160,6 +179,8 @@ struct Table<'a> {
     s: Session,
     /// What each `boot` answered.
     booted: Vec<Value>,
+    /// The `shutdown`s and `delete`s that ran: a call canceled by then stops them, as the table does.
+    undone: Vec<String>,
 }
 
 impl Methods for Table<'_> {
@@ -197,7 +218,14 @@ impl Methods for Table<'_> {
             "golden_list" | "apps" => Ok(json!([])),
             "reset" => Ok(json!({"clean": true})),
             "shutdown" | "delete" => {
+                if crate::progress::call_canceled() {
+                    return Err(format!("`{method}` was canceled; nothing was done"));
+                }
+                self.undone.push(method.to_owned());
                 self.host.stop(&id);
+                if method == "delete" {
+                    self.host.leases.lock().expect("leases").remove(&id);
+                }
                 Ok(Value::Null)
             }
             "device_lease" => {
@@ -208,7 +236,8 @@ impl Methods for Table<'_> {
                 match params["action"].as_str() {
                     Some("status") => Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))})),
                     Some("release") => {
-                        leases.insert(id, String::new());
+                        // One that was deleted isn't listed again.
+                        leases.entry(id).and_modify(String::clear);
                         Ok(json!({"released": true}))
                     }
                     _ if holder.is_some_and(|h| h != owner) => Err("device_owned_by_other".into()),
@@ -385,6 +414,204 @@ fn a_session_boots_its_own_device_in_the_last_place() {
             assert_eq!((host.running(), host.places().len()), (1, 0));
         }
     }
+}
+
+/// An open canceled while the device it makes boots (#6042): the device, its lease and its places go.
+#[test]
+fn a_canceled_open_undoes_the_boot_it_waits_for() {
+    // One it makes, then one that is off and free.
+    for off in [&[][..], &["x"]] {
+        let host = Host::new(&format!("canceled-{}", off.len()), &[], off, &json!({"ceiling": 1}));
+        host.leases.lock().expect("leases").values_mut().for_each(String::clear);
+        host.set(None, Goes::Held);
+        let how = host.how.clone();
+        let hooks =
+            crate::CallHooks { canceled: Box::new(move || !how.0.lock().expect("boots").begun.is_empty()), progress: Box::new(|_| {}) };
+        let mut t = host.table();
+        let refused = crate::with_call_hooks(hooks, || open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000))
+            .expect_err("canceled");
+        assert!(refused.contains("canceled"), "{refused}");
+        assert_eq!(t.undone, if off.is_empty() { vec!["shutdown", "delete"] } else { vec![] }, "{refused}");
+        assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
+        assert_eq!((host.running(), host.places().len()), (0, 0), "and its places");
+        assert_eq!(host.how.0.lock().expect("boots").booting, 0, "and its boot is over");
+        let made = host.how.0.lock().expect("boots").begun.clone();
+        for id in made {
+            assert_eq!(crate::lease::table_test_acquire(DevicePlatform::Android, &id), Ok(()), "the undo's hold ended with it");
+        }
+    }
+}
+
+/// One canceled as its device has booted, before anyone knows of its session: nothing of it is left.
+#[test]
+fn an_open_canceled_after_its_boot_gives_the_device_back() {
+    let host = Host::new("canceled-late", &[], &[], &json!({"ceiling": 1}));
+    // From the moment it runs, and for good.
+    let (boots, ran) = (host.boots.clone(), std::cell::Cell::new(false));
+    let canceled = move || {
+        ran.set(ran.get() || !boots.running().is_empty());
+        ran.get()
+    };
+    let hooks = crate::CallHooks { canceled: Box::new(canceled), progress: Box::new(|_| {}) };
+    let mut t = host.table();
+    let refused = crate::with_call_hooks(hooks, || open_clocked(&mut t, &host.state, &mut FakeProviders(None), &want(), &|| 1_000))
+        .expect_err("canceled");
+    assert!(refused.contains("canceled"), "{refused}");
+    assert_eq!(t.undone, ["shutdown", "delete"], "{refused}");
+    assert_eq!((host.running(), host.places().len()), (0, 0), "{refused}");
+    assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
+    // Nothing is there for the next one to take.
+    assert_eq!(host.open().expect("opens")["created"], true);
+}
+
+/// A canceled open gives its device back after the boot has undone itself, without waiting past the call's
+/// time, and nobody has the device in between: a pool never hears of a clean device that still goes down.
+#[test]
+fn a_canceled_open_gives_back_what_its_boot_still_undoes_once_that_is_over() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<String>>>);
+    impl Methods for Log {
+        fn call(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+            assert_eq!(crate::undo::is_on_this_thread("give-slow"), Ok(true), "{method} is the undo's");
+            assert_eq!(p["owner"], "session:1", "{method}");
+            self.0.lock().expect("log").push(p["action"].as_str().unwrap_or(method).to_owned());
+            Ok(Value::Null)
+        }
+        fn resolve(&mut self, _: &Value) -> Result<(DevicePlatform, String), String> {
+            unreachable!("no name to look up")
+        }
+        fn apart(&mut self) -> Option<sim_api_core::Apart> {
+            let log = self.clone();
+            Some(Box::new(move || Box::new(log)))
+        }
+    }
+    let android = DevicePlatform::Android;
+    crate::undo::TEST_LIMIT.set(Some(Duration::from_millis(200)));
+    let hooks = crate::CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
+    let (go_on, held) = std::sync::mpsc::channel::<()>();
+    let (begun, begins) = std::sync::mpsc::channel::<()>();
+    let mut log = Log::default();
+    let since = Instant::now();
+    let left = crate::with_call_hooks(hooks, || {
+        let _call = crate::undo::in_call();
+        let boot = crate::undo::start(android, "give-slow", move || {
+            begun.send(()).expect("the test listens");
+            held.recv().expect("let go");
+        });
+        begins.recv().expect("it runs");
+        assert!(boot.map_err(drop).expect("free").wait(crate::undo::until()).is_none());
+        let target = Target {
+            id: "give-slow",
+            platform: android,
+            form_factor: None,
+            owner: "session:1",
+            booted: false,
+            created: true,
+            device_type: None,
+            api_level: None,
+            pools: None,
+        };
+        prepare::give_back(&mut log, &target, &[], true)
+    });
+    assert!(since.elapsed() < Duration::from_secs(6), "{:?}", since.elapsed());
+    assert_eq!(left, ["give-slow is still being given back, so it may be left running"]);
+    let done = || log.0.lock().expect("log").clone();
+    assert!(done().is_empty() && crate::undo::refuse(android, "give-slow").is_err());
+    go_on.send(()).expect("it waits");
+    while crate::undo::refuse(android, "give-slow").is_err() {
+        assert!(since.elapsed() < LONG, "never given up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(done(), ["shutdown", "delete", "release"]);
+}
+
+/// A device being undone isn't booted by a `boot_many` or a `boot`, whoever asks.
+#[test]
+fn no_boot_starts_a_device_that_is_being_undone() {
+    let host = Host::new("undone", &[], &["undone-x", "undone-y"], &json!({"ceiling": 3}));
+    let undo = crate::undo::hold(DevicePlatform::Android, "undone-x").map_err(drop).expect("free");
+    let many = host.call("boot_many", json!({"devices": ["undone-x", "undone-y"], "concurrency": 1})).expect("a partial result");
+    let said = many["devices"][0]["error"].as_str().unwrap_or_default();
+    assert!(said.contains("being shut down after a canceled call") && said.ends_with("try again in a few seconds"), "{many}");
+    assert_eq!((&many["failed"], host.how.0.lock().expect("boots").begun.clone()), (&json!(1), vec!["undone-y".to_owned()]));
+    assert!(host.boot("undone-x").is_err_and(|e| e.contains("being shut down after a canceled call")));
+    drop(undo);
+    host.boot("undone-x").expect("boots");
+}
+
+/// Sends `method` on a connection, hangs up once `when` returns, and returns what the call answered nobody.
+fn hang_up(
+    host: &Host,
+    method: &str,
+    p: &Value,
+    when: impl FnOnce(),
+    call: impl Fn(&Host, &str, &Value) -> Result<Value, String> + Sync,
+) -> Result<Value, String> {
+    use std::io::Write as _;
+    let (mut client, server) = std::os::unix::net::UnixStream::pair().expect("a pair");
+    let answer = Mutex::new(None);
+    std::thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            crate::serve_waiting(server, |method, p| {
+                let r = call(host, method, p);
+                *answer.lock().expect("answer") = Some(r.clone());
+                r
+            });
+        });
+        writeln!(client, "{}", json!({"id": 1, "method": method, "params": p})).expect("sends");
+        when();
+        assert!(answer.lock().expect("answer").is_none(), "it still runs");
+        drop(client);
+        served.join().expect("no panic");
+    });
+    answer.into_inner().expect("answer").expect("answered")
+}
+
+/// A client that hangs up on `boot`, `boot_many` or `session_open` leaves nothing of it on (#6042).
+#[test]
+fn a_client_that_hangs_up_on_a_boot_leaves_no_device_on() {
+    let real = |host: &Host, method: &str, p: &Value| host.call(method, p.clone());
+    let stopped = |host: &Host| host.how.0.lock().expect("boots").stopped.clone();
+    let host = Host::new("hang-boot", &[], &["hang-x"], &json!({"ceiling": 3}));
+    host.set(None, Goes::Held);
+    let e = hang_up(&host, "boot", &json!({"device": "hang-x"}), || host.begun(1), real).expect_err("canceled");
+    assert!(e.contains("canceled") && e.ends_with("this call had started it, so it was shut down"), "{e}");
+    assert_eq!((host.running(), stopped(&host), host.places().len()), (0, vec!["hang-x".to_owned()], 0));
+
+    // One parked by then is unparked first.
+    let host = Host::new("hang-parked", &[], &["hang-w"], &json!({"ceiling": 3}));
+    host.set(None, Goes::Held);
+    let parked = || {
+        host.begun(1);
+        crate::android_park::record_in_test("hang-w");
+    };
+    hang_up(&host, "boot", &json!({"device": "hang-w"}), parked, real).expect_err("canceled");
+    let left = crate::android_park::Records::default_records().expect("records").read("hang-w");
+    assert_eq!((left.map(|r| r.is_some()), stopped(&host)), (Ok(false), vec!["hang-w".to_owned()]));
+
+    // One is up by then, the other boots.
+    let host = Host::new("hang-many", &[], &["hang-y", "hang-z"], &json!({"ceiling": 3}));
+    host.set(Some("hang-z"), Goes::Held);
+    let up = || {
+        host.begun(2);
+        let deadline = Instant::now() + LONG;
+        while host.running() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let p = json!({"devices": ["hang-y", "hang-z"], "concurrency": 2});
+    let r = hang_up(&host, "boot_many", &p, up, real).expect("a partial result");
+    let mut off = stopped(&host);
+    off.sort();
+    assert_eq!((host.running(), off, host.places().len()), (0, vec!["hang-y".to_owned(), "hang-z".to_owned()], 0), "{r}");
+    assert_eq!((&r["failed"], &r["canceled"]), (&json!(2), &json!(true)), "{r}");
+
+    let host = Host::new("hang-open", &[], &[], &json!({"ceiling": 1}));
+    host.set(None, Goes::Held);
+    let e = hang_up(&host, "session_open", &want(), || host.begun(1), |host, _, p| host.open_as(p)).expect_err("canceled");
+    assert!(e.contains("canceled"), "{e}");
+    assert_eq!((host.running(), host.places().len()), (0, 0), "{e}");
+    assert!(host.leases.lock().expect("leases").values().all(String::is_empty), "its lease went");
 }
 
 /// A cap on boots at once counts a boot once, though its place and its count both name it.

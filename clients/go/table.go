@@ -37,8 +37,8 @@ var methodHashes = [...]uint64{
 	0x9cceb53c564ac5fb, // device_types
 	0x26b7c8e0d4c984ab, // create
 	0xfb741c79728dfd6b, // delete
-	0xef73e1c33cbdc3f9, // boot
-	0x566dce1bb028b0df, // boot_many
+	0xf7f6914a47687143, // boot
+	0xf1c15f58feb11944, // boot_many
 	0xd224c0ebfc49bef9, // park
 	0x8cb1738aee418897, // unpark
 	0x54afecbee5420797, // admission_check
@@ -61,8 +61,8 @@ var methodHashes = [...]uint64{
 	0x9008d59fb976ec9b, // profile
 	0xbac821021a1f9e6e, // device_resources
 	0x441fe640e5f63443, // clone
-	0xfebfc36c77e85404, // golden_ensure
-	0x383d1a9512819458, // golden_list
+	0x9910e6ccbba86c86, // golden_ensure
+	0x4e8a11f5dab40935, // golden_list
 	0x47122f4074a09c5a, // rename
 	0x9f4345ce1f27263c, // relocate
 	0xfc533223f93a2302, // export
@@ -282,7 +282,7 @@ var methodHashes = [...]uint64{
 	0xbdb17f38efcd8f7a, // observe
 	0x0745b555c5d403f0, // watch
 	0x072741d45f9d83d0, // observe_stop
-	0x3abe08b5eedae11e, // act
+	0x435a10f27cfe8319, // act
 	0x1474daf94af8ea3c, // global_action
 	0xe46215eba4f1a7e3, // hit_test
 	0xdd06f478b2e9edd0, // wait_for
