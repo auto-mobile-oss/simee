@@ -168,8 +168,10 @@ On API 37.2, 37.0 and 36.1 the two together take 7 to 14% off a Settings scroll 
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-api-37-and-361-5623), #5623).
 With 16 KiB pages (`google_apis_ps16k` of API 37.2, 36.1, 36 and 35, the same builds of the driver) they take 8 to 16% off a Settings scroll, and 9 to 21% off launcher swipes on all but API 36.1, which shows no clear change there
 ([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-with-16-kib-pages-5623)). On the watch images of API 37.2, 36 and 34 they take 7 to 15% off a Settings scroll, and on the API 36 TV 22%
-([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured. The Play Store phones of API 35 and 36 don't: their
-`/vendor` is EROFS, and the changed driver doesn't fit into its unused blocks (#5968).
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-watches-and-tv-5623)). The API 36.1 car image has the same builds as the phones, so it gets the change too, unmeasured. The Play Store phones of API 35 and 36
+keep the driver compressed in an EROFS `/vendor` without room for a second copy, so emu packs only the changed blocks again, each into its own place; a block that doesn't fit leaves the driver as shipped (#5968).
+With the change a Settings scroll takes 13% less CPU on API 36 and 10% less on API 35, and launcher swipes 14% less on API 36, with no clear change on API 35
+([benchmarks](benchmarks.md#linux-with-kvm-the-graphics-drivers-sleeps-on-play-store-images-5968)).
 
 **The log's own port, for less CPU (#2720).** simee keeps every device's log in `<avd>/simee/logcat.txt`. Android's `goldfish-logcat` service writes it to
 `/dev/hvc1`, which is a terminal: the guest's kernel sends the text before each tab, each tab and each line end by itself, and spins until the host has taken it.
