@@ -6,6 +6,7 @@
 //! host's own C compiler. Beside it goes `emu-elfload`'s library, which loads the app's own ([`LOADER`]). [`run`] starts both through [`crate::launch`], over the runner, which sets the framework up
 //! as it does for tests and then calls the program in place of them.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -134,7 +135,7 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
     let list = work.join("missing.txt");
     let text = |p: &Path| p.display().to_string();
     let args = [text(&host.native.library), text(host.resources), "--missing-natives".into(), text(&list)];
-    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} })?;
+    let out = start(host, work, &args, None, None, &Limits { timeout: LIST, output: 16 << 10, on_start: &|_| {} }, &[])?;
     let failed = |why: &str| {
         let said = String::from_utf8_lossy(&out.output);
         Error::Setup(format!("host_app couldn't list the framework's missing natives: {why}: {}{}", out.results.trim(), said.trim()))
@@ -157,6 +158,12 @@ pub fn stubs(host: &Host<'_>, work: &Path, compiler: &dyn Fn() -> Result<PathBuf
 
 /// How long the list gets: it takes about 2 s.
 const LIST: Duration = Duration::from_secs(120);
+
+/// What names a boot image: the runtime and the framework's files, and the program it was recorded with.
+#[cfg(unix)]
+pub(crate) fn image_key(host: &Host<'_>) -> Result<String> {
+    Ok(framework_key(host)?.iter().take(16).map(|b| format!("{b:02x}")).collect())
+}
 
 /// What a list of missing natives depends on, besides the native half it is kept beside: the program, the runtime and
 /// the framework's files.
@@ -289,6 +296,11 @@ fn shared_libraries(resources: &Path) -> Vec<PathBuf> {
 
 /// Runs the app. Its results are `sim_core::host_app`'s to read.
 pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
+    run_with(req, &[])
+}
+
+/// [`run`], with more of the runtime's own options.
+pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch::Outcome> {
     let put = |name: &str, bytes: &[u8]| {
         let path = req.work.join(name);
         std::fs::write(&path, bytes).map_err(Error::io(&path)).map(|()| path)
@@ -328,7 +340,7 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if spans::on() {
         put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
     }
-    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
+    let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits, options)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
     }
@@ -352,6 +364,7 @@ fn start(
     apk: Option<&Path>,
     stdin: Option<&std::fs::File>,
     limits: &Limits<'_>,
+    options: &[OsString],
 ) -> Result<launch::Outcome> {
     let dex = work.join("HostApp.dex");
     std::fs::write(&dex, DEX).map_err(Error::io(&dex))?;
@@ -368,7 +381,7 @@ fn start(
         runner_args: &args,
         libraries: Some(&host.native.dir),
         image: host.image,
-        options: &[],
+        options,
         cwd: Some(work),
         confine: if host.sandbox.is_some() { Some(&confine) } else { None },
         stdin,

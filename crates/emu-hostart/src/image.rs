@@ -221,6 +221,22 @@ fn free(dir: &Path) -> u64 {
     rustix::fs::statvfs(dir).map_or(u64::MAX, |s| s.f_bavail.saturating_mul(s.f_frsize))
 }
 
+/// What changes when this host starts again, and only then: an image made before is given a new address after it, as
+/// macOS does with its own shared libraries.
+pub fn session() -> Option<String> {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("/usr/sbin/sysctl");
+        c.args(["-n", "kern.bootsessionuuid"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("/bin/cat");
+        c.arg("/proc/sys/kernel/random/boot_id");
+        c
+    };
+    let said = String::from_utf8(command.output().ok()?.stdout).ok()?;
+    Some(said.trim().to_owned()).filter(|s| s.len() == 36)
+}
+
 /// A number nobody can guess, for a name or an address.
 pub fn random() -> Result<u64> {
     let path = Path::new("/dev/urandom");

@@ -129,7 +129,11 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         write_stood_in(s, out)?;
     }
     let exact = if r["exact"] == json!(true) { "exact" } else { "not exact: see what stood in" };
-    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])
+    writeln!(out, "{} in {} ms, {exact}", r["status"].as_str().unwrap_or("?"), r["duration_ms"])?;
+    match r["no_boot_image"].as_str() {
+        Some(why) => writeln!(out, "no boot image: {why}"),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

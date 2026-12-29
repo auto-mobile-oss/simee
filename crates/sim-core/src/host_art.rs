@@ -143,6 +143,11 @@ impl Build {
         if self.boot_image.is_none() { self.boot_jars } else { &[] }
     }
 
+    /// Whether it comes with no boot image, so that one made on the host helps.
+    pub fn starts_from_jars(&self) -> bool {
+        self.boot_image.is_none()
+    }
+
     /// The framework profile of an API level on this runtime, or why it can't stand in for it.
     pub fn api_profile(&self, api: u32) -> Result<&'static ApiProfile, String> {
         let runs = self.profile.api;

@@ -147,6 +147,8 @@ object HostApp {
     val screen = Screen()
     Spans.of("settle") { screen.settle() }
     crash?.let { error("the app crashed $it") }
+    // As ActivityThread does once the first screen is up: ART drops what only a start needs, and records what one used.
+    method(dalvik.system.VMRuntime::class.java, "notifyStartupCompleted", 0).on(dalvik.system.VMRuntime.getRuntime())
     write("started", JSONObject().put("package", app.name).put("activity", component.className).put("ms", ms(began)).put("stood_in", StoodIn.take()))
     val session = Session(screen)
     for (step in steps) if (!Spans.of("step") { perform(step, session, stack, screen) }) return
