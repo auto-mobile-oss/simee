@@ -1406,7 +1406,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
+        "device, plan, params?, screenshots?(on_failure|never), screens?, screens_mode?(check|write), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
@@ -1420,7 +1420,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
          promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
-         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
+         names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. `screens` (#5476), the absolute path of a folder `record_calls` or \
+         `screens_mode: write` made, compares what each step left on the screen with it, element by element (role, id, text, value, check mark), and waits up to 5 s for it: the first \
+         that differs fails the run, `diverged_step` its number and the step's `divergence` what is missing, unexpected or changed, with a picture of both. The folder's `ignore` rules leave out what \
+         changes on its own. `screens_mode: write` writes the folder anew when the plan passes, its rules kept. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
          attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
          `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
@@ -1472,7 +1475,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_calls",
-        "device, action(begin|status|end), name?; Android: touches?; iOS: set?",
+        "device, action(begin|status|end), name?, screens?; Android: touches?; iOS: set?",
         "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
          that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
          element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
@@ -1481,7 +1484,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps. Android: `begin` with \
          touches: true also keeps what a person does on the device's own screen (#2521, AutoMobile's `recordDeviceGestures`): taps, double and long taps, swipes, pinches, the \
          navigation bar and the volume and power keys, read from its input events. A tap keeps the selector of what it landed on when an id, text or description names it alone, else \
-         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only",
+         its point; text typed on the on-screen keyboard is one step, a password's is left out and said; touches a call makes are that call's step only. `begin` with \
+         `screens`, a new folder's absolute path, also keeps what each recorded call left on the screen (#5476), so `plan_run {screens}` fails where a replay shows something else; \
+         each call then takes about a second longer, and what the screen showed is in the folder as it was",
     ),
     (
         "plan_cancel",
@@ -8138,7 +8143,7 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let _entered = crate::record_calls::enter();
     let recorded = crate::record_calls::before(s, method, p);
     let outcome = around(s, method, p);
-    crate::record_calls::after(recorded, method, p, outcome.is_ok());
+    crate::record_calls::after(s, recorded, method, p, outcome.is_ok());
     outcome
 }
 

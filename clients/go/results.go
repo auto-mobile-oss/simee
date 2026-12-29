@@ -5302,16 +5302,26 @@ type PlanListResultPlansItem struct {
 
 // PlanRunResult is part of a result.
 type PlanRunResult struct {
-	Device     string                   `json:"device"`
-	DurationMs int64                    `json:"duration_ms"`
-	EndedMs    int64                    `json:"ended_ms"`
-	Error      *string                  `json:"error,omitzero"`
-	PID        int64                    `json:"pid"`
-	Plan       string                   `json:"plan"`
-	Run        string                   `json:"run"`
-	StartedMs  int64                    `json:"started_ms"`
-	Status     PlanRunResultStatus      `json:"status"`
-	Steps      []PlanRunResultStepsItem `json:"steps"`
+	Device       string                   `json:"device"`
+	DivergedStep *int64                   `json:"diverged_step,omitzero"`
+	DurationMs   int64                    `json:"duration_ms"`
+	EndedMs      int64                    `json:"ended_ms"`
+	Error        *string                  `json:"error,omitzero"`
+	PID          int64                    `json:"pid"`
+	Plan         string                   `json:"plan"`
+	Run          string                   `json:"run"`
+	Screens      *PlanRunResultScreens    `json:"screens,omitzero"`
+	StartedMs    int64                    `json:"started_ms"`
+	Status       PlanRunResultStatus      `json:"status"`
+	Steps        []PlanRunResultStepsItem `json:"steps"`
+}
+
+// PlanRunResultScreens is part of a result.
+type PlanRunResultScreens struct {
+	Compared *int64   `json:"compared,omitzero"`
+	Dir      string   `json:"dir"`
+	Warnings []string `json:"warnings,omitzero"`
+	Written  *int64   `json:"written,omitzero"`
 }
 
 // PlanRunResultStepsItem is part of a result.
@@ -5321,6 +5331,7 @@ type PlanRunResultStepsItem struct {
 	CaptureError    *string                                  `json:"capture_error,omitzero"`
 	CaptureFile     *string                                  `json:"capture_file,omitzero"`
 	Device          *string                                  `json:"device,omitzero"`
+	Divergence      *PlanRunResultStepsItemDivergence        `json:"divergence,omitzero"`
 	DurationMs      int64                                    `json:"duration_ms"`
 	EndMs           int64                                    `json:"end_ms"`
 	Error           *string                                  `json:"error,omitzero"`
@@ -5341,6 +5352,24 @@ type PlanRunResultStepsItem struct {
 type PlanRunResultStepsItemCallsItem struct {
 	Args   map[string]any `json:"args"`
 	Method string         `json:"method"`
+}
+
+// PlanRunResultStepsItemDivergence is part of a result.
+type PlanRunResultStepsItemDivergence struct {
+	Changed            []PlanRunResultStepsItemDivergenceChangedItem `json:"changed"`
+	ExpectedScreenshot *string                                       `json:"expected_screenshot,omitzero"`
+	FoundScreenshot    *string                                       `json:"found_screenshot,omitzero"`
+	Missing            []ScreenElement                               `json:"missing"`
+	ScreenshotError    *string                                       `json:"screenshot_error,omitzero"`
+	Unexpected         []ScreenElement                               `json:"unexpected"`
+	WindowsMissing     []string                                      `json:"windows_missing,omitzero"`
+	WindowsUnexpected  []string                                      `json:"windows_unexpected,omitzero"`
+}
+
+// PlanRunResultStepsItemDivergenceChangedItem is part of a result.
+type PlanRunResultStepsItemDivergenceChangedItem struct {
+	Expected ScreenElement `json:"expected"`
+	Found    ScreenElement `json:"found"`
 }
 
 // PlanRunResultStepsItemExpectationsItem is part of a result.
@@ -6251,13 +6280,21 @@ type RecordCallsResult struct {
 	Device        string `json:"device"`
 	DurationMs    *int64 `json:"duration_ms,omitzero"`
 	// Nil is null or absent: both mean no value.
-	Name      *string  `json:"name,omitzero"`
-	Plan      *string  `json:"plan,omitzero"`
-	Recording bool     `json:"recording"`
-	StartedMs *int64   `json:"started_ms,omitzero"`
-	Steps     *int64   `json:"steps,omitzero"`
-	Touches   *bool    `json:"touches,omitzero"`
-	Warnings  []string `json:"warnings,omitzero"`
+	Name      *string `json:"name,omitzero"`
+	Plan      *string `json:"plan,omitzero"`
+	Recording bool    `json:"recording"`
+	// Nil is null or absent: both mean no value.
+	Screens   *RecordCallsResultScreens `json:"screens,omitzero"`
+	StartedMs *int64                    `json:"started_ms,omitzero"`
+	Steps     *int64                    `json:"steps,omitzero"`
+	Touches   *bool                     `json:"touches,omitzero"`
+	Warnings  []string                  `json:"warnings,omitzero"`
+}
+
+// RecordCallsResultScreens is part of a result.
+type RecordCallsResultScreens struct {
+	Dir     string `json:"dir"`
+	Written int64  `json:"written"`
 }
 
 // RecordMarkResult is part of a result.
@@ -7108,6 +7145,16 @@ type ScreenCompareResult struct {
 	Same      bool     `json:"same"`
 	Score     float64  `json:"score"`
 	Threshold float64  `json:"threshold"`
+}
+
+// ScreenElement is part of a result.
+type ScreenElement struct {
+	Checked  *bool   `json:"checked,omitzero"`
+	Disabled *bool   `json:"disabled,omitzero"`
+	ID       *string `json:"id,omitzero"`
+	Role     string  `json:"role"`
+	Text     *string `json:"text,omitzero"`
+	Value    *string `json:"value,omitzero"`
 }
 
 // ScreenLockResult is part of a result.
