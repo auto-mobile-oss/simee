@@ -2,7 +2,7 @@
 //! of the Firebase SDK in an app. Play services' dump lists no registered apps (25.26.35), so
 //! whether an app registered comes from that store, which `run-as` reaches in a debuggable app.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Check;
 
@@ -92,6 +92,8 @@ pub(super) fn registration_check(printed: &Result<String, String>) -> Check {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     // Real dumps: Play services 25.26.35 on an API 36 google_apis image, 2026-12-29, with the
