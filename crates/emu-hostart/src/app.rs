@@ -225,6 +225,8 @@ pub struct Request<'a> {
     pub steps: &'a [Step],
     /// Permissions the app starts with. One its manifest doesn't ask for ends the run.
     pub grant: &'a [String],
+    /// Whether the app's animations take their time; else each is at its end at once.
+    pub animations: bool,
     /// Ends the run at the first stand-in that isn't on this list (`sim_core::host_app::reviewed`).
     pub strict: Option<&'a str>,
     /// Has the app stay after its steps, to take changes until the other end of the socket is gone (`app/src/Live.kt`).
@@ -324,6 +326,9 @@ pub(crate) fn run_with(req: &Request<'_>, options: &[OsString]) -> Result<launch
     }
     if !req.grant.is_empty() {
         put("grants.txt", req.grant.join("\n").as_bytes())?;
+    }
+    if !req.animations {
+        put("no-animations", b"")?;
     }
     let text = |p: &Path| p.display().to_string();
     put("fonts.txt", text(&req.host.framework.fonts).as_bytes())?;
