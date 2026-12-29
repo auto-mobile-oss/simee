@@ -85,7 +85,7 @@ object Fonts {
  * No network, as an app sees a phone in flight mode: no name resolves, no address is reachable. And /data, which SQLite
  * libraries ask the block size of and apps the free space of, is the disk the app's files are on.
  */
-class Offline(os: libcore.io.Os, private val data: String) : Flags(os) {
+class Offline(os: libcore.io.Os, private val data: String) : libcore.io.ForwardingOs(os) {
   override fun statvfs(path: String?): android.system.StructStatVfs = super.statvfs(if (path == "/data") data else path)
 
   override fun open(path: String?, flags: Int, mode: Int): java.io.FileDescriptor {
