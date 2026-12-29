@@ -118,11 +118,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-impl Iterator for Reader<'_> {
-    type Item = Insn;
-
+impl<'a> Reader<'a> {
+    /// The next instruction, as the decoder has it, and the bytes it begins.
     #[inline]
-    fn next(&mut self) -> Option<Insn> {
+    fn advance(&mut self) -> Option<(Instruction, &'a [u8])> {
         if self.bytes.is_empty() {
             return None;
         }
@@ -138,6 +137,26 @@ impl Iterator for Reader<'_> {
         };
         let bytes = self.bytes;
         (self.bytes, self.pc) = (&bytes[insn.len()..], insn.next_ip());
+        Some((insn, bytes))
+    }
+
+    /// What [`Iterator::next`] reads, with its length and, only when `byte` is one of its bytes, the instruction: for who looks
+    /// closer at those and at no others, as at the instructions with a prefix, and has no use for the rest but where they end.
+    #[inline]
+    pub fn next_with(&mut self, byte: u8) -> Option<(usize, Option<Insn>)> {
+        let (insn, bytes) = self.advance()?;
+        let len = insn.len();
+        let has = bytes.get(..len).is_some_and(|own| own.contains(&byte));
+        Some((len, has.then(|| Insn::new(insn, bytes))))
+    }
+}
+
+impl Iterator for Reader<'_> {
+    type Item = Insn;
+
+    #[inline]
+    fn next(&mut self) -> Option<Insn> {
+        let (insn, bytes) = self.advance()?;
         Some(Insn::new(insn, bytes))
     }
 }

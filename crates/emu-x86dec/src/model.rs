@@ -53,7 +53,12 @@ impl Model {
     }
 
     /// The first feature `form` needs that the model lacks.
+    #[inline]
     pub fn missing(&self, form: Form) -> Option<Feature> {
+        // Nothing is missing from a model that has every feature, and the table of what a form needs is a lookup to skip.
+        if self.features == [u64::MAX; 4] {
+            return None;
+        }
         form.cpuid_features().iter().copied().find(|&f| !self.has(f))
     }
 
