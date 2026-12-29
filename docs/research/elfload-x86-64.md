@@ -52,10 +52,27 @@ names of Android's C library (`os/linux/bionic/`) are written for Linux. OpenGL 
   calls `__tls_get_addr`, which `os/linux/thread.rs` answers from a block per thread under one pthread key. The module number
   is the library's block plus one. `TPOFF64` (initial-exec) needs a fixed place below every thread's pointer and is refused by
   number; `TLSDESC` is refused too, as bionic has it for arm64 and riscv64 only
-  ([bionic's elf-tls.md](https://android.googlesource.com/platform/bionic/+/refs/heads/main/docs/elf-tls.md)). `IRELATIVE` and
-  `STT_GNU_IFUNC` symbols are refused: calling a resolver needs the code to run while the library is still being written.
+  ([bionic's elf-tls.md](https://android.googlesource.com/platform/bionic/+/refs/heads/main/docs/elf-tls.md)).
   The thread's block is freed on the second call of its key's destructor, so thread-local objects that libraries made later,
   whose destructors run in the first round, still find their variables.
+- **Functions chosen at load time (#5875).** `R_X86_64_IRELATIVE` and `STT_GNU_IFUNC` symbols (from `JUMP_SLOT`, `GLOB_DAT` and
+  `64`, in the library or another's) are written with what their resolver answers. Bionic's source says (`linker_relocate.cpp`,
+  `linker.cpp`, `linker_soinfo.h`, `bionic_call_ifunc_resolver.cpp`, as read on 2026-12-29): an `IRELATIVE` calls
+  `call_ifunc_resolver(load_bias + addend)` where it is relocated and writes the answer; `resolve_symbol_address` of an `STT_GNU_IFUNC`
+  symbol calls the resolver of `st_value + load_bias` each time it is asked (relocations and `dlsym`), so `dlsym` answers the
+  chosen function; on x86-64 the resolver takes no arguments (arm64 gets `hwcap` and an `__ifunc_arg_t`, and is not done here);
+  `protect_relro` comes after `relocate`. Bionic maps code executable from the start, so it can call a resolver in table order.
+  This loader writes its pages first, so: every ordinary relocation of the library is written (RELR, packed, `rela`, `plt`), then
+  `Image::execute` gives each page its segment's use (code read and execute, data read and write: never both, as `Layout`
+  proves), then the resolvers are called in the tables' order and their answers written to the data, then `Image::finish`
+  seals RELRO. A resolver reads a variable that a `RELATIVE` after it in the table writes, and gets it. The `%fs` scan has
+  passed in `Image::new`, before any of it. A resolver's address that `Image::function` doesn't find in the library's own
+  code (an `IRELATIVE`'s addend, or an exported symbol's value, checked through `Exports::resolver`) is refused naming the
+  relocation or symbol, and an exported one that another library asks for before its own library is linked is refused too;
+  `dlsym` then answers none ("undefined symbol"). The answer of a resolver is not checked, as bionic's isn't. No NDK was
+  available, so no library an NDK built with an ifunc was tried: the tests are libraries made byte by byte (`tests/ifunc.rs`).
+  The arm64 Mac is unchanged: `Target::Chosen` is made for x86-64 files only, an arm64 `STT_GNU_IFUNC` symbol is refused as
+  before and its `dlsym` ends the process; the arm64 tests were not run here (the Mac lint passes).
 - **`...` and `long double`.** The System V `va_list` is one structure on both sides, so `printf`'s arguments are handed to glibc
   as they are. Android's `long double` is IEEE binary128, which this convention passes in one vector register; glibc's is the
   x87's 80 bits. A `%Lf` is written by `quad`; what is before it in the format goes to glibc with the same list.
@@ -96,7 +113,7 @@ Reading the headers and relocations of an x86-64 file, and refusing one of the o
 
 ## Not done
 
-The ART side on Linux; `IRELATIVE` and IFUNC; semaphores and other names `names.tsv` calls `struct` or `shim` that nothing
+The ART side on Linux; semaphores and other names `names.tsv` calls `struct` or `shim` that nothing
 writes yet (a call ends the run with the name); stdio's `__sF` for the wide and scanf families; `strtold_l` and the
 wide `printf` family; fonts' paths (`/system/fonts`, which a Java environment answers on a Mac); libraries built with 16 KB
 alignment have not been tried; Landlock has not been run.

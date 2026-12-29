@@ -77,6 +77,34 @@ pub enum Source {
     Library(Arc<Exports>),
 }
 
+/// A function that a resolver chooses when the library is linked: the symbol of this library or of another.
+#[derive(Clone, Copy)]
+enum Chosen<'a> {
+    Own(Symbol),
+    Other(&'a Exports, Symbol),
+}
+
+/// What a symbol is, for a relocation.
+#[derive(Clone, Copy)]
+enum Bound<'a> {
+    Address(u64),
+    Chosen(Chosen<'a>),
+}
+
+/// What waits until the library's code can run.
+enum Waiting<'a> {
+    /// R_X86_64_IRELATIVE: the function at this place, whose answer is written.
+    Resolver(u64),
+    Symbol(Chosen<'a>),
+}
+
+/// A relocation that waits, with where it writes and its addend.
+struct Late<'a> {
+    at: u64,
+    addend: u64,
+    what: Waiting<'a>,
+}
+
 /// What a name was found to be.
 enum Found<'a> {
     System(u64),
@@ -91,12 +119,15 @@ fn look<'a>(scope: &'a [Source], name: &CStr) -> Option<Found<'a>> {
     })
 }
 
-/// The address `dlsym` answers.
+/// The address `dlsym` answers: for a function chosen at load time, the one its resolver chooses and not the resolver. A
+/// resolver that can't be called gives none.
 pub fn address(scope: &[Source], name: &CStr) -> Option<u64> {
     match look(scope, name)? {
         Found::System(at) => Some(at),
-        Found::Shared(_, s) if s.kind == 6 || s.kind == 10 => bionic::unsupported("dlsym", "a symbol of kind", s.kind.into()),
-        Found::Shared(e, s) => Some(e.base + s.value),
+        Found::Shared(_, s) if s.kind == 6 || (s.kind == 10 && !cfg!(target_arch = "x86_64")) => {
+            bionic::unsupported("dlsym", "a symbol of kind", s.kind.into())
+        }
+        Found::Shared(e, s) => e.address(s).ok(),
     }
 }
 
@@ -159,11 +190,18 @@ impl Part<'_> {
             places,
             bound: 0,
             relocations: 0,
+            late: Vec::new(),
         };
         let stubs = done.relocate(&mut image)?;
-        let (missing, places, bound, relocations) = (done.missing, done.places, done.bound, done.relocations);
 
         let reads = rewrite(&mut image, &name)?;
+        // Every relocation that needs no code is written. From here the code can run, and what is written is data: the
+        // functions that resolvers choose are called and written now, as the last of the relocations.
+        image.execute()?;
+        let stubs = stubs.map(Thunks::finish).transpose()?;
+        exports.runs(|at| image.function(at));
+        done.choose(&mut image)?;
+        let (missing, places, bound, relocations) = (done.missing, done.places, done.bound, done.relocations);
         let (at, size) = tables.init;
         let init = if size == 0 { Vec::new() } else { image.words(at, size).ok_or("a table is out of bounds")? };
         let first = (tables.first != 0).then(|| image.function(tables.first));
@@ -186,7 +224,6 @@ impl Part<'_> {
             ),
         };
         let image = image.finish(&file.headers.relro)?;
-        let stubs = stubs.map(Thunks::finish).transpose()?;
         Ok(Library {
             image,
             _stubs: stubs,
@@ -247,6 +284,8 @@ struct Relocating<'a> {
     places: Vec<Box<[u64; 2]>>,
     bound: usize,
     relocations: usize,
+    /// Those that call a resolver, in the order of the tables.
+    late: Vec<Late<'a>>,
 }
 
 impl<'a> Relocating<'a> {
@@ -266,7 +305,7 @@ impl<'a> Relocating<'a> {
         let absent = symbols.each().filter(|s| s.place == Place::Absent).count();
         let mut stubs = if absent == 0 { None } else { Some(Thunks::new(absent).ok_or("no memory")?) };
         // What each symbol was bound to, once it was looked for.
-        let mut found = vec![None; symbols.count as usize];
+        let mut found: Vec<Option<Bound<'_>>> = vec![None; symbols.count as usize];
         // What only the second table names is only ever called.
         let read = unpacked(self.tables.packed, image.span() / 8, self.x86).map(|r| (r, false));
         let read = read.chain(relocations(self.tables.rela, self.x86).map(|r| (Ok(r), false)));
@@ -279,10 +318,21 @@ impl<'a> Relocating<'a> {
                 Target::Unknown(n) => return Err(refused(n, self.x86)),
                 Target::Symbol(n) => {
                     let symbol = self.symbol(n)?;
-                    match found[n as usize] {
-                        Some(at) => at,
+                    let bound = match found[n as usize] {
+                        Some(bound) => bound,
                         None => *found[n as usize].insert(self.value(image, symbol, called, stubs.as_mut())?),
+                    };
+                    match bound {
+                        Bound::Address(at) => at,
+                        Bound::Chosen(c) => {
+                            self.late.push(Late { at: r.at, addend: r.addend, what: Waiting::Symbol(c) });
+                            continue;
+                        }
                     }
+                }
+                Target::Chosen => {
+                    self.late.push(Late { at: r.at, addend: r.addend, what: Waiting::Resolver(r.addend) });
+                    continue;
                 }
                 Target::Variable(n) => {
                     self.descriptor(image, r.at, n, r.addend)?;
@@ -318,26 +368,62 @@ impl<'a> Relocating<'a> {
 
     /// The address a symbol of this library stands for. By name even where it has the symbol itself: the first library
     /// of the scope that has one is everyone's.
-    fn value(&mut self, image: &Image<'_>, s: Symbol, called: bool, stubs: Option<&mut Thunks>) -> Load<u64> {
+    fn value(&mut self, image: &Image<'_>, s: Symbol, called: bool, stubs: Option<&mut Thunks>) -> Load<Bound<'a>> {
         if s.place == Place::Absolute {
-            return Ok(s.value);
+            return Ok(Bound::Address(s.value));
         }
+        let address = |at| Ok(Bound::Address(at));
         match if s.local { None } else { self.look(s) } {
             Some(Found::System(at)) => {
                 self.bound += 1;
-                Ok(at)
+                address(at)
             }
+            // A function chosen when the library is linked: x86-64's only.
+            Some(Found::Shared(e, of)) if of.kind == 10 && self.x86 => Ok(Bound::Chosen(Chosen::Other(e, of))),
             // STT_TLS and STT_GNU_IFUNC mean something else.
             Some(Found::Shared(_, of)) if of.kind == 6 || of.kind == 10 => {
                 Err(format!("symbol {}: its value or kind ({})", self.text(s), of.kind))
             }
-            Some(Found::Shared(e, of)) => Ok(e.base + of.value),
-            None if s.place == Place::Absent => self.import(s, called, stubs),
+            Some(Found::Shared(e, of)) => address(e.base + of.value),
+            None if s.place == Place::Absent => self.import(s, called, stubs).map(Bound::Address),
+            None if s.kind == 10 && self.x86 && s.value <= image.span() => Ok(Bound::Chosen(Chosen::Own(s))),
             None if s.value > image.span() || s.kind == 6 || s.kind == 10 => {
                 Err(format!("symbol {}: its value or kind ({})", self.text(s), s.kind))
             }
-            None => Ok(image.base() + s.value),
+            None => address(image.base() + s.value),
         }
+    }
+
+    /// Calls the resolvers of the relocations that waited, in their order, and writes what they answer. The library's code
+    /// runs by now, and so does every other that its scope has linked.
+    fn choose(&mut self, image: &mut Image<'_>) -> Load<()> {
+        for Late { at, addend, what } in std::mem::take(&mut self.late) {
+            let (value, addend) = match what {
+                Waiting::Resolver(place) => {
+                    let entry = image
+                        .function(place)
+                        .ok_or_else(|| format!("R_X86_64_IRELATIVE at {at:#x}: its resolver at {place:#x} is not in the library's code"))?;
+                    (entry.choose(), 0)
+                }
+                Waiting::Symbol(c) => {
+                    let (e, s) = match c {
+                        Chosen::Own(s) => (self.exports, s),
+                        Chosen::Other(e, s) => (e, s),
+                    };
+                    let entry = match c {
+                        // Not exported, so not in its list: found by its place, as an IRELATIVE's.
+                        Chosen::Own(_) if !s.shared => image.function(s.value).ok_or("it is not in the library's code"),
+                        _ => e.resolver(s),
+                    };
+                    let entry = entry
+                        .map_err(|why| format!("relocation at {at:#x}, symbol {}: its resolver at {:#x}: {why}", self.text(s), s.value))?;
+                    (entry.choose(), addend)
+                }
+            };
+            image.write(at, value.wrapping_add(addend))?;
+            self.relocations += 1;
+        }
+        Ok(())
     }
 
     /// What nothing in the scope has. A library that doesn't say it needs Android's own gets their functions all the
