@@ -27,6 +27,7 @@ the JSON-lines unix socket API:
 - `android_motion.rs` (`pointer` on Android, a mouse hover, and `stylus` with a `tilt`, #4785: injected by simee's guest agent)
 - `android_net.rs` (Android's network methods (#416) in iOS's shapes: `network_shape`, `network_state` and `network_clear` through the console's `network` commands (loss on simee's emulator only) and airplane mode for offline)
 - `android_notify.rs` (`push`, `notify` and `biometric` on Android (#419) through `sim_android::notify`: an FCM message, an `am broadcast` with typed extras, and the console's `finger touch`)
+- `android_push_readiness.rs` (`push_readiness` on Android, #5631: the `dumpsys` and `appops` reads over adb or the guest agent, each on its own, that `sim_core::push_readiness` judges)
 - `android_resources.rs` (`device_resources` on Android, #2519: optional apps, animations, screensavers and backup off and back exactly, over adb or the guest agent; what was there before is in the AVD's `simee/resources.json`)
 - `android_settings.rs` (iOS's settings methods on Android (#159): `appearance`, `privacy`, `content_size` and Android's own `display_density`, each run over adb's shell and read back, with the mappings in `sim_core::android_settings`)
 - `android_stand_ins.rs` (`stand_ins` on Android, #5473: the device's log read by `logs`' two paths for `sim_core::stand_ins`, an app whose start the log lost named by `ps`; `android_crash.rs` repeats a crashed app's in its reports)

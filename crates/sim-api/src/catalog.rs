@@ -311,7 +311,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // (`call_effect`), and setting the same value again changes nothing more.
         "app_ops" | "notification_policy" => Set,
         // Android notifications (#2471): `notifications` only reads; a post adds one.
-        "notifications" | "notifications_watch" => Read,
+        "notifications" | "notifications_watch" | "push_readiness" => Read,
         "notification_post" => Act,
         // Android's display density and size (#159): reads back what it set; reset puts both back.
         "display_density" => Set,
@@ -856,7 +856,8 @@ pub fn group(method: &str) -> Option<Group> {
         "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" | "notification" | "share_sheet" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "screen_reader_nav" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
-        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,
+        "open_url" | "install" | "apk_check" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push"
+        | "push_readiness" => Apps,
         "app_info" | "tasks" | "window_mode" | "wear" | "intent" | "app_links" => Apps,
         "app_state" | "wait_for_app_state" | "background_app" | "crash_app" => Apps,
         // AutoMobile's prototype agent inserted at launch (#2528).

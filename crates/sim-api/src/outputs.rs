@@ -910,6 +910,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("push", "null"),
+    (
+        "push_readiness",
+        r#"{platform: "android"|"ios", bundle_id: string, ready: boolean, failing: [string], unknown: [string], checks: [{name: string, ok: boolean|null, value: any, hint: string|null}], backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
     // The fields the call set, as given, and the path that set them.
     (
         "status_bar",

@@ -1615,7 +1615,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "pool_set",
         "name, platform?(android|ios; default requirements' own), candidates?, requirements?, warm_min?, max?, idle_ttl_s?, reset?(journal|clean_apps|baseline|destroy; default clean_apps), max_uses?, park?, quarantine_after?",
         "Make or replace a device pool (#2466): checks the settings as the runner reads them (a name of lowercase letters, digits, `_` and `-`; `candidates` the devices the pool may \
-         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
+         boot, taken in order, none twice; `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?}, as `session_open`'s without `apps` and `state`: the pool creates devices that meet them once no candidate is free; \
          `reset` how far a created member goes after a session, whose own close is `clean_apps`: `baseline` erases it every time, `destroy` replaces it, and whatever the setting one left dirty is erased, one whose erase fails twice quarantined; `warm_min` and `max` whole numbers, `max` not below `warm_min`; `idle_ttl_s` (default 1800) and `quarantine_after` (default 3) above 0; \
          `max_uses` default 20; `park` default true) and writes `<state dir>/broker/pools/<name>.json` atomically, every default filled in. A pool of that name is replaced; \
          its members stay as the book has them, and a drained pool runs again. New `requirements` are refused while the pool has devices made to the old ones: `pool_drain` it first. Answers {name, created, path, pool}. Needs no device",
@@ -1646,7 +1646,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "session_open",
         "requirements?, timeout_s?, admission?(wait|refuse), create?(auto|never), one_shot?(false), idle_s?, owner_gone_s?:int, provider?, mcp?, artifacts?, system_alert_policy?:obj, label?, owner?:str, request_id?:str, reissue?:bool",
-        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
+        "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, capabilities?, apps?, state?} and take its \
          lease (owner `session:<id>`). The session lasts while it is used: it is released 2 minutes after the last call that carries its `owner` ends, never during one, and about 10 s after its client's last \
          `session_heartbeat`, which a client sends every 2 s (`simee mcp` and the clients in `clients/` do) and which doesn't move the idle window. `one_shot: true` says the client is a command that exits after each call and can't heartbeat, as \
          `simee session-open` says: only the idle window ends its session, and `idle_s` (10-3600, default 120) may make it longer. Any other client may only ask for less: `idle_s` (10-120) and `owner_gone_s` (4-8, default 8: seconds without a heartbeat after which the client is gone). A server sets other windows and bounds with `SIMEE_SESSION_WINDOWS` (#5462), and `liveness` says those of the session. `simee mcp` and the clients in `clients/` refuse `one_shot`. A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
@@ -2055,11 +2055,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "push",
         "device, bundle_id, payload; iOS: backend?(auto|native|stock), set?",
-        "Deliver a push to an app. iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
+        "Hand an app a push payload. This is injection, not delivery: it tests how the app handles the payload, and can't show what a server sent or that it sent \
+         nothing ([push.md](push.md) is about real FCM and APNs pushes, and `push_readiness` says whether the device can get one). iOS: an APNs payload (object). Android: an FCM message, {data, notification}: delivered to the \
          app's Firebase receiver (com.google.android.c2dm.intent.RECEIVE) as Google Play services delivers one, as root (adbd's or \
          `su 0`, which google_apis images have); data values are sent as strings, and notification's fields (FCM v1's names: title, \
          body, channel_id, ..., sent as gcm.n.<field>, channel_id as gcm.n.android_channel_id) make it a notification message the Firebase SDK shows as the app's own while the app is in the \
          background. It is delivered as a normal-priority message, and a force-stopped app gets nothing, as with real FCM",
+    ),
+    (
+        "push_readiness",
+        "device, bundle_id, backend?(auto|native|stock); iOS: set?",
+        "Whether a real push (from a backend through FCM or APNs) can reach an app on this device, and what is in the way (#5631); [push.md](push.md) has what to do about each check. \
+         It only reads, needs no root and sends nothing. Answers {platform, bundle_id, ready, failing: [name], unknown: [name], checks: [{name, ok, value, hint}]}. ok is null for a check that couldn't be read, \
+         with the reason in hint; one failed read never fails the call. ready is true only when every check is ok: an unknown one makes it false, as a failing one does, so read `failing` and `unknown` to tell them apart. \
+         Android: play_services (installed, enabled, version), push_connection (Play services' connection to Google's push service), app_installed, app_can_receive (neither stopped nor disabled: Android delivers nothing to a force-stopped app), fcm_receiver (the Firebase SDK's), \
+         fcm_registration (how many FCM tokens the Firebase SDK stored in the app, counted on the device and never read out; a debuggable app only, unknown for a release build), notification_permission (POST_NOTIFICATIONS, API 33+), notifications_enabled, and \
+         notification_channels (each with its importance, and the blocked ones). backend: stock is `adb shell dumpsys` and `appops`; native (API 30+) is simee's guest agent running the same through the services' binders, with the token count over simee's own adb client. \
+         iOS simulators: host (Apple silicon, macOS 13+, Xcode 14+), runtime (iOS 16+), app_installed, aps_environment (the executable's entitlement: a simulator build's `__entitlements` section, else its signature), \
+         apns_registration (whether iOS keeps a device token for the app: `token` passes, `asked` is a token Apple's push service hasn't sent yet, `never` an app iOS has no request from since it was installed; the token is never read out), notification_authorization (granted, provisional, which is delivered quietly, or ephemeral pass; \
+         denied and not_determined fail; what `privacy` reads) and notification_settings (alerts on, and shown somewhere). backend: native finds the bundle on the host, stock through `simctl get_app_container`; both read the device's own files for the last three, which `simctl` doesn't show",
     ),
     (
         "status_bar",
@@ -3723,7 +3737,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "notification_post",
         "device, text, title?, backend?(auto|native|stock); iOS: bundle_id, set?; Android: tag?, picture?, channel?, importance?(min|low|default|high), actions?",
-        "Posts a notification (#2471). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
+        "Posts a notification (#2471). This is injection: it tests what a notification does on the device, and can't show what a server sent or that it sent nothing ([push.md](push.md) is about real pushes). Android, a local one: `cmd notification post`, as the shell package (`com.android.shell`), then reads it back from \
          `dumpsys notification` by its tag (default `simee`; a post with the same tag replaces the last) and returns {tag, notification} as \
          `notifications` lists it; one that isn't listed afterward is an error, because `cmd` exits 0 either way. picture: a PNG, JPEG, GIF or WebP file on the host \
          (16 MiB at most), shown as the big picture and read back as `picture: true`. channel (an id: letters, digits, `.`, `_`, `-`) is made when it isn't there, with importance (default `default`; one that is there can be lowered, never raised, \
@@ -4572,6 +4586,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "apps",
     // One app's version, signing, filters and deep links (#2443).
     "app_info",
+    // Whether a real push can reach an app (#5631).
+    "push_readiness",
     // Android over `pm` (#2440); iOS through swcd's database (#3052).
     "app_links",
     // Over adb on Android (#414); crash reports from the device's DropBox (#158).
@@ -11648,6 +11664,7 @@ pub(crate) mod tests {
             | "notifications"
             | "notifications_watch"
             | "app_ops"
+            | "push_readiness"
             | "users"
             | "widgets"
             | "system"

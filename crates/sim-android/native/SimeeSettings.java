@@ -1670,12 +1670,15 @@ public final class SimeeSettings {
 
         /**
          * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`, `system`,
-         * `clock`, `widgets`, `tasks`, `device_resources`, `wait_idle` and `intent`'s dry run make, and no others.
+         * `clock`, `widgets`, `tasks`, `device_resources`, `wait_idle`, `push_readiness` and `intent`'s dry run make, and no others.
          */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
                 return service.equals("notification") || service.equals("package") || service.equals("appwidget")
                         || (service.equals("activity") && args.length == 1 && args[0].equals("activities"))
+                        // Play services' push connection (`push_readiness`, #5631), and no other app's service.
+                        || (service.equals("activity") && args.length == 2 && args[0].equals("service")
+                                && args[1].equals("com.google.android.gms/.gcm.GcmService"))
                         // An app's frame report, and zeroing it (`wait_idle`'s jank criterion, #4556).
                         || (service.equals("gfxinfo") && (args.length == 1 || (args.length == 2 && args[1].equals("reset"))));
             }

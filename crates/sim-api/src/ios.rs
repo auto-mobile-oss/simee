@@ -59,6 +59,7 @@ mod paste;
 mod photo_library;
 mod privacy;
 mod prototype;
+mod push_readiness;
 mod ready;
 pub(crate) mod relocate;
 mod resources;
@@ -2669,13 +2670,18 @@ fn stock_app_records(d: &Device) -> Result<Vec<Value>, String> {
 
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
+    crate::app_info::ios_bundle(&app_container_stock(d, id)?, id)
+}
+
+/// The installed app's bundle, as `simctl get_app_container` names it.
+fn app_container_stock(d: &Device, id: &str) -> Result<std::path::PathBuf, String> {
     let mut cmd = simctl_for(d);
     cmd.args(["get_app_container", &d.info().udid, id, "app"]);
     let out = crate::memtools::run_command(cmd, "xcrun simctl get_app_container", Duration::from_secs(30))?;
     if out.code != Some(0) {
         return Err(format!("simctl get_app_container: {}", out.stderr.trim()));
     }
-    crate::app_info::ios_bundle(Path::new(out.stdout.trim()), id)
+    Ok(out.stdout.trim().into())
 }
 
 /// The associated domains `bundle_id`'s entitlement declares, read from its installed bundle.
@@ -6941,6 +6947,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ),
         ),
         "push" => stock_settings::push(s, p),
+        "push_readiness" => push_readiness::call(s, p),
         "notification_post" => stock_settings::notification_post(s, p),
         // The device's own store (#5632), read on the host.
         "notifications" => crate::backend::run(

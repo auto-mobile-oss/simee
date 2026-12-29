@@ -1,0 +1,18 @@
+{
+  "provenance": "captured",
+  "summary": "Google Play services' push service (Play services 25.26.35): gcm-starting.txt just after the boot, gcm-connected.txt about 150 s later, gcm-offline.txt 40 s after `svc wifi disable; svc data disable`. gcm-no-play-services.txt is the same command on the image without Play services. No account was signed in. Replaced: the DeviceID by 1234567890123456789 and the server's address by 192.0.2.1; blanks at line ends removed",
+  "source": "adb shell dumpsys activity service com.google.android.gms/.gcm.GcmService (#5631)",
+  "capturedOn": [
+    {
+      "device": "simee's emulator, system-images;android-36;google_apis;arm64-v8a",
+      "os": "Android 16 (API 36)",
+      "formFactor": "phone",
+    },
+    {
+      "device": "simee's emulator, system-images;android-37.0;default;arm64-v8a",
+      "os": "Android 17 (API 37.0)",
+      "formFactor": "phone",
+    },
+  ],
+  "date": "2026-12-29",
+}

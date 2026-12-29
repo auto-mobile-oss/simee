@@ -101,6 +101,15 @@ fn no_runtime(os: &OsSpec, unusable: bool) -> Refusal {
     Refusal::missing_runtime(format!("no runtime satisfies os {}: {why}", describe(os)), Some("os"))
 }
 
+/// The refusal when runtimes satisfy `os` and none has the capabilities.
+fn incapable(n: &Normalized) -> Refusal {
+    let needs: Vec<&str> = n.capabilities.iter().map(|c| c.needs(n.platform)).collect();
+    Refusal::missing_runtime(
+        format!("no installed runtime that satisfies os {} has {}", describe(&n.os), needs.join(" and ")),
+        Some("capabilities"),
+    )
+}
+
 /// Resolves `requirement` to the hardware and runtime a new device is made from.
 pub fn resolve(requirement: &Normalized, defaults: &Defaults, catalog: &Catalog) -> Result<Resolved, Refusal> {
     let host = defaults.platform(requirement.platform);
@@ -190,6 +199,10 @@ fn resolve_ios(
         let unusable = of_family.iter().any(|r| !r.current || r.os_version.as_deref().is_none_or(|v| Version::parse(v, "v").is_err()));
         return Err(no_runtime(&n.os, unusable));
     }
+    let usable: Vec<_> = usable.into_iter().filter(|(r, _)| n.capable(&r.id, catalog)).collect();
+    if usable.is_empty() {
+        return Err(incapable(n));
+    }
     let omits = |r: &super::Runtime| r.supported_device_types.as_ref().is_some_and(|l| !l.contains(&hardware));
     let mut chosen = usable;
     if !matches!(n.os, OsSpec::Exact(_)) {
@@ -263,6 +276,11 @@ fn resolve_android(
         n.os.matches_api(i.api_level.into()).unwrap_or_else(|| n.os.matches_evidence(&v.canonical(), i.precision))
     };
     let mut satisfying: Vec<_> = valid.iter().filter(|(i, v)| satisfies(i, v)).collect();
+    let fit_os = !satisfying.is_empty();
+    satisfying.retain(|(i, _)| n.capable(&i.package, catalog));
+    if fit_os && satisfying.is_empty() {
+        return Err(incapable(n));
+    }
     if matches!(n.os, OsSpec::ApiLevelMin(_)) {
         let lowest = satisfying.iter().map(|(i, _)| i.api_level).min();
         satisfying.retain(|(i, _)| Some(i.api_level) == lowest);

@@ -3892,6 +3892,9 @@ impl FakeSettingsAgent {
             ("dump", "notification", args) => format!("dumpsys notification {}", args.join(" ")),
             ("dump", "package", args) => format!("dumpsys package {}", quoted(args)),
             ("dump", "activity", ["activities"]) => "dumpsys activity activities".to_owned(),
+            ("dump", "activity", ["service", component @ "com.google.android.gms/.gcm.GcmService"]) => {
+                format!("dumpsys activity service {}", quoted(&[component]))
+            }
             ("dump", "gfxinfo", [package] | [package, "reset"]) if !package.is_empty() => format!("dumpsys gfxinfo {}", args.join(" ")),
             _ => return json!({"ok": false, "code": "bad", "error": format!("this agent doesn't serve `{label}`")}),
         };
