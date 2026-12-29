@@ -146,6 +146,21 @@ loaded() {
   fi
 }
 app=com.android.settings
+# perf_start and perf_stop NAME: where emu's CPU goes during a scroll (PERF_BIN).
+perf_pid=""
+perf_start() {
+  "$PERF_BIN" record -q -F 499 -g -p "$BOOT_PID" -o "$BENCH_WORK/$shot-$1.data" >"$evidence/$shot-$1-perf.txt" 2>&1 &
+  perf_pid=$!
+}
+perf_stop() {
+  local by d="$BENCH_WORK/$shot-$1.data"
+  kill -INT "$perf_pid"
+  wait "$perf_pid"
+  for by in dso comm,dso comm,dso,symbol; do
+    "$PERF_BIN" report --force -i "$d" --no-children -g none --sort "$by" --stdio 2>/dev/null | grep -vE '^(#|$)' | head -200 >"$evidence/$shot-$1-by-${by//,/-}.txt"
+  done
+  rm -f "$d"
+}
 alive() { kill -0 "$BOOT_PID" 2>/dev/null || { problem "emu died in: $1" && false; }; }
 # scroll NAME HWUI: Settings, restarted on that HWUI pipeline, scrolled through the display socket. Fails when emu dies.
 scroll() {
@@ -156,6 +171,7 @@ scroll() {
   sleep 5
   sh_ dumpsys gfxinfo $app reset >/dev/null
   a0=$(all_cpu) v0=$(vcpu_cpu) t0=$(now)
+  perf_start "${name// /-}"
   for i in 1 2 3 4 5 6 7 8 9 10; do
     alive "$name" || return 1
     with_timeout "$BENCH_SIMEE" swipe "$avd" 360 1000 360 300 >/dev/null 2>&1 || lost=$((lost + 1))
@@ -164,6 +180,7 @@ scroll() {
     sleep 0.7
   done
   alive "$name" || return 1
+  perf_stop "${name// /-}"
   [ "$lost" = 0 ] || problem "$name: $lost of 20 swipes failed"
   a=$(all_cpu) v=$(vcpu_cpu) t=$(now)
   stats=$(sh_ dumpsys gfxinfo $app)

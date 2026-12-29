@@ -70,6 +70,8 @@ jobs:
           shared-key: software-mode
           save-if: false
       - run: cargo build --locked --release -p simee-emu -p simee
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: "none"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: driver-compare-bin
@@ -122,6 +124,13 @@ jobs:
           sudo modprobe udmabuf || true
           sudo chmod 666 /dev/udmabuf || true
           ls -l /dev/udmabuf || true
+      - name: perf
+        run: |
+          sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" || scripts/ci/apt-install.sh linux-tools-azure
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          for p in /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf; do [ ! -x "$p" ] || break; done
+          "$p" --version
+          echo "PERF_BIN=$p" >> "$GITHUB_ENV"
       - name: Provision
         run: |
           target/release/emu -provision "${IMAGE%%-*}" -tag "${IMAGE#*-}" -abi x86_64
