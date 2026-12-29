@@ -301,6 +301,8 @@ mod tests {
         assert_eq!(why("32 user code=df27 rdi=fffffff6 ds=73", page(4, 0xffff_fff6), fault(GP), same), NOBODY);
         assert_eq!(why("32 user code=df27 rdi=4ffc ds=73", page(4, 0x4ffc), fault(GP), same), NOBODY);
         assert_eq!(why("32 user code=dd07 rdi=fffffffc ds=73", page(4, 0xffff_fffc), fault(GP), same), NOBODY);
+        // The same operand in a segment of 8 KiB at 4000, which ends long before.
+        assert_eq!(why("16 user code=67df24d2 rdx=ffffffff ds=6b", page(4, 0x3ff7), fault(GP), same), NOBODY);
     }
 
     #[test]
