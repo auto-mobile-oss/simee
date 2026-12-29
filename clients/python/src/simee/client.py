@@ -26,6 +26,7 @@ from .errors import (
     from_reply,
 )
 from .install import DIRECTORIES, UNLISTED, Found, PathArg, absolute, find_simee, install_simee
+from .table import compare
 
 _WINDOWS = sys.platform == "win32"
 
@@ -110,7 +111,7 @@ def _heartbeat(endpoint: str, session: str, every: float, stop: threading.Event)
 
     It has a connection of its own: the client's is busy for as long as a call runs.
     """
-    client = Client(endpoint, timeout=max(every, 5.0))
+    client = Client(endpoint, timeout=max(every, 5.0), table_check=False)
     try:
         while not stop.wait(every):
             try:
@@ -147,6 +148,10 @@ class Client(Methods):
 
     The directories are simee's own options (docs/clients.md has the table): a server started here gets
     them, and one that is running already must use the same ones, else connecting raises `DirectoriesDiffer`.
+
+    When it first connects, a client asks the server for its method table's hash (`identity`), and issues a
+    `TableMismatchWarning` when that is not `TABLE_HASH`, the one it was generated from: once in a process for each
+    other table. `table_check=False` leaves that out.
     """
 
     def __init__(
@@ -170,6 +175,7 @@ class Client(Methods):
         android_sdk_dir: Optional[PathArg] = None,
         ios_device_set: Optional[PathArg] = None,
         xcode_dir: Optional[PathArg] = None,
+        table_check: bool = True,
     ) -> None:
         if not start and (install or executable):
             raise ValueError("`install` and `executable` say which simee to start: they need `start=True`")
@@ -206,6 +212,7 @@ class Client(Methods):
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
         self._heartbeat = heartbeat
+        self._table_check = table_check
         # The open sessions' heartbeats, by session id. A client nobody closed stops them when it goes.
         self._beats: dict[str, threading.Event] = {}
         weakref.finalize(self, _stop_all, self._beats)
@@ -240,6 +247,24 @@ class Client(Methods):
             except BaseException:
                 self._disconnect()
                 raise
+        elif self._table_check:
+            self._check_table()
+
+    def _check_table(self) -> None:
+        """Warn when the server has another method table. Whatever goes wrong is left to the call that connected."""
+        self._table_check = False
+        try:
+            reply, _ = self._exchange("identity", {}, False)
+        except (OSError, SimeeError):
+            # What this connection still holds is unknown: the call gets a new one.
+            self._disconnect()
+            self._buf = b""
+            try:
+                self._conn = self._open()
+            except OSError as e:
+                raise ConnectError(f"no simee server at {self.endpoint}: {e} (start one with `simee serve`)") from e
+            return
+        compare(reply.get("result"), self.endpoint)
 
     def _start_found(self) -> None:
         """Start a server with the simee the options name, installing it first when they ask for that."""
@@ -329,6 +354,9 @@ class Client(Methods):
                 f"{option} is {uses or 'not set'}, not {asked}" for option, (asked, uses) in differences.items()
             )
             raise DirectoriesDiffer(f"the server at {self.endpoint} uses other directories: {each}", differences)
+        if self._table_check:
+            self._table_check = False
+            compare(identity, self.endpoint)
 
     def _open(self) -> Any:
         if _WINDOWS:
@@ -450,7 +478,7 @@ class Client(Methods):
         params.setdefault("wait_ms", 30_000)
         timeout = None if self.timeout is None else self.timeout + params["wait_ms"] / 1000
         name = feed.__name__
-        with Client(self.endpoint, timeout=timeout) as own:
+        with Client(self.endpoint, timeout=timeout, table_check=False) as own:
             first = True
             while True:
                 answer = own.call(name, {k: v for k, v in params.items() if v is not None})

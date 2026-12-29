@@ -5,41 +5,39 @@ package simee
 import "encoding/json"
 
 // What the API methods answer. A field a result may lack, or that may be null, is a pointer (or a nil
-// slice or map). JSON has one number type, so every number is a float64. A json.RawMessage is one of
-// several types: decode it into the one that fits.
+// slice or map), and one that says different things by the two is a Nullable. An int64 is a number the server
+// keeps as an integer; a float64 may have a fraction. A json.RawMessage is one of several types: decode it
+// into the one that fits.
 
 // A11yAuditResult is part of a result.
 type A11yAuditResult struct {
-	BackendUsed  *string                      `json:"backend_used,omitzero"`
-	Baseline     *A11yAuditResultBaseline     `json:"baseline,omitzero"`
-	BaselineDiff *A11yAuditResultBaselineDiff `json:"baseline_diff,omitzero"`
-	// One of "error", "warning", "never".
-	FailOn         string           `json:"fail_on"`
-	FallbackReason *string          `json:"fallback_reason,omitzero"`
-	Findings       []map[string]any `json:"findings"`
-	// One of "aa", "aaa".
-	Level        string                            `json:"level"`
-	NotEvaluated []A11yAuditResultNotEvaluatedItem `json:"not_evaluated"`
-	Passed       bool                              `json:"passed"`
-	Region       *A11yAuditResultRegion            `json:"region,omitzero"`
-	Scale        *float64                          `json:"scale,omitzero"`
-	Source       string                            `json:"source"`
-	Summary      map[string]float64                `json:"summary"`
-	Truncated    *A11yAuditResultTruncated         `json:"truncated,omitzero"`
+	BackendUsed    *string                           `json:"backend_used,omitzero"`
+	Baseline       *A11yAuditResultBaseline          `json:"baseline,omitzero"`
+	BaselineDiff   *A11yAuditResultBaselineDiff      `json:"baseline_diff,omitzero"`
+	FailOn         A11yAuditResultFailOn             `json:"fail_on"`
+	FallbackReason *string                           `json:"fallback_reason,omitzero"`
+	Findings       []AuditFinding                    `json:"findings"`
+	Level          A11yAuditResultLevel              `json:"level"`
+	NotEvaluated   []A11yAuditResultNotEvaluatedItem `json:"not_evaluated"`
+	Passed         bool                              `json:"passed"`
+	Region         *A11yAuditResultRegion            `json:"region,omitzero"`
+	Scale          *float64                          `json:"scale,omitzero"`
+	Source         string                            `json:"source"`
+	Summary        map[string]int64                  `json:"summary"`
+	Truncated      *A11yAuditResultTruncated         `json:"truncated,omitzero"`
 }
 
 // A11yAuditResultBaseline is part of a result.
 type A11yAuditResultBaseline struct {
-	// One of "record", "compare".
-	Mode string `json:"mode"`
-	Name string `json:"name"`
+	Mode A11yAuditResultBaselineMode `json:"mode"`
+	Name string                      `json:"name"`
 }
 
 // A11yAuditResultBaselineDiff is part of a result.
 type A11yAuditResultBaselineDiff struct {
 	Fixed     []map[string]any `json:"fixed"`
 	New       []map[string]any `json:"new"`
-	Unchanged float64          `json:"unchanged"`
+	Unchanged int64            `json:"unchanged"`
 }
 
 // A11yAuditResultNotEvaluatedItem is part of a result.
@@ -58,9 +56,9 @@ type A11yAuditResultRegion struct {
 
 // A11yAuditResultTruncated is part of a result.
 type A11yAuditResultTruncated struct {
-	Omitted       float64            `json:"omitted"`
-	OmittedByRule map[string]float64 `json:"omitted_by_rule"`
-	Total         float64            `json:"total"`
+	Omitted       int64            `json:"omitted"`
+	OmittedByRule map[string]int64 `json:"omitted_by_rule"`
+	Total         int64            `json:"total"`
 }
 
 // A11yElementResult is part of a result.
@@ -68,11 +66,10 @@ type A11yElementResult struct {
 	Ancestors []map[string]any         `json:"ancestors"`
 	Center    *A11yElementResultCenter `json:"center,omitzero"`
 	Element   map[string]any           `json:"element"`
-	ReadMs    float64                  `json:"read_ms"`
-	// One of "ax", "uiautomator".
-	Source string  `json:"source"`
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
+	ReadMs    int64                    `json:"read_ms"`
+	Source    A11yElementResultSource  `json:"source"`
+	X         float64                  `json:"x"`
+	Y         float64                  `json:"y"`
 }
 
 // A11yElementResultCenter is part of a result.
@@ -83,15 +80,14 @@ type A11yElementResultCenter struct {
 
 // A11yTreeResult is part of a result.
 type A11yTreeResult struct {
-	Elements []map[string]any `json:"elements,omitzero"`
-	Nodes    float64          `json:"nodes"`
-	ReadMs   float64          `json:"read_ms"`
-	Scale    *float64         `json:"scale,omitzero"`
-	// One of "ax", "uiautomator".
-	Source    string         `json:"source"`
-	Total     float64        `json:"total"`
-	Tree      map[string]any `json:"tree,omitzero"`
-	Truncated float64        `json:"truncated"`
+	Elements  []map[string]any     `json:"elements,omitzero"`
+	Nodes     int64                `json:"nodes"`
+	ReadMs    int64                `json:"read_ms"`
+	Scale     *float64             `json:"scale,omitzero"`
+	Source    A11yTreeResultSource `json:"source"`
+	Total     int64                `json:"total"`
+	Tree      map[string]any       `json:"tree,omitzero"`
+	Truncated int64                `json:"truncated"`
 }
 
 // AccessibilityResetResult is part of a result.
@@ -106,7 +102,8 @@ type AccessibilityResetResultFieldsValue struct {
 	Note               *string         `json:"note"`
 	RenderedInCaptures *bool           `json:"rendered_in_captures"`
 	Supported          json.RawMessage `json:"supported"`
-	Value              json.RawMessage `json:"value,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Value json.RawMessage `json:"value,omitzero"`
 }
 
 // AccessibilityResult is part of a result.
@@ -128,29 +125,32 @@ type AccessibilityResultFieldsValue struct {
 	Note               *string         `json:"note"`
 	RenderedInCaptures *bool           `json:"rendered_in_captures"`
 	Supported          json.RawMessage `json:"supported"`
-	Value              json.RawMessage `json:"value,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Value json.RawMessage `json:"value,omitzero"`
 }
 
 // ActResult is part of a result.
 type ActResult struct {
-	Accepted      bool           `json:"accepted"`
-	Action        string         `json:"action"`
-	At            *ActResultAt   `json:"at,omitzero"`
-	AxError       *float64       `json:"ax_error,omitzero"`
-	BackendUsed   *string        `json:"backend_used,omitzero"`
-	CustomActions []string       `json:"custom_actions,omitzero"`
-	Key           string         `json:"key"`
-	Link          *string        `json:"link,omitzero"`
-	NoTap         *string        `json:"no_tap,omitzero"`
-	Offered       *bool          `json:"offered"`
-	Secure        *bool          `json:"secure,omitzero"`
-	Settle        map[string]any `json:"settle,omitzero"`
-	SystemAlerts  map[string]any `json:"system_alerts,omitzero"`
-	Value         *string        `json:"value,omitzero"`
-	Verified      *bool          `json:"verified,omitzero"`
-	Via           *string        `json:"via,omitzero"`
-	Warning       *string        `json:"warning,omitzero"`
-	Window        float64        `json:"window"`
+	Accepted      bool         `json:"accepted"`
+	Action        string       `json:"action"`
+	At            *ActResultAt `json:"at,omitzero"`
+	AxError       *int64       `json:"ax_error,omitzero"`
+	BackendUsed   *string      `json:"backend_used,omitzero"`
+	CustomActions []string     `json:"custom_actions,omitzero"`
+	Key           string       `json:"key"`
+	// Nil is null or absent: both mean no value.
+	Link         *string        `json:"link,omitzero"`
+	NoTap        *string        `json:"no_tap,omitzero"`
+	Offered      *bool          `json:"offered"`
+	Secure       *bool          `json:"secure,omitzero"`
+	Settle       map[string]any `json:"settle,omitzero"`
+	SystemAlerts map[string]any `json:"system_alerts,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Value    *string `json:"value,omitzero"`
+	Verified *bool   `json:"verified,omitzero"`
+	Via      *string `json:"via,omitzero"`
+	Warning  *string `json:"warning,omitzero"`
+	Window   int64   `json:"window"`
 }
 
 // ActResultAt is part of a result.
@@ -170,16 +170,17 @@ type AddFilesResult struct {
 
 // AddFilesResultAddedItem is part of a result.
 type AddFilesResultAddedItem struct {
-	DevicePath string  `json:"device_path"`
-	Format     string  `json:"format"`
-	Indexed    *bool   `json:"indexed,omitzero"`
-	Listed     *bool   `json:"listed,omitzero"`
-	Mime       string  `json:"mime"`
-	Name       string  `json:"name"`
-	Path       string  `json:"path"`
-	Replaced   *bool   `json:"replaced,omitzero"`
-	Scan       *string `json:"scan,omitzero"`
-	URI        *string `json:"uri"`
+	DevicePath string `json:"device_path"`
+	Format     string `json:"format"`
+	Indexed    *bool  `json:"indexed,omitzero"`
+	Listed     *bool  `json:"listed,omitzero"`
+	Mime       string `json:"mime"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Replaced   *bool  `json:"replaced,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Scan *string `json:"scan,omitzero"`
+	URI  *string `json:"uri"`
 }
 
 // AddMediaResult is part of a result.
@@ -192,18 +193,22 @@ type AddMediaResult struct {
 
 // AddMediaResultAddedItem is part of a result.
 type AddMediaResultAddedItem struct {
+	// Nil is null or absent: both mean no value.
 	AssetID    *string `json:"asset_id,omitzero"`
 	DevicePath *string `json:"device_path,omitzero"`
 	Format     string  `json:"format"`
-	Indexed    *bool   `json:"indexed,omitzero"`
-	Kind       string  `json:"kind"`
-	Name       *string `json:"name,omitzero"`
-	Path       string  `json:"path"`
-	Reason     *string `json:"reason,omitzero"`
-	Replaced   *bool   `json:"replaced,omitzero"`
-	Scan       *string `json:"scan,omitzero"`
-	URI        *string `json:"uri,omitzero"`
-	Warning    *string `json:"warning,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Indexed  *bool   `json:"indexed,omitzero"`
+	Kind     string  `json:"kind"`
+	Name     *string `json:"name,omitzero"`
+	Path     string  `json:"path"`
+	Reason   *string `json:"reason,omitzero"`
+	Replaced *bool   `json:"replaced,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Scan *string `json:"scan,omitzero"`
+	// Nil is null or absent: both mean no value.
+	URI     *string `json:"uri,omitzero"`
+	Warning *string `json:"warning,omitzero"`
 }
 
 // Admission is part of a result.
@@ -211,92 +216,91 @@ type Admission struct {
 	HostBasis *string            `json:"host_basis,omitzero"`
 	Predicted AdmissionPredicted `json:"predicted"`
 	Reasons   []string           `json:"reasons"`
-	// One of "admit", "hold", "backoff".
-	Verdict string `json:"verdict"`
+	Verdict   Verdict            `json:"verdict"`
 }
 
 // AdmissionPredicted is part of a result.
 type AdmissionPredicted struct {
-	Admissible           *float64         `json:"admissible,omitzero"`
-	BootCPUPct           *float64         `json:"boot_cpu_pct,omitzero"`
-	BootMemoryBytes      *float64         `json:"boot_memory_bytes,omitzero"`
-	Costs                []map[string]any `json:"costs,omitzero"`
-	CPUIdlePct           map[string]any   `json:"cpu_idle_pct,omitzero"`
-	Devices              *float64         `json:"devices,omitzero"`
-	IdleCPUPct           *float64         `json:"idle_cpu_pct,omitzero"`
-	IdleMemoryBytes      *float64         `json:"idle_memory_bytes,omitzero"`
-	Load                 map[string]any   `json:"load,omitzero"`
-	MemoryAvailableBytes map[string]any   `json:"memory_available_bytes,omitzero"`
-	MemoryUsedPct        map[string]any   `json:"memory_used_pct,omitzero"`
-	Subject              *string          `json:"subject,omitzero"`
+	Admissible      *int64           `json:"admissible,omitzero"`
+	BootCPUPct      *float64         `json:"boot_cpu_pct,omitzero"`
+	BootMemoryBytes *int64           `json:"boot_memory_bytes,omitzero"`
+	Costs           []map[string]any `json:"costs,omitzero"`
+	// Nil is null or absent: both mean no value.
+	CPUIdlePct      map[string]any `json:"cpu_idle_pct,omitzero"`
+	Devices         *int64         `json:"devices,omitzero"`
+	IdleCPUPct      *float64       `json:"idle_cpu_pct,omitzero"`
+	IdleMemoryBytes *int64         `json:"idle_memory_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Load map[string]any `json:"load,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MemoryAvailableBytes map[string]any `json:"memory_available_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MemoryUsedPct map[string]any `json:"memory_used_pct,omitzero"`
+	Subject       *string        `json:"subject,omitzero"`
 }
 
 // AlarmsResult is part of a result.
 type AlarmsResult struct {
-	Alarms []AlarmsResultAlarmsItem `json:"alarms"`
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
-	Count          float64 `json:"count"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
-	Package        *string `json:"package"`
+	Alarms         []AlarmsResultAlarmsItem `json:"alarms"`
+	BackendUsed    Backend                  `json:"backend_used"`
+	Count          int64                    `json:"count"`
+	FallbackReason *string                  `json:"fallback_reason,omitzero"`
+	Package        *string                  `json:"package"`
 }
 
 // AlarmsResultAlarmsItem is part of a result.
 type AlarmsResultAlarmsItem struct {
-	AlarmType        string   `json:"alarm_type"`
-	Flags            *float64 `json:"flags,omitzero"`
-	Operation        *string  `json:"operation,omitzero"`
-	Package          string   `json:"package"`
-	RepeatIntervalMs *float64 `json:"repeat_interval_ms,omitzero"`
-	Tag              *string  `json:"tag,omitzero"`
-	TriggerInMs      *float64 `json:"trigger_in_ms,omitzero"`
-	Wakeup           bool     `json:"wakeup"`
-	WindowMs         *float64 `json:"window_ms,omitzero"`
+	AlarmType        string  `json:"alarm_type"`
+	Flags            *int64  `json:"flags,omitzero"`
+	Operation        *string `json:"operation,omitzero"`
+	Package          string  `json:"package"`
+	RepeatIntervalMs *int64  `json:"repeat_interval_ms,omitzero"`
+	Tag              *string `json:"tag,omitzero"`
+	TriggerInMs      *int64  `json:"trigger_in_ms,omitzero"`
+	Wakeup           bool    `json:"wakeup"`
+	WindowMs         *int64  `json:"window_ms,omitzero"`
 }
 
 // ApkCheckResult is part of a result.
 type ApkCheckResult struct {
-	Device     *ApkCheckResultDevice          `json:"device"`
-	Files      []string                       `json:"files"`
-	Findings   []ApkCheckResultFindingsItem   `json:"findings"`
-	NotChecked []ApkCheckResultNotCheckedItem `json:"not_checked"`
-	Package    *string                        `json:"package"`
-	// One of "will_fail", "may_fail", "nothing_found".
-	Verdict     string   `json:"verdict"`
-	VersionCode *float64 `json:"version_code"`
+	Device      *ApkCheckResultDevice          `json:"device"`
+	Files       []string                       `json:"files"`
+	Findings    []ApkCheckResultFindingsItem   `json:"findings"`
+	NotChecked  []ApkCheckResultNotCheckedItem `json:"not_checked"`
+	Package     *string                        `json:"package"`
+	Verdict     ApkCheckResultVerdict          `json:"verdict"`
+	VersionCode *int64                         `json:"version_code"`
 }
 
 // ApkCheckResultDevice is part of a result.
 type ApkCheckResultDevice struct {
 	ABIs      []string `json:"abis"`
-	API       *float64 `json:"api"`
+	API       *int64   `json:"api"`
 	Installed *bool    `json:"installed"`
-	PageSize  *float64 `json:"page_size"`
+	PageSize  *int64   `json:"page_size"`
 }
 
 // ApkCheckResultFindingsItem is part of a result.
 type ApkCheckResultFindingsItem struct {
-	Code      string   `json:"code"`
-	File      string   `json:"file"`
-	Libraries []string `json:"libraries,omitzero"`
-	Message   string   `json:"message"`
-	// One of "will_fail", "may_fail".
-	Severity string `json:"severity"`
+	Code      string                             `json:"code"`
+	File      string                             `json:"file"`
+	Libraries []string                           `json:"libraries,omitzero"`
+	Message   string                             `json:"message"`
+	Severity  ApkCheckResultFindingsItemSeverity `json:"severity"`
 }
 
 // ApkCheckResultNotCheckedItem is part of a result.
 type ApkCheckResultNotCheckedItem struct {
-	// One of "abis", "page_size", "splits", "api_level", "signature".
-	Check  string  `json:"check"`
-	File   *string `json:"file,omitzero"`
-	Reason string  `json:"reason"`
+	Check  ApkCheckResultNotCheckedItemCheck `json:"check"`
+	File   *string                           `json:"file,omitzero"`
+	Reason string                            `json:"reason"`
 }
 
 // AppCompatResult is part of a result.
 type AppCompatResult struct {
 	BundleID *string                      `json:"bundle_id"`
 	Changes  []AppCompatResultChangesItem `json:"changes"`
-	Count    float64                      `json:"count"`
+	Count    int64                        `json:"count"`
 }
 
 // AppCompatResult2 is part of a result.
@@ -317,18 +321,19 @@ type AppCompatResult2ChangesItem struct {
 
 // AppCompatResultChangesItem is part of a result.
 type AppCompatResultChangesItem struct {
-	Disabled             bool     `json:"disabled"`
-	EnableSinceTargetSDK *float64 `json:"enable_since_target_sdk"`
-	ID                   float64  `json:"id"`
-	LoggingOnly          bool     `json:"logging_only"`
-	Name                 *string  `json:"name"`
-	Overridable          bool     `json:"overridable"`
-	Override             *bool    `json:"override"`
+	Disabled             bool    `json:"disabled"`
+	EnableSinceTargetSDK *int64  `json:"enable_since_target_sdk"`
+	ID                   int64   `json:"id"`
+	LoggingOnly          bool    `json:"logging_only"`
+	Name                 *string `json:"name"`
+	Overridable          bool    `json:"overridable"`
+	Override             *bool   `json:"override"`
 }
 
 // AppExportResult is part of a result.
 type AppExportResult struct {
-	Access   string                     `json:"access"`
+	Access string `json:"access"`
+	// Nil is null or absent: both mean no value.
 	Build    *string                    `json:"build,omitzero"`
 	BundleID string                     `json:"bundle_id"`
 	Device   string                     `json:"device"`
@@ -339,13 +344,14 @@ type AppExportResult struct {
 	Secrets  []map[string]any           `json:"secrets"`
 	Summary  map[string]any             `json:"summary"`
 	To       string                     `json:"to"`
-	Version  *string                    `json:"version,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Version *string `json:"version,omitzero"`
 }
 
 // AppExportResultPartsItem is part of a result.
 type AppExportResultPartsItem struct {
-	Bytes  float64 `json:"bytes"`
-	Files  float64 `json:"files"`
+	Bytes  int64   `json:"bytes"`
+	Files  int64   `json:"files"`
 	Kind   string  `json:"kind"`
 	Layout string  `json:"layout"`
 	Name   *string `json:"name,omitzero"`
@@ -354,7 +360,8 @@ type AppExportResultPartsItem struct {
 
 // AppImportResult is part of a result.
 type AppImportResult struct {
-	Applied      []string `json:"applied"`
+	Applied []string `json:"applied"`
+	// Nil is null or absent: both mean no value.
 	Build        *string  `json:"build,omitzero"`
 	BundleID     string   `json:"bundle_id"`
 	Device       string   `json:"device"`
@@ -362,39 +369,48 @@ type AppImportResult struct {
 	From         string   `json:"from"`
 	Installed    bool     `json:"installed"`
 	Skipped      []string `json:"skipped"`
-	UID          *float64 `json:"uid,omitzero"`
-	Version      *string  `json:"version,omitzero"`
+	UID          *int64   `json:"uid,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Version *string `json:"version,omitzero"`
 }
 
 // AppInfoResult is part of a result.
 type AppInfoResult struct {
-	Apk               *string  `json:"apk,omitzero"`
-	AssociatedDomains []string `json:"associated_domains,omitzero"`
-	// One of "native", "stock".
-	BackendUsed        string                           `json:"backend_used"`
-	Build              *string                          `json:"build"`
-	BundleID           string                           `json:"bundle_id"`
-	Debuggable         bool                             `json:"debuggable"`
-	DeepLinks          []string                         `json:"deep_links"`
-	Entitlements       map[string]any                   `json:"entitlements,omitzero"`
-	Executable         *string                          `json:"executable,omitzero"`
-	FallbackReason     *string                          `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Apk               *string        `json:"apk,omitzero"`
+	AssociatedDomains []string       `json:"associated_domains,omitzero"`
+	BackendUsed       Backend        `json:"backend_used"`
+	Build             *string        `json:"build"`
+	BundleID          string         `json:"bundle_id"`
+	Debuggable        bool           `json:"debuggable"`
+	DeepLinks         []string       `json:"deep_links"`
+	Entitlements      map[string]any `json:"entitlements,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Executable     *string `json:"executable,omitzero"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Hidden             *bool                            `json:"hidden,omitzero"`
 	InstallTime        *string                          `json:"install_time"`
 	IntentFilters      []AppInfoResultIntentFiltersItem `json:"intent_filters,omitzero"`
 	LauncherActivities []string                         `json:"launcher_activities,omitzero"`
-	MinSDK             *float64                         `json:"min_sdk,omitzero"`
-	MinimumOS          *string                          `json:"minimum_os,omitzero"`
-	Name               *string                          `json:"name,omitzero"`
-	// One of "android", "ios".
-	Platform   string               `json:"platform"`
-	SDK        *string              `json:"sdk,omitzero"`
-	Signing    AppInfoResultSigning `json:"signing"`
-	Suspended  *bool                `json:"suspended,omitzero"`
-	TargetSDK  *float64             `json:"target_sdk,omitzero"`
-	UpdateTime *string              `json:"update_time,omitzero"`
-	URLSchemes []string             `json:"url_schemes,omitzero"`
-	Version    *string              `json:"version"`
+	// Nil is null or absent: both mean no value.
+	MinSDK *int64 `json:"min_sdk,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MinimumOS *string `json:"minimum_os,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Name     *string  `json:"name,omitzero"`
+	Platform Platform `json:"platform"`
+	// Nil is null or absent: both mean no value.
+	SDK     *string              `json:"sdk,omitzero"`
+	Signing AppInfoResultSigning `json:"signing"`
+	// Nil is null or absent: both mean no value.
+	Suspended *bool `json:"suspended,omitzero"`
+	// Nil is null or absent: both mean no value.
+	TargetSDK *int64 `json:"target_sdk,omitzero"`
+	// Nil is null or absent: both mean no value.
+	UpdateTime *string  `json:"update_time,omitzero"`
+	URLSchemes []string `json:"url_schemes,omitzero"`
+	Version    *string  `json:"version"`
 }
 
 // AppInfoResultIntentFiltersItem is part of a result.
@@ -411,12 +427,15 @@ type AppInfoResultIntentFiltersItem struct {
 
 // AppInfoResultSigning is part of a result.
 type AppInfoResultSigning struct {
+	// Nil is null or absent: both mean no value.
 	Cdhash       *string                                `json:"cdhash,omitzero"`
 	Certificates []AppInfoResultSigningCertificatesItem `json:"certificates,omitzero"`
-	Identifier   *string                                `json:"identifier,omitzero"`
-	// One of "adhoc", "certificate", "unsigned".
-	Kind   *string `json:"kind,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Identifier *string                   `json:"identifier,omitzero"`
+	Kind       *AppInfoResultSigningKind `json:"kind,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Scheme *string `json:"scheme,omitzero"`
+	// Nil is null or absent: both mean no value.
 	TeamID *string `json:"team_id,omitzero"`
 }
 
@@ -427,8 +446,7 @@ type AppInfoResultSigningCertificatesItem struct {
 
 // AppLinksResult is part of a result.
 type AppLinksResult struct {
-	// One of "stock", "native".
-	BackendUsed string              `json:"backend_used"`
+	BackendUsed Backend             `json:"backend_used"`
 	Commands    []string            `json:"commands"`
 	Links       AppLinksResultLinks `json:"links"`
 }
@@ -444,9 +462,12 @@ type AppLinksResultLinks struct {
 
 // AppLinksResultLinksDomainsItem is part of a result.
 type AppLinksResultLinksDomainsItem struct {
-	Domain       string  `json:"domain"`
-	Error        *string `json:"error,omitzero"`
-	LastChecked  *string `json:"last_checked,omitzero"`
+	Domain string `json:"domain"`
+	// Nil is null or absent: both mean no value.
+	Error *string `json:"error,omitzero"`
+	// Nil is null or absent: both mean no value.
+	LastChecked *string `json:"last_checked,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Mode         *string `json:"mode,omitzero"`
 	Override     *bool   `json:"override,omitzero"`
 	Registered   *bool   `json:"registered,omitzero"`
@@ -466,8 +487,7 @@ type AppLinksResultLinksUsersItem struct {
 
 // AppOpsResult is part of a result.
 type AppOpsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                `json:"backend_used"`
+	BackendUsed    Backend               `json:"backend_used"`
 	BundleID       string                `json:"bundle_id"`
 	Changed        *bool                 `json:"changed,omitzero"`
 	FallbackReason *string               `json:"fallback_reason,omitzero"`
@@ -475,39 +495,35 @@ type AppOpsResult struct {
 	Op             *string               `json:"op,omitzero"`
 	Ops            []AppOpsResultOpsItem `json:"ops,omitzero"`
 	PreviousMode   *string               `json:"previous_mode,omitzero"`
-	// One of "uid".One of "package".
-	Scope *string `json:"scope,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Scope *AppOpsResultScope `json:"scope,omitzero"`
 }
 
 // AppOpsResultOpsItem is part of a result.
 type AppOpsResultOpsItem struct {
-	Detail *string `json:"detail"`
-	Mode   string  `json:"mode"`
-	Op     string  `json:"op"`
-	// One of "uid".One of "package".
-	Scope *string `json:"scope"`
+	Detail *string                   `json:"detail"`
+	Mode   string                    `json:"mode"`
+	Op     string                    `json:"op"`
+	Scope  *AppOpsResultOpsItemScope `json:"scope"`
 }
 
 // AppStateResult is part of a result.
 type AppStateResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	BundleID       string   `json:"bundle_id"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	PID            *float64 `json:"pid"`
-	Running        bool     `json:"running"`
-	// One of "foreground", "background", "suspended", "terminated".
-	State     string `json:"state"`
-	Suspended *bool  `json:"suspended"`
+	BackendUsed    Backend         `json:"backend_used"`
+	BundleID       string          `json:"bundle_id"`
+	FallbackReason *string         `json:"fallback_reason,omitzero"`
+	PID            *int64          `json:"pid"`
+	Running        bool            `json:"running"`
+	State          AppProcessState `json:"state"`
+	Suspended      *bool           `json:"suspended"`
 }
 
 // AppearanceResult is part of a result.
 type AppearanceResult struct {
-	// One of "native", "stock".
-	BackendUsed    *string `json:"backend_used,omitzero"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
-	Following      *bool   `json:"following,omitzero"`
-	Mode           string  `json:"mode"`
+	BackendUsed    *Backend `json:"backend_used,omitzero"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	Following      *bool    `json:"following,omitzero"`
+	Mode           string   `json:"mode"`
 }
 
 // AppleCheck is part of a result.
@@ -515,46 +531,43 @@ type AppleCheck struct {
 	Errors     []string              `json:"errors,omitzero"`
 	Items      []AppleCheckItemsItem `json:"items"`
 	Matches    []SDKMatch            `json:"matches"`
-	Mismatches float64               `json:"mismatches"`
+	Mismatches int64                 `json:"mismatches"`
 	Note       *string               `json:"note,omitzero"`
-	// One of "ios".
-	Platform string  `json:"platform"`
-	Updates  float64 `json:"updates"`
+	Platform   Platform              `json:"platform"`
+	Updates    int64                 `json:"updates"`
 }
 
 // AppleCheckItemsItem is part of a result.
 type AppleCheckItemsItem struct {
-	Channel   *string `json:"channel,omitzero"`
-	Fix       *string `json:"fix,omitzero"`
-	ID        string  `json:"id"`
-	Installed *string `json:"installed"`
-	// One of "xcode", "sim_runtime".
-	Kind   string         `json:"kind"`
-	Newest map[string]any `json:"newest,omitzero"`
-	Reason *string        `json:"reason,omitzero"`
-	// One of "up_to_date", "update", "ahead", "unknown".
-	Status string `json:"status"`
+	Channel   *string                   `json:"channel,omitzero"`
+	Fix       *string                   `json:"fix,omitzero"`
+	ID        string                    `json:"id"`
+	Installed *string                   `json:"installed"`
+	Kind      AppleCheckItemsItemKind   `json:"kind"`
+	Newest    map[string]any            `json:"newest,omitzero"`
+	Reason    *string                   `json:"reason,omitzero"`
+	Status    AppleCheckItemsItemStatus `json:"status"`
 }
 
 // AppleInventory is part of a result.
 type AppleInventory struct {
-	Bytes        *float64                       `json:"bytes,omitzero"`
-	DeveloperDir map[string]any                 `json:"developer_dir,omitzero"`
-	DeviceSets   []AppleInventoryDeviceSetsItem `json:"device_sets"`
-	Errors       []string                       `json:"errors,omitzero"`
-	Helpers      []AppleInventoryHelpersItem    `json:"helpers,omitzero"`
-	Items        []AppleInventoryItemsItem      `json:"items"`
-	Mismatches   []SDKMatch                     `json:"mismatches"`
-	// One of "ios".
-	Platform    string                               `json:"platform"`
-	Totals      map[string]AppleInventoryTotalsValue `json:"totals"`
-	XcodeSelect *string                              `json:"xcode_select,omitzero"`
+	Bytes        *int64                               `json:"bytes,omitzero"`
+	DeveloperDir map[string]any                       `json:"developer_dir,omitzero"`
+	DeviceSets   []AppleInventoryDeviceSetsItem       `json:"device_sets"`
+	Errors       []string                             `json:"errors,omitzero"`
+	Helpers      []AppleInventoryHelpersItem          `json:"helpers,omitzero"`
+	Items        []AppleInventoryItemsItem            `json:"items"`
+	Mismatches   []SDKMatch                           `json:"mismatches"`
+	Platform     Platform                             `json:"platform"`
+	Totals       map[string]AppleInventoryTotalsValue `json:"totals"`
+	// Nil is null or absent: both mean no value.
+	XcodeSelect *string `json:"xcode_select,omitzero"`
 }
 
 // AppleInventoryDeviceSetsItem is part of a result.
 type AppleInventoryDeviceSetsItem struct {
-	Booted  *float64 `json:"booted,omitzero"`
-	Devices *float64 `json:"devices,omitzero"`
+	Booted  *int64   `json:"booted,omitzero"`
+	Devices *int64   `json:"devices,omitzero"`
 	Error   *string  `json:"error,omitzero"`
 	Exists  bool     `json:"exists"`
 	Path    string   `json:"path"`
@@ -572,31 +585,31 @@ type AppleInventoryHelpersItem struct {
 
 // AppleInventoryItemsItem is part of a result.
 type AppleInventoryItemsItem struct {
-	Bytes   *float64 `json:"bytes,omitzero"`
-	ID      string   `json:"id"`
-	InUse   *bool    `json:"in_use"`
-	InUseBy []string `json:"in_use_by"`
-	// One of "xcode", "sim_runtime", "sim_device", "ios_golden".
-	Kind         string           `json:"kind"`
-	LastUsedUnix *float64         `json:"last_used_unix,omitzero"`
-	Managed      bool             `json:"managed"`
-	Note         *string          `json:"note,omitzero"`
-	Path         *string          `json:"path"`
-	ReferencedBy []map[string]any `json:"referenced_by"`
-	Revision     *string          `json:"revision,omitzero"`
+	Bytes        *int64                      `json:"bytes,omitzero"`
+	ID           string                      `json:"id"`
+	InUse        *bool                       `json:"in_use"`
+	InUseBy      []string                    `json:"in_use_by"`
+	Kind         AppleInventoryItemsItemKind `json:"kind"`
+	LastUsedUnix *int64                      `json:"last_used_unix,omitzero"`
+	Managed      bool                        `json:"managed"`
+	Note         *string                     `json:"note,omitzero"`
+	Path         *string                     `json:"path"`
+	ReferencedBy []map[string]any            `json:"referenced_by"`
+	// Nil is null or absent: both mean no value.
+	Revision *string `json:"revision,omitzero"`
 }
 
 // AppleInventoryTotalsValue is part of a result.
 type AppleInventoryTotalsValue struct {
-	Bytes *float64 `json:"bytes,omitzero"`
-	Count float64  `json:"count"`
+	Bytes *int64 `json:"bytes,omitzero"`
+	Count int64  `json:"count"`
 }
 
 // AppsResult is part of a result.
 type AppsResult struct {
 	Apps        []map[string]any `json:"apps"`
 	BackendUsed string           `json:"backend_used"`
-	Installed   float64          `json:"installed"`
+	Installed   int64            `json:"installed"`
 }
 
 // AudioCaptureStartResult is part of a result.
@@ -609,74 +622,72 @@ type AudioCaptureStartResult struct {
 
 // AudioCaptureStartResultPermission is part of a result.
 type AudioCaptureStartResultPermission struct {
-	Name string  `json:"name"`
-	Note *string `json:"note"`
-	// One of "granted", "likely_missing", "unknown".
-	State string `json:"state"`
+	Name  string                                 `json:"name"`
+	Note  *string                                `json:"note"`
+	State AudioCaptureStartResultPermissionState `json:"state"`
 }
 
 // AudioCaptureStopResult is part of a result.
 type AudioCaptureStopResult struct {
-	Channels      *float64                          `json:"channels,omitzero"`
-	Dbfs          *float64                          `json:"dbfs,omitzero"`
-	Degraded      *AudioCaptureStopResultDegraded   `json:"degraded,omitzero"`
-	DroppedFrames *float64                          `json:"dropped_frames,omitzero"`
-	DurationMs    *float64                          `json:"duration_ms,omitzero"`
-	Error         *string                           `json:"error,omitzero"`
-	Format        *string                           `json:"format,omitzero"`
-	Frames        *float64                          `json:"frames,omitzero"`
-	GapCount      *float64                          `json:"gap_count,omitzero"`
-	Gaps          []AudioCaptureStopResultGapsItem  `json:"gaps,omitzero"`
-	Path          *string                           `json:"path,omitzero"`
-	Peak          *float64                          `json:"peak,omitzero"`
-	PeakHz        *float64                          `json:"peak_hz,omitzero"`
-	Permission    *AudioCaptureStopResultPermission `json:"permission,omitzero"`
-	Rms           *float64                          `json:"rms,omitzero"`
-	SampleRate    *float64                          `json:"sample_rate,omitzero"`
-	SilenceMs     *float64                          `json:"silence_ms,omitzero"`
-	Warning       *string                           `json:"warning,omitzero"`
+	Channels      *int64                          `json:"channels,omitzero"`
+	Dbfs          *float64                        `json:"dbfs,omitzero"`
+	Degraded      *AudioCaptureStopResultDegraded `json:"degraded,omitzero"`
+	DroppedFrames *int64                          `json:"dropped_frames,omitzero"`
+	DurationMs    *int64                          `json:"duration_ms,omitzero"`
+	Error         *string                         `json:"error,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Format   *string                          `json:"format,omitzero"`
+	Frames   *int64                           `json:"frames,omitzero"`
+	GapCount *int64                           `json:"gap_count,omitzero"`
+	Gaps     []AudioCaptureStopResultGapsItem `json:"gaps,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Path *string  `json:"path,omitzero"`
+	Peak *float64 `json:"peak,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PeakHz     *float64                          `json:"peak_hz,omitzero"`
+	Permission *AudioCaptureStopResultPermission `json:"permission,omitzero"`
+	Rms        *float64                          `json:"rms,omitzero"`
+	SampleRate *int64                            `json:"sample_rate,omitzero"`
+	SilenceMs  *int64                            `json:"silence_ms,omitzero"`
+	Warning    *string                           `json:"warning,omitzero"`
 }
 
 // AudioCaptureStopResultDegraded is part of a result.
 type AudioCaptureStopResultDegraded struct {
-	Failures float64 `json:"failures"`
-	Message  string  `json:"message"`
-	SinceMs  float64 `json:"since_ms"`
+	Failures int64  `json:"failures"`
+	Message  string `json:"message"`
+	SinceMs  int64  `json:"since_ms"`
 }
 
 // AudioCaptureStopResultGapsItem is part of a result.
 type AudioCaptureStopResultGapsItem struct {
-	DurationMs float64 `json:"duration_ms"`
-	StartMs    float64 `json:"start_ms"`
+	DurationMs int64 `json:"duration_ms"`
+	StartMs    int64 `json:"start_ms"`
 }
 
 // AudioCaptureStopResultPermission is part of a result.
 type AudioCaptureStopResultPermission struct {
-	Name string  `json:"name"`
-	Note *string `json:"note"`
-	// One of "granted", "likely_missing", "unknown".
-	State string `json:"state"`
+	Name  string                                `json:"name"`
+	Note  *string                               `json:"note"`
+	State AudioCaptureStopResultPermissionState `json:"state"`
 }
 
 // AudioEventResult is part of a result.
 type AudioEventResult struct {
-	// One of "guest_agent".
-	Backend string   `json:"backend"`
-	Held    bool     `json:"held"`
-	Kind    string   `json:"kind"`
-	Limits  []string `json:"limits"`
-	// One of "android".
-	Platform string                  `json:"platform"`
+	Backend  AudioEventResultBackend `json:"backend"`
+	Held     bool                    `json:"held"`
+	Kind     string                  `json:"kind"`
+	Limits   []string                `json:"limits"`
+	Platform Platform                `json:"platform"`
 	Request  AudioEventResultRequest `json:"request"`
 	Sent     string                  `json:"sent"`
 }
 
 // AudioEventResultRequest is part of a result.
 type AudioEventResultRequest struct {
-	// One of "request", "abandon".
-	Action string  `json:"action"`
-	Gain   *string `json:"gain,omitzero"`
-	Usage  *string `json:"usage,omitzero"`
+	Action AudioEventResultRequestAction `json:"action"`
+	Gain   *string                       `json:"gain,omitzero"`
+	Usage  *string                       `json:"usage,omitzero"`
 }
 
 // AudioMuteResult is part of a result.
@@ -693,124 +704,136 @@ type AudioStateResult struct {
 
 // AudioSynthesizeResult is part of a result.
 type AudioSynthesizeResult struct {
-	Cached     bool    `json:"cached"`
-	DurationMs float64 `json:"duration_ms"`
-	// One of "espeak-ng".
-	Engine string  `json:"engine"`
-	Path   string  `json:"path"`
-	Rate   float64 `json:"rate"`
-	Voice  string  `json:"voice"`
+	Cached     bool                        `json:"cached"`
+	DurationMs int64                       `json:"duration_ms"`
+	Engine     AudioSynthesizeResultEngine `json:"engine"`
+	Path       string                      `json:"path"`
+	Rate       int64                       `json:"rate"`
+	Voice      string                      `json:"voice"`
 }
 
 // AudioTranscribeResult is part of a result.
 type AudioTranscribeResult struct {
-	DurationMs float64                             `json:"duration_ms"`
-	ElapsedMs  float64                             `json:"elapsed_ms"`
+	DurationMs int64                               `json:"duration_ms"`
+	ElapsedMs  int64                               `json:"elapsed_ms"`
 	Language   *string                             `json:"language"`
 	Model      string                              `json:"model"`
 	Path       string                              `json:"path"`
-	SampleRate float64                             `json:"sample_rate"`
+	SampleRate int64                               `json:"sample_rate"`
 	Segments   []AudioTranscribeResultSegmentsItem `json:"segments"`
 	Text       string                              `json:"text"`
 }
 
 // AudioTranscribeResultSegmentsItem is part of a result.
 type AudioTranscribeResultSegmentsItem struct {
-	EndMs   float64 `json:"end_ms"`
-	StartMs float64 `json:"start_ms"`
-	Text    string  `json:"text"`
+	EndMs   int64  `json:"end_ms"`
+	StartMs int64  `json:"start_ms"`
+	Text    string `json:"text"`
 }
 
 // AudioWaitResult is part of a result.
 type AudioWaitResult struct {
-	AtMs        *float64 `json:"at_ms"`
-	Device      string   `json:"device"`
-	DurationMs  *float64 `json:"duration_ms"`
-	LoudestDbfs float64  `json:"loudest_dbfs"`
-	Matched     bool     `json:"matched"`
-	MinMs       float64  `json:"min_ms"`
-	Peak        float64  `json:"peak"`
-	PeakDbfs    float64  `json:"peak_dbfs"`
-	PeakHz      *float64 `json:"peak_hz"`
-	// One of "android", "ios".
-	Platform      string  `json:"platform"`
-	RmsDbfs       float64 `json:"rms_dbfs"`
-	ThresholdDbfs float64 `json:"threshold_dbfs"`
-	// One of "sound", "silence", "tone".
-	Until    string  `json:"until"`
-	WaitedMs float64 `json:"waited_ms"`
-	Warning  *string `json:"warning"`
+	AtMs          *int64               `json:"at_ms"`
+	Device        string               `json:"device"`
+	DurationMs    *int64               `json:"duration_ms"`
+	LoudestDbfs   float64              `json:"loudest_dbfs"`
+	Matched       bool                 `json:"matched"`
+	MinMs         int64                `json:"min_ms"`
+	Peak          float64              `json:"peak"`
+	PeakDbfs      float64              `json:"peak_dbfs"`
+	PeakHz        *float64             `json:"peak_hz"`
+	Platform      Platform             `json:"platform"`
+	RmsDbfs       float64              `json:"rms_dbfs"`
+	ThresholdDbfs float64              `json:"threshold_dbfs"`
+	Until         AudioWaitResultUntil `json:"until"`
+	WaitedMs      int64                `json:"waited_ms"`
+	Warning       *string              `json:"warning"`
+}
+
+// AuditFinding is part of a result.
+type AuditFinding struct {
+	Contrast    *AuditFindingContrast `json:"contrast,omitzero"`
+	Criterion   string                `json:"criterion"`
+	Fingerprint string                `json:"fingerprint"`
+	Message     string                `json:"message"`
+	Node        string                `json:"node"`
+	Rule        string                `json:"rule"`
+	Severity    AuditFindingSeverity  `json:"severity"`
+	Size        []int64               `json:"size,omitzero"`
+}
+
+// AuditFindingContrast is part of a result.
+type AuditFindingContrast struct {
+	Background string  `json:"background"`
+	Foreground string  `json:"foreground"`
+	Ratio      float64 `json:"ratio"`
+	Required   float64 `json:"required"`
 }
 
 // BackgroundAppResult is part of a result.
 type BackgroundAppResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	BundleID       string   `json:"bundle_id"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Killed         bool     `json:"killed"`
-	Note           *string  `json:"note,omitzero"`
-	PID            *float64 `json:"pid"`
-	PressedHome    bool     `json:"pressed_home"`
-	Running        bool     `json:"running"`
-	// One of "foreground", "background", "suspended", "terminated".
-	State     string  `json:"state"`
-	Suspended *bool   `json:"suspended"`
-	WaitedMs  float64 `json:"waited_ms"`
-	Was       string  `json:"was"`
+	BackendUsed    Backend         `json:"backend_used"`
+	BundleID       string          `json:"bundle_id"`
+	FallbackReason *string         `json:"fallback_reason,omitzero"`
+	Killed         bool            `json:"killed"`
+	Note           *string         `json:"note,omitzero"`
+	PID            *int64          `json:"pid"`
+	PressedHome    bool            `json:"pressed_home"`
+	Running        bool            `json:"running"`
+	State          AppProcessState `json:"state"`
+	Suspended      *bool           `json:"suspended"`
+	WaitedMs       int64           `json:"waited_ms"`
+	Was            string          `json:"was"`
 }
 
 // BacklightResult is part of a result.
 type BacklightResult struct {
-	// One of "native".
-	BackendUsed string `json:"backend_used"`
-	On          bool   `json:"on"`
+	BackendUsed Backend `json:"backend_used"`
+	On          bool    `json:"on"`
 }
 
 // BatteryResult is part of a result.
 type BatteryResult struct {
-	Ac      bool    `json:"ac"`
-	Health  string  `json:"health"`
-	Level   float64 `json:"level"`
-	Present bool    `json:"present"`
-	Status  string  `json:"status"`
+	Ac      bool   `json:"ac"`
+	Health  string `json:"health"`
+	Level   int64  `json:"level"`
+	Present bool   `json:"present"`
+	Status  string `json:"status"`
 }
 
 // BiometricResult is part of a result.
 type BiometricResult struct {
 	Enrolled       bool     `json:"enrolled"`
-	EnrolledBefore float64  `json:"enrolled_before"`
-	EnrolledCount  float64  `json:"enrolled_count"`
-	FingerID       float64  `json:"finger_id"`
-	PinEntries     float64  `json:"pin_entries"`
+	EnrolledBefore int64    `json:"enrolled_before"`
+	EnrolledCount  int64    `json:"enrolled_count"`
+	FingerID       int64    `json:"finger_id"`
+	PinEntries     int64    `json:"pin_entries"`
 	Taps           []string `json:"taps"`
-	Touches        float64  `json:"touches"`
+	Touches        int64    `json:"touches"`
 }
 
 // BiometricResult2 is part of a result.
 type BiometricResult2 struct {
-	Action         string   `json:"action"`
-	Already        *bool    `json:"already,omitzero"`
-	Enrolled       *bool    `json:"enrolled,omitzero"`
-	EnrolledBefore *float64 `json:"enrolled_before,omitzero"`
-	EnrolledCount  *float64 `json:"enrolled_count,omitzero"`
-	Face           *bool    `json:"face,omitzero"`
-	FingerID       *float64 `json:"finger_id,omitzero"`
-	Note           *string  `json:"note,omitzero"`
+	Action         string  `json:"action"`
+	Already        *bool   `json:"already,omitzero"`
+	Enrolled       *bool   `json:"enrolled,omitzero"`
+	EnrolledBefore *int64  `json:"enrolled_before,omitzero"`
+	EnrolledCount  *int64  `json:"enrolled_count,omitzero"`
+	Face           *bool   `json:"face,omitzero"`
+	FingerID       *int64  `json:"finger_id,omitzero"`
+	Note           *string `json:"note,omitzero"`
 }
 
 // BlePeripheralResult is part of a result.
 type BlePeripheralResult struct {
-	Address *string `json:"address"`
-	// One of "native".
-	BackendUsed string                            `json:"backend_used"`
+	Address     *string                           `json:"address"`
+	BackendUsed Backend                           `json:"backend_used"`
 	Central     *string                           `json:"central"`
 	Group       *string                           `json:"group"`
 	Name        *string                           `json:"name"`
 	Services    []BlePeripheralResultServicesItem `json:"services"`
-	// One of "off", "starting", "advertising", "connected", "rejoining", "failed".
-	State      string   `json:"state"`
-	Subscribed []string `json:"subscribed"`
+	State       BlePeripheralResultState          `json:"state"`
+	Subscribed  []string                          `json:"subscribed"`
 }
 
 // BlePeripheralResultServicesItem is part of a result.
@@ -828,13 +851,12 @@ type BlePeripheralResultServicesItemCharacteristicsItem struct {
 
 // Body is part of a result.
 type Body struct {
-	ContentType *string `json:"content_type,omitzero"`
-	Data        string  `json:"data"`
-	Decoded     *string `json:"decoded,omitzero"`
-	// One of "utf8", "base64".
-	Encoding  string  `json:"encoding"`
-	Size      float64 `json:"size"`
-	Truncated bool    `json:"truncated"`
+	ContentType *string      `json:"content_type,omitzero"`
+	Data        string       `json:"data"`
+	Decoded     *string      `json:"decoded,omitzero"`
+	Encoding    BodyEncoding `json:"encoding"`
+	Size        int64        `json:"size"`
+	Truncated   bool         `json:"truncated"`
 }
 
 // BootManyResult is part of a result.
@@ -843,13 +865,13 @@ type BootManyResult struct {
 	AllS           float64                     `json:"all_s"`
 	Canceled       *bool                       `json:"canceled,omitzero"`
 	Cloned         []BootManyResultClonedItem  `json:"cloned,omitzero"`
-	Concurrency    float64                     `json:"concurrency"`
+	Concurrency    int64                       `json:"concurrency"`
 	ConcurrencyWhy *string                     `json:"concurrency_why,omitzero"`
 	Devices        []BootManyResultDevicesItem `json:"devices"`
-	Failed         float64                     `json:"failed"`
+	Failed         int64                       `json:"failed"`
 	Pacing         *Pacing                     `json:"pacing,omitzero"`
-	Parked         *float64                    `json:"parked,omitzero"`
-	Unsettled      float64                     `json:"unsettled"`
+	Parked         *int64                      `json:"parked,omitzero"`
+	Unsettled      int64                       `json:"unsettled"`
 }
 
 // BootManyResultClonedItem is part of a result.
@@ -862,7 +884,7 @@ type BootManyResultClonedItem struct {
 // BootManyResultDevicesItem is part of a result.
 type BootManyResultDevicesItem struct {
 	BootS       *float64 `json:"boot_s,omitzero"`
-	ConsolePort *float64 `json:"console_port,omitzero"`
+	ConsolePort *int64   `json:"console_port,omitzero"`
 	Device      string   `json:"device"`
 	DoneS       *float64 `json:"done_s,omitzero"`
 	Error       *string  `json:"error,omitzero"`
@@ -877,16 +899,19 @@ type BootManyResultDevicesItem struct {
 
 // BootResult is part of a result.
 type BootResult struct {
-	Admission        *Admission     `json:"admission,omitzero"`
-	BackgroundCPUPct *float64       `json:"background_cpu_pct,omitzero"`
-	BackgroundCPUS   *float64       `json:"background_cpu_s,omitzero"`
-	BootS            *float64       `json:"boot_s,omitzero"`
-	CPUPct           *float64       `json:"cpu_pct,omitzero"`
-	CPUS             *float64       `json:"cpu_s,omitzero"`
-	Device           *string        `json:"device,omitzero"`
+	Admission *Admission `json:"admission,omitzero"`
+	// Nil is null or absent: both mean no value.
+	BackgroundCPUPct *float64 `json:"background_cpu_pct,omitzero"`
+	BackgroundCPUS   *float64 `json:"background_cpu_s,omitzero"`
+	BootS            *float64 `json:"boot_s,omitzero"`
+	// Nil is null or absent: both mean no value.
+	CPUPct *float64 `json:"cpu_pct,omitzero"`
+	CPUS   *float64 `json:"cpu_s,omitzero"`
+	Device *string  `json:"device,omitzero"`
+	// Nil is null or absent: both mean no value.
 	ForegroundCPUPct *float64       `json:"foreground_cpu_pct,omitzero"`
 	Pacing           *Pacing        `json:"pacing,omitzero"`
-	Procs            *float64       `json:"procs,omitzero"`
+	Procs            *int64         `json:"procs,omitzero"`
 	Profile          map[string]any `json:"profile,omitzero"`
 	SettleError      *string        `json:"settle_error,omitzero"`
 	SettleS          *float64       `json:"settle_s,omitzero"`
@@ -895,23 +920,28 @@ type BootResult struct {
 	WasBooted        *bool          `json:"was_booted,omitzero"`
 }
 
+// Bounds is part of a result.
+type Bounds struct {
+	Height int64 `json:"height"`
+	Width  int64 `json:"width"`
+	X      int64 `json:"x"`
+	Y      int64 `json:"y"`
+}
+
 // BuildAppResult is part of a result.
 type BuildAppResult struct {
-	Artifact        *string  `json:"artifact,omitzero"`
-	Artifacts       []string `json:"artifacts,omitzero"`
-	Built           bool     `json:"built"`
-	Command         []string `json:"command"`
-	DurationMs      float64  `json:"duration_ms"`
-	Errors          []string `json:"errors,omitzero"`
-	ExitCode        *float64 `json:"exit_code,omitzero"`
-	Output          string   `json:"output"`
-	OutputTruncated bool     `json:"output_truncated"`
-	// One of "built", "failed", "timeout", "no_artifact".
-	Status string `json:"status"`
-	// One of "ios".One of "tvos".One of "watchos".One of "visionos".One of "android".
-	TargetOS *string `json:"target_os"`
-	// One of "xcode", "gradle", "bazel".
-	Tool string `json:"tool"`
+	Artifact        *string                 `json:"artifact,omitzero"`
+	Artifacts       []string                `json:"artifacts,omitzero"`
+	Built           bool                    `json:"built"`
+	Command         []string                `json:"command"`
+	DurationMs      int64                   `json:"duration_ms"`
+	Errors          []string                `json:"errors,omitzero"`
+	ExitCode        *int64                  `json:"exit_code,omitzero"`
+	Output          string                  `json:"output"`
+	OutputTruncated bool                    `json:"output_truncated"`
+	Status          BuildAppResultStatus    `json:"status"`
+	TargetOS        *BuildAppResultTargetOS `json:"target_os"`
+	Tool            BuildAppResultTool      `json:"tool"`
 }
 
 // ButtonResult is part of a result.
@@ -922,34 +952,32 @@ type ButtonResult struct {
 
 // CaDebugStateResultItem is part of a result.
 type CaDebugStateResultItem struct {
-	ID     float64 `json:"id"`
-	Label  string  `json:"label"`
-	On     any     `json:"on"`
-	Option string  `json:"option"`
+	ID     int64  `json:"id"`
+	Label  string `json:"label"`
+	On     any    `json:"on"`
+	Option string `json:"option"`
 }
 
 // CameraLink is part of a result.
 type CameraLink struct {
-	Device string `json:"device"`
-	// One of "back", "front".
-	Facing   string  `json:"facing"`
-	Fix      *string `json:"fix,omitzero"`
-	Live     *string `json:"live,omitzero"`
-	Name     *string `json:"name,omitzero"`
-	Platform string  `json:"platform"`
-	Source   string  `json:"source"`
-	// One of "linked", "saved", "relinked", "unsaved", "off", "source missing", "permission missing".
-	State string `json:"state"`
+	Device string           `json:"device"`
+	Facing CameraLinkFacing `json:"facing"`
+	Fix    *string          `json:"fix,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Live     *string         `json:"live,omitzero"`
+	Name     *string         `json:"name,omitzero"`
+	Platform string          `json:"platform"`
+	Source   string          `json:"source"`
+	State    CameraLinkState `json:"state"`
 }
 
 // CameraLinkResult is part of a result.
 type CameraLinkResult struct {
-	// One of "live", "at_boot".
-	Applied string       `json:"applied"`
-	Device  string       `json:"device"`
-	Links   []CameraLink `json:"links"`
-	Name    *string      `json:"name,omitzero"`
-	Note    *string      `json:"note,omitzero"`
+	Applied CameraLinkResultApplied `json:"applied"`
+	Device  string                  `json:"device"`
+	Links   []CameraLink            `json:"links"`
+	Name    *string                 `json:"name,omitzero"`
+	Note    *string                 `json:"note,omitzero"`
 }
 
 // CameraSourcesResult is part of a result.
@@ -962,8 +990,7 @@ type CameraSourcesResult struct {
 
 // CameraSourcesResultPermission is part of a result.
 type CameraSourcesResultPermission struct {
-	// One of "none", "ask", "open-settings", "reset-and-ask".
-	Action      string                                    `json:"action"`
+	Action      CameraSourcesResultPermissionAction       `json:"action"`
 	Fix         *string                                   `json:"fix"`
 	Responsible *CameraSourcesResultPermissionResponsible `json:"responsible"`
 	Status      string                                    `json:"status"`
@@ -997,22 +1024,24 @@ type CameraSourcesResultReadyIOS struct {
 
 // CameraSourcesResultSourcesItem is part of a result.
 type CameraSourcesResultSourcesItem struct {
-	Description  *string          `json:"description,omitzero"`
-	Formats      []map[string]any `json:"formats,omitzero"`
-	Kind         string           `json:"kind"`
-	Manufacturer *string          `json:"manufacturer,omitzero"`
-	Model        *string          `json:"model,omitzero"`
-	Name         string           `json:"name"`
-	Source       string           `json:"source"`
-	Supported    *bool            `json:"supported,omitzero"`
-	Transport    *string          `json:"transport,omitzero"`
-	Virtual      bool             `json:"virtual"`
+	Description *string          `json:"description,omitzero"`
+	Formats     []map[string]any `json:"formats,omitzero"`
+	Kind        string           `json:"kind"`
+	// Nil is null or absent: both mean no value.
+	Manufacturer *string `json:"manufacturer,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Model     *string `json:"model,omitzero"`
+	Name      string  `json:"name"`
+	Source    string  `json:"source"`
+	Supported *bool   `json:"supported,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Transport *string `json:"transport,omitzero"`
+	Virtual   bool    `json:"virtual"`
 }
 
 // CameraUnlinkResult is part of a result.
 type CameraUnlinkResult struct {
-	// One of "live", "at_boot".
-	Applied  string                      `json:"applied"`
+	Applied  CameraUnlinkResultApplied   `json:"applied"`
 	Device   string                      `json:"device"`
 	Links    []CameraLink                `json:"links"`
 	Now      []CameraUnlinkResultNowItem `json:"now"`
@@ -1051,13 +1080,13 @@ type CarPrepareResultStepsItem struct {
 
 // CarStartResult is part of a result.
 type CarStartResult struct {
-	DPI             float64  `json:"dpi"`
+	DPI             int64    `json:"dpi"`
 	Forward         string   `json:"forward"`
-	ForwardPort     float64  `json:"forward_port"`
+	ForwardPort     int64    `json:"forward_port"`
 	Handshake       string   `json:"handshake"`
 	Headless        bool     `json:"headless"`
 	Input           string   `json:"input"`
-	PID             float64  `json:"pid"`
+	PID             int64    `json:"pid"`
 	RedirFallback   *string  `json:"redir_fallback,omitzero"`
 	Resolution      string   `json:"resolution"`
 	Serial          string   `json:"serial"`
@@ -1067,9 +1096,9 @@ type CarStartResult struct {
 
 // CarStopResult is part of a result.
 type CarStopResult struct {
-	ForwardRemoved bool    `json:"forward_removed"`
-	PID            float64 `json:"pid"`
-	WasRunning     bool    `json:"was_running"`
+	ForwardRemoved bool  `json:"forward_removed"`
+	PID            int64 `json:"pid"`
+	WasRunning     bool  `json:"was_running"`
 }
 
 // CarplayResult is part of a result.
@@ -1081,22 +1110,21 @@ type CarplayResult struct {
 
 // CellularResult is part of a result.
 type CellularResult struct {
-	Data  *string  `json:"data"`
-	Rssi  *float64 `json:"rssi,omitzero"`
-	Voice *string  `json:"voice"`
+	Data  *string `json:"data"`
+	Rssi  *int64  `json:"rssi,omitzero"`
+	Voice *string `json:"voice"`
 }
 
 // CertInstallResult is part of a result.
 type CertInstallResult struct {
-	Already   bool    `json:"already"`
-	File      *string `json:"file,omitzero"`
-	Installed bool    `json:"installed"`
-	Label     string  `json:"label"`
-	Note      *string `json:"note,omitzero"`
-	Sha256    string  `json:"sha256"`
-	// One of "system", "user".
-	Store   string `json:"store"`
-	Subject string `json:"subject"`
+	Already   bool                   `json:"already"`
+	File      *string                `json:"file,omitzero"`
+	Installed bool                   `json:"installed"`
+	Label     string                 `json:"label"`
+	Note      *string                `json:"note,omitzero"`
+	Sha256    string                 `json:"sha256"`
+	Store     CertInstallResultStore `json:"store"`
+	Subject   string                 `json:"subject"`
 }
 
 // CertRemoveResult is part of a result.
@@ -1110,9 +1138,8 @@ type CertRemoveResult struct {
 
 // CertRemoveResultRemovedItem is part of a result.
 type CertRemoveResultRemovedItem struct {
-	File *string `json:"file,omitzero"`
-	// One of "system", "user".
-	Store string `json:"store"`
+	File  *string                          `json:"file,omitzero"`
+	Store CertRemoveResultRemovedItemStore `json:"store"`
 }
 
 // CertsResult is part of a result.
@@ -1121,32 +1148,33 @@ type CertsResult struct {
 	InspectionCa CertsResultInspectionCa `json:"inspection_ca"`
 	Notes        []string                `json:"notes"`
 	Overlay      *bool                   `json:"overlay,omitzero"`
-	// One of "android", "ios".
-	Platform    string  `json:"platform"`
-	System      float64 `json:"system"`
-	SystemStore *string `json:"system_store,omitzero"`
-	User        float64 `json:"user"`
+	Platform     Platform                `json:"platform"`
+	System       int64                   `json:"system"`
+	SystemStore  *string                 `json:"system_store,omitzero"`
+	User         int64                   `json:"user"`
 }
 
 // CertsResultCertsItem is part of a result.
 type CertsResultCertsItem struct {
-	Added     *bool   `json:"added,omitzero"`
-	Declared  *bool   `json:"declared,omitzero"`
-	Disabled  *bool   `json:"disabled,omitzero"`
-	Expired   bool    `json:"expired"`
-	Expires   string  `json:"expires"`
-	File      *string `json:"file,omitzero"`
-	IsCa      bool    `json:"is_ca"`
-	Issuer    string  `json:"issuer"`
-	Label     string  `json:"label"`
-	NotAfter  float64 `json:"not_after"`
-	NotBefore float64 `json:"not_before"`
-	Removable bool    `json:"removable"`
-	Sha256    string  `json:"sha256"`
-	Simee     bool    `json:"simee"`
-	// One of "system", "user".
-	Store   string `json:"store"`
-	Subject string `json:"subject"`
+	Added *bool `json:"added,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Declared *bool `json:"declared,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Disabled *bool  `json:"disabled,omitzero"`
+	Expired  bool   `json:"expired"`
+	Expires  string `json:"expires"`
+	// Nil is null or absent: both mean no value.
+	File      *string                   `json:"file,omitzero"`
+	IsCa      bool                      `json:"is_ca"`
+	Issuer    string                    `json:"issuer"`
+	Label     string                    `json:"label"`
+	NotAfter  int64                     `json:"not_after"`
+	NotBefore int64                     `json:"not_before"`
+	Removable bool                      `json:"removable"`
+	Sha256    string                    `json:"sha256"`
+	Simee     bool                      `json:"simee"`
+	Store     CertsResultCertsItemStore `json:"store"`
+	Subject   string                    `json:"subject"`
 }
 
 // CertsResultInspectionCa is part of a result.
@@ -1166,71 +1194,74 @@ type ClipboardGetResult struct {
 	URL   *string  `json:"url,omitzero"`
 }
 
+// ClipboardSetResult is part of a result.
+type ClipboardSetResult struct {
+	Warning string `json:"warning"`
+}
+
 // ClockResult is part of a result.
 type ClockResult struct {
 	AutoTime   *bool    `json:"auto_time"`
 	Commands   []string `json:"commands"`
-	EpochS     float64  `json:"epoch_s"`
-	HostEpochS float64  `json:"host_epoch_s"`
-	SkewS      float64  `json:"skew_s"`
+	EpochS     int64    `json:"epoch_s"`
+	HostEpochS int64    `json:"host_epoch_s"`
+	SkewS      int64    `json:"skew_s"`
 	TimeZone   *string  `json:"time_zone"`
 	UtcOffset  *string  `json:"utc_offset"`
-	UtcOffsetS *float64 `json:"utc_offset_s"`
+	UtcOffsetS *int64   `json:"utc_offset_s"`
 }
 
 // CloneResult is part of a result.
 type CloneResult struct {
-	Admission      *Admission `json:"admission,omitzero"`
-	Available      bool       `json:"available"`
-	BackendUsed    *string    `json:"backend_used,omitzero"`
-	DeviceTypeID   string     `json:"device_type_id"`
-	FallbackReason *string    `json:"fallback_reason,omitzero"`
-	FormFactor     *string    `json:"form_factor"`
-	Name           string     `json:"name"`
-	// One of "ios", "android".
-	Platform  string                `json:"platform"`
-	Relocated *CloneResultRelocated `json:"relocated,omitzero"`
-	// One of "stock".One of "simee".
-	Runner      *string `json:"runner"`
-	RuntimeID   string  `json:"runtime_id"`
-	State       string  `json:"state"`
-	SubPlatform *string `json:"sub_platform"`
-	UDID        string  `json:"udid"`
+	Admission      *Admission            `json:"admission,omitzero"`
+	Available      bool                  `json:"available"`
+	BackendUsed    *string               `json:"backend_used,omitzero"`
+	DeviceTypeID   string                `json:"device_type_id"`
+	FallbackReason *string               `json:"fallback_reason,omitzero"`
+	FormFactor     *string               `json:"form_factor"`
+	Name           string                `json:"name"`
+	Platform       Platform              `json:"platform"`
+	Relocated      *CloneResultRelocated `json:"relocated,omitzero"`
+	Runner         *CloneResultRunner    `json:"runner"`
+	RuntimeID      string                `json:"runtime_id"`
+	State          string                `json:"state"`
+	SubPlatform    *string               `json:"sub_platform"`
+	UDID           string                `json:"udid"`
 }
 
 // CloneResultRelocated is part of a result.
 type CloneResultRelocated struct {
 	CheckpointFailed []string `json:"checkpoint_failed,omitzero"`
-	Checkpointed     float64  `json:"checkpointed"`
-	Files            float64  `json:"files"`
-	Links            float64  `json:"links"`
+	Checkpointed     int64    `json:"checkpointed"`
+	Files            int64    `json:"files"`
+	Links            int64    `json:"links"`
 	Reindexed        []string `json:"reindexed,omitzero"`
 	RelocateS        float64  `json:"relocate_s"`
-	Verified         float64  `json:"verified"`
+	Verified         int64    `json:"verified"`
 }
 
 // ConnectionsResultItem is part of a result.
 type ConnectionsResultItem struct {
-	BytesIn  *float64 `json:"bytes_in,omitzero"`
-	BytesOut *float64 `json:"bytes_out,omitzero"`
-	Host     *string  `json:"host,omitzero"`
-	Local    string   `json:"local"`
-	Opened   *float64 `json:"opened,omitzero"`
-	PID      *float64 `json:"pid"`
-	Process  string   `json:"process"`
-	Protocol string   `json:"protocol"`
-	Remote   string   `json:"remote"`
-	State    string   `json:"state"`
-	UID      *float64 `json:"uid,omitzero"`
+	BytesIn  *int64  `json:"bytes_in,omitzero"`
+	BytesOut *int64  `json:"bytes_out,omitzero"`
+	Host     *string `json:"host,omitzero"`
+	Local    string  `json:"local"`
+	Opened   *int64  `json:"opened,omitzero"`
+	PID      *int64  `json:"pid"`
+	Process  string  `json:"process"`
+	Protocol string  `json:"protocol"`
+	Remote   string  `json:"remote"`
+	State    string  `json:"state"`
+	UID      *int64  `json:"uid,omitzero"`
 }
 
 // ConnectionsResultItem2 is part of a result.
 type ConnectionsResultItem2 struct {
 	Addresses []string `json:"addresses"`
-	Answered  *float64 `json:"answered"`
-	Asked     *float64 `json:"asked"`
+	Answered  *int64   `json:"answered"`
+	Asked     *int64   `json:"asked"`
 	Cnames    []string `json:"cnames"`
-	ID        float64  `json:"id"`
+	ID        int64    `json:"id"`
 	Kind      string   `json:"kind"`
 	Name      string   `json:"name"`
 	Rcode     *string  `json:"rcode"`
@@ -1239,9 +1270,8 @@ type ConnectionsResultItem2 struct {
 
 // ConnectivityResult is part of a result.
 type ConnectivityResult struct {
-	Airplane *bool `json:"airplane"`
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
+	Airplane       *bool    `json:"airplane"`
+	BackendUsed    Backend  `json:"backend_used"`
 	Bluetooth      *bool    `json:"bluetooth"`
 	Commands       []string `json:"commands"`
 	Data           *bool    `json:"data"`
@@ -1253,36 +1283,36 @@ type ConnectivityResult struct {
 
 // ContainersResultItem is part of a result.
 type ContainersResultItem struct {
-	Bundle      *string  `json:"bundle"`
-	BundleBytes *float64 `json:"bundle_bytes"`
-	BundleID    string   `json:"bundle_id"`
-	Data        *string  `json:"data"`
-	DataBytes   *float64 `json:"data_bytes"`
+	Bundle      *string `json:"bundle"`
+	BundleBytes *int64  `json:"bundle_bytes"`
+	BundleID    string  `json:"bundle_id"`
+	Data        *string `json:"data"`
+	DataBytes   *int64  `json:"data_bytes"`
 }
 
 // ContentResult is part of a result.
 type ContentResult struct {
-	// One of "query", "insert", "update", "delete", "call".
-	Action string `json:"action"`
-	// One of "native", "stock".
-	BackendUsed    string               `json:"backend_used"`
-	Bundle         map[string]*string   `json:"bundle,omitzero"`
-	Columns        []string             `json:"columns,omitzero"`
-	Command        string               `json:"command"`
-	Count          *float64             `json:"count,omitzero"`
-	FallbackReason *string              `json:"fallback_reason,omitzero"`
-	Output         *string              `json:"output,omitzero"`
-	Result         *string              `json:"result,omitzero"`
-	Rows           []map[string]*string `json:"rows,omitzero"`
-	URI            string               `json:"uri"`
+	Action      ContentResultAction `json:"action"`
+	BackendUsed Backend             `json:"backend_used"`
+	// Nil is null or absent: both mean no value.
+	Bundle         map[string]*string `json:"bundle,omitzero"`
+	Columns        []string           `json:"columns,omitzero"`
+	Command        string             `json:"command"`
+	Count          *int64             `json:"count,omitzero"`
+	FallbackReason *string            `json:"fallback_reason,omitzero"`
+	Output         *string            `json:"output,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Result *string              `json:"result,omitzero"`
+	Rows   []map[string]*string `json:"rows,omitzero"`
+	URI    string               `json:"uri"`
 }
 
 // ContentSizeResult is part of a result.
 type ContentSizeResult struct {
-	// One of "native", "stock".
-	BackendUsed     *string  `json:"backend_used,omitzero"`
-	Commands        []string `json:"commands,omitzero"`
-	FallbackReason  *string  `json:"fallback_reason,omitzero"`
+	BackendUsed    *Backend `json:"backend_used,omitzero"`
+	Commands       []string `json:"commands,omitzero"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
 	FontScale       *float64 `json:"font_scale,omitzero"`
 	SharedScaleWith []string `json:"shared_scale_with,omitzero"`
 	Size            *string  `json:"size"`
@@ -1290,34 +1320,31 @@ type ContentSizeResult struct {
 
 // ContrastCheckResult is part of a result.
 type ContrastCheckResult struct {
-	Appearances map[string]map[string]any `json:"appearances,omitzero"`
-	Checked     *float64                  `json:"checked,omitzero"`
-	Failing     float64                   `json:"failing"`
-	Findings    []Finding                 `json:"findings,omitzero"`
-	Height      *float64                  `json:"height,omitzero"`
-	Path        *string                   `json:"path,omitzero"`
-	PNG         *string                   `json:"png,omitzero"`
-	// One of "light", "dark".
-	Restored *string `json:"restored,omitzero"`
-	Scale    float64 `json:"scale"`
-	// One of "param", "device", "assumed".
-	ScaleSource string   `json:"scale_source"`
-	Width       *float64 `json:"width,omitzero"`
+	Appearances map[string]map[string]any      `json:"appearances,omitzero"`
+	Checked     *int64                         `json:"checked,omitzero"`
+	Failing     int64                          `json:"failing"`
+	Findings    []Finding                      `json:"findings,omitzero"`
+	Height      *float64                       `json:"height,omitzero"`
+	Path        *string                        `json:"path,omitzero"`
+	PNG         *string                        `json:"png,omitzero"`
+	Restored    *ContrastCheckResultRestored   `json:"restored,omitzero"`
+	Scale       float64                        `json:"scale"`
+	ScaleSource ContrastCheckResultScaleSource `json:"scale_source"`
+	Width       *float64                       `json:"width,omitzero"`
 }
 
 // CrashAppResult is part of a result.
 type CrashAppResult struct {
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
+	BackendUsed    Backend `json:"backend_used"`
 	BundleID       string  `json:"bundle_id"`
 	Crashed        bool    `json:"crashed"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	Note           *string `json:"note,omitzero"`
-	PID            float64 `json:"pid"`
+	PID            int64   `json:"pid"`
 	Report         *string `json:"report"`
 	Signal         string  `json:"signal"`
 	State          string  `json:"state"`
-	WaitedMs       float64 `json:"waited_ms"`
+	WaitedMs       int64   `json:"waited_ms"`
 }
 
 // CrashReportsResult is part of a result.
@@ -1331,117 +1358,122 @@ type CrashReportsResult struct {
 
 // CrashReportsResultItem is part of a result.
 type CrashReportsResultItem struct {
-	At *string `json:"at"`
-	// One of "crash", "watchdog", "anr", "native_crash", "incomplete".
-	Kind    string   `json:"kind"`
-	Package *string  `json:"package"`
-	Path    *string  `json:"path,omitzero"`
-	PID     *float64 `json:"pid"`
-	Process *string  `json:"process"`
-	Report  *string  `json:"report,omitzero"`
-	Summary *string  `json:"summary"`
-	Tag     *string  `json:"tag"`
+	At      *string                    `json:"at"`
+	Kind    CrashReportsResultItemKind `json:"kind"`
+	Package *string                    `json:"package"`
+	Path    *string                    `json:"path,omitzero"`
+	PID     *int64                     `json:"pid"`
+	Process *string                    `json:"process"`
+	Report  *string                    `json:"report,omitzero"`
+	Summary *string                    `json:"summary"`
+	Tag     *string                    `json:"tag"`
 }
 
 // CrashReportsResultUnreportedItem is part of a result.
 type CrashReportsResultUnreportedItem struct {
-	PID     float64 `json:"pid"`
-	Process string  `json:"process"`
-	Reason  string  `json:"reason"`
+	PID     int64  `json:"pid"`
+	Process string `json:"process"`
+	Reason  string `json:"reason"`
 }
 
 // CreateResult is part of a result.
 type CreateResult struct {
-	Admission      *Admission `json:"admission,omitzero"`
-	Available      bool       `json:"available"`
-	BackendUsed    *string    `json:"backend_used,omitzero"`
-	DevicePicked   *string    `json:"device_picked,omitzero"`
-	DeviceTypeID   string     `json:"device_type_id"`
-	FallbackReason *string    `json:"fallback_reason,omitzero"`
-	FormFactor     *string    `json:"form_factor"`
-	Name           string     `json:"name"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
-	// One of "stock".One of "simee".
-	Runner            *string `json:"runner"`
-	RuntimeID         string  `json:"runtime_id"`
-	State             string  `json:"state"`
-	SubPlatform       *string `json:"sub_platform"`
-	SystemImagePicked *string `json:"system_image_picked,omitzero"`
-	UDID              string  `json:"udid"`
+	Admission         *Admission          `json:"admission,omitzero"`
+	Available         bool                `json:"available"`
+	BackendUsed       *string             `json:"backend_used,omitzero"`
+	DevicePicked      *string             `json:"device_picked,omitzero"`
+	DeviceTypeID      string              `json:"device_type_id"`
+	FallbackReason    *string             `json:"fallback_reason,omitzero"`
+	FormFactor        *string             `json:"form_factor"`
+	Name              string              `json:"name"`
+	Platform          Platform            `json:"platform"`
+	Runner            *CreateResultRunner `json:"runner"`
+	RuntimeID         string              `json:"runtime_id"`
+	State             string              `json:"state"`
+	SubPlatform       *string             `json:"sub_platform"`
+	SystemImagePicked *string             `json:"system_image_picked,omitzero"`
+	UDID              string              `json:"udid"`
 }
 
 // CtrlproxyResult is part of a result.
 type CtrlproxyResult struct {
-	// One of "install", "enable", "status", "remove".
-	Action    *string `json:"action,omitzero"`
-	Adopted   *bool   `json:"adopted,omitzero"`
-	Answering *bool   `json:"answering,omitzero"`
-	Apk       *string `json:"apk,omitzero"`
-	// One of "native", "stock".
-	BackendUsed    string          `json:"backend_used"`
-	Bound          *bool           `json:"bound,omitzero"`
-	Changed        *bool           `json:"changed,omitzero"`
-	DeviceID       *string         `json:"device_id,omitzero"`
-	Disabled       *bool           `json:"disabled,omitzero"`
-	Enabled        *bool           `json:"enabled,omitzero"`
-	FallbackReason *string         `json:"fallback_reason,omitzero"`
-	HostBundleID   *string         `json:"host_bundle_id,omitzero"`
-	Installed      json.RawMessage `json:"installed,omitzero"`
-	Log            *string         `json:"log,omitzero"`
-	PID            *float64        `json:"pid,omitzero"`
-	Port           *float64        `json:"port,omitzero"`
-	ProbeError     *string         `json:"probe_error,omitzero"`
-	ProbePort      *float64        `json:"probe_port,omitzero"`
-	RunnerBundleID *string         `json:"runner_bundle_id,omitzero"`
-	Running        *bool           `json:"running,omitzero"`
-	Services       []string        `json:"services,omitzero"`
-	ServicesBefore []string        `json:"services_before,omitzero"`
-	Starting       *bool           `json:"starting,omitzero"`
-	// One of "missing", "installed", "enabled", "bound", "answering", "version_mismatch".
-	State             *string  `json:"state,omitzero"`
-	Stopped           *bool    `json:"stopped,omitzero"`
-	SupportedCommands *float64 `json:"supported_commands,omitzero"`
-	Uninstalled       *bool    `json:"uninstalled,omitzero"`
-	VersionCode       *float64 `json:"version_code,omitzero"`
-	VersionMismatch   *bool    `json:"version_mismatch,omitzero"`
-	VersionName       *string  `json:"version_name,omitzero"`
-	WaitedMs          *float64 `json:"waited_ms,omitzero"`
-	WasStarting       *bool    `json:"was_starting,omitzero"`
-	WsURL             *string  `json:"ws_url,omitzero"`
+	Action      *CtrlproxyResultAction `json:"action,omitzero"`
+	Adopted     *bool                  `json:"adopted,omitzero"`
+	Answering   *bool                  `json:"answering,omitzero"`
+	Apk         *string                `json:"apk,omitzero"`
+	BackendUsed Backend                `json:"backend_used"`
+	Bound       *bool                  `json:"bound,omitzero"`
+	Changed     *bool                  `json:"changed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	DeviceID       *string `json:"device_id,omitzero"`
+	Disabled       *bool   `json:"disabled,omitzero"`
+	Enabled        *bool   `json:"enabled,omitzero"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	HostBundleID *string `json:"host_bundle_id,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Installed json.RawMessage `json:"installed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Log *string `json:"log,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PID *int64 `json:"pid,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Port *int64 `json:"port,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ProbeError *string `json:"probe_error,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ProbePort *int64 `json:"probe_port,omitzero"`
+	// Nil is null or absent: both mean no value.
+	RunnerBundleID *string               `json:"runner_bundle_id,omitzero"`
+	Running        *bool                 `json:"running,omitzero"`
+	Services       []string              `json:"services,omitzero"`
+	ServicesBefore []string              `json:"services_before,omitzero"`
+	Starting       *bool                 `json:"starting,omitzero"`
+	State          *CtrlproxyResultState `json:"state,omitzero"`
+	Stopped        *bool                 `json:"stopped,omitzero"`
+	// Nil is null or absent: both mean no value.
+	SupportedCommands *int64 `json:"supported_commands,omitzero"`
+	Uninstalled       *bool  `json:"uninstalled,omitzero"`
+	// Nil is null or absent: both mean no value.
+	VersionCode     *int64 `json:"version_code,omitzero"`
+	VersionMismatch *bool  `json:"version_mismatch,omitzero"`
+	// Nil is null or absent: both mean no value.
+	VersionName *string `json:"version_name,omitzero"`
+	WaitedMs    *int64  `json:"waited_ms,omitzero"`
+	WasStarting *bool   `json:"was_starting,omitzero"`
+	// Nil is null or absent: both mean no value.
+	WsURL *string `json:"ws_url,omitzero"`
 }
 
 // DbExecResult is part of a result.
 type DbExecResult struct {
-	// One of "untouched", "stopped".
-	App     string   `json:"app"`
-	Changes *float64 `json:"changes"`
-	Columns []string `json:"columns"`
-	Note    string   `json:"note"`
-	Rows    [][]any  `json:"rows"`
-	Running *bool    `json:"running"`
-	// One of "sqlite_locking".
-	Through   string `json:"through"`
-	Truncated bool   `json:"truncated"`
+	App       DbExecResultApp     `json:"app"`
+	Changes   *int64              `json:"changes"`
+	Columns   []string            `json:"columns"`
+	Note      string              `json:"note"`
+	Rows      [][]any             `json:"rows"`
+	Running   *bool               `json:"running"`
+	Through   DbExecResultThrough `json:"through"`
+	Truncated bool                `json:"truncated"`
 }
 
 // DbListResultItem is part of a result.
 type DbListResultItem struct {
-	Bytes     float64  `json:"bytes"`
-	Container string   `json:"container"`
-	Empty     *bool    `json:"empty"`
-	Name      string   `json:"name"`
-	Path      string   `json:"path"`
-	Readable  *bool    `json:"readable"`
-	WalBytes  *float64 `json:"wal_bytes"`
+	Bytes     int64  `json:"bytes"`
+	Container string `json:"container"`
+	Empty     *bool  `json:"empty"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Readable  *bool  `json:"readable"`
+	WalBytes  *int64 `json:"wal_bytes"`
 }
 
 // DbQueryResult is part of a result.
 type DbQueryResult struct {
 	Columns   []string `json:"columns"`
 	Note      *string  `json:"note,omitzero"`
-	OtherSets *float64 `json:"other_sets,omitzero"`
-	RowCount  float64  `json:"row_count"`
+	OtherSets *int64   `json:"other_sets,omitzero"`
+	RowCount  int64    `json:"row_count"`
 	Rows      [][]any  `json:"rows"`
 	Token     *string  `json:"token"`
 	Truncated bool     `json:"truncated"`
@@ -1464,14 +1496,21 @@ type DbTablesResultItem struct {
 
 // DbTablesResultItemColumnsItem is part of a result.
 type DbTablesResultItemColumnsItem struct {
-	Attribute     *string `json:"attribute,omitzero"`
+	Attribute *string `json:"attribute,omitzero"`
+	// Nil is null or absent: both mean no value.
 	AttributeType *string `json:"attribute_type,omitzero"`
 	Default       any     `json:"default"`
 	Name          any     `json:"name"`
 	NotNull       bool    `json:"not_null"`
-	Pk            float64 `json:"pk"`
+	Pk            int64   `json:"pk"`
 	Relationship  *string `json:"relationship,omitzero"`
 	Type          any     `json:"type"`
+}
+
+// DeleteResult is part of a result.
+type DeleteResult struct {
+	Teardown []map[string]any `json:"teardown,omitzero"`
+	Unlinked []string         `json:"unlinked,omitzero"`
 }
 
 // DemoListResult is part of a result.
@@ -1479,56 +1518,51 @@ type DemoListResult struct {
 	Benchmarks string                    `json:"benchmarks"`
 	Clips      []DemoListResultClipsItem `json:"clips"`
 	Dir        string                    `json:"dir"`
-	Invalid    float64                   `json:"invalid"`
+	Invalid    int64                     `json:"invalid"`
 }
 
 // DemoListResultClipsItem is part of a result.
 type DemoListResultClipsItem struct {
-	DurationS *float64 `json:"duration_s,omitzero"`
-	Error     *string  `json:"error,omitzero"`
-	Feature   *string  `json:"feature,omitzero"`
-	Needs     []string `json:"needs,omitzero"`
-	Path      string   `json:"path"`
-	Steps     *float64 `json:"steps,omitzero"`
-	Synthetic *bool    `json:"synthetic,omitzero"`
-	Title     *string  `json:"title,omitzero"`
+	DurationS *float64                           `json:"duration_s,omitzero"`
+	Error     *string                            `json:"error,omitzero"`
+	Feature   *string                            `json:"feature,omitzero"`
+	Needs     []DemoListResultClipsItemNeedsItem `json:"needs,omitzero"`
+	Path      string                             `json:"path"`
+	Steps     *int64                             `json:"steps,omitzero"`
+	Synthetic *bool                              `json:"synthetic,omitzero"`
+	Title     *string                            `json:"title,omitzero"`
 }
 
 // DemoRenderResult is part of a result.
 type DemoRenderResult struct {
-	Bytes      *float64 `json:"bytes,omitzero"`
-	Clip       string   `json:"clip"`
-	DurationMs float64  `json:"duration_ms"`
-	DurationS  float64  `json:"duration_s"`
-	FPS        float64  `json:"fps"`
-	Frames     float64  `json:"frames"`
-	Height     float64  `json:"height"`
-	Path       *string  `json:"path,omitzero"`
-	// One of "draft", "final".
-	Quality  string   `json:"quality"`
-	Rendered *float64 `json:"rendered,omitzero"`
-	// One of "software".
-	Renderer string `json:"renderer"`
-	// One of "planned", "finished".
-	State    string   `json:"state"`
-	Warnings []string `json:"warnings"`
-	Width    float64  `json:"width"`
+	Bytes      *int64                   `json:"bytes,omitzero"`
+	Clip       string                   `json:"clip"`
+	DurationMs int64                    `json:"duration_ms"`
+	DurationS  float64                  `json:"duration_s"`
+	FPS        float64                  `json:"fps"`
+	Frames     int64                    `json:"frames"`
+	Height     float64                  `json:"height"`
+	Path       *string                  `json:"path,omitzero"`
+	Quality    DemoRenderResultQuality  `json:"quality"`
+	Rendered   *int64                   `json:"rendered,omitzero"`
+	Renderer   DemoRenderResultRenderer `json:"renderer"`
+	State      DemoRenderResultState    `json:"state"`
+	Warnings   []string                 `json:"warnings"`
+	Width      float64                  `json:"width"`
 }
 
 // Device is part of a result.
 type Device struct {
-	Available    bool    `json:"available"`
-	DeviceTypeID string  `json:"device_type_id"`
-	FormFactor   *string `json:"form_factor"`
-	Name         string  `json:"name"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
-	// One of "stock".One of "simee".
-	Runner      *string `json:"runner"`
-	RuntimeID   string  `json:"runtime_id"`
-	State       string  `json:"state"`
-	SubPlatform *string `json:"sub_platform"`
-	UDID        string  `json:"udid"`
+	Available    bool          `json:"available"`
+	DeviceTypeID string        `json:"device_type_id"`
+	FormFactor   *string       `json:"form_factor"`
+	Name         string        `json:"name"`
+	Platform     Platform      `json:"platform"`
+	Runner       *DeviceRunner `json:"runner"`
+	RuntimeID    string        `json:"runtime_id"`
+	State        string        `json:"state"`
+	SubPlatform  *string       `json:"sub_platform"`
+	UDID         string        `json:"udid"`
 }
 
 // DeviceFinishResult is part of a result.
@@ -1583,92 +1617,89 @@ type DeviceIncidentsResult struct {
 
 // DeviceIncidentsResultIncidentsItem is part of a result.
 type DeviceIncidentsResultIncidentsItem struct {
-	AVDName *string `json:"avd_name,omitzero"`
-	// One of "watched_process_exit", "discovery_miss", "adb_transport_failure", "adb_server_reset", "serial_reuse".
-	Detection    string  `json:"detection"`
-	Device       string  `json:"device"`
-	ID           string  `json:"id"`
-	LastADBState *string `json:"last_adb_state,omitzero"`
-	LastFrame    *string `json:"last_frame,omitzero"`
-	ObservedAtMs float64 `json:"observed_at_ms"`
-	OutputTail   *string `json:"output_tail,omitzero"`
-	// One of "adopted".
-	OutputUnavailable *string                                        `json:"output_unavailable,omitzero"`
-	ProcessExit       *DeviceIncidentsResultIncidentsItemProcessExit `json:"process_exit,omitzero"`
-	Recovery          DeviceIncidentsResultIncidentsItemRecovery     `json:"recovery"`
-	ReplacementDevice *string                                        `json:"replacement_device,omitzero"`
-	Session           *DeviceIncidentsResultIncidentsItemSession     `json:"session,omitzero"`
-	UpdatedAtMs       float64                                        `json:"updated_at_ms"`
+	AVDName           *string                                              `json:"avd_name,omitzero"`
+	Detection         DeviceIncidentsResultIncidentsItemDetection          `json:"detection"`
+	Device            string                                               `json:"device"`
+	ID                string                                               `json:"id"`
+	LastADBState      *string                                              `json:"last_adb_state,omitzero"`
+	LastFrame         *string                                              `json:"last_frame,omitzero"`
+	ObservedAtMs      int64                                                `json:"observed_at_ms"`
+	OutputTail        *string                                              `json:"output_tail,omitzero"`
+	OutputUnavailable *DeviceIncidentsResultIncidentsItemOutputUnavailable `json:"output_unavailable,omitzero"`
+	ProcessExit       *DeviceIncidentsResultIncidentsItemProcessExit       `json:"process_exit,omitzero"`
+	Recovery          DeviceIncidentsResultIncidentsItemRecovery           `json:"recovery"`
+	ReplacementDevice *string                                              `json:"replacement_device,omitzero"`
+	Session           *DeviceIncidentsResultIncidentsItemSession           `json:"session,omitzero"`
+	UpdatedAtMs       int64                                                `json:"updated_at_ms"`
 }
 
 // DeviceIncidentsResultIncidentsItemProcessExit is part of a result.
 type DeviceIncidentsResultIncidentsItemProcessExit struct {
-	Code   *float64 `json:"code"`
-	Signal *string  `json:"signal,omitzero"`
+	Code   *int64  `json:"code"`
+	Signal *string `json:"signal,omitzero"`
 }
 
 // DeviceIncidentsResultIncidentsItemRecovery is part of a result.
 type DeviceIncidentsResultIncidentsItemRecovery struct {
 	Attempts []DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem `json:"attempts"`
-	// One of "recovered", "exhausted", "not_attempted".
-	Outcome *string                                          `json:"outcome,omitzero"`
-	Policy  DeviceIncidentsResultIncidentsItemRecoveryPolicy `json:"policy"`
+	Outcome  *DeviceIncidentsResultIncidentsItemRecoveryOutcome       `json:"outcome,omitzero"`
+	Policy   DeviceIncidentsResultIncidentsItemRecoveryPolicy         `json:"policy"`
 }
 
 // DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem is part of a result.
 type DeviceIncidentsResultIncidentsItemRecoveryAttemptsItem struct {
-	Attempt float64 `json:"attempt"`
-	// One of "failed", "succeeded".
-	Outcome string `json:"outcome"`
+	Attempt int64                                                         `json:"attempt"`
+	Outcome DeviceIncidentsResultIncidentsItemRecoveryAttemptsItemOutcome `json:"outcome"`
 }
 
 // DeviceIncidentsResultIncidentsItemRecoveryPolicy is part of a result.
 type DeviceIncidentsResultIncidentsItemRecoveryPolicy struct {
-	MaxAttempts float64 `json:"max_attempts"`
-	OnLoss      bool    `json:"on_loss"`
+	MaxAttempts int64 `json:"max_attempts"`
+	OnLoss      bool  `json:"on_loss"`
 }
 
 // DeviceIncidentsResultIncidentsItemSession is part of a result.
 type DeviceIncidentsResultIncidentsItemSession struct {
-	HasReceivedHeartbeat bool    `json:"has_received_heartbeat"`
-	HeartbeatTimeoutMs   float64 `json:"heartbeat_timeout_ms"`
-	LastHeartbeatMs      float64 `json:"last_heartbeat_ms"`
-	Session              string  `json:"session"`
-	// One of "recovering", "active", "awaiting_device", "released".
-	State string `json:"state"`
+	HasReceivedHeartbeat bool                                           `json:"has_received_heartbeat"`
+	HeartbeatTimeoutMs   int64                                          `json:"heartbeat_timeout_ms"`
+	LastHeartbeatMs      int64                                          `json:"last_heartbeat_ms"`
+	Session              string                                         `json:"session"`
+	State                DeviceIncidentsResultIncidentsItemSessionState `json:"state"`
 }
 
 // DeviceLeaseResult is part of a result.
 type DeviceLeaseResult struct {
-	Action    string                          `json:"action"`
-	Device    string                          `json:"device"`
-	Held      bool                            `json:"held"`
-	Holder    *DeviceLeaseResultHolder        `json:"holder,omitzero"`
-	Observers *float64                        `json:"observers,omitzero"`
-	Observing *bool                           `json:"observing,omitzero"`
-	Previous  *DeviceLeaseResultPrevious      `json:"previous,omitzero"`
-	Released  *bool                           `json:"released,omitzero"`
-	Restored  []DeviceLeaseResultRestoredItem `json:"restored,omitzero"`
+	Action string `json:"action"`
+	Device string `json:"device"`
+	Held   bool   `json:"held"`
+	// Nil is null or absent: both mean no value.
+	Holder    *DeviceLeaseResultHolder `json:"holder,omitzero"`
+	Observers *int64                   `json:"observers,omitzero"`
+	Observing *bool                    `json:"observing,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Previous *DeviceLeaseResultPrevious      `json:"previous,omitzero"`
+	Released *bool                           `json:"released,omitzero"`
+	Restored []DeviceLeaseResultRestoredItem `json:"restored,omitzero"`
 }
 
 // DeviceLeaseResultHolder is part of a result.
 type DeviceLeaseResultHolder struct {
-	ExpiresInS float64 `json:"expires_in_s"`
-	Owner      string  `json:"owner"`
-	Persist    bool    `json:"persist"`
+	ExpiresInS int64  `json:"expires_in_s"`
+	Owner      string `json:"owner"`
+	Persist    bool   `json:"persist"`
 }
 
 // DeviceLeaseResultPrevious is part of a result.
 type DeviceLeaseResultPrevious struct {
-	ExpiresInS float64 `json:"expires_in_s"`
-	Owner      string  `json:"owner"`
-	Persist    bool    `json:"persist"`
+	ExpiresInS int64  `json:"expires_in_s"`
+	Owner      string `json:"owner"`
+	Persist    bool   `json:"persist"`
 }
 
 // DeviceLeaseResultRestoredItem is part of a result.
 type DeviceLeaseResultRestoredItem struct {
 	Device     string   `json:"device"`
-	Diverged   *float64 `json:"diverged,omitzero"`
+	Diverged   *int64   `json:"diverged,omitzero"`
 	Error      *string  `json:"error,omitzero"`
 	Restored   []string `json:"restored"`
 	Unfollowed bool     `json:"unfollowed"`
@@ -1676,8 +1707,7 @@ type DeviceLeaseResultRestoredItem struct {
 
 // DeviceResourcesResult is part of a result.
 type DeviceResourcesResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                                         `json:"backend_used"`
+	BackendUsed    Backend                                        `json:"backend_used"`
 	Changed        []string                                       `json:"changed"`
 	FallbackReason *string                                        `json:"fallback_reason,omitzero"`
 	Resources      map[string]DeviceResourcesResultResourcesValue `json:"resources"`
@@ -1685,25 +1715,25 @@ type DeviceResourcesResult struct {
 
 // DeviceResourcesResultResourcesValue is part of a result.
 type DeviceResourcesResultResourcesValue struct {
-	About string            `json:"about"`
-	Parts map[string]string `json:"parts"`
-	// One of "on", "off", "mixed", "missing".
-	State string `json:"state"`
+	About string                                   `json:"about"`
+	Parts map[string]string                        `json:"parts"`
+	State DeviceResourcesResultResourcesValueState `json:"state"`
 }
 
 // DeviceSnapshotResult is part of a result.
 type DeviceSnapshotResult struct {
-	Action          string                              `json:"action"`
-	Added           []string                            `json:"added,omitzero"`
-	Apps            []string                            `json:"apps,omitzero"`
-	Bytes           *float64                            `json:"bytes,omitzero"`
-	CaptureMs       *float64                            `json:"capture_ms,omitzero"`
-	Clean           *bool                               `json:"clean,omitzero"`
-	Count           *float64                            `json:"count,omitzero"`
-	Deleted         *bool                               `json:"deleted,omitzero"`
-	Device          string                              `json:"device"`
-	Dir             *string                             `json:"dir,omitzero"`
-	Failed          []map[string]any                    `json:"failed,omitzero"`
+	Action    string           `json:"action"`
+	Added     []string         `json:"added,omitzero"`
+	Apps      []string         `json:"apps,omitzero"`
+	Bytes     *int64           `json:"bytes,omitzero"`
+	CaptureMs *int64           `json:"capture_ms,omitzero"`
+	Clean     *bool            `json:"clean,omitzero"`
+	Count     *int64           `json:"count,omitzero"`
+	Deleted   *bool            `json:"deleted,omitzero"`
+	Device    string           `json:"device"`
+	Dir       *string          `json:"dir,omitzero"`
+	Failed    []map[string]any `json:"failed,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Foreground      *string                             `json:"foreground,omitzero"`
 	Ignored         []string                            `json:"ignored,omitzero"`
 	KeptRows        []string                            `json:"kept_rows,omitzero"`
@@ -1711,27 +1741,28 @@ type DeviceSnapshotResult struct {
 	Missing         []string                            `json:"missing,omitzero"`
 	Name            *string                             `json:"name,omitzero"`
 	OS              *string                             `json:"os,omitzero"`
-	RestoreMs       *float64                            `json:"restore_ms,omitzero"`
-	SettingsDeleted *float64                            `json:"settings_deleted,omitzero"`
+	RestoreMs       *int64                              `json:"restore_ms,omitzero"`
+	SettingsDeleted *int64                              `json:"settings_deleted,omitzero"`
 	SettingsPath    *string                             `json:"settings_path,omitzero"`
-	SettingsPut     *float64                            `json:"settings_put,omitzero"`
-	SettingsRows    *float64                            `json:"settings_rows,omitzero"`
+	SettingsPut     *int64                              `json:"settings_put,omitzero"`
+	SettingsRows    *int64                              `json:"settings_rows,omitzero"`
 	Snapshots       []DeviceSnapshotResultSnapshotsItem `json:"snapshots,omitzero"`
-	TimeMs          *float64                            `json:"time_ms,omitzero"`
-	TotalBytes      *float64                            `json:"total_bytes,omitzero"`
+	TimeMs          *int64                              `json:"time_ms,omitzero"`
+	TotalBytes      *int64                              `json:"total_bytes,omitzero"`
 }
 
 // DeviceSnapshotResultSnapshotsItem is part of a result.
 type DeviceSnapshotResultSnapshotsItem struct {
-	Apps         []string `json:"apps,omitzero"`
-	Bytes        float64  `json:"bytes"`
-	Error        *string  `json:"error,omitzero"`
-	Foreground   *string  `json:"foreground,omitzero"`
-	Kind         *string  `json:"kind,omitzero"`
-	Name         string   `json:"name"`
-	OS           *string  `json:"os,omitzero"`
-	SettingsRows *float64 `json:"settings_rows,omitzero"`
-	TimeMs       *float64 `json:"time_ms,omitzero"`
+	Apps  []string `json:"apps,omitzero"`
+	Bytes int64    `json:"bytes"`
+	Error *string  `json:"error,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Foreground   *string `json:"foreground,omitzero"`
+	Kind         *string `json:"kind,omitzero"`
+	Name         string  `json:"name"`
+	OS           *string `json:"os,omitzero"`
+	SettingsRows *int64  `json:"settings_rows,omitzero"`
+	TimeMs       *int64  `json:"time_ms,omitzero"`
 }
 
 // DeviceTypesResultItem is part of a result.
@@ -1762,20 +1793,20 @@ type DevicesPartialResultDevicesItem struct {
 	Displays     []DevicesPartialResultDevicesItemDisplaysItem `json:"displays,omitzero"`
 	FormFactor   *string                                       `json:"form_factor"`
 	Golden       *DevicesPartialResultDevicesItemGolden        `json:"golden,omitzero"`
-	Lease        *Lease                                        `json:"lease,omitzero"`
-	Links        []map[string]any                              `json:"links,omitzero"`
-	Name         string                                        `json:"name"`
-	Parked       *bool                                         `json:"parked,omitzero"`
-	ParkedSince  *string                                       `json:"parked_since,omitzero"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
-	Remote   *bool  `json:"remote,omitzero"`
-	// One of "stock".One of "simee".
-	Runner      *string `json:"runner"`
-	RuntimeID   string  `json:"runtime_id"`
-	State       string  `json:"state"`
-	SubPlatform *string `json:"sub_platform"`
-	UDID        string  `json:"udid"`
+	// Null: nobody holds the device. Absent: the leases couldn't be read, so take it as held.
+	Lease  Nullable[Lease]  `json:"lease,omitzero"`
+	Links  []map[string]any `json:"links,omitzero"`
+	Name   string           `json:"name"`
+	Parked *bool            `json:"parked,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ParkedSince *string                                `json:"parked_since,omitzero"`
+	Platform    Platform                               `json:"platform"`
+	Remote      *bool                                  `json:"remote,omitzero"`
+	Runner      *DevicesPartialResultDevicesItemRunner `json:"runner"`
+	RuntimeID   string                                 `json:"runtime_id"`
+	State       string                                 `json:"state"`
+	SubPlatform *string                                `json:"sub_platform"`
+	UDID        string                                 `json:"udid"`
 }
 
 // DevicesPartialResultDevicesItemDisplaysItem is part of a result.
@@ -1790,7 +1821,7 @@ type DevicesPartialResultDevicesItemDisplaysItem struct {
 
 // DevicesPartialResultDevicesItemGolden is part of a result.
 type DevicesPartialResultDevicesItemGolden struct {
-	CreatedUnix  float64 `json:"created_unix"`
+	CreatedUnix  int64   `json:"created_unix"`
 	Runtime      string  `json:"runtime"`
 	RuntimeBuild string  `json:"runtime_build"`
 	Xcode        *string `json:"xcode"`
@@ -1798,9 +1829,8 @@ type DevicesPartialResultDevicesItemGolden struct {
 
 // DevicesPartialResultMissingItem is part of a result.
 type DevicesPartialResultMissingItem struct {
-	Error string `json:"error"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
+	Error    string   `json:"error"`
+	Platform Platform `json:"platform"`
 }
 
 // DevicesResultItem is part of a result.
@@ -1811,20 +1841,20 @@ type DevicesResultItem struct {
 	Displays     []DevicesResultItemDisplaysItem `json:"displays,omitzero"`
 	FormFactor   *string                         `json:"form_factor"`
 	Golden       *DevicesResultItemGolden        `json:"golden,omitzero"`
-	Lease        *Lease                          `json:"lease,omitzero"`
-	Links        []map[string]any                `json:"links,omitzero"`
-	Name         string                          `json:"name"`
-	Parked       *bool                           `json:"parked,omitzero"`
-	ParkedSince  *string                         `json:"parked_since,omitzero"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
-	Remote   *bool  `json:"remote,omitzero"`
-	// One of "stock".One of "simee".
-	Runner      *string `json:"runner"`
-	RuntimeID   string  `json:"runtime_id"`
-	State       string  `json:"state"`
-	SubPlatform *string `json:"sub_platform"`
-	UDID        string  `json:"udid"`
+	// Null: nobody holds the device. Absent: the leases couldn't be read, so take it as held.
+	Lease  Nullable[Lease]  `json:"lease,omitzero"`
+	Links  []map[string]any `json:"links,omitzero"`
+	Name   string           `json:"name"`
+	Parked *bool            `json:"parked,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ParkedSince *string                  `json:"parked_since,omitzero"`
+	Platform    Platform                 `json:"platform"`
+	Remote      *bool                    `json:"remote,omitzero"`
+	Runner      *DevicesResultItemRunner `json:"runner"`
+	RuntimeID   string                   `json:"runtime_id"`
+	State       string                   `json:"state"`
+	SubPlatform *string                  `json:"sub_platform"`
+	UDID        string                   `json:"udid"`
 }
 
 // DevicesResultItemDisplaysItem is part of a result.
@@ -1839,7 +1869,7 @@ type DevicesResultItemDisplaysItem struct {
 
 // DevicesResultItemGolden is part of a result.
 type DevicesResultItemGolden struct {
-	CreatedUnix  float64 `json:"created_unix"`
+	CreatedUnix  int64   `json:"created_unix"`
 	Runtime      string  `json:"runtime"`
 	RuntimeBuild string  `json:"runtime_build"`
 	Xcode        *string `json:"xcode"`
@@ -1851,7 +1881,7 @@ type DevicesUsageResult struct {
 	Devices   []Usage        `json:"devices"`
 	Host      map[string]any `json:"host"`
 	Reason    *string        `json:"reason,omitzero"`
-	Samples   float64        `json:"samples"`
+	Samples   int64          `json:"samples"`
 	Simee     Usage          `json:"simee"`
 	WindowS   Rate           `json:"window_s"`
 }
@@ -1866,9 +1896,9 @@ type DevtoolsResult struct {
 
 // DevtoolsResultHost is part of a result.
 type DevtoolsResultHost struct {
-	AgeMs   float64  `json:"age_ms"`
-	PID     float64  `json:"pid"`
-	Version *float64 `json:"version,omitzero"`
+	AgeMs   int64  `json:"age_ms"`
+	PID     int64  `json:"pid"`
+	Version *int64 `json:"version,omitzero"`
 }
 
 // DevtoolsResultPanelsItem is part of a result.
@@ -1882,26 +1912,25 @@ type DevtoolsResultPanelsItem struct {
 // DisplayDensityResult is part of a result.
 type DisplayDensityResult struct {
 	Commands           []string `json:"commands"`
-	DPI                *float64 `json:"dpi"`
-	OverrideDPI        *float64 `json:"override_dpi"`
+	DPI                *int64   `json:"dpi"`
+	OverrideDPI        *int64   `json:"override_dpi"`
 	OverrideResolution *string  `json:"override_resolution"`
-	PhysicalDPI        *float64 `json:"physical_dpi"`
+	PhysicalDPI        *int64   `json:"physical_dpi"`
 	PhysicalResolution *string  `json:"physical_resolution"`
 	Resolution         *string  `json:"resolution"`
 }
 
 // DisplayProfileResult is part of a result.
 type DisplayProfileResult struct {
-	Available DisplayProfileResultAvailable `json:"available"`
-	// One of "native", "stock".
-	BackendUsed    string                       `json:"backend_used"`
-	Commands       []string                     `json:"commands"`
-	Cutout         *string                      `json:"cutout"`
-	FallbackReason *string                      `json:"fallback_reason,omitzero"`
-	ForceDark      *bool                        `json:"force_dark"`
-	NavMode        *string                      `json:"nav_mode"`
-	Oem            *string                      `json:"oem,omitzero"`
-	Previous       DisplayProfileResultPrevious `json:"previous"`
+	Available      DisplayProfileResultAvailable `json:"available"`
+	BackendUsed    Backend                       `json:"backend_used"`
+	Commands       []string                      `json:"commands"`
+	Cutout         *string                       `json:"cutout"`
+	FallbackReason *string                       `json:"fallback_reason,omitzero"`
+	ForceDark      *bool                         `json:"force_dark"`
+	NavMode        *string                       `json:"nav_mode"`
+	Oem            *string                       `json:"oem,omitzero"`
+	Previous       DisplayProfileResultPrevious  `json:"previous"`
 }
 
 // DisplayProfileResultAvailable is part of a result.
@@ -1919,7 +1948,7 @@ type DisplayProfileResultPrevious struct {
 // DoctorResult is part of a result.
 type DoctorResult struct {
 	Arch        string                        `json:"arch"`
-	Chip        map[string]any                `json:"chip"`
+	Chip        DoctorResultChip              `json:"chip"`
 	Directories []DoctorResultDirectoriesItem `json:"directories"`
 	Encoder     DoctorResultEncoder           `json:"encoder"`
 	Features    []DoctorResultFeaturesItem    `json:"features"`
@@ -1927,12 +1956,19 @@ type DoctorResult struct {
 	Floors      []map[string]any              `json:"floors"`
 	Health      map[string]any                `json:"health"`
 	Hypervisor  map[string]any                `json:"hypervisor"`
-	Macos       map[string]any                `json:"macos"`
-	// One of "mac_os", "linux", "windows".
-	OS      string                    `json:"os"`
-	Summary DoctorResultSummary       `json:"summary"`
-	Volumes []DoctorResultVolumesItem `json:"volumes"`
-	Xcode   map[string]any            `json:"xcode"`
+	Macos       DoctorResultMacos             `json:"macos"`
+	OS          DoctorResultOS                `json:"os"`
+	Summary     DoctorResultSummary           `json:"summary"`
+	Volumes     []DoctorResultVolumesItem     `json:"volumes"`
+	Xcode       DoctorResultXcode             `json:"xcode"`
+}
+
+// DoctorResultChip is part of a result.
+type DoctorResultChip struct {
+	CPU        *string `json:"cpu"`
+	Family     *string `json:"family"`
+	Model      *string `json:"model"`
+	Translated *bool   `json:"translated"`
 }
 
 // DoctorResultDirectoriesItem is part of a result.
@@ -1960,80 +1996,91 @@ type DoctorResultFeaturesItem struct {
 
 // DoctorResultFindingsItem is part of a result.
 type DoctorResultFindingsItem struct {
-	Area    string          `json:"area"`
-	Finding string          `json:"finding"`
-	Fix     json.RawMessage `json:"fix"`
-	ID      string          `json:"id"`
-	// One of "ok", "info", "warn", "fail".
-	Status string `json:"status"`
+	Area    string                         `json:"area"`
+	Finding string                         `json:"finding"`
+	Fix     json.RawMessage                `json:"fix"`
+	ID      string                         `json:"id"`
+	Status  DoctorResultFindingsItemStatus `json:"status"`
 }
 
 // DoctorResultFindingsItemFix is part of a result.
 type DoctorResultFindingsItemFix struct {
-	Command string `json:"command"`
-	// One of "command".
-	Kind string `json:"kind"`
+	Command string                          `json:"command"`
+	Kind    DoctorResultFindingsItemFixKind `json:"kind"`
 }
 
 // DoctorResultFindingsItemFix2 is part of a result.
 type DoctorResultFindingsItemFix2 struct {
-	// One of "method".
-	Kind   string         `json:"kind"`
-	Method string         `json:"method"`
-	Params map[string]any `json:"params"`
+	Kind   DoctorResultFindingsItemFix2Kind `json:"kind"`
+	Method string                           `json:"method"`
+	Params map[string]any                   `json:"params"`
 }
 
 // DoctorResultFindingsItemFix3 is part of a result.
 type DoctorResultFindingsItemFix3 struct {
-	Doc string `json:"doc"`
-	// One of "doc".
-	Kind string `json:"kind"`
+	Doc  string                           `json:"doc"`
+	Kind DoctorResultFindingsItemFix3Kind `json:"kind"`
+}
+
+// DoctorResultMacos is part of a result.
+type DoctorResultMacos struct {
+	Build   *string `json:"build"`
+	Version *string `json:"version"`
 }
 
 // DoctorResultSummary is part of a result.
 type DoctorResultSummary struct {
-	Fail  float64 `json:"fail"`
-	Info  float64 `json:"info"`
-	Ok    float64 `json:"ok"`
-	Ready bool    `json:"ready"`
-	Warn  float64 `json:"warn"`
+	Fail  int64 `json:"fail"`
+	Info  int64 `json:"info"`
+	Ok    int64 `json:"ok"`
+	Ready bool  `json:"ready"`
+	Warn  int64 `json:"warn"`
 }
 
 // DoctorResultVolumesItem is part of a result.
 type DoctorResultVolumesItem struct {
-	CaseSensitive *bool                                 `json:"case_sensitive"`
-	Clones        *bool                                 `json:"clones"`
-	Exec          *bool                                 `json:"exec"`
-	FreeBytes     *float64                              `json:"free_bytes"`
-	Fsync         *bool                                 `json:"fsync"`
-	Holes         *bool                                 `json:"holes"`
-	Kind          *string                               `json:"kind"`
-	LargestDevice *DoctorResultVolumesItemLargestDevice `json:"largest_device"`
-	// One of "work".One of "refused".One of "shared".
-	Locks          *string  `json:"locks"`
-	Modes          *bool    `json:"modes"`
-	Network        *bool    `json:"network"`
-	Path           string   `json:"path"`
-	Problem        *string  `json:"problem"`
-	Punch          *bool    `json:"punch"`
-	Rename         *bool    `json:"rename"`
-	Sockets        *bool    `json:"sockets"`
-	Uses           []string `json:"uses"`
-	WriteBytesPerS *float64 `json:"write_bytes_per_s"`
+	CaseSensitive  *bool                                 `json:"case_sensitive"`
+	Clones         *bool                                 `json:"clones"`
+	Exec           *bool                                 `json:"exec"`
+	FreeBytes      *int64                                `json:"free_bytes"`
+	Fsync          *bool                                 `json:"fsync"`
+	Holes          *bool                                 `json:"holes"`
+	Kind           *string                               `json:"kind"`
+	LargestDevice  *DoctorResultVolumesItemLargestDevice `json:"largest_device"`
+	Locks          *DoctorResultVolumesItemLocks         `json:"locks"`
+	Modes          *bool                                 `json:"modes"`
+	Network        *bool                                 `json:"network"`
+	Path           string                                `json:"path"`
+	Problem        *string                               `json:"problem"`
+	Punch          *bool                                 `json:"punch"`
+	Rename         *bool                                 `json:"rename"`
+	Sockets        *bool                                 `json:"sockets"`
+	Uses           []DoctorResultVolumesItemUsesItem     `json:"uses"`
+	WriteBytesPerS *int64                                `json:"write_bytes_per_s"`
 }
 
 // DoctorResultVolumesItemLargestDevice is part of a result.
 type DoctorResultVolumesItemLargestDevice struct {
-	Bytes float64 `json:"bytes"`
-	Name  string  `json:"name"`
+	Bytes int64  `json:"bytes"`
+	Name  string `json:"name"`
+}
+
+// DoctorResultXcode is part of a result.
+type DoctorResultXcode struct {
+	Build        *string          `json:"build"`
+	DeveloperDir *string          `json:"developer_dir"`
+	Reason       *string          `json:"reason"`
+	SelectedBy   *string          `json:"selected_by"`
+	Tried        []map[string]any `json:"tried"`
+	Version      *string          `json:"version"`
 }
 
 // DragAndDropResult is part of a result.
 type DragAndDropResult struct {
 	Distance      float64        `json:"distance"`
-	DurationMs    float64        `json:"duration_ms"`
-	HoldMs        float64        `json:"hold_ms"`
-	ReleaseHoldMs float64        `json:"release_hold_ms"`
+	DurationMs    int64          `json:"duration_ms"`
+	HoldMs        int64          `json:"hold_ms"`
+	ReleaseHoldMs int64          `json:"release_hold_ms"`
 	SystemAlerts  map[string]any `json:"system_alerts,omitzero"`
 	Target        map[string]any `json:"target,omitzero"`
 }
@@ -2045,7 +2092,7 @@ type DragPathResult struct {
 
 // DuResult is part of a result.
 type DuResult struct {
-	Bytes float64 `json:"bytes"`
+	Bytes int64 `json:"bytes"`
 }
 
 // EnvironmentResult is part of a result.
@@ -2085,25 +2132,27 @@ type EnvironmentResultGait struct {
 
 // ExecResult is part of a result.
 type ExecResult struct {
-	ExitCode  *float64 `json:"exit_code,omitzero"`
-	PID       *float64 `json:"pid"`
-	Stderr    string   `json:"stderr"`
-	Stdout    string   `json:"stdout"`
-	Truncated *bool    `json:"truncated,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ExitCode  *int64 `json:"exit_code,omitzero"`
+	PID       *int64 `json:"pid"`
+	Stderr    string `json:"stderr"`
+	Stdout    string `json:"stdout"`
+	Truncated *bool  `json:"truncated,omitzero"`
 }
 
 // ExploreResult is part of a result.
 type ExploreResult struct {
-	App            string                         `json:"app"`
-	Coverage       *ExploreResultCoverage         `json:"coverage,omitzero"`
+	App      string                 `json:"app"`
+	Coverage *ExploreResultCoverage `json:"coverage,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Current        *string                        `json:"current,omitzero"`
 	DryRun         *bool                          `json:"dry_run,omitzero"`
-	DurationMs     *float64                       `json:"duration_ms,omitzero"`
-	Found          *float64                       `json:"found,omitzero"`
-	Holds          *float64                       `json:"holds,omitzero"`
-	Interactions   *float64                       `json:"interactions,omitzero"`
+	DurationMs     *int64                         `json:"duration_ms,omitzero"`
+	Found          *int64                         `json:"found,omitzero"`
+	Holds          *int64                         `json:"holds,omitzero"`
+	Interactions   *int64                         `json:"interactions,omitzero"`
 	NewScreens     []string                       `json:"new_screens,omitzero"`
-	NewTransitions *float64                       `json:"new_transitions,omitzero"`
+	NewTransitions *int64                         `json:"new_transitions,omitzero"`
 	Plan           []ExploreResultPlanItem        `json:"plan,omitzero"`
 	Screens        []string                       `json:"screens,omitzero"`
 	Stopped        *string                        `json:"stopped,omitzero"`
@@ -2112,9 +2161,9 @@ type ExploreResult struct {
 
 // ExploreResultCoverage is part of a result.
 type ExploreResultCoverage struct {
-	Found   float64 `json:"found"`
-	Percent float64 `json:"percent"`
-	Pressed float64 `json:"pressed"`
+	Found   int64 `json:"found"`
+	Percent int64 `json:"percent"`
+	Pressed int64 `json:"pressed"`
 }
 
 // ExploreResultPlanItem is part of a result.
@@ -2132,7 +2181,7 @@ type ExploreResultTransitionsItem struct {
 	Error *string `json:"error,omitzero"`
 	From  string  `json:"from"`
 	Holds bool    `json:"holds"`
-	ID    float64 `json:"id"`
+	ID    int64   `json:"id"`
 	To    string  `json:"to"`
 }
 
@@ -2168,132 +2217,147 @@ type FailuresWatchResult struct {
 
 // FailuresWatchResultFailuresItem is part of a result.
 type FailuresWatchResultFailuresItem struct {
-	At string `json:"at"`
-	// One of "crash", "anr", "native_crash", "watchdog".
-	Kind    string   `json:"kind"`
-	Package *string  `json:"package"`
-	Path    *string  `json:"path,omitzero"`
-	PID     *float64 `json:"pid"`
-	Process *string  `json:"process"`
-	Report  string   `json:"report"`
-	Summary *string  `json:"summary"`
-	Tag     string   `json:"tag"`
+	At      string                              `json:"at"`
+	Kind    FailuresWatchResultFailuresItemKind `json:"kind"`
+	Package *string                             `json:"package"`
+	Path    *string                             `json:"path,omitzero"`
+	PID     *int64                              `json:"pid"`
+	Process *string                             `json:"process"`
+	Report  string                              `json:"report"`
+	Summary *string                             `json:"summary"`
+	Tag     string                              `json:"tag"`
 }
 
 // FarmCeilingResult is part of a result.
 type FarmCeilingResult struct {
-	Android      *float64           `json:"android"`
-	AndroidBoots *float64           `json:"android_boots"`
-	AndroidVcpus *float64           `json:"android_vcpus"`
-	ByFormFactor map[string]float64 `json:"by_form_factor"`
-	Ceiling      *float64           `json:"ceiling"`
-	IOS          *float64           `json:"ios"`
-	IOSBoots     *float64           `json:"ios_boots"`
-	SleepHold    string             `json:"sleep_hold"`
+	Android      *int64           `json:"android"`
+	AndroidBoots *int64           `json:"android_boots"`
+	AndroidVcpus *int64           `json:"android_vcpus"`
+	ByFormFactor map[string]int64 `json:"by_form_factor"`
+	Ceiling      *int64           `json:"ceiling"`
+	IOS          *int64           `json:"ios"`
+	IOSBoots     *int64           `json:"ios_boots"`
+	SleepHold    string           `json:"sleep_hold"`
+}
+
+// FarmDevice is part of a result.
+type FarmDevice struct {
+	// Nil is null or absent: both mean no value.
+	CPUPct *Rate `json:"cpu_pct,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FootprintBytes *int64 `json:"footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FormFactor *string `json:"form_factor,omitzero"`
+	ID         string  `json:"id"`
+	// Nil is null or absent: both mean no value.
+	Kind *FarmDeviceKind `json:"kind,omitzero"`
+	Name *string         `json:"name,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Platform *string `json:"platform,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Vcpus *int64 `json:"vcpus,omitzero"`
 }
 
 // FarmStatusResult is part of a result.
 type FarmStatusResult struct {
-	Ceiling    *float64                       `json:"ceiling"`
-	Devices    []map[string]any               `json:"devices"`
+	Ceiling    *int64                         `json:"ceiling"`
+	Devices    []FarmDevice                   `json:"devices"`
 	Dir        *string                        `json:"dir"`
 	Headroom   []FarmStatusResultHeadroomItem `json:"headroom"`
 	Limits     []FarmStatusResultLimitsItem   `json:"limits"`
 	Queue      []FarmStatusResultQueueItem    `json:"queue"`
 	Recordings *FarmStatusResultRecordings    `json:"recordings"`
-	Running    float64                        `json:"running"`
+	Running    int64                          `json:"running"`
 	SleepHold  *FarmStatusResultSleepHold     `json:"sleep_hold"`
 }
 
 // FarmStatusResultHeadroomItem is part of a result.
 type FarmStatusResultHeadroomItem struct {
-	Admissible float64  `json:"admissible"`
-	Booted     *float64 `json:"booted"`
+	Admissible int64    `json:"admissible"`
+	Booted     *int64   `json:"booted"`
 	FormFactor string   `json:"form_factor"`
-	Held       *float64 `json:"held"`
+	Held       *int64   `json:"held"`
 	Platform   string   `json:"platform"`
 	Reasons    []string `json:"reasons"`
-	Reusable   *float64 `json:"reusable"`
-	// One of "admit", "hold", "backoff".
-	Verdict string `json:"verdict"`
+	Reusable   *int64   `json:"reusable"`
+	Verdict    Verdict  `json:"verdict"`
 }
 
 // FarmStatusResultLimitsItem is part of a result.
 type FarmStatusResultLimitsItem struct {
-	Limit     float64 `json:"limit"`
-	Remaining float64 `json:"remaining"`
-	Scope     string  `json:"scope"`
-	Used      float64 `json:"used"`
+	Limit     int64  `json:"limit"`
+	Remaining int64  `json:"remaining"`
+	Scope     string `json:"scope"`
+	Used      int64  `json:"used"`
 }
 
 // FarmStatusResultQueueItem is part of a result.
 type FarmStatusResultQueueItem struct {
-	BootingS *float64 `json:"booting_s,omitzero"`
-	Devices  []string `json:"devices"`
-	Method   string   `json:"method"`
-	PID      float64  `json:"pid"`
-	Position float64  `json:"position"`
-	// One of "waiting", "booting".
-	State   string  `json:"state"`
-	Subject string  `json:"subject"`
-	WaitedS float64 `json:"waited_s"`
+	BootingS *float64                       `json:"booting_s,omitzero"`
+	Devices  []string                       `json:"devices"`
+	Method   string                         `json:"method"`
+	PID      int64                          `json:"pid"`
+	Position int64                          `json:"position"`
+	State    FarmStatusResultQueueItemState `json:"state"`
+	Subject  string                         `json:"subject"`
+	WaitedS  float64                        `json:"waited_s"`
 }
 
 // FarmStatusResultRecordings is part of a result.
 type FarmStatusResultRecordings struct {
 	Backlog    FarmStatusResultRecordingsBacklog `json:"backlog"`
-	Bytes      float64                           `json:"bytes"`
+	Bytes      int64                             `json:"bytes"`
 	Dir        string                            `json:"dir"`
-	KeptBytes  float64                           `json:"kept_bytes"`
-	Quota      float64                           `json:"quota"`
-	Recordings float64                           `json:"recordings"`
+	KeptBytes  int64                             `json:"kept_bytes"`
+	Quota      int64                             `json:"quota"`
+	Recordings int64                             `json:"recordings"`
 }
 
 // FarmStatusResultRecordingsBacklog is part of a result.
 type FarmStatusResultRecordingsBacklog struct {
-	Bytes      float64 `json:"bytes"`
-	Ceiling    float64 `json:"ceiling"`
-	Recordings float64 `json:"recordings"`
+	Bytes      int64 `json:"bytes"`
+	Ceiling    int64 `json:"ceiling"`
+	Recordings int64 `json:"recordings"`
 }
 
 // FarmStatusResultSleepHold is part of a result.
 type FarmStatusResultSleepHold struct {
-	Error *string  `json:"error,omitzero"`
-	Held  bool     `json:"held"`
-	PID   *float64 `json:"pid,omitzero"`
-	// One of "auto", "never".
-	Setting string   `json:"setting"`
-	Since   *float64 `json:"since,omitzero"`
+	Error   *string                          `json:"error,omitzero"`
+	Held    bool                             `json:"held"`
+	PID     *int64                           `json:"pid,omitzero"`
+	Setting FarmStatusResultSleepHoldSetting `json:"setting"`
+	Since   *int64                           `json:"since,omitzero"`
 }
 
 // FaultResult is part of a result.
 type FaultResult struct {
-	Already      *bool            `json:"already,omitzero"`
-	BallastBytes *float64         `json:"ballast_bytes,omitzero"`
-	Bucket       *string          `json:"bucket,omitzero"`
-	Commands     []string         `json:"commands"`
-	Inactive     *bool            `json:"inactive,omitzero"`
-	Kind         string           `json:"kind"`
-	MemoryMb     *float64         `json:"memory_mb,omitzero"`
-	Note         *string          `json:"note,omitzero"`
-	On           *bool            `json:"on,omitzero"`
-	Profile      *string          `json:"profile,omitzero"`
-	Results      []map[string]any `json:"results,omitzero"`
-	State        FaultResultState `json:"state"`
-	Steps        []string         `json:"steps,omitzero"`
+	Already      *bool    `json:"already,omitzero"`
+	BallastBytes *int64   `json:"ballast_bytes,omitzero"`
+	Bucket       *string  `json:"bucket,omitzero"`
+	Commands     []string `json:"commands"`
+	// Nil is null or absent: both mean no value.
+	Inactive *bool            `json:"inactive,omitzero"`
+	Kind     string           `json:"kind"`
+	MemoryMb *int64           `json:"memory_mb,omitzero"`
+	Note     *string          `json:"note,omitzero"`
+	On       *bool            `json:"on,omitzero"`
+	Profile  *string          `json:"profile,omitzero"`
+	Results  []map[string]any `json:"results,omitzero"`
+	State    FaultResultState `json:"state"`
+	Steps    []string         `json:"steps,omitzero"`
 }
 
 // FaultResultState is part of a result.
 type FaultResultState struct {
 	Active                 []string                       `json:"active"`
 	AlwaysFinishActivities *bool                          `json:"always_finish_activities"`
-	BallastBytes           *float64                       `json:"ballast_bytes"`
+	BallastBytes           *int64                         `json:"ballast_bytes"`
 	BatterySaver           *bool                          `json:"battery_saver"`
 	DataReadonly           *bool                          `json:"data_readonly"`
 	DataSaver              *bool                          `json:"data_saver"`
 	Doze                   *bool                          `json:"doze"`
 	IdleState              *string                        `json:"idle_state"`
-	MemoryPressureMb       *float64                       `json:"memory_pressure_mb"`
+	MemoryPressureMb       *int64                         `json:"memory_pressure_mb"`
 	NotReproduced          []string                       `json:"not_reproduced,omitzero"`
 	Packages               []FaultResultStatePackagesItem `json:"packages"`
 	Profiles               []FaultResultStateProfilesItem `json:"profiles,omitzero"`
@@ -2336,21 +2400,21 @@ type FaultResultStateProfilesItem struct {
 
 // FaultResultStateStorage is part of a result.
 type FaultResultStateStorage struct {
-	FreeBytes  float64 `json:"free_bytes"`
-	TotalBytes float64 `json:"total_bytes"`
+	FreeBytes  int64 `json:"free_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
 }
 
 // FaultStateResult is part of a result.
 type FaultStateResult struct {
 	Active                 []string                       `json:"active"`
 	AlwaysFinishActivities *bool                          `json:"always_finish_activities"`
-	BallastBytes           *float64                       `json:"ballast_bytes"`
+	BallastBytes           *int64                         `json:"ballast_bytes"`
 	BatterySaver           *bool                          `json:"battery_saver"`
 	DataReadonly           *bool                          `json:"data_readonly"`
 	DataSaver              *bool                          `json:"data_saver"`
 	Doze                   *bool                          `json:"doze"`
 	IdleState              *string                        `json:"idle_state"`
-	MemoryPressureMb       *float64                       `json:"memory_pressure_mb"`
+	MemoryPressureMb       *int64                         `json:"memory_pressure_mb"`
 	NotReproduced          []string                       `json:"not_reproduced,omitzero"`
 	Packages               []FaultStateResultPackagesItem `json:"packages"`
 	Profiles               []FaultStateResultProfilesItem `json:"profiles,omitzero"`
@@ -2393,109 +2457,109 @@ type FaultStateResultProfilesItem struct {
 
 // FaultStateResultStorage is part of a result.
 type FaultStateResultStorage struct {
-	FreeBytes  float64 `json:"free_bytes"`
-	TotalBytes float64 `json:"total_bytes"`
+	FreeBytes  int64 `json:"free_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
 }
 
 // Finding is part of a result.
 type Finding struct {
-	Background string  `json:"background"`
-	Foreground string  `json:"foreground"`
-	Height     float64 `json:"height"`
-	// One of "text", "large_text", "component".
-	Kind     string  `json:"kind"`
-	Ratio    float64 `json:"ratio"`
-	Required float64 `json:"required"`
-	Width    float64 `json:"width"`
-	X        float64 `json:"x"`
-	Y        float64 `json:"y"`
+	Background string      `json:"background"`
+	Foreground string      `json:"foreground"`
+	Height     float64     `json:"height"`
+	Kind       FindingKind `json:"kind"`
+	Ratio      float64     `json:"ratio"`
+	Required   float64     `json:"required"`
+	Width      float64     `json:"width"`
+	X          float64     `json:"x"`
+	Y          float64     `json:"y"`
 }
 
 // Flow is part of a result.
 type Flow struct {
-	Breakpoint  *string  `json:"breakpoint,omitzero"`
-	BundleID    *string  `json:"bundle_id,omitzero"`
-	BytesDown   float64  `json:"bytes_down"`
-	BytesUp     float64  `json:"bytes_up"`
-	ClientPort  *float64 `json:"client_port,omitzero"`
-	ContentType *string  `json:"content_type,omitzero"`
-	Host        string   `json:"host"`
-	// One of "decrypted", "plain", "pinned", "passthrough".
-	Inspect          *string    `json:"inspect,omitzero"`
-	InspectNote      *string    `json:"inspect_note,omitzero"`
-	Method           string     `json:"method"`
-	Millis           float64    `json:"millis"`
-	Mocked           *string    `json:"mocked,omitzero"`
-	Outcome          string     `json:"outcome"`
-	Path             *string    `json:"path,omitzero"`
-	PID              *float64   `json:"pid,omitzero"`
-	Port             float64    `json:"port"`
-	Process          *string    `json:"process,omitzero"`
-	Protocol         *string    `json:"protocol,omitzero"`
-	ProxyID          float64    `json:"proxy_id"`
-	ReplayOf         *float64   `json:"replay_of,omitzero"`
-	RequestBody      *Body      `json:"request_body,omitzero"`
-	RequestBodySize  *float64   `json:"request_body_size,omitzero"`
-	RequestHeaders   [][]string `json:"request_headers,omitzero"`
-	ResponseBody     *Body      `json:"response_body,omitzero"`
-	ResponseBodySize *float64   `json:"response_body_size,omitzero"`
-	ResponseHeaders  [][]string `json:"response_headers,omitzero"`
-	Scheme           *string    `json:"scheme,omitzero"`
-	Seq              float64    `json:"seq"`
-	Started          float64    `json:"started"`
-	StartedMs        float64    `json:"started_ms"`
-	Status           *float64   `json:"status,omitzero"`
-	TtfbMs           *float64   `json:"ttfb_ms,omitzero"`
-	URL              *string    `json:"url,omitzero"`
-	WsDropped        *float64   `json:"ws_dropped,omitzero"`
-	WsFrames         []WsFrame  `json:"ws_frames,omitzero"`
-	WsNext           *float64   `json:"ws_next,omitzero"`
-	WsOpen           *bool      `json:"ws_open,omitzero"`
+	Breakpoint       *string      `json:"breakpoint,omitzero"`
+	BundleID         *string      `json:"bundle_id,omitzero"`
+	BytesDown        int64        `json:"bytes_down"`
+	BytesUp          int64        `json:"bytes_up"`
+	ClientPort       *int64       `json:"client_port,omitzero"`
+	ContentType      *string      `json:"content_type,omitzero"`
+	Host             string       `json:"host"`
+	Inspect          *FlowInspect `json:"inspect,omitzero"`
+	InspectNote      *string      `json:"inspect_note,omitzero"`
+	Method           string       `json:"method"`
+	Millis           int64        `json:"millis"`
+	Mocked           *string      `json:"mocked,omitzero"`
+	Outcome          string       `json:"outcome"`
+	Path             *string      `json:"path,omitzero"`
+	PID              *int64       `json:"pid,omitzero"`
+	Port             int64        `json:"port"`
+	Process          *string      `json:"process,omitzero"`
+	Protocol         *string      `json:"protocol,omitzero"`
+	ProxyID          int64        `json:"proxy_id"`
+	ReplayOf         *int64       `json:"replay_of,omitzero"`
+	RequestBody      *Body        `json:"request_body,omitzero"`
+	RequestBodySize  *int64       `json:"request_body_size,omitzero"`
+	RequestHeaders   [][]string   `json:"request_headers,omitzero"`
+	ResponseBody     *Body        `json:"response_body,omitzero"`
+	ResponseBodySize *int64       `json:"response_body_size,omitzero"`
+	ResponseHeaders  [][]string   `json:"response_headers,omitzero"`
+	Scheme           *string      `json:"scheme,omitzero"`
+	Seq              int64        `json:"seq"`
+	Started          int64        `json:"started"`
+	StartedMs        int64        `json:"started_ms"`
+	Status           *int64       `json:"status,omitzero"`
+	TtfbMs           *int64       `json:"ttfb_ms,omitzero"`
+	URL              *string      `json:"url,omitzero"`
+	WsDropped        *int64       `json:"ws_dropped,omitzero"`
+	WsFrames         []WsFrame    `json:"ws_frames,omitzero"`
+	WsNext           *int64       `json:"ws_next,omitzero"`
+	WsOpen           *bool        `json:"ws_open,omitzero"`
 }
 
 // FocusNavigateResult is part of a result.
 type FocusNavigateResult struct {
-	// One of "native", "stock".
-	BackendUsed string `json:"backend_used"`
-	// One of "ime", "editable".
-	BlockedBy      *string                       `json:"blocked_by,omitzero"`
-	Escapes        []string                      `json:"escapes,omitzero"`
-	FallbackReason *string                       `json:"fallback_reason,omitzero"`
-	FocusedElement map[string]any                `json:"focused_element"`
-	Message        *string                       `json:"message,omitzero"`
-	Path           []FocusNavigateResultPathItem `json:"path"`
-	Selected       bool                          `json:"selected"`
-	// One of "focused", "max_steps", "stuck".
-	Status  string  `json:"status"`
-	Steps   float64 `json:"steps"`
-	Success bool    `json:"success"`
+	BackendUsed    Backend                          `json:"backend_used"`
+	BlockedBy      *FocusNavigateResultBlockedBy    `json:"blocked_by,omitzero"`
+	Escapes        []FocusNavigateResultEscapesItem `json:"escapes,omitzero"`
+	FallbackReason *string                          `json:"fallback_reason,omitzero"`
+	FocusedElement map[string]any                   `json:"focused_element"`
+	Message        *string                          `json:"message,omitzero"`
+	Path           []FocusNavigateResultPathItem    `json:"path"`
+	Selected       bool                             `json:"selected"`
+	Status         FocusNavigateResultStatus        `json:"status"`
+	Steps          int64                            `json:"steps"`
+	Success        bool                             `json:"success"`
 }
 
 // FocusNavigateResultPathItem is part of a result.
 type FocusNavigateResultPathItem struct {
-	Bounds          map[string]any `json:"bounds"`
-	ContentDesc     *string        `json:"content_desc,omitzero"`
-	DescendantLabel *string        `json:"descendant_label,omitzero"`
-	Node            string         `json:"node"`
-	ResourceID      *string        `json:"resource_id,omitzero"`
-	Text            *string        `json:"text,omitzero"`
-	Window          float64        `json:"window"`
+	Bounds          Bounds  `json:"bounds"`
+	ContentDesc     *string `json:"content_desc,omitzero"`
+	DescendantLabel *string `json:"descendant_label,omitzero"`
+	Node            string  `json:"node"`
+	ResourceID      *string `json:"resource_id,omitzero"`
+	Text            *string `json:"text,omitzero"`
+	Window          int64   `json:"window"`
 }
 
 // FoldResult is part of a result.
 type FoldResult struct {
-	Angle              *float64 `json:"angle,omitzero"`
-	AngleSource        *string  `json:"angle_source,omitzero"`
-	Band               *string  `json:"band,omitzero"`
-	DeviceState        *string  `json:"device_state,omitzero"`
-	Display            *string  `json:"display,omitzero"`
-	Duration           *float64 `json:"duration,omitzero"`
-	Folded             *bool    `json:"folded,omitzero"`
-	Height             *float64 `json:"height,omitzero"`
-	Motion             *string  `json:"motion,omitzero"`
-	Orientation        *string  `json:"orientation,omitzero"`
-	Posture            *string  `json:"posture,omitzero"`
-	Postures           []string `json:"postures,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Angle       *float64 `json:"angle,omitzero"`
+	AngleSource *string  `json:"angle_source,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Band        *string `json:"band,omitzero"`
+	DeviceState *string `json:"device_state,omitzero"`
+	Display     *string `json:"display,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Duration *float64 `json:"duration,omitzero"`
+	Folded   *bool    `json:"folded,omitzero"`
+	Height   *float64 `json:"height,omitzero"`
+	Motion   *string  `json:"motion,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Orientation *string  `json:"orientation,omitzero"`
+	Posture     *string  `json:"posture,omitzero"`
+	Postures    []string `json:"postures,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Profile            *string  `json:"profile,omitzero"`
 	Seconds            *float64 `json:"seconds,omitzero"`
 	SpringboardPosture *string  `json:"springboard_posture,omitzero"`
@@ -2505,33 +2569,33 @@ type FoldResult struct {
 
 // ForegroundResult is part of a result.
 type ForegroundResult struct {
-	Activity    *string `json:"activity"`
-	AppSwitcher *bool   `json:"app_switcher"`
-	// One of "native", "stock".
-	BackendUsed     string   `json:"backend_used"`
+	Activity        *string  `json:"activity"`
+	AppSwitcher     *bool    `json:"app_switcher"`
+	BackendUsed     Backend  `json:"backend_used"`
 	BundleID        *string  `json:"bundle_id"`
 	FallbackReason  *string  `json:"fallback_reason,omitzero"`
 	KeyguardShowing *bool    `json:"keyguard_showing"`
 	Locked          *bool    `json:"locked"`
 	Orientation     *string  `json:"orientation"`
-	PID             *float64 `json:"pid"`
+	PID             *int64   `json:"pid"`
 	Rotation        *float64 `json:"rotation"`
 	ScreenOn        *bool    `json:"screen_on"`
 	Secure          *bool    `json:"secure"`
-	TaskID          *float64 `json:"task_id"`
-	User            *float64 `json:"user"`
+	TaskID          *int64   `json:"task_id"`
+	User            *int64   `json:"user"`
 }
 
 // FormFactorsResultItem is part of a result.
 type FormFactorsResultItem struct {
-	FormFactor  string                            `json:"form_factor"`
-	Inputs      []FormFactorsResultItemInputsItem `json:"inputs,omitzero"`
-	Label       *string                           `json:"label,omitzero"`
-	Platform    string                            `json:"platform"`
-	Profile     *Profile                          `json:"profile,omitzero"`
-	Reason      *string                           `json:"reason,omitzero"`
-	SubPlatform *string                           `json:"sub_platform,omitzero"`
-	Supported   bool                              `json:"supported"`
+	FormFactor string                            `json:"form_factor"`
+	Inputs     []FormFactorsResultItemInputsItem `json:"inputs,omitzero"`
+	Label      *string                           `json:"label,omitzero"`
+	Platform   string                            `json:"platform"`
+	Profile    *Profile                          `json:"profile,omitzero"`
+	Reason     *string                           `json:"reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	SubPlatform *string `json:"sub_platform,omitzero"`
+	Supported   bool    `json:"supported"`
 }
 
 // FormFactorsResultItemInputsItem is part of a result.
@@ -2550,15 +2614,15 @@ type Frame struct {
 
 // FrameStatsResult is part of a result.
 type FrameStatsResult struct {
-	AgeMs             float64  `json:"age_ms"`
-	DeadlineMissed    float64  `json:"deadline_missed"`
+	AgeMs             int64    `json:"age_ms"`
+	DeadlineMissed    int64    `json:"deadline_missed"`
 	Device            string   `json:"device"`
 	FPSMoving         *float64 `json:"fps_moving"`
-	HighInputLatency  float64  `json:"high_input_latency"`
-	IdleGaps          float64  `json:"idle_gaps"`
-	JankyFrames       float64  `json:"janky_frames"`
+	HighInputLatency  int64    `json:"high_input_latency"`
+	IdleGaps          int64    `json:"idle_gaps"`
+	JankyFrames       int64    `json:"janky_frames"`
 	JankyPct          *float64 `json:"janky_pct"`
-	MissedVsync       float64  `json:"missed_vsync"`
+	MissedVsync       int64    `json:"missed_vsync"`
 	MovingS           float64  `json:"moving_s"`
 	P50Ms             *float64 `json:"p50_ms"`
 	P90Ms             *float64 `json:"p90_ms"`
@@ -2568,38 +2632,37 @@ type FrameStatsResult struct {
 	Platform          string   `json:"platform"`
 	RefreshHz         *float64 `json:"refresh_hz"`
 	Reset             bool     `json:"reset"`
-	SlowBitmapUploads float64  `json:"slow_bitmap_uploads"`
-	SlowDrawCommands  float64  `json:"slow_draw_commands"`
-	SlowUIThread      float64  `json:"slow_ui_thread"`
+	SlowBitmapUploads int64    `json:"slow_bitmap_uploads"`
+	SlowDrawCommands  int64    `json:"slow_draw_commands"`
+	SlowUIThread      int64    `json:"slow_ui_thread"`
 	Source            string   `json:"source"`
-	TotalFrames       float64  `json:"total_frames"`
+	TotalFrames       int64    `json:"total_frames"`
 }
 
 // FramesResult is part of a result.
 type FramesResult struct {
 	Device        string   `json:"device"`
 	FPS           float64  `json:"fps"`
-	Frames        float64  `json:"frames"`
+	Frames        int64    `json:"frames"`
 	Idle          bool     `json:"idle"`
 	IdleS         float64  `json:"idle_s"`
 	IntervalP50Ms *float64 `json:"interval_p50_ms"`
 	IntervalP95Ms *float64 `json:"interval_p95_ms"`
 	IntervalP99Ms *float64 `json:"interval_p99_ms"`
 	Jank          string   `json:"jank"`
-	Long          float64  `json:"long"`
+	Long          int64    `json:"long"`
 	Platform      string   `json:"platform"`
 	SinceS        float64  `json:"since_s"`
 	Source        string   `json:"source"`
-	Total         float64  `json:"total"`
+	Total         int64    `json:"total"`
 	VsyncHz       float64  `json:"vsync_hz"`
 	WindowS       float64  `json:"window_s"`
 }
 
 // GetpropResult is part of a result.
 type GetpropResult struct {
-	// One of "native", "stock".
-	BackendUsed    string             `json:"backend_used"`
-	Count          float64            `json:"count"`
+	BackendUsed    Backend            `json:"backend_used"`
+	Count          int64              `json:"count"`
 	FallbackReason *string            `json:"fallback_reason,omitzero"`
 	Missing        []string           `json:"missing,omitzero"`
 	Properties     map[string]*string `json:"properties"`
@@ -2614,9 +2677,10 @@ type GlobalActionResult struct {
 
 // Golden is part of a result.
 type Golden struct {
-	CreatedUnix  float64 `json:"created_unix"`
-	DeviceType   string  `json:"device_type"`
-	Name         string  `json:"name"`
+	CreatedUnix int64  `json:"created_unix"`
+	DeviceType  string `json:"device_type"`
+	Name        string `json:"name"`
+	// Nil is null or absent: both mean no value.
 	Profile      *string `json:"profile,omitzero"`
 	Runtime      string  `json:"runtime"`
 	RuntimeBuild string  `json:"runtime_build"`
@@ -2645,111 +2709,103 @@ type GoldenEnsureResultReplaced struct {
 
 // GymCheckResult is part of a result.
 type GymCheckResult struct {
-	Device *string           `json:"device,omitzero"`
-	Errors float64           `json:"errors"`
-	Failed float64           `json:"failed"`
-	Judged float64           `json:"judged"`
-	Params map[string]string `json:"params"`
-	Pass   bool              `json:"pass"`
-	Passed float64           `json:"passed"`
-	// One of "android", "ios".
-	Platform      *string                     `json:"platform,omitzero"`
+	Device        *string                     `json:"device,omitzero"`
+	Errors        int64                       `json:"errors"`
+	Failed        int64                       `json:"failed"`
+	Judged        int64                       `json:"judged"`
+	Params        map[string]string           `json:"params"`
+	Pass          bool                        `json:"pass"`
+	Passed        int64                       `json:"passed"`
+	Platform      *Platform                   `json:"platform,omitzero"`
 	ReaderStopped *bool                       `json:"reader_stopped,omitzero"`
 	Results       []GymCheckResultResultsItem `json:"results"`
 	Score         float64                     `json:"score"`
 	Task          *string                     `json:"task"`
-	Total         float64                     `json:"total"`
+	Total         int64                       `json:"total"`
 	Warning       *string                     `json:"warning,omitzero"`
-	// One of "success", "precondition".
-	Which string `json:"which"`
+	Which         GymCheckResultWhich         `json:"which"`
 }
 
 // GymCheckResultResultsItem is part of a result.
 type GymCheckResultResultsItem struct {
-	Detail   string  `json:"detail"`
-	Index    float64 `json:"index"`
-	Kind     string  `json:"kind"`
-	Observed any     `json:"observed,omitzero"`
-	Passed   bool    `json:"passed"`
-	// One of "pass", "fail", "error", "judge".
-	Status string `json:"status"`
-	// One of "root".
-	Via *string `json:"via,omitzero"`
+	Detail   string                          `json:"detail"`
+	Index    int64                           `json:"index"`
+	Kind     string                          `json:"kind"`
+	Observed any                             `json:"observed,omitzero"`
+	Passed   bool                            `json:"passed"`
+	Status   GymCheckResultResultsItemStatus `json:"status"`
+	Via      *GymCheckResultResultsItemVia   `json:"via,omitzero"`
 }
 
 // HangWatchResult is part of a result.
 type HangWatchResult struct {
 	BundleID    *string                     `json:"bundle_id"`
 	Events      []HangWatchResultEventsItem `json:"events,omitzero"`
-	PID         float64                     `json:"pid"`
-	ThresholdMs *float64                    `json:"threshold_ms,omitzero"`
+	PID         int64                       `json:"pid"`
+	ThresholdMs *int64                      `json:"threshold_ms,omitzero"`
 	Watching    bool                        `json:"watching"`
 }
 
 // HangWatchResultEventsItem is part of a result.
 type HangWatchResultEventsItem struct {
-	AtMs        float64  `json:"at_ms"`
-	BundleID    *string  `json:"bundle_id"`
-	Error       *string  `json:"error"`
-	Kind        string   `json:"kind"`
-	PID         float64  `json:"pid"`
-	Seq         float64  `json:"seq"`
-	Source      *string  `json:"source,omitzero"`
-	Stack       *string  `json:"stack"`
-	StallKind   *string  `json:"stall_kind,omitzero"`
-	StalledMs   *float64 `json:"stalled_ms,omitzero"`
-	ThresholdMs float64  `json:"threshold_ms"`
+	AtMs        int64   `json:"at_ms"`
+	BundleID    *string `json:"bundle_id"`
+	Error       *string `json:"error"`
+	Kind        string  `json:"kind"`
+	PID         int64   `json:"pid"`
+	Seq         int64   `json:"seq"`
+	Source      *string `json:"source,omitzero"`
+	Stack       *string `json:"stack"`
+	StallKind   *string `json:"stall_kind,omitzero"`
+	StalledMs   *int64  `json:"stalled_ms,omitzero"`
+	ThresholdMs int64   `json:"threshold_ms"`
 }
 
 // HapticsResult is part of a result.
 type HapticsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                    `json:"backend_used"`
-	Collapsed      *float64                  `json:"collapsed,omitzero"`
-	Count          *float64                  `json:"count,omitzero"`
+	BackendUsed    Backend                   `json:"backend_used"`
+	Collapsed      *int64                    `json:"collapsed,omitzero"`
+	Count          *int64                    `json:"count,omitzero"`
 	Events         []HapticsResultEventsItem `json:"events"`
 	FallbackReason *string                   `json:"fallback_reason,omitzero"`
 	Limits         []string                  `json:"limits"`
 	Recording      bool                      `json:"recording"`
 	Since          *string                   `json:"since,omitzero"`
 	Source         string                    `json:"source"`
-	Unparsed       *float64                  `json:"unparsed,omitzero"`
+	Unparsed       *int64                    `json:"unparsed,omitzero"`
 	UnparsedLines  []string                  `json:"unparsed_lines,omitzero"`
 }
 
 // HapticsResultEventsItem is part of a result.
 type HapticsResultEventsItem struct {
-	Amplitude       *float64 `json:"amplitude"`
-	AtMs            float64  `json:"at_ms"`
-	CollapsedBefore *float64 `json:"collapsed_before,omitzero"`
-	DurationMs      *float64 `json:"duration_ms"`
-	Effect          *string  `json:"effect,omitzero"`
-	// One of "oneshot", "waveform", "predefined", "composed", "other".
-	Kind     string                               `json:"kind"`
-	Package  *string                              `json:"package,omitzero"`
-	Pattern  []HapticsResultEventsItemPatternItem `json:"pattern,omitzero"`
-	PlayedMs *float64                             `json:"played_ms,omitzero"`
-	Reason   *string                              `json:"reason,omitzero"`
-	Repeat   *float64                             `json:"repeat,omitzero"`
-	// One of "vibrator_service".
-	Source string   `json:"source"`
-	Status *string  `json:"status,omitzero"`
-	Time   string   `json:"time"`
-	UID    *float64 `json:"uid,omitzero"`
-	Usage  *string  `json:"usage,omitzero"`
+	Amplitude       *float64                             `json:"amplitude"`
+	AtMs            int64                                `json:"at_ms"`
+	CollapsedBefore *int64                               `json:"collapsed_before,omitzero"`
+	DurationMs      *int64                               `json:"duration_ms"`
+	Effect          *string                              `json:"effect,omitzero"`
+	Kind            HapticsResultEventsItemKind          `json:"kind"`
+	Package         *string                              `json:"package,omitzero"`
+	Pattern         []HapticsResultEventsItemPatternItem `json:"pattern,omitzero"`
+	PlayedMs        *int64                               `json:"played_ms,omitzero"`
+	Reason          *string                              `json:"reason,omitzero"`
+	Repeat          *int64                               `json:"repeat,omitzero"`
+	Source          HapticsResultEventsItemSource        `json:"source"`
+	Status          *string                              `json:"status,omitzero"`
+	Time            string                               `json:"time"`
+	UID             *int64                               `json:"uid,omitzero"`
+	Usage           *string                              `json:"usage,omitzero"`
 }
 
 // HapticsResultEventsItemPatternItem is part of a result.
 type HapticsResultEventsItemPatternItem struct {
 	Amplitude  *float64 `json:"amplitude"`
-	DurationMs float64  `json:"duration_ms"`
+	DurationMs int64    `json:"duration_ms"`
 }
 
 // HardwareKeyboardResult is part of a result.
 type HardwareKeyboardResult struct {
-	// One of "native", "stock".
-	BackendUsed string `json:"backend_used"`
-	On          bool   `json:"on"`
+	BackendUsed Backend `json:"backend_used"`
+	On          bool    `json:"on"`
 }
 
 // HelpResult2Item is part of a result.
@@ -2778,13 +2834,12 @@ type HelpResultItemPhysical struct {
 
 // HighlightResult is part of a result.
 type HighlightResult struct {
-	// One of "native".
-	BackendUsed string                      `json:"backend_used"`
-	Count       float64                     `json:"count"`
+	BackendUsed Backend                     `json:"backend_used"`
+	Count       int64                       `json:"count"`
 	Device      string                      `json:"device"`
-	ExpiresInMs float64                     `json:"expires_in_ms"`
+	ExpiresInMs int64                       `json:"expires_in_ms"`
 	Shapes      []HighlightResultShapesItem `json:"shapes"`
-	TtlMs       float64                     `json:"ttl_ms"`
+	TtlMs       int64                       `json:"ttl_ms"`
 }
 
 // HighlightResultShapesItem is part of a result.
@@ -2794,8 +2849,7 @@ type HighlightResultShapesItem struct {
 	Seed        *float64                        `json:"seed,omitzero"`
 	StrokeWidth *float64                        `json:"stroke_width,omitzero"`
 	Text        *string                         `json:"text,omitzero"`
-	// One of "rect", "circle", "hand_drawn_circle", "label".
-	Type string `json:"type"`
+	Type        HighlightResultShapesItemType   `json:"type"`
 }
 
 // HighlightResultShapesItemBounds is part of a result.
@@ -2813,34 +2867,32 @@ type HitTestResult struct {
 	Hit    bool           `json:"hit"`
 	Key    *string        `json:"key"`
 	Node   map[string]any `json:"node"`
-	Seq    float64        `json:"seq"`
-	Window *float64       `json:"window"`
+	Seq    int64          `json:"seq"`
+	Window *int64         `json:"window"`
 }
 
 // HostAppResult is part of a result.
 type HostAppResult struct {
-	Activity *string `json:"activity,omitzero"`
-	// One of "native".
-	BackendUsed     string                `json:"backend_used"`
-	DurationMs      float64               `json:"duration_ms"`
-	Error           *string               `json:"error,omitzero"`
-	Exact           bool                  `json:"exact"`
-	Ok              bool                  `json:"ok"`
-	Output          string                `json:"output"`
-	OutputTruncated bool                  `json:"output_truncated"`
-	Package         *string               `json:"package,omitzero"`
-	PID             float64               `json:"pid"`
-	Refused         *HostAppResultRefused `json:"refused,omitzero"`
-	Runtime         HostAppResultRuntime  `json:"runtime"`
-	Sandboxed       bool                  `json:"sandboxed"`
-	Screen          HostAppResultScreen   `json:"screen"`
-	Stack           *string               `json:"stack,omitzero"`
-	StartMs         *float64              `json:"start_ms,omitzero"`
-	// One of "done", "step_failed", "crashed", "not_started", "refused", "timeout", "exit", "crash".
-	Status   string                     `json:"status"`
-	Steps    []HostAppResultStepsItem   `json:"steps"`
-	StoodIn  []HostAppResultStoodInItem `json:"stood_in"`
-	TimeoutS float64                    `json:"timeout_s"`
+	Activity        *string                    `json:"activity,omitzero"`
+	BackendUsed     Backend                    `json:"backend_used"`
+	DurationMs      int64                      `json:"duration_ms"`
+	Error           *string                    `json:"error,omitzero"`
+	Exact           bool                       `json:"exact"`
+	Ok              bool                       `json:"ok"`
+	Output          string                     `json:"output"`
+	OutputTruncated bool                       `json:"output_truncated"`
+	Package         *string                    `json:"package,omitzero"`
+	PID             int64                      `json:"pid"`
+	Refused         *HostAppResultRefused      `json:"refused,omitzero"`
+	Runtime         HostAppResultRuntime       `json:"runtime"`
+	Sandboxed       bool                       `json:"sandboxed"`
+	Screen          HostAppResultScreen        `json:"screen"`
+	Stack           *string                    `json:"stack,omitzero"`
+	StartMs         *int64                     `json:"start_ms,omitzero"`
+	Status          HostAppResultStatus        `json:"status"`
+	Steps           []HostAppResultStepsItem   `json:"steps"`
+	StoodIn         []HostAppResultStoodInItem `json:"stood_in"`
+	TimeoutS        int64                      `json:"timeout_s"`
 }
 
 // HostAppResultRefused is part of a result.
@@ -2852,13 +2904,13 @@ type HostAppResultRefused struct {
 
 // HostAppResultRuntime is part of a result.
 type HostAppResultRuntime struct {
-	API     float64 `json:"api"`
-	Release string  `json:"release"`
+	API     int64  `json:"api"`
+	Release string `json:"release"`
 }
 
 // HostAppResultScreen is part of a result.
 type HostAppResultScreen struct {
-	DPI    float64 `json:"dpi"`
+	DPI    int64   `json:"dpi"`
 	Height float64 `json:"height"`
 	Width  float64 `json:"width"`
 }
@@ -2869,7 +2921,7 @@ type HostAppResultStepsItem struct {
 	Elements   []map[string]any                    `json:"elements,omitzero"`
 	Error      *string                             `json:"error,omitzero"`
 	Home       *bool                               `json:"home,omitzero"`
-	Ms         float64                             `json:"ms"`
+	Ms         int64                               `json:"ms"`
 	Ok         bool                                `json:"ok"`
 	Screenshot map[string]any                      `json:"screenshot,omitzero"`
 	Step       string                              `json:"step"`
@@ -2881,37 +2933,56 @@ type HostAppResultStepsItem struct {
 
 // HostAppResultStepsItemStoodInItem is part of a result.
 type HostAppResultStepsItemStoodInItem struct {
-	From     *string `json:"from,omitzero"`
-	Harmless *string `json:"harmless,omitzero"`
-	// One of "service", "native", "library", "outside".
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	From     *string                               `json:"from,omitzero"`
+	Harmless *string                               `json:"harmless,omitzero"`
+	Kind     HostAppResultStepsItemStoodInItemKind `json:"kind"`
+	Name     string                                `json:"name"`
 }
 
 // HostAppResultStoodInItem is part of a result.
 type HostAppResultStoodInItem struct {
-	From     *string `json:"from,omitzero"`
-	Harmless *string `json:"harmless,omitzero"`
-	// One of "service", "native", "library", "outside".
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	From     *string                      `json:"from,omitzero"`
+	Harmless *string                      `json:"harmless,omitzero"`
+	Kind     HostAppResultStoodInItemKind `json:"kind"`
+	Name     string                       `json:"name"`
 }
 
 // HostResult is part of a result.
 type HostResult struct {
-	Averages        []map[string]any      `json:"averages"`
-	CPUIdlePct      *HostResultCPUIdlePct `json:"cpu_idle_pct"`
-	HistoryNote     *string               `json:"history_note,omitzero"`
-	Hogs            []HostResultHogsItem  `json:"hogs"`
-	HogsNote        *string               `json:"hogs_note,omitzero"`
-	HogsUnavailable *string               `json:"hogs_unavailable,omitzero"`
-	Load1           *HostResultLoad1      `json:"load1"`
-	LoadTrend       string                `json:"load_trend"`
-	Reasons         []string              `json:"reasons"`
-	Snapshot        map[string]any        `json:"snapshot"`
-	ThermalState    *string               `json:"thermal_state"`
-	Thresholds      map[string]any        `json:"thresholds"`
-	Verdict         HostResultVerdict     `json:"verdict"`
+	Averages        []HostResultAveragesItem `json:"averages"`
+	CPUIdlePct      *HostResultCPUIdlePct    `json:"cpu_idle_pct"`
+	HistoryNote     *string                  `json:"history_note,omitzero"`
+	Hogs            []HostResultHogsItem     `json:"hogs"`
+	HogsNote        *string                  `json:"hogs_note,omitzero"`
+	HogsUnavailable *string                  `json:"hogs_unavailable,omitzero"`
+	Load1           *HostResultLoad1         `json:"load1"`
+	LoadTrend       string                   `json:"load_trend"`
+	Reasons         []string                 `json:"reasons"`
+	Snapshot        map[string]any           `json:"snapshot"`
+	ThermalState    *string                  `json:"thermal_state"`
+	Thresholds      HostResultThresholds     `json:"thresholds"`
+	Verdict         HostResultVerdict        `json:"verdict"`
+}
+
+// HostResultAveragesItem is part of a result.
+type HostResultAveragesItem struct {
+	BatterySamples int64                                `json:"battery_samples"`
+	FreePercent    *float64                             `json:"free_percent"`
+	Load1          *float64                             `json:"load1"`
+	Samples        int64                                `json:"samples"`
+	ThermalSamples HostResultAveragesItemThermalSamples `json:"thermal_samples"`
+	ThrottleEvents *int64                               `json:"throttle_events"`
+	WindowS        int64                                `json:"window_s"`
+	WorstLevel     HostResultAveragesItemWorstLevel     `json:"worst_level"`
+}
+
+// HostResultAveragesItemThermalSamples is part of a result.
+type HostResultAveragesItemThermalSamples struct {
+	Critical int64 `json:"critical"`
+	Fair     int64 `json:"fair"`
+	Nominal  int64 `json:"nominal"`
+	Serious  int64 `json:"serious"`
+	Unknown  int64 `json:"unknown"`
 }
 
 // HostResultCPUIdlePct is part of a result.
@@ -2924,10 +2995,10 @@ type HostResultCPUIdlePct struct {
 type HostResultHogsItem struct {
 	CPUPct         *float64 `json:"cpu_pct,omitzero"`
 	Hint           *string  `json:"hint,omitzero"`
-	PID            float64  `json:"pid"`
+	PID            int64    `json:"pid"`
 	Process        string   `json:"process"`
 	RespawnsPerMin float64  `json:"respawns_per_min"`
-	Since          float64  `json:"since"`
+	Since          int64    `json:"since"`
 }
 
 // HostResultLoad1 is part of a result.
@@ -2936,61 +3007,65 @@ type HostResultLoad1 struct {
 	Now    float64 `json:"now"`
 }
 
+// HostResultThresholds is part of a result.
+type HostResultThresholds struct {
+	BackoffFreeGb float64 `json:"backoff_free_gb"`
+	MaxLoadPerCPU float64 `json:"max_load_per_cpu"`
+	MinFreeGb     float64 `json:"min_free_gb"`
+	MinIdlePct    float64 `json:"min_idle_pct"`
+}
+
 // HostResultVerdict is part of a result.
 type HostResultVerdict struct {
 	LoadLimit *float64 `json:"load_limit"`
 	Reason    string   `json:"reason"`
 	Reasons   []string `json:"reasons"`
-	// One of "admit", "hold", "backoff".
-	Verdict string `json:"verdict"`
+	Verdict   Verdict  `json:"verdict"`
 }
 
 // HostTestResult is part of a result.
 type HostTestResult struct {
-	AssumptionFailures float64 `json:"assumption_failures"`
-	// One of "native", "stock".
-	BackendUsed     string                      `json:"backend_used"`
-	Bazel           *HostTestResultBazel        `json:"bazel,omitzero"`
-	DurationMs      float64                     `json:"duration_ms"`
-	Ending          HostTestResultEnding        `json:"ending"`
-	Errors          float64                     `json:"errors"`
-	Failures        float64                     `json:"failures"`
-	FallbackReason  *string                     `json:"fallback_reason,omitzero"`
-	Gradle          *HostTestResultGradle       `json:"gradle,omitzero"`
-	Ignored         float64                     `json:"ignored"`
-	Jobs            *float64                    `json:"jobs,omitzero"`
-	Notes           []string                    `json:"notes,omitzero"`
-	Ok              float64                     `json:"ok"`
-	Output          string                      `json:"output"`
-	OutputTruncated bool                        `json:"output_truncated"`
-	Passed          bool                        `json:"passed"`
-	PIDs            []float64                   `json:"pids,omitzero"`
-	PrepareMs       *float64                    `json:"prepare_ms,omitzero"`
-	Results         []HostTestResultResultsItem `json:"results"`
-	Runtime         *HostTestResultRuntime      `json:"runtime,omitzero"`
-	Shards          *float64                    `json:"shards,omitzero"`
-	// One of "passed", "failed", "timeout", "exit", "crash", "no_tests".
-	Status   string  `json:"status"`
-	Summary  string  `json:"summary"`
-	Tests    float64 `json:"tests"`
-	TimeoutS float64 `json:"timeout_s"`
+	AssumptionFailures int64                       `json:"assumption_failures"`
+	BackendUsed        Backend                     `json:"backend_used"`
+	Bazel              *HostTestResultBazel        `json:"bazel,omitzero"`
+	DurationMs         int64                       `json:"duration_ms"`
+	Ending             HostTestResultEnding        `json:"ending"`
+	Errors             int64                       `json:"errors"`
+	Failures           int64                       `json:"failures"`
+	FallbackReason     *string                     `json:"fallback_reason,omitzero"`
+	Gradle             *HostTestResultGradle       `json:"gradle,omitzero"`
+	Ignored            int64                       `json:"ignored"`
+	Jobs               *int64                      `json:"jobs,omitzero"`
+	Notes              []string                    `json:"notes,omitzero"`
+	Ok                 int64                       `json:"ok"`
+	Output             string                      `json:"output"`
+	OutputTruncated    bool                        `json:"output_truncated"`
+	Passed             bool                        `json:"passed"`
+	PIDs               []int64                     `json:"pids,omitzero"`
+	PrepareMs          *int64                      `json:"prepare_ms,omitzero"`
+	Results            []HostTestResultResultsItem `json:"results"`
+	Runtime            *HostTestResultRuntime      `json:"runtime,omitzero"`
+	Shards             *int64                      `json:"shards,omitzero"`
+	Status             HostTestResultStatus        `json:"status"`
+	Summary            string                      `json:"summary"`
+	Tests              int64                       `json:"tests"`
+	TimeoutS           int64                       `json:"timeout_s"`
 }
 
 // HostTestResultBazel is part of a result.
 type HostTestResultBazel struct {
-	Command string   `json:"command"`
-	Target  string   `json:"target"`
-	TestMs  *float64 `json:"test_ms"`
+	Command string `json:"command"`
+	Target  string `json:"target"`
+	TestMs  *int64 `json:"test_ms"`
 }
 
 // HostTestResultEnding is part of a result.
 type HostTestResultEnding struct {
 	During   *HostTestResultEndingDuring `json:"during,omitzero"`
-	ExitCode *float64                    `json:"exit_code,omitzero"`
-	// One of "completed", "timeout", "exit", "crash".
-	Kind     string   `json:"kind"`
-	Signal   *float64 `json:"signal,omitzero"`
-	TimeoutS *float64 `json:"timeout_s,omitzero"`
+	ExitCode *int64                      `json:"exit_code,omitzero"`
+	Kind     HostTestResultEndingKind    `json:"kind"`
+	Signal   *int64                      `json:"signal,omitzero"`
+	TimeoutS *int64                      `json:"timeout_s,omitzero"`
 }
 
 // HostTestResultEndingDuring is part of a result.
@@ -3001,30 +3076,28 @@ type HostTestResultEndingDuring struct {
 
 // HostTestResultGradle is part of a result.
 type HostTestResultGradle struct {
-	Command string  `json:"command"`
-	Reports float64 `json:"reports"`
-	Task    string  `json:"task"`
+	Command string `json:"command"`
+	Reports int64  `json:"reports"`
+	Task    string `json:"task"`
 }
 
 // HostTestResultResultsItem is part of a result.
 type HostTestResultResultsItem struct {
-	Class      string  `json:"class"`
-	Code       float64 `json:"code"`
-	Current    float64 `json:"current"`
-	DurationMs float64 `json:"duration_ms"`
-	Stack      *string `json:"stack,omitzero"`
-	// One of "ok", "failure", "error", "ignored", "assumption_failure".
-	Status string `json:"status"`
-	Test   string `json:"test"`
+	Class      string                          `json:"class"`
+	Code       int64                           `json:"code"`
+	Current    int64                           `json:"current"`
+	DurationMs int64                           `json:"duration_ms"`
+	Stack      *string                         `json:"stack,omitzero"`
+	Status     HostTestResultResultsItemStatus `json:"status"`
+	Test       string                          `json:"test"`
 }
 
 // HostTestResultRuntime is part of a result.
 type HostTestResultRuntime struct {
-	API  *float64 `json:"api"`
-	Path string   `json:"path"`
-	// One of "jvm", "framework".
-	Profile string `json:"profile"`
-	Release string `json:"release"`
+	API     *int64                       `json:"api"`
+	Path    string                       `json:"path"`
+	Profile HostTestResultRuntimeProfile `json:"profile"`
+	Release string                       `json:"release"`
 }
 
 // IdentityResult is part of a result.
@@ -3035,6 +3108,7 @@ type IdentityResult struct {
 	Env         string                          `json:"env"`
 	Exe         *string                         `json:"exe"`
 	StateDir    *string                         `json:"state_dir"`
+	TableHash   string                          `json:"table_hash"`
 	Version     string                          `json:"version"`
 }
 
@@ -3047,46 +3121,43 @@ type IdentityResultDirectoriesItem struct {
 
 // ImeActionResult is part of a result.
 type ImeActionResult struct {
-	// One of "go", "search", "send", "done", "next".
-	Action string `json:"action"`
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
-	ReturnKey      *string `json:"return_key"`
-	// One of "brought up".
-	SoftwareKeyboard *string `json:"software_keyboard,omitzero"`
-	Via              string  `json:"via"`
-	Warning          *string `json:"warning,omitzero"`
+	Action           ImeActionResultAction            `json:"action"`
+	BackendUsed      Backend                          `json:"backend_used"`
+	FallbackReason   *string                          `json:"fallback_reason,omitzero"`
+	ReturnKey        *string                          `json:"return_key"`
+	SoftwareKeyboard *ImeActionResultSoftwareKeyboard `json:"software_keyboard,omitzero"`
+	Via              string                           `json:"via"`
+	Warning          *string                          `json:"warning,omitzero"`
 }
 
 // ImeResult is part of a result.
 type ImeResult struct {
-	// One of "list", "enable", "disable", "set", "current", "reset".
-	Action string `json:"action"`
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	Commands       []string `json:"commands"`
-	Current        *string  `json:"current"`
-	Enabled        []string `json:"enabled"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Installed      []string `json:"installed,omitzero"`
-	Previous       *string  `json:"previous,omitzero"`
+	Action         ImeResultAction `json:"action"`
+	BackendUsed    Backend         `json:"backend_used"`
+	Commands       []string        `json:"commands"`
+	Current        *string         `json:"current"`
+	Enabled        []string        `json:"enabled"`
+	FallbackReason *string         `json:"fallback_reason,omitzero"`
+	Installed      []string        `json:"installed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Previous *string `json:"previous,omitzero"`
 }
 
 // ImportResult is part of a result.
 type ImportResult struct {
-	Device        Device               `json:"device"`
-	Dropped       []string             `json:"dropped"`
-	ExportedAs    string               `json:"exported_as"`
-	Extracted     map[string]any       `json:"extracted"`
-	GuestIdentity map[string]any       `json:"guest_identity,omitzero"`
-	Mismatch      *string              `json:"mismatch,omitzero"`
-	Note          *string              `json:"note,omitzero"`
-	Notes         []string             `json:"notes,omitzero"`
-	RelinkHints   []LinkHint           `json:"relink_hints"`
-	Resume        *string              `json:"resume,omitzero"`
-	Runtime       *ImportResultRuntime `json:"runtime,omitzero"`
-	SystemImage   *string              `json:"system_image,omitzero"`
+	Device        Device         `json:"device"`
+	Dropped       []string       `json:"dropped"`
+	ExportedAs    string         `json:"exported_as"`
+	Extracted     map[string]any `json:"extracted"`
+	GuestIdentity map[string]any `json:"guest_identity,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Mismatch    *string              `json:"mismatch,omitzero"`
+	Note        *string              `json:"note,omitzero"`
+	Notes       []string             `json:"notes,omitzero"`
+	RelinkHints []LinkHint           `json:"relink_hints"`
+	Resume      *string              `json:"resume,omitzero"`
+	Runtime     *ImportResultRuntime `json:"runtime,omitzero"`
+	SystemImage *string              `json:"system_image,omitzero"`
 }
 
 // ImportResultRuntime is part of a result.
@@ -3099,30 +3170,35 @@ type ImportResultRuntime struct {
 
 // IncreaseContrastResult is part of a result.
 type IncreaseContrastResult struct {
-	// One of "native", "stock".
-	BackendUsed string `json:"backend_used"`
-	On          bool   `json:"on"`
+	BackendUsed Backend `json:"backend_used"`
+	On          bool    `json:"on"`
 }
 
 // InfoResult is part of a result.
 type InfoResult struct {
-	AVDDir      *string                  `json:"avd_dir,omitzero"`
-	DataPath    *string                  `json:"data_path,omitzero"`
-	Device      Device                   `json:"device"`
-	DiskFull    []InfoResultDiskFullItem `json:"disk_full,omitzero"`
-	Input       map[string]any           `json:"input,omitzero"`
-	Profile     *Profile                 `json:"profile,omitzero"`
-	Running     map[string]any           `json:"running,omitzero"`
-	RuntimeRoot *string                  `json:"runtime_root,omitzero"`
-	SystemImage *string                  `json:"system_image,omitzero"`
+	// Nil is null or absent: both mean no value.
+	AVDDir   *string                  `json:"avd_dir,omitzero"`
+	DataPath *string                  `json:"data_path,omitzero"`
+	Device   Device                   `json:"device"`
+	DiskFull []InfoResultDiskFullItem `json:"disk_full,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Input map[string]any `json:"input,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Profile *Profile `json:"profile,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Running map[string]any `json:"running,omitzero"`
+	// Nil is null or absent: both mean no value.
+	RuntimeRoot *string `json:"runtime_root,omitzero"`
+	// Nil is null or absent: both mean no value.
+	SystemImage *string `json:"system_image,omitzero"`
 }
 
 // InfoResultDiskFullItem is part of a result.
 type InfoResultDiskFullItem struct {
-	Disk    string  `json:"disk"`
-	Image   string  `json:"image"`
-	Seconds float64 `json:"seconds"`
-	Writes  float64 `json:"writes"`
+	Disk    string `json:"disk"`
+	Image   string `json:"image"`
+	Seconds int64  `json:"seconds"`
+	Writes  int64  `json:"writes"`
 }
 
 // InspectCaResult is part of a result.
@@ -3135,15 +3211,15 @@ type InspectCaResult struct {
 
 // InspectCaResultCa is part of a result.
 type InspectCaResultCa struct {
-	Certificate string  `json:"certificate"`
-	Expired     bool    `json:"expired"`
-	Expires     string  `json:"expires"`
-	Issuer      string  `json:"issuer"`
-	Label       string  `json:"label"`
-	NotAfter    float64 `json:"not_after"`
-	NotBefore   float64 `json:"not_before"`
-	Sha256      string  `json:"sha256"`
-	Subject     string  `json:"subject"`
+	Certificate string `json:"certificate"`
+	Expired     bool   `json:"expired"`
+	Expires     string `json:"expires"`
+	Issuer      string `json:"issuer"`
+	Label       string `json:"label"`
+	NotAfter    int64  `json:"not_after"`
+	NotBefore   int64  `json:"not_before"`
+	Sha256      string `json:"sha256"`
+	Subject     string `json:"subject"`
 }
 
 // InspectCaResultDevicesItem is part of a result.
@@ -3152,52 +3228,50 @@ type InspectCaResultDevicesItem struct {
 	Current    bool     `json:"current"`
 	Device     string   `json:"device"`
 	Inspecting bool     `json:"inspecting"`
-	PID        float64  `json:"pid"`
+	PID        int64    `json:"pid"`
 	Platform   string   `json:"platform"`
-	ProxyPort  *float64 `json:"proxy_port"`
-	SinceMs    float64  `json:"since_ms"`
+	ProxyPort  *int64   `json:"proxy_port"`
+	SinceMs    int64    `json:"since_ms"`
 }
 
 // IntegrityResult is part of a result.
 type IntegrityResult struct {
-	Changed []string `json:"changed,omitzero"`
-	Note    *string  `json:"note,omitzero"`
-	// One of "apps", "adb".
-	SeenBy    string                       `json:"seen_by"`
+	Changed   []string                     `json:"changed,omitzero"`
+	Note      *string                      `json:"note,omitzero"`
+	SeenBy    IntegrityResultSeenBy        `json:"seen_by"`
 	Signals   []IntegrityResultSignalsItem `json:"signals"`
 	Unchanged []string                     `json:"unchanged,omitzero"`
 }
 
 // IntegrityResultSignalsItem is part of a result.
 type IntegrityResultSignalsItem struct {
-	Active      bool   `json:"active"`
-	Changeable  bool   `json:"changeable"`
-	Description string `json:"description"`
-	// One of "root", "emulator".
-	Family string `json:"family"`
-	ID     string `json:"id"`
+	Active      bool                             `json:"active"`
+	Changeable  bool                             `json:"changeable"`
+	Description string                           `json:"description"`
+	Family      IntegrityResultSignalsItemFamily `json:"family"`
+	ID          string                           `json:"id"`
 }
 
 // IntentResult is part of a result.
 type IntentResult struct {
-	Activity *string `json:"activity,omitzero"`
-	// One of "native", "stock".
-	BackendUsed    string                     `json:"backend_used"`
+	Activity       *string                    `json:"activity,omitzero"`
+	BackendUsed    Backend                    `json:"backend_used"`
 	Chooser        *bool                      `json:"chooser,omitzero"`
 	Command        string                     `json:"command"`
 	DryRun         *bool                      `json:"dry_run,omitzero"`
 	FallbackReason *string                    `json:"fallback_reason,omitzero"`
 	Handlers       []IntentResultHandlersItem `json:"handlers,omitzero"`
 	Intent         *string                    `json:"intent,omitzero"`
-	// One of "start", "broadcast", "service".
-	Kind        string                 `json:"kind"`
-	LaunchState *string                `json:"launch_state,omitzero"`
-	Preferred   *IntentResultPreferred `json:"preferred,omitzero"`
-	Resolved    *IntentResultResolved  `json:"resolved,omitzero"`
-	Result      *float64               `json:"result,omitzero"`
-	Status      *string                `json:"status,omitzero"`
-	TotalTimeMs *float64               `json:"total_time_ms,omitzero"`
-	Warning     *string                `json:"warning,omitzero"`
+	Kind           IntentResultKind           `json:"kind"`
+	LaunchState    *string                    `json:"launch_state,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Preferred *IntentResultPreferred `json:"preferred,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Resolved    *IntentResultResolved `json:"resolved,omitzero"`
+	Result      *int64                `json:"result,omitzero"`
+	Status      *string               `json:"status,omitzero"`
+	TotalTimeMs *int64                `json:"total_time_ms,omitzero"`
+	Warning     *string               `json:"warning,omitzero"`
 }
 
 // IntentResultHandlersItem is part of a result.
@@ -3222,12 +3296,11 @@ type IntentResultResolved struct {
 
 // JobsResult is part of a result.
 type JobsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                  `json:"backend_used"`
-	Count          *float64                `json:"count,omitzero"`
+	BackendUsed    Backend                 `json:"backend_used"`
+	Count          *int64                  `json:"count,omitzero"`
 	FallbackReason *string                 `json:"fallback_reason,omitzero"`
 	Forced         *bool                   `json:"forced,omitzero"`
-	JobID          *float64                `json:"job_id,omitzero"`
+	JobID          *int64                  `json:"job_id,omitzero"`
 	Jobs           []JobsResultJobsItem    `json:"jobs,omitzero"`
 	Namespace      *string                 `json:"namespace,omitzero"`
 	Output         *string                 `json:"output,omitzero"`
@@ -3239,11 +3312,11 @@ type JobsResult struct {
 
 // JobsResultJobsItem is part of a result.
 type JobsResultJobsItem struct {
-	EarliestRunInMs        *float64 `json:"earliest_run_in_ms,omitzero"`
-	FlexMs                 *float64 `json:"flex_ms,omitzero"`
-	IntervalMs             *float64 `json:"interval_ms,omitzero"`
-	JobID                  float64  `json:"job_id"`
-	LatestRunInMs          *float64 `json:"latest_run_in_ms,omitzero"`
+	EarliestRunInMs        *int64   `json:"earliest_run_in_ms,omitzero"`
+	FlexMs                 *int64   `json:"flex_ms,omitzero"`
+	IntervalMs             *int64   `json:"interval_ms,omitzero"`
+	JobID                  int64    `json:"job_id"`
+	LatestRunInMs          *int64   `json:"latest_run_in_ms,omitzero"`
 	Namespace              *string  `json:"namespace,omitzero"`
 	NetworkType            *string  `json:"network_type,omitzero"`
 	Package                string   `json:"package"`
@@ -3253,14 +3326,14 @@ type JobsResultJobsItem struct {
 	Running                bool     `json:"running"`
 	Service                string   `json:"service"`
 	UnsatisfiedConstraints []string `json:"unsatisfied_constraints"`
-	UserID                 float64  `json:"user_id"`
+	UserID                 int64    `json:"user_id"`
 	WorkManager            bool     `json:"work_manager"`
 	WorkerClass            *string  `json:"worker_class,omitzero"`
 }
 
 // JobsResultWorker is part of a result.
 type JobsResultWorker struct {
-	JobID      *float64 `json:"job_id,omitzero"`
+	JobID      *int64   `json:"job_id,omitzero"`
 	State      string   `json:"state"`
 	Tags       []string `json:"tags"`
 	UniqueName *string  `json:"unique_name,omitzero"`
@@ -3270,7 +3343,7 @@ type JobsResultWorker struct {
 
 // JobsResultWorkersItem is part of a result.
 type JobsResultWorkersItem struct {
-	JobID      *float64 `json:"job_id,omitzero"`
+	JobID      *int64   `json:"job_id,omitzero"`
 	State      string   `json:"state"`
 	Tags       []string `json:"tags"`
 	UniqueName *string  `json:"unique_name,omitzero"`
@@ -3280,7 +3353,7 @@ type JobsResultWorkersItem struct {
 
 // JournalResult is part of a result.
 type JournalResult struct {
-	Count        float64                    `json:"count"`
+	Count        int64                      `json:"count"`
 	Device       string                     `json:"device"`
 	Dirty        bool                       `json:"dirty"`
 	Entries      []JournalResultEntriesItem `json:"entries"`
@@ -3298,37 +3371,35 @@ type JournalResultEntriesItem struct {
 	Method      string         `json:"method"`
 	Owner       string         `json:"owner"`
 	Prior       map[string]any `json:"prior"`
-	Seq         float64        `json:"seq"`
+	Seq         int64          `json:"seq"`
 	State       string         `json:"state"`
 }
 
 // JournalRevertResult is part of a result.
 type JournalRevertResult struct {
 	Device   string                         `json:"device"`
-	Reverted float64                        `json:"reverted"`
+	Reverted int64                          `json:"reverted"`
 	Steps    []JournalRevertResultStepsItem `json:"steps"`
 }
 
 // JournalRevertResultStepsItem is part of a result.
 type JournalRevertResultStepsItem struct {
-	BackendUsed *string `json:"backend_used"`
-	Error       *string `json:"error,omitzero"`
-	Key         string  `json:"key"`
-	Kind        string  `json:"kind"`
-	// One of "reverted", "diverged", "revert_failed".
-	Outcome string  `json:"outcome"`
-	Seq     float64 `json:"seq"`
+	BackendUsed *string                             `json:"backend_used"`
+	Error       *string                             `json:"error,omitzero"`
+	Key         string                              `json:"key"`
+	Kind        string                              `json:"kind"`
+	Outcome     JournalRevertResultStepsItemOutcome `json:"outcome"`
+	Seq         int64                               `json:"seq"`
 }
 
 // KeyResult is part of a result.
 type KeyResult struct {
-	// One of "native", "stock".
-	BackendUsed    string    `json:"backend_used"`
-	FallbackReason *string   `json:"fallback_reason,omitzero"`
-	HoldMs         *float64  `json:"hold_ms,omitzero"`
-	Keycodes       []float64 `json:"keycodes"`
-	Keys           []string  `json:"keys"`
-	LongPress      bool      `json:"long_press"`
+	BackendUsed    Backend  `json:"backend_used"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	HoldMs         *int64   `json:"hold_ms,omitzero"`
+	Keycodes       []int64  `json:"keycodes"`
+	Keys           []string `json:"keys"`
+	LongPress      bool     `json:"long_press"`
 }
 
 // KeyboardLayoutResult is part of a result.
@@ -3346,11 +3417,11 @@ type KeyboardLayoutResult struct {
 
 // KeyboardProfilesResult is part of a result.
 type KeyboardProfilesResult struct {
-	Active *string `json:"active"`
-	// One of "native".
-	BackendUsed string                               `json:"backend_used"`
-	Previous    *string                              `json:"previous,omitzero"`
-	Profiles    []KeyboardProfilesResultProfilesItem `json:"profiles"`
+	Active      *string `json:"active"`
+	BackendUsed Backend `json:"backend_used"`
+	// Nil is null or absent: both mean no value.
+	Previous *string                              `json:"previous,omitzero"`
+	Profiles []KeyboardProfilesResultProfilesItem `json:"profiles"`
 }
 
 // KeyboardProfilesResultProfilesItem is part of a result.
@@ -3365,22 +3436,20 @@ type KeyboardProfilesResultProfilesItem struct {
 
 // KeyboardResult is part of a result.
 type KeyboardResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Hidden         *bool    `json:"hidden,omitzero"`
-	ReturnKey      *string  `json:"return_key"`
-	ReturnLabel    *string  `json:"return_label"`
-	Shown          bool     `json:"shown"`
-	Type           *string  `json:"type"`
-	Warning        *string  `json:"warning,omitzero"`
-	Window         *float64 `json:"window"`
+	BackendUsed    Backend `json:"backend_used"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	Hidden         *bool   `json:"hidden,omitzero"`
+	ReturnKey      *string `json:"return_key"`
+	ReturnLabel    *string `json:"return_label"`
+	Shown          bool    `json:"shown"`
+	Type           *string `json:"type"`
+	Warning        *string `json:"warning,omitzero"`
+	Window         *int64  `json:"window"`
 }
 
 // KeychainItemsResult is part of a result.
 type KeychainItemsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                         `json:"backend_used"`
+	BackendUsed    Backend                        `json:"backend_used"`
 	BundleID       string                         `json:"bundle_id"`
 	Deleted        []map[string]any               `json:"deleted,omitzero"`
 	FallbackReason *string                        `json:"fallback_reason,omitzero"`
@@ -3391,41 +3460,40 @@ type KeychainItemsResult struct {
 
 // KeychainItemsResultItemsItem is part of a result.
 type KeychainItemsResultItemsItem struct {
-	Accessible     *string  `json:"accessible"`
-	Account        *string  `json:"account,omitzero"`
-	Class          string   `json:"class"`
-	Created        *string  `json:"created"`
-	Group          *string  `json:"group"`
-	Label          *string  `json:"label,omitzero"`
-	Modified       *string  `json:"modified"`
-	Port           *float64 `json:"port,omitzero"`
-	Server         *string  `json:"server,omitzero"`
-	Service        *string  `json:"service,omitzero"`
-	Synchronizable bool     `json:"synchronizable"`
-	Tag            *string  `json:"tag,omitzero"`
+	Accessible     *string `json:"accessible"`
+	Account        *string `json:"account,omitzero"`
+	Class          string  `json:"class"`
+	Created        *string `json:"created"`
+	Group          *string `json:"group"`
+	Label          *string `json:"label,omitzero"`
+	Modified       *string `json:"modified"`
+	Port           *int64  `json:"port,omitzero"`
+	Server         *string `json:"server,omitzero"`
+	Service        *string `json:"service,omitzero"`
+	Synchronizable bool    `json:"synchronizable"`
+	Tag            *string `json:"tag,omitzero"`
 }
 
 // KeystoreResult is part of a result.
 type KeystoreResult struct {
-	Aliases     []string                   `json:"aliases,omitzero"`
-	Attestation *KeystoreResultAttestation `json:"attestation,omitzero"`
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	BundleID       *string  `json:"bundle_id,omitzero"`
-	Certificates   []string `json:"certificates,omitzero"`
-	Deleted        []string `json:"deleted,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	Aliases        []string                   `json:"aliases,omitzero"`
+	Attestation    *KeystoreResultAttestation `json:"attestation,omitzero"`
+	BackendUsed    Backend                    `json:"backend_used"`
+	BundleID       *string                    `json:"bundle_id,omitzero"`
+	Certificates   []string                   `json:"certificates,omitzero"`
+	Deleted        []string                   `json:"deleted,omitzero"`
+	FallbackReason *string                    `json:"fallback_reason,omitzero"`
 }
 
 // KeystoreResultAttestation is part of a result.
 type KeystoreResultAttestation struct {
 	App                      *KeystoreResultAttestationApp         `json:"app"`
 	AttestationSecurityLevel string                                `json:"attestation_security_level"`
-	AttestationVersion       float64                               `json:"attestation_version"`
+	AttestationVersion       int64                                 `json:"attestation_version"`
 	Chain                    []KeystoreResultAttestationChainItem  `json:"chain"`
 	Challenge                string                                `json:"challenge"`
 	KeymasterSecurityLevel   string                                `json:"keymaster_security_level"`
-	KeymasterVersion         float64                               `json:"keymaster_version"`
+	KeymasterVersion         int64                                 `json:"keymaster_version"`
 	RootOfTrust              *KeystoreResultAttestationRootOfTrust `json:"root_of_trust"`
 }
 
@@ -3437,8 +3505,8 @@ type KeystoreResultAttestationApp struct {
 
 // KeystoreResultAttestationAppPackagesItem is part of a result.
 type KeystoreResultAttestationAppPackagesItem struct {
-	Name    string  `json:"name"`
-	Version float64 `json:"version"`
+	Name    string `json:"name"`
+	Version int64  `json:"version"`
 }
 
 // KeystoreResultAttestationChainItem is part of a result.
@@ -3457,15 +3525,15 @@ type KeystoreResultAttestationRootOfTrust struct {
 
 // LaunchResult is part of a result.
 type LaunchResult struct {
-	Activity       *string  `json:"activity,omitzero"`
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	PID            *float64 `json:"pid"`
+	Activity       *string `json:"activity,omitzero"`
+	BackendUsed    *string `json:"backend_used,omitzero"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	PID            *int64  `json:"pid"`
 }
 
 // Lease is part of a result.
 type Lease struct {
-	ExpiresInS float64 `json:"expires_in_s"`
+	ExpiresInS int64   `json:"expires_in_s"`
 	Owner      string  `json:"owner"`
 	Persist    bool    `json:"persist"`
 	Session    *string `json:"session,omitzero"`
@@ -3473,24 +3541,22 @@ type Lease struct {
 
 // Link is part of a result.
 type Link struct {
-	Active   *bool              `json:"active"`
-	Forwards []LinkForwardsItem `json:"forwards,omitzero"`
-	ID       string             `json:"id"`
-	// One of "watch-phone", "car-phone", "headset-phone", "network".
-	Kind      string            `json:"kind"`
-	Mechanism string            `json:"mechanism"`
-	Members   []LinkMembersItem `json:"members"`
-	Reason    string            `json:"reason"`
-	Since     *string           `json:"since"`
-	// One of "pending", "active", "broken".
-	State string `json:"state"`
+	Active    *bool              `json:"active"`
+	Forwards  []LinkForwardsItem `json:"forwards,omitzero"`
+	ID        string             `json:"id"`
+	Kind      LinkKind           `json:"kind"`
+	Mechanism string             `json:"mechanism"`
+	Members   []LinkMembersItem  `json:"members"`
+	Reason    string             `json:"reason"`
+	Since     *string            `json:"since"`
+	State     LinkState          `json:"state"`
 }
 
 // LinkForwardsItem is part of a result.
 type LinkForwardsItem struct {
-	Device   string   `json:"device"`
-	HostPort *float64 `json:"host_port"`
-	Port     float64  `json:"port"`
+	Device   string `json:"device"`
+	HostPort *int64 `json:"host_port"`
+	Port     int64  `json:"port"`
 }
 
 // LinkHint is part of a result.
@@ -3512,12 +3578,11 @@ type LinkHintPeersItem struct {
 
 // LinkMembersItem is part of a result.
 type LinkMembersItem struct {
-	Device string  `json:"device"`
-	Name   *string `json:"name"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
-	Role     string `json:"role"`
-	Running  bool   `json:"running"`
+	Device   string   `json:"device"`
+	Name     *string  `json:"name"`
+	Platform Platform `json:"platform"`
+	Role     string   `json:"role"`
+	Running  bool     `json:"running"`
 }
 
 // LinkResult is part of a result.
@@ -3543,7 +3608,7 @@ type LocaleResult struct {
 	BundleID  *string         `json:"bundle_id,omitzero"`
 	Commands  []string        `json:"commands"`
 	Note      string          `json:"note"`
-	RestartMs *float64        `json:"restart_ms,omitzero"`
+	RestartMs *int64          `json:"restart_ms,omitzero"`
 	Restarted bool            `json:"restarted"`
 	Setting   string          `json:"setting"`
 	Value     json.RawMessage `json:"value"`
@@ -3551,24 +3616,22 @@ type LocaleResult struct {
 
 // LocationRouteResult is part of a result.
 type LocationRouteResult struct {
-	Device     string                  `json:"device"`
-	DistanceM  *float64                `json:"distance_m,omitzero"`
-	DurationS  *float64                `json:"duration_s,omitzero"`
-	ElapsedS   *float64                `json:"elapsed_s,omitzero"`
-	Error      *string                 `json:"error,omitzero"`
-	Fix        *LocationRouteResultFix `json:"fix,omitzero"`
-	IntervalMs *float64                `json:"interval_ms,omitzero"`
-	Lap        *float64                `json:"lap,omitzero"`
-	Leg        *float64                `json:"leg,omitzero"`
-	Loop       *bool                   `json:"loop,omitzero"`
-	// One of "android", "ios".
-	Platform string   `json:"platform"`
-	Points   *float64 `json:"points,omitzero"`
-	Progress *float64 `json:"progress,omitzero"`
-	// One of "playing", "paused", "finished", "stopped", "failed", "idle".
-	State          string   `json:"state"`
-	TotalDistanceM *float64 `json:"total_distance_m,omitzero"`
-	Updates        *float64 `json:"updates,omitzero"`
+	Device         string                   `json:"device"`
+	DistanceM      *float64                 `json:"distance_m,omitzero"`
+	DurationS      *float64                 `json:"duration_s,omitzero"`
+	ElapsedS       *float64                 `json:"elapsed_s,omitzero"`
+	Error          *string                  `json:"error,omitzero"`
+	Fix            *LocationRouteResultFix  `json:"fix,omitzero"`
+	IntervalMs     *int64                   `json:"interval_ms,omitzero"`
+	Lap            *int64                   `json:"lap,omitzero"`
+	Leg            *int64                   `json:"leg,omitzero"`
+	Loop           *bool                    `json:"loop,omitzero"`
+	Platform       Platform                 `json:"platform"`
+	Points         *int64                   `json:"points,omitzero"`
+	Progress       *float64                 `json:"progress,omitzero"`
+	State          LocationRouteResultState `json:"state"`
+	TotalDistanceM *float64                 `json:"total_distance_m,omitzero"`
+	Updates        *int64                   `json:"updates,omitzero"`
 }
 
 // LocationRouteResultFix is part of a result.
@@ -3607,40 +3670,39 @@ type LogsWatchResult struct {
 
 // LsResultItem is part of a result.
 type LsResultItem struct {
-	Bytes float64 `json:"bytes"`
-	Dir   bool    `json:"dir"`
-	Name  string  `json:"name"`
+	Bytes int64  `json:"bytes"`
+	Dir   bool   `json:"dir"`
+	Name  string `json:"name"`
 }
 
 // ManufacturerProfileResult is part of a result.
 type ManufacturerProfileResult struct {
-	// One of "list", "describe", "apply", "reset".
-	Action   string           `json:"action"`
+	Action ManufacturerProfileResultAction `json:"action"`
+	// Nil is null or absent: both mean no value.
 	Applied  *string          `json:"applied,omitzero"`
 	Oem      *string          `json:"oem,omitzero"`
 	Profile  map[string]any   `json:"profile,omitzero"`
 	Profiles []map[string]any `json:"profiles,omitzero"`
-	Replaced *string          `json:"replaced,omitzero"`
-	// One of "applied", "partial".
-	Status *string                              `json:"status,omitzero"`
-	Steps  []ManufacturerProfileResultStepsItem `json:"steps,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Replaced *string                              `json:"replaced,omitzero"`
+	Status   *ManufacturerProfileResultStatus     `json:"status,omitzero"`
+	Steps    []ManufacturerProfileResultStepsItem `json:"steps,omitzero"`
 }
 
 // ManufacturerProfileResultStepsItem is part of a result.
 type ManufacturerProfileResultStepsItem struct {
-	Detail *string `json:"detail,omitzero"`
-	// One of "keyboard", "kill", "display".
-	Facet string `json:"facet"`
-	// One of "applied", "failed".
-	Status string          `json:"status"`
-	Value  json.RawMessage `json:"value,omitzero"`
+	Detail *string                                  `json:"detail,omitzero"`
+	Facet  ManufacturerProfileResultStepsItemFacet  `json:"facet"`
+	Status ManufacturerProfileResultStepsItemStatus `json:"status"`
+	// Nil is null or absent: both mean no value.
+	Value json.RawMessage `json:"value,omitzero"`
 }
 
 // MediaSessionResult is part of a result.
 type MediaSessionResult struct {
-	// One of "native", "stock".
-	BackendUsed        string                           `json:"backend_used"`
-	FallbackReason     *string                          `json:"fallback_reason,omitzero"`
+	BackendUsed    Backend `json:"backend_used"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
 	HandledBy          map[string]any                   `json:"handled_by,omitzero"`
 	Key                *string                          `json:"key,omitzero"`
 	Matched            *bool                            `json:"matched,omitzero"`
@@ -3650,7 +3712,7 @@ type MediaSessionResult struct {
 	Sessions           []MediaSessionResultSessionsItem `json:"sessions"`
 	State              *string                          `json:"state,omitzero"`
 	StateChanged       *bool                            `json:"state_changed,omitzero"`
-	WaitedMs           *float64                         `json:"waited_ms,omitzero"`
+	WaitedMs           *int64                           `json:"waited_ms,omitzero"`
 }
 
 // MediaSessionResultSessionsItem is part of a result.
@@ -3660,46 +3722,49 @@ type MediaSessionResultSessionsItem struct {
 	IsMediaButtonSession bool           `json:"is_media_button_session"`
 	Metadata             map[string]any `json:"metadata,omitzero"`
 	Package              string         `json:"package"`
-	PositionMs           *float64       `json:"position_ms,omitzero"`
+	PositionMs           *int64         `json:"position_ms,omitzero"`
 	Speed                *float64       `json:"speed,omitzero"`
 	State                string         `json:"state"`
 	Tag                  string         `json:"tag"`
-	UserID               float64        `json:"user_id"`
+	UserID               int64          `json:"user_id"`
 }
 
 // MemAllocSitesResult is part of a result.
 type MemAllocSitesResult struct {
-	Identifier                 *string                        `json:"identifier,omitzero"`
-	LiveBytes                  float64                        `json:"live_bytes"`
-	Note                       string                         `json:"note"`
-	Package                    *string                        `json:"package,omitzero"`
-	Path                       *string                        `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64                       `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64                       `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64                        `json:"pid"`
+	Identifier *string `json:"identifier,omitzero"`
+	LiveBytes  int64   `json:"live_bytes"`
+	Note       string  `json:"note"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64                         `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64                          `json:"pid"`
 	Process                    *string                        `json:"process,omitzero"`
 	Raw                        *string                        `json:"raw,omitzero"`
-	RecordCount                float64                        `json:"record_count"`
-	SiteCount                  float64                        `json:"site_count"`
+	RecordCount                int64                          `json:"record_count"`
+	SiteCount                  int64                          `json:"site_count"`
 	Sites                      []MemAllocSitesResultSitesItem `json:"sites"`
-	TotalBytes                 float64                        `json:"total_bytes"`
+	TotalBytes                 int64                          `json:"total_bytes"`
 	Truncated                  bool                           `json:"truncated"`
 	Warnings                   []string                       `json:"warnings,omitzero"`
 }
 
 // MemAllocSitesResultSitesItem is part of a result.
 type MemAllocSitesResultSitesItem struct {
-	Bytes       float64                                 `json:"bytes"`
-	Count       float64                                 `json:"count"`
+	Bytes       int64                                   `json:"bytes"`
+	Count       int64                                   `json:"count"`
 	Sizes       []MemAllocSitesResultSitesItemSizesItem `json:"sizes"`
 	Stack       []MemAllocSitesResultSitesItemStackItem `json:"stack"`
-	ZygoteCount float64                                 `json:"zygote_count"`
+	ZygoteCount int64                                   `json:"zygote_count"`
 }
 
 // MemAllocSitesResultSitesItemSizesItem is part of a result.
 type MemAllocSitesResultSitesItemSizesItem struct {
-	Count float64 `json:"count"`
-	Size  float64 `json:"size"`
+	Count int64 `json:"count"`
+	Size  int64 `json:"size"`
 }
 
 // MemAllocSitesResultSitesItemStackItem is part of a result.
@@ -3711,165 +3776,183 @@ type MemAllocSitesResultSitesItemStackItem struct {
 
 // MemArtifact is part of a result.
 type MemArtifact struct {
-	App     *string  `json:"app"`
-	Bytes   float64  `json:"bytes"`
-	Device  string   `json:"device"`
-	Evicted []string `json:"evicted,omitzero"`
-	File    string   `json:"file"`
-	Format  string   `json:"format"`
-	ID      string   `json:"id"`
-	// One of "hprof", "memgraph", "mem_report".
-	Kind string `json:"kind"`
-	Path string `json:"path"`
-	// One of "ios", "android".
-	Platform string  `json:"platform"`
-	Summary  any     `json:"summary,omitzero"`
-	Time     float64 `json:"time"`
-	Tool     string  `json:"tool"`
+	App      *string         `json:"app"`
+	Bytes    int64           `json:"bytes"`
+	Device   string          `json:"device"`
+	Evicted  []string        `json:"evicted,omitzero"`
+	File     string          `json:"file"`
+	Format   string          `json:"format"`
+	ID       string          `json:"id"`
+	Kind     MemArtifactKind `json:"kind"`
+	Path     string          `json:"path"`
+	Platform Platform        `json:"platform"`
+	Summary  any             `json:"summary,omitzero"`
+	Time     int64           `json:"time"`
+	Tool     string          `json:"tool"`
 }
 
 // MemArtifactDeleteResult is part of a result.
 type MemArtifactDeleteResult struct {
-	Bytes   float64 `json:"bytes"`
-	Deleted string  `json:"deleted"`
+	Bytes   int64  `json:"bytes"`
+	Deleted string `json:"deleted"`
 }
 
 // MemArtifactResult is part of a result.
 type MemArtifactResult struct {
-	App     *string  `json:"app"`
-	Base64  *string  `json:"base64,omitzero"`
-	Bytes   float64  `json:"bytes"`
-	Device  string   `json:"device"`
-	Evicted []string `json:"evicted,omitzero"`
-	File    string   `json:"file"`
-	Format  string   `json:"format"`
-	ID      string   `json:"id"`
-	// One of "hprof", "memgraph", "mem_report".
-	Kind string  `json:"kind"`
-	Note *string `json:"note,omitzero"`
-	Path string  `json:"path"`
-	// One of "ios", "android".
-	Platform  string   `json:"platform"`
-	Size      *float64 `json:"size,omitzero"`
-	Summary   any      `json:"summary,omitzero"`
-	Text      *string  `json:"text,omitzero"`
-	Time      float64  `json:"time"`
-	Tool      string   `json:"tool"`
-	Truncated *bool    `json:"truncated,omitzero"`
+	App       *string               `json:"app"`
+	Base64    *string               `json:"base64,omitzero"`
+	Bytes     int64                 `json:"bytes"`
+	Device    string                `json:"device"`
+	Evicted   []string              `json:"evicted,omitzero"`
+	File      string                `json:"file"`
+	Format    string                `json:"format"`
+	ID        string                `json:"id"`
+	Kind      MemArtifactResultKind `json:"kind"`
+	Note      *string               `json:"note,omitzero"`
+	Path      string                `json:"path"`
+	Platform  Platform              `json:"platform"`
+	Size      *int64                `json:"size,omitzero"`
+	Summary   any                   `json:"summary,omitzero"`
+	Text      *string               `json:"text,omitzero"`
+	Time      int64                 `json:"time"`
+	Tool      string                `json:"tool"`
+	Truncated *bool                 `json:"truncated,omitzero"`
 }
 
 // MemArtifactsResult is part of a result.
 type MemArtifactsResult struct {
 	Artifacts   []MemArtifact `json:"artifacts"`
-	BudgetBytes float64       `json:"budget_bytes"`
-	TotalBytes  float64       `json:"total_bytes"`
+	BudgetBytes int64         `json:"budget_bytes"`
+	TotalBytes  int64         `json:"total_bytes"`
 }
 
 // MemHeapResult is part of a result.
 type MemHeapResult struct {
-	Bytes                      *float64                 `json:"bytes,omitzero"`
-	ClassCount                 *float64                 `json:"class_count,omitzero"`
-	Classes                    []map[string]any         `json:"classes"`
-	Heaps                      []MemHeapResultHeapsItem `json:"heaps,omitzero"`
-	Identifier                 *string                  `json:"identifier,omitzero"`
-	Nodes                      *float64                 `json:"nodes,omitzero"`
-	Note                       *string                  `json:"note,omitzero"`
-	Package                    *string                  `json:"package,omitzero"`
-	Path                       *string                  `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64                 `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64                 `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64                  `json:"pid"`
-	Process                    *string                  `json:"process,omitzero"`
-	Raw                        *string                  `json:"raw,omitzero"`
-	Record                     *Record                  `json:"record,omitzero"`
-	Retained                   map[string]any           `json:"retained,omitzero"`
-	RetainedError              *string                  `json:"retained_error,omitzero"`
-	Warnings                   []string                 `json:"warnings,omitzero"`
-	Zones                      *float64                 `json:"zones,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Bytes      *int64                   `json:"bytes,omitzero"`
+	ClassCount *int64                   `json:"class_count,omitzero"`
+	Classes    []map[string]any         `json:"classes"`
+	Heaps      []MemHeapResultHeapsItem `json:"heaps,omitzero"`
+	Identifier *string                  `json:"identifier,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Nodes *int64  `json:"nodes,omitzero"`
+	Note  *string `json:"note,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64         `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64          `json:"pid"`
+	Process                    *string        `json:"process,omitzero"`
+	Raw                        *string        `json:"raw,omitzero"`
+	Record                     *Record        `json:"record,omitzero"`
+	Retained                   map[string]any `json:"retained,omitzero"`
+	RetainedError              *string        `json:"retained_error,omitzero"`
+	Warnings                   []string       `json:"warnings,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Zones *int64 `json:"zones,omitzero"`
 }
 
 // MemHeapResultHeapsItem is part of a result.
 type MemHeapResultHeapsItem struct {
-	Bytes float64 `json:"bytes"`
-	Heap  string  `json:"heap"`
-	Nodes float64 `json:"nodes"`
+	Bytes int64  `json:"bytes"`
+	Heap  string `json:"heap"`
+	Nodes int64  `json:"nodes"`
 }
 
 // MemHistoryResult is part of a result.
 type MemHistoryResult struct {
-	Address                    string                       `json:"address"`
-	Events                     []MemHistoryResultEventsItem `json:"events"`
-	Identifier                 *string                      `json:"identifier,omitzero"`
-	Package                    *string                      `json:"package,omitzero"`
-	Path                       *string                      `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64                     `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64                     `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64                      `json:"pid"`
-	Process                    *string                      `json:"process,omitzero"`
-	Raw                        *string                      `json:"raw,omitzero"`
-	Warnings                   []string                     `json:"warnings,omitzero"`
+	Address    string                       `json:"address"`
+	Events     []MemHistoryResultEventsItem `json:"events"`
+	Identifier *string                      `json:"identifier,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64   `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64    `json:"pid"`
+	Process                    *string  `json:"process,omitzero"`
+	Raw                        *string  `json:"raw,omitzero"`
+	Warnings                   []string `json:"warnings,omitzero"`
 }
 
 // MemHistoryResultEventsItem is part of a result.
 type MemHistoryResultEventsItem struct {
-	End   string   `json:"end"`
-	Event string   `json:"event"`
-	Size  *float64 `json:"size"`
-	Stack []Frame  `json:"stack"`
-	Start string   `json:"start"`
+	End   string  `json:"end"`
+	Event string  `json:"event"`
+	Size  *int64  `json:"size"`
+	Stack []Frame `json:"stack"`
+	Start string  `json:"start"`
 }
 
 // MemLeaksResult is part of a result.
 type MemLeaksResult struct {
-	ABI                        *string          `json:"abi,omitzero"`
-	Identifier                 *string          `json:"identifier,omitzero"`
-	LeakCount                  float64          `json:"leak_count"`
-	LeakedBytes                *float64         `json:"leaked_bytes,omitzero"`
-	Leaks                      []map[string]any `json:"leaks"`
-	ListedCount                *float64         `json:"listed_count,omitzero"`
-	MallocedBytes              *float64         `json:"malloced_bytes,omitzero"`
-	Nodes                      *float64         `json:"nodes,omitzero"`
-	Note                       *string          `json:"note,omitzero"`
-	Package                    *string          `json:"package,omitzero"`
-	Path                       *string          `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64         `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64         `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64          `json:"pid"`
-	Process                    *string          `json:"process,omitzero"`
-	Raw                        *string          `json:"raw,omitzero"`
-	Stacks                     bool             `json:"stacks"`
-	Truncated                  *bool            `json:"truncated,omitzero"`
-	Warnings                   []string         `json:"warnings,omitzero"`
+	ABI        *string `json:"abi,omitzero"`
+	Identifier *string `json:"identifier,omitzero"`
+	LeakCount  int64   `json:"leak_count"`
+	// Nil is null or absent: both mean no value.
+	LeakedBytes *int64           `json:"leaked_bytes,omitzero"`
+	Leaks       []map[string]any `json:"leaks"`
+	ListedCount *int64           `json:"listed_count,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MallocedBytes *int64 `json:"malloced_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Nodes *int64  `json:"nodes,omitzero"`
+	Note  *string `json:"note,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64   `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64    `json:"pid"`
+	Process                    *string  `json:"process,omitzero"`
+	Raw                        *string  `json:"raw,omitzero"`
+	Stacks                     bool     `json:"stacks"`
+	Truncated                  *bool    `json:"truncated,omitzero"`
+	Warnings                   []string `json:"warnings,omitzero"`
 }
 
 // MemMeminfoResult is part of a result.
 type MemMeminfoResult struct {
-	Categories                 []map[string]any   `json:"categories"`
-	DalvikDetails              []map[string]any   `json:"dalvik_details,omitzero"`
-	Identifier                 *string            `json:"identifier,omitzero"`
-	Objects                    map[string]float64 `json:"objects"`
-	Package                    *string            `json:"package,omitzero"`
-	Path                       *string            `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64           `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64           `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64            `json:"pid"`
-	Process                    *string            `json:"process,omitzero"`
-	Raw                        *string            `json:"raw,omitzero"`
-	Total                      map[string]any     `json:"total"`
-	TotalPssBytes              float64            `json:"total_pss_bytes"`
-	Warnings                   []string           `json:"warnings,omitzero"`
+	Categories    []map[string]any `json:"categories"`
+	DalvikDetails []map[string]any `json:"dalvik_details,omitzero"`
+	Identifier    *string          `json:"identifier,omitzero"`
+	Objects       map[string]int64 `json:"objects"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64         `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64          `json:"pid"`
+	Process                    *string        `json:"process,omitzero"`
+	Raw                        *string        `json:"raw,omitzero"`
+	Total                      map[string]any `json:"total"`
+	TotalPssBytes              int64          `json:"total_pss_bytes"`
+	Warnings                   []string       `json:"warnings,omitzero"`
 }
 
 // MemVmmapResult is part of a result.
 type MemVmmapResult struct {
-	Identifier                 *string          `json:"identifier,omitzero"`
-	MallocTotal                map[string]any   `json:"malloc_total,omitzero"`
-	MallocZones                []map[string]any `json:"malloc_zones,omitzero"`
-	Package                    *string          `json:"package,omitzero"`
-	Path                       *string          `json:"path,omitzero"`
-	PhysicalFootprintBytes     *float64         `json:"physical_footprint_bytes,omitzero"`
-	PhysicalFootprintPeakBytes *float64         `json:"physical_footprint_peak_bytes,omitzero"`
-	PID                        float64          `json:"pid"`
+	Identifier *string `json:"identifier,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MallocTotal map[string]any   `json:"malloc_total,omitzero"`
+	MallocZones []map[string]any `json:"malloc_zones,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Package *string `json:"package,omitzero"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintBytes *int64 `json:"physical_footprint_bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	PhysicalFootprintPeakBytes *int64           `json:"physical_footprint_peak_bytes,omitzero"`
+	PID                        int64            `json:"pid"`
 	Process                    *string          `json:"process,omitzero"`
 	Raw                        *string          `json:"raw,omitzero"`
 	ReadonlyLibraries          map[string]any   `json:"readonly_libraries,omitzero"`
@@ -3882,122 +3965,117 @@ type MemVmmapResult struct {
 
 // MemoryResult is part of a result.
 type MemoryResult struct {
-	// One of "none", "waiting", "no_driver", "active".
-	Balloon               string            `json:"balloon"`
-	BalloonBytes          float64           `json:"balloon_bytes"`
-	Guest                 MemoryResultGuest `json:"guest"`
-	GuestRamResidentBytes *float64          `json:"guest_ram_resident_bytes"`
-	HostRssBytes          *float64          `json:"host_rss_bytes"`
-	ReleasedBytes         float64           `json:"released_bytes"`
-	ReportedBytes         float64           `json:"reported_bytes"`
-	Reporting             bool              `json:"reporting"`
-	TargetBytes           float64           `json:"target_bytes"`
+	Balloon               MemoryResultBalloon `json:"balloon"`
+	BalloonBytes          int64               `json:"balloon_bytes"`
+	Guest                 MemoryResultGuest   `json:"guest"`
+	GuestRamResidentBytes *int64              `json:"guest_ram_resident_bytes"`
+	HostRssBytes          *int64              `json:"host_rss_bytes"`
+	ReleasedBytes         int64               `json:"released_bytes"`
+	ReportedBytes         int64               `json:"reported_bytes"`
+	Reporting             bool                `json:"reporting"`
+	TargetBytes           int64               `json:"target_bytes"`
 }
 
 // MemoryResultGuest is part of a result.
 type MemoryResultGuest struct {
-	AvailableBytes *float64 `json:"available_bytes"`
-	CachesBytes    *float64 `json:"caches_bytes"`
-	FreeBytes      *float64 `json:"free_bytes"`
-	TotalBytes     *float64 `json:"total_bytes"`
+	AvailableBytes *int64 `json:"available_bytes"`
+	CachesBytes    *int64 `json:"caches_bytes"`
+	FreeBytes      *int64 `json:"free_bytes"`
+	TotalBytes     *int64 `json:"total_bytes"`
 }
 
 // MemorySampleResult is part of a result.
 type MemorySampleResult struct {
 	Available bool                            `json:"available"`
 	Devices   []MemorySampleResultDevicesItem `json:"devices"`
-	HostBytes float64                         `json:"host_bytes"`
+	HostBytes int64                           `json:"host_bytes"`
 	Reason    *string                         `json:"reason,omitzero"`
 }
 
 // MemorySampleResultDevicesItem is part of a result.
 type MemorySampleResultDevicesItem struct {
-	FootprintBytes float64 `json:"footprint_bytes"`
-	Processes      float64 `json:"processes"`
-	UDID           string  `json:"udid"`
+	FootprintBytes int64  `json:"footprint_bytes"`
+	Processes      int64  `json:"processes"`
+	UDID           string `json:"udid"`
 }
 
 // MemoryWarningResult is part of a result.
 type MemoryWarningResult struct {
-	// One of "native".
-	BackendUsed string  `json:"backend_used"`
-	Note        *string `json:"note,omitzero"`
-	// One of "device".
-	Scope string `json:"scope"`
+	BackendUsed Backend                  `json:"backend_used"`
+	Note        *string                  `json:"note,omitzero"`
+	Scope       MemoryWarningResultScope `json:"scope"`
 }
 
 // MethodTraceResult is part of a result.
 type MethodTraceResult struct {
 	App                  string                         `json:"app"`
-	Calls                float64                        `json:"calls"`
-	ComposableCalls      float64                        `json:"composable_calls"`
+	Calls                int64                          `json:"calls"`
+	ComposableCalls      int64                          `json:"composable_calls"`
 	Composables          []TraceNode                    `json:"composables"`
-	ComposablesTruncated float64                        `json:"composables_truncated"`
-	DurationMs           float64                        `json:"duration_ms"`
+	ComposablesTruncated int64                          `json:"composables_truncated"`
+	DurationMs           int64                          `json:"duration_ms"`
 	Exact                bool                           `json:"exact"`
 	Framework            string                         `json:"framework"`
 	Limits               []string                       `json:"limits"`
 	Methods              []TraceNode                    `json:"methods"`
-	MethodsTruncated     float64                        `json:"methods_truncated"`
-	PID                  float64                        `json:"pid"`
+	MethodsTruncated     int64                          `json:"methods_truncated"`
+	PID                  int64                          `json:"pid"`
 	Platform             string                         `json:"platform"`
-	Records              float64                        `json:"records"`
+	Records              int64                          `json:"records"`
 	Source               string                         `json:"source"`
 	Threads              []MethodTraceResultThreadsItem `json:"threads"`
-	TraceBytes           float64                        `json:"trace_bytes"`
+	TraceBytes           int64                          `json:"trace_bytes"`
 }
 
 // MethodTraceResultThreadsItem is part of a result.
 type MethodTraceResultThreadsItem struct {
-	Calls float64 `json:"calls"`
-	ID    float64 `json:"id"`
-	Name  string  `json:"name"`
+	Calls int64  `json:"calls"`
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
 }
 
 // MicSourceResult is part of a result.
 type MicSourceResult struct {
-	BundleID   *string  `json:"bundle_id"`
-	DelayMs    *float64 `json:"delay_ms"`
-	DurationMs *float64 `json:"duration_ms"`
-	Gain       *float64 `json:"gain"`
-	HeardMs    *float64 `json:"heard_ms,omitzero"`
-	Hz         *float64 `json:"hz"`
-	Loop       *bool    `json:"loop"`
-	Note       string   `json:"note"`
-	Path       *string  `json:"path"`
-	// One of "off", "silence", "tone", "file".
-	Source string `json:"source"`
-	// One of "off", "waiting", "playing", "ended".
-	State *string `json:"state,omitzero"`
+	BundleID   *string               `json:"bundle_id"`
+	DelayMs    *int64                `json:"delay_ms"`
+	DurationMs *int64                `json:"duration_ms"`
+	Gain       *float64              `json:"gain"`
+	HeardMs    *int64                `json:"heard_ms,omitzero"`
+	Hz         *float64              `json:"hz"`
+	Loop       *bool                 `json:"loop"`
+	Note       string                `json:"note"`
+	Path       *string               `json:"path"`
+	Source     MicSourceResultSource `json:"source"`
+	State      *MicSourceResultState `json:"state,omitzero"`
 }
 
 // MotionTraceResult is part of a result.
 type MotionTraceResult struct {
-	DurationMs float64                        `json:"duration_ms"`
-	IntervalMs float64                        `json:"interval_ms"`
+	DurationMs int64                          `json:"duration_ms"`
+	IntervalMs int64                          `json:"interval_ms"`
 	Samples    []MotionTraceResultSamplesItem `json:"samples"`
 	Sensors    []string                       `json:"sensors"`
 }
 
 // MotionTraceResult2 is part of a result.
 type MotionTraceResult2 struct {
-	DurationMs float64  `json:"duration_ms"`
+	DurationMs int64    `json:"duration_ms"`
 	Restored   bool     `json:"restored"`
-	Samples    float64  `json:"samples"`
+	Samples    int64    `json:"samples"`
 	Sensors    []string `json:"sensors"`
 }
 
 // MotionTraceResultSamplesItem is part of a result.
 type MotionTraceResultSamplesItem struct {
 	Sensor string    `json:"sensor"`
-	TMs    float64   `json:"t_ms"`
+	TMs    int64     `json:"t_ms"`
 	Values []float64 `json:"values"`
 }
 
 // MultiTouchResult is part of a result.
 type MultiTouchResult struct {
 	FingerSpacing float64        `json:"finger_spacing"`
-	Fingers       float64        `json:"fingers"`
+	Fingers       int64          `json:"fingers"`
 	SystemAlerts  map[string]any `json:"system_alerts,omitzero"`
 	Warning       *string        `json:"warning,omitzero"`
 }
@@ -4015,20 +4093,20 @@ type NavGraphResult struct {
 // NavGraphResultScreensItem is part of a result.
 type NavGraphResultScreensItem struct {
 	Activity    *string `json:"activity"`
-	FirstSeenMs float64 `json:"first_seen_ms"`
+	FirstSeenMs int64   `json:"first_seen_ms"`
 	ID          string  `json:"id"`
-	LastSeenMs  float64 `json:"last_seen_ms"`
+	LastSeenMs  int64   `json:"last_seen_ms"`
 	Source      string  `json:"source"`
-	Visits      float64 `json:"visits"`
+	Visits      int64   `json:"visits"`
 }
 
 // NavGraphResultTransitionsItem is part of a result.
 type NavGraphResultTransitionsItem struct {
-	Count      float64        `json:"count"`
-	Failures   float64        `json:"failures"`
+	Count      int64          `json:"count"`
+	Failures   int64          `json:"failures"`
 	From       string         `json:"from"`
-	ID         float64        `json:"id"`
-	LastSeenMs float64        `json:"last_seen_ms"`
+	ID         int64          `json:"id"`
+	LastSeenMs int64          `json:"last_seen_ms"`
 	Method     string         `json:"method"`
 	Params     map[string]any `json:"params"`
 	Replayable bool           `json:"replayable"`
@@ -4038,30 +4116,29 @@ type NavGraphResultTransitionsItem struct {
 // NavigateToResult is part of a result.
 type NavigateToResult struct {
 	Current    *string  `json:"current"`
-	DurationMs float64  `json:"duration_ms"`
+	DurationMs int64    `json:"duration_ms"`
 	Error      *string  `json:"error,omitzero"`
 	Path       []string `json:"path"`
 	Reached    bool     `json:"reached"`
 	Screen     string   `json:"screen"`
-	Steps      float64  `json:"steps"`
+	Steps      int64    `json:"steps"`
 }
 
 // NetFail is part of a result.
 type NetFail struct {
-	DurationS *float64 `json:"duration_s,omitzero"`
-	Ended     bool     `json:"ended"`
-	Hits      float64  `json:"hits"`
-	Host      *string  `json:"host,omitzero"`
-	// One of "refused", "dns".
-	Kind  string   `json:"kind"`
-	Limit *float64 `json:"limit,omitzero"`
+	DurationS *float64    `json:"duration_s,omitzero"`
+	Ended     bool        `json:"ended"`
+	Hits      int64       `json:"hits"`
+	Host      *string     `json:"host,omitzero"`
+	Kind      NetFailKind `json:"kind"`
+	Limit     *int64      `json:"limit,omitzero"`
 }
 
 // NetworkBreakpointsResult is part of a result.
 type NetworkBreakpointsResult struct {
 	Inspecting bool    `json:"inspecting"`
 	Note       *string `json:"note,omitzero"`
-	Rules      float64 `json:"rules"`
+	Rules      int64   `json:"rules"`
 }
 
 // NetworkClearResult is part of a result.
@@ -4073,40 +4150,39 @@ type NetworkClearResult struct {
 
 // NetworkFlowsResult is part of a result.
 type NetworkFlowsResult struct {
-	Dropped  float64 `json:"dropped"`
-	FirstSeq float64 `json:"first_seq"`
-	Flows    []Flow  `json:"flows"`
-	NextSeq  float64 `json:"next_seq"`
-	Note     *string `json:"note,omitzero"`
-	// One of "dropped", "not_yet".
-	SeqStatus *string `json:"seq_status,omitzero"`
+	Dropped   int64                        `json:"dropped"`
+	FirstSeq  int64                        `json:"first_seq"`
+	Flows     []Flow                       `json:"flows"`
+	NextSeq   int64                        `json:"next_seq"`
+	Note      *string                      `json:"note,omitzero"`
+	SeqStatus *NetworkFlowsResultSeqStatus `json:"seq_status,omitzero"`
 }
 
 // NetworkHarResult is part of a result.
 type NetworkHarResult struct {
 	Bodies          bool    `json:"bodies"`
-	BodiesDropped   float64 `json:"bodies_dropped"`
-	BodiesTruncated float64 `json:"bodies_truncated"`
-	Bytes           float64 `json:"bytes"`
-	Entries         float64 `json:"entries"`
-	FlowsDropped    float64 `json:"flows_dropped"`
-	HeadersDropped  float64 `json:"headers_dropped"`
+	BodiesDropped   int64   `json:"bodies_dropped"`
+	BodiesTruncated int64   `json:"bodies_truncated"`
+	Bytes           int64   `json:"bytes"`
+	Entries         int64   `json:"entries"`
+	FlowsDropped    int64   `json:"flows_dropped"`
+	HeadersDropped  int64   `json:"headers_dropped"`
 	Note            *string `json:"note,omitzero"`
 	Path            string  `json:"path"`
 	Reveal          bool    `json:"reveal"`
-	TunnelsSkipped  float64 `json:"tunnels_skipped"`
+	TunnelsSkipped  int64   `json:"tunnels_skipped"`
 }
 
 // NetworkInspectResult is part of a result.
 type NetworkInspectResult struct {
-	BodyLimit     *float64                `json:"body_limit,omitzero"`
+	BodyLimit     *int64                  `json:"body_limit,omitzero"`
 	Ca            *NetworkInspectResultCa `json:"ca,omitzero"`
 	CaRemoved     *bool                   `json:"ca_removed,omitzero"`
 	GuestProxy    *string                 `json:"guest_proxy,omitzero"`
 	Inspecting    bool                    `json:"inspecting"`
 	Note          *string                 `json:"note,omitzero"`
 	ProxyCleared  *bool                   `json:"proxy_cleared,omitzero"`
-	ProxyPort     *float64                `json:"proxy_port,omitzero"`
+	ProxyPort     *int64                  `json:"proxy_port,omitzero"`
 	Recovered     *bool                   `json:"recovered,omitzero"`
 	Trust         *string                 `json:"trust,omitzero"`
 	TrustNote     *string                 `json:"trust_note,omitzero"`
@@ -4115,11 +4191,11 @@ type NetworkInspectResult struct {
 
 // NetworkInspectResultCa is part of a result.
 type NetworkInspectResultCa struct {
-	Certificate string  `json:"certificate"`
-	Label       string  `json:"label"`
-	NotAfter    float64 `json:"not_after"`
-	Sha256      string  `json:"sha256"`
-	Subject     string  `json:"subject"`
+	Certificate string `json:"certificate"`
+	Label       string `json:"label"`
+	NotAfter    int64  `json:"not_after"`
+	Sha256      string `json:"sha256"`
+	Subject     string `json:"subject"`
 }
 
 // NetworkMockResult is part of a result.
@@ -4127,7 +4203,7 @@ type NetworkMockResult struct {
 	File       *string `json:"file"`
 	Inspecting bool    `json:"inspecting"`
 	Note       *string `json:"note,omitzero"`
-	Rules      float64 `json:"rules"`
+	Rules      int64   `json:"rules"`
 }
 
 // NetworkMocksResult is part of a result.
@@ -4141,9 +4217,9 @@ type NetworkMocksResult struct {
 
 // NetworkMocksResultHitsItem is part of a result.
 type NetworkMocksResultHitsItem struct {
-	Ended bool    `json:"ended"`
-	Hits  float64 `json:"hits"`
-	ID    string  `json:"id"`
+	Ended bool   `json:"ended"`
+	Hits  int64  `json:"hits"`
+	ID    string `json:"id"`
 }
 
 // NetworkPausedResult is part of a result.
@@ -4155,67 +4231,64 @@ type NetworkPausedResult struct {
 
 // NetworkPausedResultPausedItem is part of a result.
 type NetworkPausedResultPausedItem struct {
-	Breakpoint      string     `json:"breakpoint"`
-	HeldMs          float64    `json:"held_ms"`
-	Host            string     `json:"host"`
-	ID              string     `json:"id"`
-	Method          string     `json:"method"`
-	Path            string     `json:"path"`
-	RemainingMs     float64    `json:"remaining_ms"`
-	RequestHeaders  [][]string `json:"request_headers"`
-	ResponseHeaders [][]string `json:"response_headers,omitzero"`
-	// One of "request", "response".
-	Stage     string   `json:"stage"`
-	StartedMs float64  `json:"started_ms"`
-	Status    *float64 `json:"status,omitzero"`
-	TimeoutMs float64  `json:"timeout_ms"`
+	Breakpoint      string                             `json:"breakpoint"`
+	HeldMs          int64                              `json:"held_ms"`
+	Host            string                             `json:"host"`
+	ID              string                             `json:"id"`
+	Method          string                             `json:"method"`
+	Path            string                             `json:"path"`
+	RemainingMs     int64                              `json:"remaining_ms"`
+	RequestHeaders  [][]string                         `json:"request_headers"`
+	ResponseHeaders [][]string                         `json:"response_headers,omitzero"`
+	Stage           NetworkPausedResultPausedItemStage `json:"stage"`
+	StartedMs       int64                              `json:"started_ms"`
+	Status          *int64                             `json:"status,omitzero"`
+	TimeoutMs       int64                              `json:"timeout_ms"`
 }
 
 // NetworkReleaseResult is part of a result.
 type NetworkReleaseResult struct {
-	Breakpoint string  `json:"breakpoint"`
-	Edited     bool    `json:"edited"`
-	HeldMs     float64 `json:"held_ms"`
-	Released   string  `json:"released"`
-	// One of "request", "response".
-	Stage string `json:"stage"`
+	Breakpoint string                    `json:"breakpoint"`
+	Edited     bool                      `json:"edited"`
+	HeldMs     int64                     `json:"held_ms"`
+	Released   string                    `json:"released"`
+	Stage      NetworkReleaseResultStage `json:"stage"`
 }
 
 // NetworkReplayResult is part of a result.
 type NetworkReplayResult struct {
 	ContentType      *string    `json:"content_type"`
 	Error            *string    `json:"error"`
-	Flow             float64    `json:"flow"`
+	Flow             int64      `json:"flow"`
 	Method           string     `json:"method"`
-	Millis           float64    `json:"millis"`
-	NewFlow          *float64   `json:"new_flow"`
+	Millis           int64      `json:"millis"`
+	NewFlow          *int64     `json:"new_flow"`
 	Outcome          string     `json:"outcome"`
 	Protocol         string     `json:"protocol"`
-	RequestBodySize  float64    `json:"request_body_size"`
+	RequestBodySize  int64      `json:"request_body_size"`
 	ResponseBody     *Body      `json:"response_body"`
-	ResponseBodySize *float64   `json:"response_body_size"`
+	ResponseBodySize *int64     `json:"response_body_size"`
 	ResponseHeaders  [][]string `json:"response_headers"`
-	Status           *float64   `json:"status"`
+	Status           *int64     `json:"status"`
 	StatusText       *string    `json:"status_text"`
-	TrailersDropped  float64    `json:"trailers_dropped"`
-	TtfbMs           *float64   `json:"ttfb_ms"`
+	TrailersDropped  int64      `json:"trailers_dropped"`
+	TtfbMs           *int64     `json:"ttfb_ms"`
 	URL              string     `json:"url"`
 }
 
 // NetworkShapeResult is part of a result.
 type NetworkShapeResult struct {
-	BootInjected *bool    `json:"boot_injected,omitzero"`
-	Commands     []string `json:"commands,omitzero"`
-	DNSFlushed   *bool    `json:"dns_flushed,omitzero"`
-	Fail         *NetFail `json:"fail,omitzero"`
-	// One of "none", "launchd", "boot".
-	InjectMode     string   `json:"inject_mode"`
-	Injected       bool     `json:"injected"`
-	Profile        Shape    `json:"profile"`
-	ProfilePath    *string  `json:"profile_path,omitzero"`
-	ProxyPort      *float64 `json:"proxy_port"`
-	RebootRequired *bool    `json:"reboot_required,omitzero"`
-	Warnings       []string `json:"warnings,omitzero"`
+	BootInjected   *bool                        `json:"boot_injected,omitzero"`
+	Commands       []string                     `json:"commands,omitzero"`
+	DNSFlushed     *bool                        `json:"dns_flushed,omitzero"`
+	Fail           *NetFail                     `json:"fail,omitzero"`
+	InjectMode     NetworkShapeResultInjectMode `json:"inject_mode"`
+	Injected       bool                         `json:"injected"`
+	Profile        Shape                        `json:"profile"`
+	ProfilePath    *string                      `json:"profile_path,omitzero"`
+	ProxyPort      *int64                       `json:"proxy_port"`
+	RebootRequired *bool                        `json:"reboot_required,omitzero"`
+	Warnings       []string                     `json:"warnings,omitzero"`
 }
 
 // NetworkStateResult is part of a result.
@@ -4223,86 +4296,90 @@ type NetworkStateResult struct {
 	BootInjected  bool                     `json:"boot_injected"`
 	Fail          *NetFail                 `json:"fail,omitzero"`
 	Injected      bool                     `json:"injected"`
-	InspectedBy   *float64                 `json:"inspected_by,omitzero"`
+	InspectedBy   *int64                   `json:"inspected_by,omitzero"`
 	Inspecting    *bool                    `json:"inspecting,omitzero"`
 	NetworkStatus []string                 `json:"network_status,omitzero"`
 	Pinned        []string                 `json:"pinned,omitzero"`
 	Profile       Shape                    `json:"profile"`
-	ProxyPort     *float64                 `json:"proxy_port"`
+	ProxyPort     *int64                   `json:"proxy_port"`
 	Stale         *NetworkStateResultStale `json:"stale,omitzero"`
 	TrustNote     *string                  `json:"trust_note,omitzero"`
 }
 
 // NetworkStateResultStale is part of a result.
 type NetworkStateResultStale struct {
-	CaSha256   []string `json:"ca_sha256,omitzero"`
-	GuestProxy *string  `json:"guest_proxy,omitzero"`
-	Note       string   `json:"note"`
-	PID        *float64 `json:"pid,omitzero"`
-	ProxyPort  *float64 `json:"proxy_port,omitzero"`
-	SinceMs    *float64 `json:"since_ms,omitzero"`
-	Trusted    *bool    `json:"trusted,omitzero"`
+	CaSha256 []string `json:"ca_sha256,omitzero"`
+	// Nil is null or absent: both mean no value.
+	GuestProxy *string `json:"guest_proxy,omitzero"`
+	Note       string  `json:"note"`
+	PID        *int64  `json:"pid,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ProxyPort *int64 `json:"proxy_port,omitzero"`
+	SinceMs   *int64 `json:"since_ms,omitzero"`
+	Trusted   *bool  `json:"trusted,omitzero"`
 }
 
 // NetworkStatsResult is part of a result.
 type NetworkStatsResult struct {
-	AvgMs     *float64                      `json:"avg_ms"`
-	BytesDown float64                       `json:"bytes_down"`
-	BytesUp   float64                       `json:"bytes_up"`
-	Dropped   float64                       `json:"dropped"`
+	AvgMs     *int64                        `json:"avg_ms"`
+	BytesDown int64                         `json:"bytes_down"`
+	BytesUp   int64                         `json:"bytes_up"`
+	Dropped   int64                         `json:"dropped"`
 	ErrorRate float64                       `json:"error_rate"`
-	Errors    float64                       `json:"errors"`
+	Errors    int64                         `json:"errors"`
 	Hosts     []NetworkStatsResultHostsItem `json:"hosts"`
-	NextSeq   float64                       `json:"next_seq"`
-	P50Ms     *float64                      `json:"p50_ms"`
-	P95Ms     *float64                      `json:"p95_ms"`
-	Requests  float64                       `json:"requests"`
+	NextSeq   int64                         `json:"next_seq"`
+	P50Ms     *int64                        `json:"p50_ms"`
+	P95Ms     *int64                        `json:"p95_ms"`
+	Requests  int64                         `json:"requests"`
 }
 
 // NetworkStatsResultHostsItem is part of a result.
 type NetworkStatsResultHostsItem struct {
-	AvgMs     *float64                                   `json:"avg_ms"`
-	BytesDown float64                                    `json:"bytes_down"`
-	BytesUp   float64                                    `json:"bytes_up"`
+	AvgMs     *int64                                     `json:"avg_ms"`
+	BytesDown int64                                      `json:"bytes_down"`
+	BytesUp   int64                                      `json:"bytes_up"`
 	Endpoints []NetworkStatsResultHostsItemEndpointsItem `json:"endpoints"`
 	ErrorRate float64                                    `json:"error_rate"`
-	Errors    float64                                    `json:"errors"`
+	Errors    int64                                      `json:"errors"`
 	Host      string                                     `json:"host"`
-	P50Ms     *float64                                   `json:"p50_ms"`
-	P95Ms     *float64                                   `json:"p95_ms"`
-	Port      float64                                    `json:"port"`
-	Requests  float64                                    `json:"requests"`
+	P50Ms     *int64                                     `json:"p50_ms"`
+	P95Ms     *int64                                     `json:"p95_ms"`
+	Port      int64                                      `json:"port"`
+	Requests  int64                                      `json:"requests"`
 	Scheme    *string                                    `json:"scheme"`
 }
 
 // NetworkStatsResultHostsItemEndpointsItem is part of a result.
 type NetworkStatsResultHostsItemEndpointsItem struct {
-	AvgMs     *float64 `json:"avg_ms"`
-	BytesDown float64  `json:"bytes_down"`
-	BytesUp   float64  `json:"bytes_up"`
-	ErrorRate float64  `json:"error_rate"`
-	Errors    float64  `json:"errors"`
-	Method    string   `json:"method"`
-	P50Ms     *float64 `json:"p50_ms"`
-	P95Ms     *float64 `json:"p95_ms"`
-	Path      *string  `json:"path"`
-	Requests  float64  `json:"requests"`
+	AvgMs     *int64  `json:"avg_ms"`
+	BytesDown int64   `json:"bytes_down"`
+	BytesUp   int64   `json:"bytes_up"`
+	ErrorRate float64 `json:"error_rate"`
+	Errors    int64   `json:"errors"`
+	Method    string  `json:"method"`
+	P50Ms     *int64  `json:"p50_ms"`
+	P95Ms     *int64  `json:"p95_ms"`
+	Path      *string `json:"path"`
+	Requests  int64   `json:"requests"`
 }
 
 // NotificationPolicyResult is part of a result.
 type NotificationPolicyResult struct {
-	// One of "native", "stock".
-	BackendUsed          string                                 `json:"backend_used"`
-	BundleID             *string                                `json:"bundle_id,omitzero"`
-	Changes              []NotificationPolicyResultChangesItem  `json:"changes"`
-	Channels             []NotificationPolicyResultChannelsItem `json:"channels,omitzero"`
-	ChannelsError        *string                                `json:"channels_error,omitzero"`
-	DndAccess            []string                               `json:"dnd_access"`
-	FallbackReason       *string                                `json:"fallback_reason,omitzero"`
-	Importance           *string                                `json:"importance,omitzero"`
-	Listeners            []string                               `json:"listeners"`
-	NotificationsEnabled *bool                                  `json:"notifications_enabled,omitzero"`
-	NotificationsError   *string                                `json:"notifications_error,omitzero"`
+	BackendUsed Backend                               `json:"backend_used"`
+	BundleID    *string                               `json:"bundle_id,omitzero"`
+	Changes     []NotificationPolicyResultChangesItem `json:"changes"`
+	// Nil is null or absent: both mean no value.
+	Channels       []NotificationPolicyResultChannelsItem `json:"channels,omitzero"`
+	ChannelsError  *string                                `json:"channels_error,omitzero"`
+	DndAccess      []string                               `json:"dnd_access"`
+	FallbackReason *string                                `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Importance *string  `json:"importance,omitzero"`
+	Listeners  []string `json:"listeners"`
+	// Nil is null or absent: both mean no value.
+	NotificationsEnabled *bool   `json:"notifications_enabled,omitzero"`
+	NotificationsError   *string `json:"notifications_error,omitzero"`
 }
 
 // NotificationPolicyResultChangesItem is part of a result.
@@ -4316,15 +4393,14 @@ type NotificationPolicyResultChangesItem struct {
 
 // NotificationPolicyResultChannelsItem is part of a result.
 type NotificationPolicyResultChannelsItem struct {
-	ID         string   `json:"id"`
-	Importance *float64 `json:"importance"`
-	Name       *string  `json:"name"`
+	ID         string  `json:"id"`
+	Importance *int64  `json:"importance"`
+	Name       *string `json:"name"`
 }
 
 // NotificationPostResult is part of a result.
 type NotificationPostResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                             `json:"backend_used"`
+	BackendUsed    Backend                            `json:"backend_used"`
 	FallbackReason *string                            `json:"fallback_reason,omitzero"`
 	Notification   NotificationPostResultNotification `json:"notification"`
 	Tag            string                             `json:"tag"`
@@ -4332,13 +4408,11 @@ type NotificationPostResult struct {
 
 // NotificationPostResult2 is part of a result.
 type NotificationPostResult2 struct {
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
-	BundleID       string  `json:"bundle_id"`
-	FallbackReason *string `json:"fallback_reason,omitzero"`
-	Note           string  `json:"note"`
-	// One of "push".
-	Via string `json:"via"`
+	BackendUsed    Backend                    `json:"backend_used"`
+	BundleID       string                     `json:"bundle_id"`
+	FallbackReason *string                    `json:"fallback_reason,omitzero"`
+	Note           string                     `json:"note"`
+	Via            NotificationPostResult2Via `json:"via"`
 }
 
 // NotificationPostResultNotification is part of a result.
@@ -4351,18 +4425,18 @@ type NotificationPostResultNotification struct {
 	ConversationTitle *string                                         `json:"conversation_title"`
 	Entries           []NotificationPostResultNotificationEntriesItem `json:"entries"`
 	GroupSummary      bool                                            `json:"group_summary"`
-	ID                float64                                         `json:"id"`
-	Importance        *float64                                        `json:"importance"`
+	ID                int64                                           `json:"id"`
+	Importance        *int64                                          `json:"importance"`
 	Key               string                                          `json:"key"`
 	Lines             []string                                        `json:"lines"`
 	Ongoing           bool                                            `json:"ongoing"`
 	Picture           bool                                            `json:"picture"`
-	PostedMs          *float64                                        `json:"posted_ms"`
+	PostedMs          *int64                                          `json:"posted_ms"`
 	SubText           *string                                         `json:"sub_text"`
 	Tag               *string                                         `json:"tag"`
 	Text              *string                                         `json:"text"`
 	Title             *string                                         `json:"title"`
-	UpdatedMs         *float64                                        `json:"updated_ms"`
+	UpdatedMs         *int64                                          `json:"updated_ms"`
 }
 
 // NotificationPostResultNotificationEntriesItem is part of a result.
@@ -4373,41 +4447,35 @@ type NotificationPostResultNotificationEntriesItem struct {
 
 // NotificationResult is part of a result.
 type NotificationResult struct {
-	Absent *bool `json:"absent,omitzero"`
-	// One of "find", "wait", "tap", "dismiss", "reply", "clear_all".
-	Action string `json:"action"`
-	// One of "native", "stock".
-	BackendUsed    *string          `json:"backend_used,omitzero"`
-	Button         *string          `json:"button,omitzero"`
-	Cleared        []map[string]any `json:"cleared,omitzero"`
-	Cursor         *string          `json:"cursor,omitzero"`
-	FallbackReason *string          `json:"fallback_reason,omitzero"`
-	Kept           *float64         `json:"kept,omitzero"`
-	Locked         *bool            `json:"locked,omitzero"`
-	Notification   map[string]any   `json:"notification,omitzero"`
-	// One of "store", "screen".
-	Source   *string `json:"source,omitzero"`
-	WaitedMs float64 `json:"waited_ms"`
-	Warning  *string `json:"warning,omitzero"`
+	Absent         *bool                     `json:"absent,omitzero"`
+	Action         NotificationResultAction  `json:"action"`
+	BackendUsed    *Backend                  `json:"backend_used,omitzero"`
+	Button         *string                   `json:"button,omitzero"`
+	Cleared        []map[string]any          `json:"cleared,omitzero"`
+	Cursor         *string                   `json:"cursor,omitzero"`
+	FallbackReason *string                   `json:"fallback_reason,omitzero"`
+	Kept           *int64                    `json:"kept,omitzero"`
+	Locked         *bool                     `json:"locked,omitzero"`
+	Notification   map[string]any            `json:"notification,omitzero"`
+	Source         *NotificationResultSource `json:"source,omitzero"`
+	WaitedMs       int64                     `json:"waited_ms"`
+	Warning        *string                   `json:"warning,omitzero"`
 }
 
 // NotificationsResult is part of a result.
 type NotificationsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                                 `json:"backend_used"`
-	Count          float64                                `json:"count"`
+	BackendUsed    Backend                                `json:"backend_used"`
+	Count          int64                                  `json:"count"`
 	FallbackReason *string                                `json:"fallback_reason,omitzero"`
 	Notifications  []NotificationsResultNotificationsItem `json:"notifications"`
 }
 
 // NotificationsResult2 is part of a result.
 type NotificationsResult2 struct {
-	// One of "native".
-	BackendUsed   string                                  `json:"backend_used"`
-	Count         float64                                 `json:"count"`
+	BackendUsed   Backend                                 `json:"backend_used"`
+	Count         int64                                   `json:"count"`
 	Notifications []NotificationsResult2NotificationsItem `json:"notifications"`
-	// One of "store".
-	Source string `json:"source"`
+	Source        NotificationsResult2Source              `json:"source"`
 }
 
 // NotificationsResult2NotificationsItem is part of a result.
@@ -4416,24 +4484,22 @@ type NotificationsResult2NotificationsItem struct {
 	BundleID   string  `json:"bundle_id"`
 	Identifier string  `json:"identifier"`
 	Key        string  `json:"key"`
-	PostedMs   float64 `json:"posted_ms"`
+	PostedMs   int64   `json:"posted_ms"`
 	Subtitle   *string `json:"subtitle"`
 	Text       *string `json:"text"`
 	Thread     *string `json:"thread"`
 	Title      *string `json:"title"`
-	UpdatedMs  float64 `json:"updated_ms"`
+	UpdatedMs  int64   `json:"updated_ms"`
 }
 
 // NotificationsResult3 is part of a result.
 type NotificationsResult3 struct {
-	// One of "native".
-	BackendUsed    *string                                 `json:"backend_used,omitzero"`
-	Count          float64                                 `json:"count"`
+	BackendUsed    *Backend                                `json:"backend_used,omitzero"`
+	Count          int64                                   `json:"count"`
 	FallbackReason *string                                 `json:"fallback_reason,omitzero"`
 	Notifications  []NotificationsResult3NotificationsItem `json:"notifications"`
-	// One of "screen".
-	Source  string  `json:"source"`
-	Warning *string `json:"warning,omitzero"`
+	Source         NotificationsResult3Source              `json:"source"`
+	Warning        *string                                 `json:"warning,omitzero"`
 }
 
 // NotificationsResult3NotificationsItem is part of a result.
@@ -4455,18 +4521,18 @@ type NotificationsResultNotificationsItem struct {
 	ConversationTitle *string                                           `json:"conversation_title"`
 	Entries           []NotificationsResultNotificationsItemEntriesItem `json:"entries"`
 	GroupSummary      bool                                              `json:"group_summary"`
-	ID                float64                                           `json:"id"`
-	Importance        *float64                                          `json:"importance"`
+	ID                int64                                             `json:"id"`
+	Importance        *int64                                            `json:"importance"`
 	Key               string                                            `json:"key"`
 	Lines             []string                                          `json:"lines"`
 	Ongoing           bool                                              `json:"ongoing"`
 	Picture           bool                                              `json:"picture"`
-	PostedMs          *float64                                          `json:"posted_ms"`
+	PostedMs          *int64                                            `json:"posted_ms"`
 	SubText           *string                                           `json:"sub_text"`
 	Tag               *string                                           `json:"tag"`
 	Text              *string                                           `json:"text"`
 	Title             *string                                           `json:"title"`
-	UpdatedMs         *float64                                          `json:"updated_ms"`
+	UpdatedMs         *int64                                            `json:"updated_ms"`
 }
 
 // NotificationsResultNotificationsItemEntriesItem is part of a result.
@@ -4477,9 +4543,8 @@ type NotificationsResultNotificationsItemEntriesItem struct {
 
 // NotificationsWatchResult is part of a result.
 type NotificationsWatchResult struct {
-	Added []NotificationsWatchResultAddedItem `json:"added"`
-	// One of "native", "stock".
-	BackendUsed    string                                `json:"backend_used"`
+	Added          []NotificationsWatchResultAddedItem   `json:"added"`
+	BackendUsed    Backend                               `json:"backend_used"`
 	Cursor         string                                `json:"cursor"`
 	FallbackReason *string                               `json:"fallback_reason,omitzero"`
 	Removed        []NotificationsWatchResultRemovedItem `json:"removed"`
@@ -4487,13 +4552,11 @@ type NotificationsWatchResult struct {
 
 // NotificationsWatchResult2 is part of a result.
 type NotificationsWatchResult2 struct {
-	Added []NotificationsWatchResult2AddedItem `json:"added"`
-	// One of "native".
-	BackendUsed string                                 `json:"backend_used"`
+	Added       []NotificationsWatchResult2AddedItem   `json:"added"`
+	BackendUsed Backend                                `json:"backend_used"`
 	Cursor      string                                 `json:"cursor"`
 	Removed     []NotificationsWatchResult2RemovedItem `json:"removed"`
-	// One of "store".
-	Source string `json:"source"`
+	Source      NotificationsWatchResult2Source        `json:"source"`
 }
 
 // NotificationsWatchResult2AddedItem is part of a result.
@@ -4503,12 +4566,12 @@ type NotificationsWatchResult2AddedItem struct {
 	BundleID   string  `json:"bundle_id"`
 	Identifier string  `json:"identifier"`
 	Key        string  `json:"key"`
-	PostedMs   float64 `json:"posted_ms"`
+	PostedMs   int64   `json:"posted_ms"`
 	Subtitle   *string `json:"subtitle"`
 	Text       *string `json:"text"`
 	Thread     *string `json:"thread"`
 	Title      *string `json:"title"`
-	UpdatedMs  float64 `json:"updated_ms"`
+	UpdatedMs  int64   `json:"updated_ms"`
 }
 
 // NotificationsWatchResult2RemovedItem is part of a result.
@@ -4528,18 +4591,18 @@ type NotificationsWatchResultAddedItem struct {
 	ConversationTitle *string                                        `json:"conversation_title"`
 	Entries           []NotificationsWatchResultAddedItemEntriesItem `json:"entries"`
 	GroupSummary      bool                                           `json:"group_summary"`
-	ID                float64                                        `json:"id"`
-	Importance        *float64                                       `json:"importance"`
+	ID                int64                                          `json:"id"`
+	Importance        *int64                                         `json:"importance"`
 	Key               string                                         `json:"key"`
 	Lines             []string                                       `json:"lines"`
 	Ongoing           bool                                           `json:"ongoing"`
 	Picture           bool                                           `json:"picture"`
-	PostedMs          *float64                                       `json:"posted_ms"`
+	PostedMs          *int64                                         `json:"posted_ms"`
 	SubText           *string                                        `json:"sub_text"`
 	Tag               *string                                        `json:"tag"`
 	Text              *string                                        `json:"text"`
 	Title             *string                                        `json:"title"`
-	UpdatedMs         *float64                                       `json:"updated_ms"`
+	UpdatedMs         *int64                                         `json:"updated_ms"`
 }
 
 // NotificationsWatchResultAddedItemEntriesItem is part of a result.
@@ -4556,27 +4619,27 @@ type NotificationsWatchResultRemovedItem struct {
 
 // NotifyResult is part of a result.
 type NotifyResult struct {
-	// One of "native".
-	BackendUsed string   `json:"backend_used"`
+	BackendUsed Backend  `json:"backend_used"`
 	Name        string   `json:"name"`
 	State       *float64 `json:"state"`
 }
 
 // ObserveResult is part of a result.
 type ObserveResult struct {
-	A11yFocus  *ObserveResultA11yFocus `json:"a11y_focus,omitzero"`
-	Automation *bool                   `json:"automation,omitzero"`
-	// One of "native", "stock".
-	BackendUsed        string                           `json:"backend_used"`
-	CapturedNs         float64                          `json:"captured_ns"`
-	Covered            []ObserveResultCoveredItem       `json:"covered,omitzero"`
-	CoveredOmitted     *float64                         `json:"covered_omitted,omitzero"`
-	Device             string                           `json:"device"`
-	DeviceUptimeMs     float64                          `json:"device_uptime_ms"`
-	Displays           []map[string]any                 `json:"displays"`
-	Epoch              string                           `json:"epoch"`
-	Errors             []ObserveResultErrorsItem        `json:"errors,omitzero"`
-	Focus              map[string]any                   `json:"focus"`
+	// Nil is null or absent: both mean no value.
+	A11yFocus      *ObserveResultA11yFocus    `json:"a11y_focus,omitzero"`
+	Automation     *bool                      `json:"automation,omitzero"`
+	BackendUsed    Backend                    `json:"backend_used"`
+	CapturedNs     int64                      `json:"captured_ns"`
+	Covered        []ObserveResultCoveredItem `json:"covered,omitzero"`
+	CoveredOmitted *int64                     `json:"covered_omitted,omitzero"`
+	Device         string                     `json:"device"`
+	DeviceUptimeMs int64                      `json:"device_uptime_ms"`
+	Displays       []map[string]any           `json:"displays"`
+	Epoch          string                     `json:"epoch"`
+	Errors         []ObserveResultErrorsItem  `json:"errors,omitzero"`
+	Focus          *ObserveResultFocus        `json:"focus"`
+	// Nil is null or absent: both mean no value.
 	ForegroundActivity *string                          `json:"foreground_activity,omitzero"`
 	Frame              string                           `json:"frame"`
 	HiddenRegions      []ObserveResultHiddenRegionsItem `json:"hidden_regions,omitzero"`
@@ -4584,87 +4647,92 @@ type ObserveResult struct {
 	Keyboard           map[string]any                   `json:"keyboard,omitzero"`
 	OtherDisplays      []map[string]any                 `json:"other_displays,omitzero"`
 	Platform           string                           `json:"platform"`
-	PrimaryWindow      *ObserveResultPrimaryWindow      `json:"primary_window,omitzero"`
-	ReadMs             float64                          `json:"read_ms"`
-	Scope              *ObserveResultScope              `json:"scope,omitzero"`
-	ScreenIdentity     *ObserveResultScreenIdentity     `json:"screen_identity,omitzero"`
-	Screenshot         *ObserveResultScreenshot         `json:"screenshot,omitzero"`
-	Seq                float64                          `json:"seq"`
-	Source             string                           `json:"source"`
-	Sources            []string                         `json:"sources,omitzero"`
-	Suggestions        []ObserveResultSuggestionsItem   `json:"suggestions,omitzero"`
-	Supplement         *ObserveResultSupplement         `json:"supplement,omitzero"`
-	Truncation         []string                         `json:"truncation,omitzero"`
-	View               *ObserveResultView               `json:"view,omitzero"`
-	WindowState        *ObserveResultWindowState        `json:"window_state,omitzero"`
-	Windows            []ObserveResultWindowsItem       `json:"windows"`
-	Wire               float64                          `json:"wire"`
+	// Nil is null or absent: both mean no value.
+	PrimaryWindow *ObserveResultPrimaryWindow `json:"primary_window,omitzero"`
+	ReadMs        int64                       `json:"read_ms"`
+	Scope         *ObserveResultScope         `json:"scope,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ScreenIdentity *ObserveResultScreenIdentity   `json:"screen_identity,omitzero"`
+	Screenshot     *ObserveResultScreenshot       `json:"screenshot,omitzero"`
+	Seq            int64                          `json:"seq"`
+	Source         string                         `json:"source"`
+	Sources        []string                       `json:"sources,omitzero"`
+	Suggestions    []ObserveResultSuggestionsItem `json:"suggestions,omitzero"`
+	Supplement     *ObserveResultSupplement       `json:"supplement,omitzero"`
+	Truncation     []string                       `json:"truncation,omitzero"`
+	View           *ObserveResultView             `json:"view,omitzero"`
+	WindowState    *ObserveResultWindowState      `json:"window_state,omitzero"`
+	Windows        []ObserveResultWindowsItem     `json:"windows"`
+	Wire           int64                          `json:"wire"`
 }
 
 // ObserveResultA11yFocus is part of a result.
 type ObserveResultA11yFocus struct {
-	Node   string  `json:"node"`
-	Window float64 `json:"window"`
+	Node   string `json:"node"`
+	Window int64  `json:"window"`
 }
 
 // ObserveResultCoveredItem is part of a result.
 type ObserveResultCoveredItem struct {
-	Bounds       map[string]any             `json:"bounds"`
+	Bounds       Bounds                     `json:"bounds"`
 	By           ObserveResultCoveredItemBy `json:"by"`
 	Label        string                     `json:"label"`
 	Node         string                     `json:"node"`
 	Nodes        []map[string]any           `json:"nodes"`
-	NodesOmitted *float64                   `json:"nodes_omitted,omitzero"`
-	Window       float64                    `json:"window"`
+	NodesOmitted *int64                     `json:"nodes_omitted,omitzero"`
+	Window       int64                      `json:"window"`
 }
 
 // ObserveResultCoveredItemBy is part of a result.
 type ObserveResultCoveredItemBy struct {
-	Label  string  `json:"label"`
-	Node   string  `json:"node"`
-	Window float64 `json:"window"`
+	Label  string `json:"label"`
+	Node   string `json:"node"`
+	Window int64  `json:"window"`
 }
 
 // ObserveResultErrorsItem is part of a result.
 type ObserveResultErrorsItem struct {
 	App   *string `json:"app"`
 	Error string  `json:"error"`
-	PID   float64 `json:"pid"`
+	PID   *int64  `json:"pid"`
+}
+
+// ObserveResultFocus is part of a result.
+type ObserveResultFocus struct {
+	Node   string `json:"node"`
+	Window int64  `json:"window"`
 }
 
 // ObserveResultHiddenRegionsItem is part of a result.
 type ObserveResultHiddenRegionsItem struct {
-	AreaPercent float64        `json:"area_percent"`
-	Bounds      map[string]any `json:"bounds"`
-	Reason      string         `json:"reason"`
-	Window      float64        `json:"window"`
+	AreaPercent float64 `json:"area_percent"`
+	Bounds      Bounds  `json:"bounds"`
+	Reason      string  `json:"reason"`
+	Window      int64   `json:"window"`
 }
 
 // ObserveResultPrimaryWindow is part of a result.
 type ObserveResultPrimaryWindow struct {
 	App    *string `json:"app"`
-	Window float64 `json:"window"`
+	Window int64   `json:"window"`
 }
 
 // ObserveResultScope is part of a result.
 type ObserveResultScope struct {
 	App         *string        `json:"app,omitzero"`
 	Applied     []string       `json:"applied"`
-	NodesAfter  float64        `json:"nodes_after"`
-	NodesBefore float64        `json:"nodes_before"`
+	NodesAfter  int64          `json:"nodes_after"`
+	NodesBefore int64          `json:"nodes_before"`
 	Region      map[string]any `json:"region,omitzero"`
 }
 
 // ObserveResultScreenIdentity is part of a result.
 type ObserveResultScreenIdentity struct {
 	Components ObserveResultScreenIdentityComponents `json:"components"`
-	// One of "high", "medium", "low".
-	Confidence string `json:"confidence"`
-	Key        string `json:"key"`
-	// One of "android", "ios".
-	Platform string `json:"platform"`
-	// One of "heuristic", "sdk".
-	Source string `json:"source"`
+	Confidence ObserveResultScreenIdentityConfidence `json:"confidence"`
+	Key        string                                `json:"key"`
+	Platform   Platform                              `json:"platform"`
+	Source     ObserveResultScreenIdentitySource     `json:"source"`
 }
 
 // ObserveResultScreenIdentityComponents is part of a result.
@@ -4682,46 +4750,43 @@ type ObserveResultScreenIdentityComponents struct {
 
 // ObserveResultScreenshot is part of a result.
 type ObserveResultScreenshot struct {
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	CapturedNs     float64  `json:"captured_ns"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Height         float64  `json:"height"`
-	PNG            *string  `json:"png,omitzero"`
-	Seq            float64  `json:"seq"`
-	SkewMs         *float64 `json:"skew_ms"`
-	Width          float64  `json:"width"`
+	BackendUsed    *string `json:"backend_used,omitzero"`
+	CapturedNs     int64   `json:"captured_ns"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	Height         float64 `json:"height"`
+	PNG            *string `json:"png,omitzero"`
+	Seq            int64   `json:"seq"`
+	SkewMs         *int64  `json:"skew_ms"`
+	Width          float64 `json:"width"`
 }
 
 // ObserveResultSuggestionsItem is part of a result.
 type ObserveResultSuggestionsItem struct {
-	Confidence float64 `json:"confidence"`
-	Key        string  `json:"key"`
-	Label      *string `json:"label"`
-	// One of "tap", "swipe".
-	Method string         `json:"method"`
-	Params map[string]any `json:"params"`
-	// One of "input", "toggle", "scroll", "navigation", "action".
-	Type   string  `json:"type"`
-	Window float64 `json:"window"`
+	Confidence float64                            `json:"confidence"`
+	Key        string                             `json:"key"`
+	Label      *string                            `json:"label"`
+	Method     ObserveResultSuggestionsItemMethod `json:"method"`
+	Params     map[string]any                     `json:"params"`
+	Type       ObserveResultSuggestionsItemType   `json:"type"`
+	Window     int64                              `json:"window"`
 }
 
 // ObserveResultSupplement is part of a result.
 type ObserveResultSupplement struct {
-	Merged  bool     `json:"merged"`
-	Nodes   *float64 `json:"nodes,omitzero"`
-	Package *string  `json:"package,omitzero"`
-	Reason  *string  `json:"reason,omitzero"`
-	Source  *string  `json:"source,omitzero"`
-	Why     *string  `json:"why,omitzero"`
-	Window  *float64 `json:"window,omitzero"`
+	Merged  bool    `json:"merged"`
+	Nodes   *int64  `json:"nodes,omitzero"`
+	Package *string `json:"package,omitzero"`
+	Reason  *string `json:"reason,omitzero"`
+	Source  *string `json:"source,omitzero"`
+	Why     *string `json:"why,omitzero"`
+	Window  *int64  `json:"window,omitzero"`
 }
 
 // ObserveResultView is part of a result.
 type ObserveResultView struct {
-	API     *float64 `json:"api"`
-	Display float64  `json:"display"`
-	// One of "automobile", "raw".
-	Name string `json:"name"`
+	API     *int64                `json:"api"`
+	Display int64                 `json:"display"`
+	Name    ObserveResultViewName `json:"name"`
 }
 
 // ObserveResultWindowState is part of a result.
@@ -4732,16 +4797,17 @@ type ObserveResultWindowState struct {
 
 // ObserveResultWindowsItem is part of a result.
 type ObserveResultWindowsItem struct {
-	Active     bool           `json:"active"`
-	App        *string        `json:"app"`
-	Bounds     map[string]any `json:"bounds"`
-	Display    float64        `json:"display"`
+	Active bool `json:"active"`
+	// Nil is null or absent: both mean no value.
+	App        *string        `json:"app,omitzero"`
+	Bounds     Bounds         `json:"bounds"`
+	Display    int64          `json:"display"`
 	Focused    bool           `json:"focused"`
 	Hash       string         `json:"hash"`
-	ID         float64        `json:"id"`
+	ID         int64          `json:"id"`
 	Incomplete *string        `json:"incomplete,omitzero"`
 	Kind       string         `json:"kind"`
-	Layer      float64        `json:"layer"`
+	Layer      int64          `json:"layer"`
 	Root       map[string]any `json:"root"`
 }
 
@@ -4764,13 +4830,13 @@ type ParkResult struct {
 	Device       string   `json:"device"`
 	Errors       []string `json:"errors,omitzero"`
 	Frozen       *bool    `json:"frozen,omitzero"`
-	Gone         *float64 `json:"gone,omitzero"`
+	Gone         *int64   `json:"gone,omitzero"`
 	Note         *string  `json:"note,omitzero"`
-	Passes       *float64 `json:"passes,omitzero"`
-	Procs        *float64 `json:"procs,omitzero"`
+	Passes       *int64   `json:"passes,omitzero"`
+	Procs        *int64   `json:"procs,omitzero"`
 	SettleCheckS *float64 `json:"settle_check_s,omitzero"`
 	StopMs       float64  `json:"stop_ms"`
-	Stopped      *float64 `json:"stopped,omitzero"`
+	Stopped      *int64   `json:"stopped,omitzero"`
 }
 
 // Parked is part of a result.
@@ -4778,38 +4844,38 @@ type Parked struct {
 	Device  string   `json:"device"`
 	Errors  []string `json:"errors,omitzero"`
 	Frozen  *bool    `json:"frozen,omitzero"`
-	Gone    *float64 `json:"gone,omitzero"`
+	Gone    *int64   `json:"gone,omitzero"`
 	Note    *string  `json:"note,omitzero"`
-	Passes  *float64 `json:"passes,omitzero"`
-	Procs   *float64 `json:"procs,omitzero"`
+	Passes  *int64   `json:"passes,omitzero"`
+	Procs   *int64   `json:"procs,omitzero"`
 	StopMs  float64  `json:"stop_ms"`
-	Stopped *float64 `json:"stopped,omitzero"`
+	Stopped *int64   `json:"stopped,omitzero"`
 }
 
 // PerfBaselineResult is part of a result.
 type PerfBaselineResult struct {
 	App      *string                                   `json:"app,omitzero"`
-	Created  float64                                   `json:"created"`
+	Created  int64                                     `json:"created"`
 	Device   string                                    `json:"device"`
 	Expired  bool                                      `json:"expired"`
-	Expires  float64                                   `json:"expires"`
-	From     float64                                   `json:"from"`
+	Expires  int64                                     `json:"expires"`
+	From     int64                                     `json:"from"`
 	HostLoad *float64                                  `json:"host_load"`
 	Merged   *bool                                     `json:"merged,omitzero"`
 	Metrics  map[string]PerfBaselineResultMetricsValue `json:"metrics"`
 	Name     string                                    `json:"name"`
 	Notes    []string                                  `json:"notes,omitzero"`
 	Replaced *bool                                     `json:"replaced,omitzero"`
-	Runs     float64                                   `json:"runs"`
-	To       float64                                   `json:"to"`
-	Updated  float64                                   `json:"updated"`
+	Runs     int64                                     `json:"runs"`
+	To       int64                                     `json:"to"`
+	Updated  int64                                     `json:"updated"`
 	Weight   float64                                   `json:"weight"`
 }
 
 // PerfBaselineResultMetricsValue is part of a result.
 type PerfBaselineResultMetricsValue struct {
 	Exact   *bool              `json:"exact,omitzero"`
-	Samples float64            `json:"samples"`
+	Samples int64              `json:"samples"`
 	Spread  map[string]float64 `json:"spread"`
 	Stats   map[string]float64 `json:"stats"`
 	Unit    *string            `json:"unit,omitzero"`
@@ -4830,75 +4896,68 @@ type PerfBaselinesResult2 struct {
 // PerfBaselinesResultBaselinesItem is part of a result.
 type PerfBaselinesResultBaselinesItem struct {
 	App     *string  `json:"app"`
-	Created float64  `json:"created"`
+	Created int64    `json:"created"`
 	Device  string   `json:"device"`
 	Expired bool     `json:"expired"`
-	Expires float64  `json:"expires"`
-	From    float64  `json:"from"`
+	Expires int64    `json:"expires"`
+	From    int64    `json:"from"`
 	Metrics []string `json:"metrics"`
 	Name    string   `json:"name"`
-	Runs    float64  `json:"runs"`
-	To      float64  `json:"to"`
-	Updated float64  `json:"updated"`
+	Runs    int64    `json:"runs"`
+	To      int64    `json:"to"`
+	Updated int64    `json:"updated"`
 }
 
 // PerfCheckResult is part of a result.
 type PerfCheckResult struct {
-	App      *string               `json:"app"`
-	Baseline map[string]any        `json:"baseline"`
-	Counts   PerfCheckResultCounts `json:"counts"`
-	Device   string                `json:"device"`
-	// One of "error", "warning", "never".
-	FailOn     string   `json:"fail_on"`
-	FormFactor *string  `json:"form_factor"`
-	From       float64  `json:"from"`
-	HostLoad   *float64 `json:"host_load"`
-	// One of "window", "now".
-	HostLoadSource string   `json:"host_load_source"`
-	HostLoaded     bool     `json:"host_loaded"`
-	MaxHostLoad    float64  `json:"max_host_load"`
-	Notes          []string `json:"notes"`
-	Passed         bool     `json:"passed"`
-	// One of "ios", "android".
-	Platform    string                       `json:"platform"`
-	Record      map[string]any               `json:"record"`
-	RecordError *string                      `json:"record_error,omitzero"`
-	Results     []PerfCheckResultResultsItem `json:"results"`
-	To          float64                      `json:"to"`
-	// One of "pass", "fail", "not_evaluated".
-	Verdict string `json:"verdict"`
+	App            *string                       `json:"app"`
+	Baseline       map[string]any                `json:"baseline"`
+	Counts         PerfCheckResultCounts         `json:"counts"`
+	Device         string                        `json:"device"`
+	FailOn         PerfCheckResultFailOn         `json:"fail_on"`
+	FormFactor     *string                       `json:"form_factor"`
+	From           int64                         `json:"from"`
+	HostLoad       *float64                      `json:"host_load"`
+	HostLoadSource PerfCheckResultHostLoadSource `json:"host_load_source"`
+	HostLoaded     bool                          `json:"host_loaded"`
+	MaxHostLoad    float64                       `json:"max_host_load"`
+	Notes          []string                      `json:"notes"`
+	Passed         bool                          `json:"passed"`
+	Platform       Platform                      `json:"platform"`
+	Record         map[string]any                `json:"record"`
+	RecordError    *string                       `json:"record_error,omitzero"`
+	Results        []PerfCheckResultResultsItem  `json:"results"`
+	To             int64                         `json:"to"`
+	Verdict        PerfCheckResultVerdict        `json:"verdict"`
 }
 
 // PerfCheckResultCounts is part of a result.
 type PerfCheckResultCounts struct {
-	Fail         float64 `json:"fail"`
-	NotEvaluated float64 `json:"not_evaluated"`
-	Pass         float64 `json:"pass"`
-	Warn         float64 `json:"warn"`
+	Fail         int64 `json:"fail"`
+	NotEvaluated int64 `json:"not_evaluated"`
+	Pass         int64 `json:"pass"`
+	Warn         int64 `json:"warn"`
 }
 
 // PerfCheckResultResultsItem is part of a result.
 type PerfCheckResultResultsItem struct {
-	Baseline *float64 `json:"baseline"`
-	Delta    *float64 `json:"delta"`
-	DeltaPct *float64 `json:"delta_pct"`
-	Exact    bool     `json:"exact"`
-	Limit    *float64 `json:"limit"`
-	Metric   string   `json:"metric"`
-	Noise    *float64 `json:"noise"`
-	// One of "<=", "<", ">=", ">".
-	Op      string   `json:"op"`
-	Reason  *string  `json:"reason"`
-	Rule    string   `json:"rule"`
-	Samples float64  `json:"samples"`
-	Score   *float64 `json:"score"`
-	// One of "warning", "error".
-	Severity string   `json:"severity"`
-	Stat     string   `json:"stat"`
-	Unit     *string  `json:"unit"`
-	Value    *float64 `json:"value"`
-	// One of "pass", "warn", "fail", "not_evaluated".
-	Verdict string `json:"verdict"`
+	Baseline *float64                           `json:"baseline"`
+	Delta    *float64                           `json:"delta"`
+	DeltaPct *float64                           `json:"delta_pct"`
+	Exact    bool                               `json:"exact"`
+	Limit    *float64                           `json:"limit"`
+	Metric   string                             `json:"metric"`
+	Noise    *float64                           `json:"noise"`
+	Op       PerfCheckResultResultsItemOp       `json:"op"`
+	Reason   *string                            `json:"reason"`
+	Rule     string                             `json:"rule"`
+	Samples  int64                              `json:"samples"`
+	Score    *float64                           `json:"score"`
+	Severity PerfCheckResultResultsItemSeverity `json:"severity"`
+	Stat     string                             `json:"stat"`
+	Unit     *string                            `json:"unit"`
+	Value    *float64                           `json:"value"`
+	Verdict  PerfCheckResultResultsItemVerdict  `json:"verdict"`
 }
 
 // PerfMetricsResult is part of a result.
@@ -4913,7 +4972,7 @@ type PerfMetricsResult struct {
 type PerfMetricsResultDevicesItem struct {
 	Device  string                                    `json:"device"`
 	Metrics []PerfMetricsResultDevicesItemMetricsItem `json:"metrics"`
-	Records float64                                   `json:"records"`
+	Records int64                                     `json:"records"`
 }
 
 // PerfMetricsResultDevicesItemMetricsItem is part of a result.
@@ -4925,46 +4984,46 @@ type PerfMetricsResultDevicesItemMetricsItem struct {
 
 // PerfMetricsResultDevicesItemMetricsItemTiersItem is part of a result.
 type PerfMetricsResultDevicesItemMetricsItemTiersItem struct {
-	From   float64 `json:"from"`
-	Points float64 `json:"points"`
-	// One of "raw", "mid", "long".
-	Tier string  `json:"tier"`
-	To   float64 `json:"to"`
+	From   int64                                                `json:"from"`
+	Points int64                                                `json:"points"`
+	Tier   PerfMetricsResultDevicesItemMetricsItemTiersItemTier `json:"tier"`
+	To     int64                                                `json:"to"`
 }
 
 // PerfRecord is part of a result.
 type PerfRecord struct {
+	// Nil is null or absent: both mean no value.
 	App      *string `json:"app,omitzero"`
 	Artifact *string `json:"artifact,omitzero"`
-	Bytes    float64 `json:"bytes"`
+	Bytes    int64   `json:"bytes"`
 	Device   string  `json:"device"`
 	Dir      *string `json:"dir,omitzero"`
 	Format   string  `json:"format"`
 	ID       string  `json:"id"`
 	Kind     string  `json:"kind"`
-	OpenWith *string `json:"open_with,omitzero"`
-	Path     string  `json:"path"`
-	// One of "ios", "android".
-	Platform    string  `json:"platform"`
-	Summary     any     `json:"summary,omitzero"`
-	T0          float64 `json:"t0"`
-	T1          float64 `json:"t1"`
-	Tool        string  `json:"tool"`
+	// Nil is null or absent: both mean no value.
+	OpenWith *string  `json:"open_with,omitzero"`
+	Path     string   `json:"path"`
+	Platform Platform `json:"platform"`
+	Summary  any      `json:"summary,omitzero"`
+	T0       int64    `json:"t0"`
+	T1       int64    `json:"t1"`
+	Tool     string   `json:"tool"`
+	// Nil is null or absent: both mean no value.
 	ToolVersion *string `json:"tool_version,omitzero"`
 }
 
 // PerfRecordCompareResult is part of a result.
 type PerfRecordCompareResult struct {
-	A       map[string]any                       `json:"a"`
-	B       map[string]any                       `json:"b"`
-	Changes []PerfRecordCompareResultChangesItem `json:"changes"`
-	Device  string                               `json:"device"`
-	ID      string                               `json:"id"`
-	Omitted float64                              `json:"omitted"`
-	Other   string                               `json:"other"`
-	// One of "compare".
-	Query     string         `json:"query"`
-	Truncated map[string]any `json:"truncated,omitzero"`
+	A         map[string]any                       `json:"a"`
+	B         map[string]any                       `json:"b"`
+	Changes   []PerfRecordCompareResultChangesItem `json:"changes"`
+	Device    string                               `json:"device"`
+	ID        string                               `json:"id"`
+	Omitted   int64                                `json:"omitted"`
+	Other     string                               `json:"other"`
+	Query     PerfRecordCompareResultQuery         `json:"query"`
+	Truncated map[string]any                       `json:"truncated,omitzero"`
 }
 
 // PerfRecordCompareResultChangesItem is part of a result.
@@ -4979,8 +5038,8 @@ type PerfRecordCompareResultChangesItem struct {
 
 // PerfRecordDeleteResult is part of a result.
 type PerfRecordDeleteResult struct {
-	Bytes   float64 `json:"bytes"`
-	Deleted string  `json:"deleted"`
+	Bytes   int64  `json:"bytes"`
+	Deleted string `json:"deleted"`
 }
 
 // PerfRecordOpenResult is part of a result.
@@ -4997,27 +5056,24 @@ type PerfRecordQueryResult struct {
 	Basis         *string                                `json:"basis,omitzero"`
 	Device        string                                 `json:"device"`
 	FrameTimeline map[string]any                         `json:"frame_timeline,omitzero"`
-	Frames        *float64                               `json:"frames,omitzero"`
+	Frames        *int64                                 `json:"frames,omitzero"`
 	Functions     []PerfRecordQueryResultFunctionsItem   `json:"functions,omitzero"`
 	Gc            map[string]any                         `json:"gc,omitzero"`
 	Hangs         any                                    `json:"hangs,omitzero"`
 	ID            string                                 `json:"id"`
-	Late          *float64                               `json:"late,omitzero"`
+	Late          *int64                                 `json:"late,omitzero"`
 	LateReasons   []PerfRecordQueryResultLateReasonsItem `json:"late_reasons,omitzero"`
-	Omitted       *float64                               `json:"omitted,omitzero"`
-	// One of "top", "tree", "hangs", "window", "frames".
-	Query   string           `json:"query"`
-	Roots   []map[string]any `json:"roots,omitzero"`
-	Samples *float64         `json:"samples,omitzero"`
-	// One of "perfetto", "xctrace".
-	Source      *string                         `json:"source,omitzero"`
-	Top         []map[string]any                `json:"top,omitzero"`
-	TotalWeight *float64                        `json:"total_weight,omitzero"`
-	Truncated   *PerfRecordQueryResultTruncated `json:"truncated,omitzero"`
-	Unavailable *string                         `json:"unavailable,omitzero"`
-	// One of "samples", "nanos".
-	Unit  *string          `json:"unit,omitzero"`
-	Worst []map[string]any `json:"worst,omitzero"`
+	Omitted       *int64                                 `json:"omitted,omitzero"`
+	Query         PerfRecordQueryResultQuery             `json:"query"`
+	Roots         []map[string]any                       `json:"roots,omitzero"`
+	Samples       *int64                                 `json:"samples,omitzero"`
+	Source        *PerfRecordQueryResultSource           `json:"source,omitzero"`
+	Top           []map[string]any                       `json:"top,omitzero"`
+	TotalWeight   *int64                                 `json:"total_weight,omitzero"`
+	Truncated     *PerfRecordQueryResultTruncated        `json:"truncated,omitzero"`
+	Unavailable   *string                                `json:"unavailable,omitzero"`
+	Unit          *PerfRecordQueryResultUnit             `json:"unit,omitzero"`
+	Worst         []map[string]any                       `json:"worst,omitzero"`
 }
 
 // PerfRecordQueryResultFunctionsItem is part of a result.
@@ -5025,20 +5081,20 @@ type PerfRecordQueryResultFunctionsItem struct {
 	Function    string   `json:"function"`
 	SelfMs      *float64 `json:"self_ms,omitzero"`
 	SelfPct     float64  `json:"self_pct"`
-	SelfWeight  float64  `json:"self_weight"`
+	SelfWeight  int64    `json:"self_weight"`
 	TotalPct    float64  `json:"total_pct"`
-	TotalWeight float64  `json:"total_weight"`
+	TotalWeight int64    `json:"total_weight"`
 }
 
 // PerfRecordQueryResultLateReasonsItem is part of a result.
 type PerfRecordQueryResultLateReasonsItem struct {
-	Frames float64 `json:"frames"`
-	Reason string  `json:"reason"`
+	Frames int64  `json:"frames"`
+	Reason string `json:"reason"`
 }
 
 // PerfRecordQueryResultTruncated is part of a result.
 type PerfRecordQueryResultTruncated struct {
-	Events float64 `json:"events"`
+	Events int64   `json:"events"`
 	Note   *string `json:"note,omitzero"`
 }
 
@@ -5050,9 +5106,9 @@ type PerfRecordsResult struct {
 
 // PerfRetention is part of a result.
 type PerfRetention struct {
-	LongD     float64 `json:"long_d"`
-	MidD      float64 `json:"mid_d"`
-	RawH      float64 `json:"raw_h"`
+	LongD     int64   `json:"long_d"`
+	MidD      int64   `json:"mid_d"`
+	RawH      int64   `json:"raw_h"`
 	RecordsGb float64 `json:"records_gb"`
 }
 
@@ -5066,20 +5122,20 @@ type PerfRetentionResult struct {
 
 // PerfRetentionResultPruned is part of a result.
 type PerfRetentionResultPruned struct {
-	RecordBytes  float64 `json:"record_bytes"`
-	Records      float64 `json:"records"`
-	SegmentBytes float64 `json:"segment_bytes"`
-	Segments     float64 `json:"segments"`
+	RecordBytes  int64 `json:"record_bytes"`
+	Records      int64 `json:"records"`
+	SegmentBytes int64 `json:"segment_bytes"`
+	Segments     int64 `json:"segments"`
 }
 
 // PerfSeriesResult is part of a result.
 type PerfSeriesResult struct {
 	Device  string                       `json:"device"`
-	From    float64                      `json:"from"`
+	From    int64                        `json:"from"`
 	Note    *string                      `json:"note,omitzero"`
 	Records []PerfRecord                 `json:"records"`
 	Series  []PerfSeriesResultSeriesItem `json:"series"`
-	To      float64                      `json:"to"`
+	To      int64                        `json:"to"`
 }
 
 // PerfSeriesResultSeriesItem is part of a result.
@@ -5087,20 +5143,19 @@ type PerfSeriesResultSeriesItem struct {
 	Metric string                                 `json:"metric"`
 	Points []PerfSeriesResultSeriesItemPointsItem `json:"points"`
 	Raw    bool                                   `json:"raw"`
-	StepMs float64                                `json:"step_ms"`
-	// One of "raw", "mid", "long".
-	Tier string  `json:"tier"`
-	Unit *string `json:"unit"`
+	StepMs int64                                  `json:"step_ms"`
+	Tier   PerfSeriesResultSeriesItemTier         `json:"tier"`
+	Unit   *string                                `json:"unit"`
 }
 
 // PerfSeriesResultSeriesItemPointsItem is part of a result.
 type PerfSeriesResultSeriesItemPointsItem struct {
-	Count float64 `json:"count"`
+	Count int64   `json:"count"`
 	Max   float64 `json:"max"`
 	Mean  float64 `json:"mean"`
 	Min   float64 `json:"min"`
 	P95   float64 `json:"p95"`
-	T     float64 `json:"t"`
+	T     int64   `json:"t"`
 }
 
 // PerfWatchResult is part of a result.
@@ -5115,16 +5170,15 @@ type PerfWatchResult struct {
 
 // PerfWatchResultSamplesItem is part of a result.
 type PerfWatchResultSamplesItem struct {
-	T      float64        `json:"t"`
+	T      int64          `json:"t"`
 	Values map[string]any `json:"values"`
 }
 
 // PhoneCallResultItem is part of a result.
 type PhoneCallResultItem struct {
-	// One of "inbound", "outbound".
-	Direction string `json:"direction"`
-	Number    string `json:"number"`
-	State     string `json:"state"`
+	Direction PhoneCallResultItemDirection `json:"direction"`
+	Number    string                       `json:"number"`
+	State     string                       `json:"state"`
 }
 
 // PinchResult is part of a result.
@@ -5138,65 +5192,62 @@ type PinchResult struct {
 
 // PlanCancelResult is part of a result.
 type PlanCancelResult struct {
-	Canceled bool   `json:"canceled"`
-	Run      string `json:"run"`
-	// One of "running".
-	Status string `json:"status"`
+	Canceled bool                   `json:"canceled"`
+	Run      string                 `json:"run"`
+	Status   PlanCancelResultStatus `json:"status"`
 }
 
 // PlanListResult is part of a result.
 type PlanListResult struct {
-	Count float64                   `json:"count"`
+	Count int64                     `json:"count"`
 	Dir   string                    `json:"dir"`
 	Plans []PlanListResultPlansItem `json:"plans"`
 }
 
 // PlanListResultPlansItem is part of a result.
 type PlanListResultPlansItem struct {
-	Error *string  `json:"error,omitzero"`
-	Name  *string  `json:"name,omitzero"`
-	Path  string   `json:"path"`
-	Plan  string   `json:"plan"`
-	Steps *float64 `json:"steps,omitzero"`
+	Error *string `json:"error,omitzero"`
+	Name  *string `json:"name,omitzero"`
+	Path  string  `json:"path"`
+	Plan  string  `json:"plan"`
+	Steps *int64  `json:"steps,omitzero"`
 }
 
 // PlanRunResult is part of a result.
 type PlanRunResult struct {
-	Device     string  `json:"device"`
-	DurationMs float64 `json:"duration_ms"`
-	EndedMs    float64 `json:"ended_ms"`
-	Error      *string `json:"error,omitzero"`
-	PID        float64 `json:"pid"`
-	Plan       string  `json:"plan"`
-	Run        string  `json:"run"`
-	StartedMs  float64 `json:"started_ms"`
-	// One of "passed", "failed", "canceled", "interrupted", "skipped".
-	Status string                   `json:"status"`
-	Steps  []PlanRunResultStepsItem `json:"steps"`
+	Device     string                   `json:"device"`
+	DurationMs int64                    `json:"duration_ms"`
+	EndedMs    int64                    `json:"ended_ms"`
+	Error      *string                  `json:"error,omitzero"`
+	PID        int64                    `json:"pid"`
+	Plan       string                   `json:"plan"`
+	Run        string                   `json:"run"`
+	StartedMs  int64                    `json:"started_ms"`
+	Status     PlanRunResultStatus      `json:"status"`
+	Steps      []PlanRunResultStepsItem `json:"steps"`
 }
 
 // PlanRunResultStepsItem is part of a result.
 type PlanRunResultStepsItem struct {
-	Attempts        float64                                  `json:"attempts"`
+	Attempts        int64                                    `json:"attempts"`
 	Calls           []PlanRunResultStepsItemCallsItem        `json:"calls"`
 	CaptureError    *string                                  `json:"capture_error,omitzero"`
 	CaptureFile     *string                                  `json:"capture_file,omitzero"`
 	Device          *string                                  `json:"device,omitzero"`
-	DurationMs      float64                                  `json:"duration_ms"`
-	EndMs           float64                                  `json:"end_ms"`
+	DurationMs      int64                                    `json:"duration_ms"`
+	EndMs           int64                                    `json:"end_ms"`
 	Error           *string                                  `json:"error,omitzero"`
 	Expectations    []PlanRunResultStepsItemExpectationsItem `json:"expectations,omitzero"`
 	ExpectedFailure *bool                                    `json:"expected_failure,omitzero"`
 	Ignored         []string                                 `json:"ignored,omitzero"`
-	Index           float64                                  `json:"index"`
+	Index           int64                                    `json:"index"`
 	Label           *string                                  `json:"label,omitzero"`
 	Section         *PlanRunResultStepsItemSection           `json:"section,omitzero"`
 	SkipReason      *string                                  `json:"skip_reason,omitzero"`
 	Source          *string                                  `json:"source,omitzero"`
-	StartMs         float64                                  `json:"start_ms"`
-	// One of "passed", "skipped", "failed", "interrupted".
-	Status string `json:"status"`
-	Tool   string `json:"tool"`
+	StartMs         int64                                    `json:"start_ms"`
+	Status          PlanRunResultStepsItemStatus             `json:"status"`
+	Tool            string                                   `json:"tool"`
 }
 
 // PlanRunResultStepsItemCallsItem is part of a result.
@@ -5214,19 +5265,19 @@ type PlanRunResultStepsItemExpectationsItem struct {
 
 // PlanRunResultStepsItemSection is part of a result.
 type PlanRunResultStepsItemSection struct {
-	DeviceCount float64                                  `json:"device_count"`
-	HoldMs      float64                                  `json:"hold_ms"`
+	DeviceCount int64                                    `json:"device_count"`
+	HoldMs      int64                                    `json:"hold_ms"`
 	Lock        string                                   `json:"lock"`
 	Steps       []PlanRunResultStepsItemSectionStepsItem `json:"steps"`
-	WaitMs      float64                                  `json:"wait_ms"`
+	WaitMs      int64                                    `json:"wait_ms"`
 }
 
 // PlanRunResultStepsItemSectionStepsItem is part of a result.
 type PlanRunResultStepsItemSectionStepsItem struct {
-	Attempts   float64  `json:"attempts"`
+	Attempts   int64    `json:"attempts"`
 	Error      *string  `json:"error,omitzero"`
 	Ignored    []string `json:"ignored,omitzero"`
-	Index      float64  `json:"index"`
+	Index      int64    `json:"index"`
 	SkipReason *string  `json:"skip_reason,omitzero"`
 	Status     string   `json:"status"`
 	Tool       string   `json:"tool"`
@@ -5234,127 +5285,124 @@ type PlanRunResultStepsItemSectionStepsItem struct {
 
 // PlanRunsResult is part of a result.
 type PlanRunsResult struct {
-	Days     float64                      `json:"days"`
+	Days     int64                        `json:"days"`
 	Failures []PlanRunsResultFailuresItem `json:"failures"`
 	Plans    []PlanRunsResultPlansItem    `json:"plans"`
 	Runs     []PlanRunsResultRunsItem     `json:"runs"`
-	Total    float64                      `json:"total"`
+	Total    int64                        `json:"total"`
 }
 
 // PlanRunsResultFailuresItem is part of a result.
 type PlanRunsResultFailuresItem struct {
-	Count          float64  `json:"count"`
+	Count          int64    `json:"count"`
 	Devices        []string `json:"devices"`
 	Error          string   `json:"error"`
-	FirstStartedMs float64  `json:"first_started_ms"`
-	Index          *float64 `json:"index"`
+	FirstStartedMs int64    `json:"first_started_ms"`
+	Index          *int64   `json:"index"`
 	Label          *string  `json:"label"`
 	LastRun        string   `json:"last_run"`
-	LastStartedMs  float64  `json:"last_started_ms"`
+	LastStartedMs  int64    `json:"last_started_ms"`
 	Plan           string   `json:"plan"`
 	Tool           *string  `json:"tool"`
 }
 
 // PlanRunsResultPlansItem is part of a result.
 type PlanRunsResultPlansItem struct {
-	AverageMs     *float64                           `json:"average_ms"`
-	DeviationMs   *float64                           `json:"deviation_ms"`
-	Failed        float64                            `json:"failed"`
-	LastMs        float64                            `json:"last_ms"`
-	LastStartedMs float64                            `json:"last_started_ms"`
+	AverageMs     *int64                             `json:"average_ms"`
+	DeviationMs   *int64                             `json:"deviation_ms"`
+	Failed        int64                              `json:"failed"`
+	LastMs        int64                              `json:"last_ms"`
+	LastStartedMs int64                              `json:"last_started_ms"`
 	LastStatus    string                             `json:"last_status"`
 	PassRate      *float64                           `json:"pass_rate"`
-	Passed        float64                            `json:"passed"`
+	Passed        int64                              `json:"passed"`
 	Plan          string                             `json:"plan"`
-	Runs          float64                            `json:"runs"`
+	Runs          int64                              `json:"runs"`
 	Steps         []PlanRunsResultPlansItemStepsItem `json:"steps"`
 }
 
 // PlanRunsResultPlansItemStepsItem is part of a result.
 type PlanRunsResultPlansItemStepsItem struct {
-	AverageMs     *float64 `json:"average_ms"`
-	DeviationMs   *float64 `json:"deviation_ms"`
-	Failed        float64  `json:"failed"`
-	Index         float64  `json:"index"`
+	AverageMs     *int64   `json:"average_ms"`
+	DeviationMs   *int64   `json:"deviation_ms"`
+	Failed        int64    `json:"failed"`
+	Index         int64    `json:"index"`
 	Label         *string  `json:"label,omitzero"`
-	LastMs        float64  `json:"last_ms"`
-	LastStartedMs float64  `json:"last_started_ms"`
+	LastMs        int64    `json:"last_ms"`
+	LastStartedMs int64    `json:"last_started_ms"`
 	LastStatus    string   `json:"last_status"`
 	PassRate      *float64 `json:"pass_rate"`
-	Passed        float64  `json:"passed"`
+	Passed        int64    `json:"passed"`
 	Tool          string   `json:"tool"`
 }
 
 // PlanRunsResultRunsItem is part of a result.
 type PlanRunsResultRunsItem struct {
 	Device     *string                           `json:"device"`
-	DurationMs *float64                          `json:"duration_ms,omitzero"`
-	EndedMs    *float64                          `json:"ended_ms,omitzero"`
+	DurationMs *int64                            `json:"duration_ms,omitzero"`
+	EndedMs    *int64                            `json:"ended_ms,omitzero"`
 	Error      *string                           `json:"error,omitzero"`
 	FailedStep *PlanRunsResultRunsItemFailedStep `json:"failed_step,omitzero"`
 	Plan       *string                           `json:"plan"`
 	Run        string                            `json:"run"`
-	StartedMs  float64                           `json:"started_ms"`
+	StartedMs  int64                             `json:"started_ms"`
 	Status     string                            `json:"status"`
-	Steps      float64                           `json:"steps"`
+	Steps      int64                             `json:"steps"`
 }
 
 // PlanRunsResultRunsItemFailedStep is part of a result.
 type PlanRunsResultRunsItemFailedStep struct {
-	Index float64 `json:"index"`
+	Index int64   `json:"index"`
 	Label *string `json:"label,omitzero"`
 	Tool  string  `json:"tool"`
 }
 
 // PlanStatusResult is part of a result.
 type PlanStatusResult struct {
-	Device     *string  `json:"device,omitzero"`
-	DurationMs *float64 `json:"duration_ms,omitzero"`
-	EndedMs    *float64 `json:"ended_ms,omitzero"`
-	Error      *string  `json:"error,omitzero"`
-	Plan       *string  `json:"plan,omitzero"`
-	Run        string   `json:"run"`
-	StartedMs  *float64 `json:"started_ms,omitzero"`
-	// One of "running", "passed", "failed", "canceled", "interrupted", "skipped".
-	Status string           `json:"status"`
-	Steps  []map[string]any `json:"steps,omitzero"`
+	Device     *string                `json:"device,omitzero"`
+	DurationMs *int64                 `json:"duration_ms,omitzero"`
+	EndedMs    *int64                 `json:"ended_ms,omitzero"`
+	Error      *string                `json:"error,omitzero"`
+	Plan       *string                `json:"plan,omitzero"`
+	Run        string                 `json:"run"`
+	StartedMs  *int64                 `json:"started_ms,omitzero"`
+	Status     PlanStatusResultStatus `json:"status"`
+	Steps      []map[string]any       `json:"steps,omitzero"`
 }
 
 // PlanSuiteResult is part of a result.
 type PlanSuiteResult struct {
-	Canceled    float64                      `json:"canceled"`
+	Canceled    int64                        `json:"canceled"`
 	Device      string                       `json:"device"`
 	Dir         string                       `json:"dir"`
-	DurationMs  float64                      `json:"duration_ms"`
-	Errors      float64                      `json:"errors"`
-	Failed      float64                      `json:"failed"`
-	Interrupted float64                      `json:"interrupted"`
-	NotRun      float64                      `json:"not_run"`
-	Passed      float64                      `json:"passed"`
+	DurationMs  int64                        `json:"duration_ms"`
+	Errors      int64                        `json:"errors"`
+	Failed      int64                        `json:"failed"`
+	Interrupted int64                        `json:"interrupted"`
+	NotRun      int64                        `json:"not_run"`
+	Passed      int64                        `json:"passed"`
 	Report      string                       `json:"report"`
 	Reruns      []string                     `json:"reruns"`
 	Results     []PlanSuiteResultResultsItem `json:"results"`
-	Skipped     float64                      `json:"skipped"`
-	StartedMs   float64                      `json:"started_ms"`
-	// One of "passed", "failed".
-	Status string  `json:"status"`
-	Suite  string  `json:"suite"`
-	Total  float64 `json:"total"`
+	Skipped     int64                        `json:"skipped"`
+	StartedMs   int64                        `json:"started_ms"`
+	Status      PlanSuiteResultStatus        `json:"status"`
+	Suite       string                       `json:"suite"`
+	Total       int64                        `json:"total"`
 }
 
 // PlanSuiteResultResultsItem is part of a result.
 type PlanSuiteResultResultsItem struct {
-	DurationMs *float64 `json:"duration_ms,omitzero"`
-	Error      *string  `json:"error,omitzero"`
-	Index      float64  `json:"index"`
-	Name       *string  `json:"name,omitzero"`
-	Path       string   `json:"path"`
-	Plan       string   `json:"plan"`
-	Record     *string  `json:"record,omitzero"`
-	Rerun      *string  `json:"rerun,omitzero"`
-	Run        *string  `json:"run,omitzero"`
-	// One of "passed", "skipped", "failed", "canceled", "interrupted", "error", "not_run".
-	Status string `json:"status"`
+	DurationMs *int64                           `json:"duration_ms,omitzero"`
+	Error      *string                          `json:"error,omitzero"`
+	Index      int64                            `json:"index"`
+	Name       *string                          `json:"name,omitzero"`
+	Path       string                           `json:"path"`
+	Plan       string                           `json:"plan"`
+	Record     *string                          `json:"record,omitzero"`
+	Rerun      *string                          `json:"rerun,omitzero"`
+	Run        *string                          `json:"run,omitzero"`
+	Status     PlanSuiteResultResultsItemStatus `json:"status"`
 }
 
 // PoolDeleteResult is part of a result.
@@ -5393,8 +5441,7 @@ type PoolRunResultPassesItem struct {
 	Pool        string                              `json:"pool"`
 	Quarantined []string                            `json:"quarantined,omitzero"`
 	Removed     []string                            `json:"removed,omitzero"`
-	// One of "admit", "hold", "backoff".
-	Verdict *string `json:"verdict,omitzero"`
+	Verdict     *Verdict                            `json:"verdict,omitzero"`
 }
 
 // PoolRunResultPassesItemFailedItem is part of a result.
@@ -5413,17 +5460,16 @@ type PoolSetResult struct {
 
 // PoolSetResultPool is part of a result.
 type PoolSetResultPool struct {
-	Candidates []string `json:"candidates"`
-	IdleTtlS   float64  `json:"idle_ttl_s"`
-	Max        *float64 `json:"max,omitzero"`
-	MaxUses    float64  `json:"max_uses"`
-	Park       bool     `json:"park"`
-	// One of "android", "ios".
-	Platform        string         `json:"platform"`
-	QuarantineAfter float64        `json:"quarantine_after"`
+	Candidates      []string       `json:"candidates"`
+	IdleTtlS        int64          `json:"idle_ttl_s"`
+	Max             *int64         `json:"max,omitzero"`
+	MaxUses         int64          `json:"max_uses"`
+	Park            bool           `json:"park"`
+	Platform        Platform       `json:"platform"`
+	QuarantineAfter int64          `json:"quarantine_after"`
 	Requirements    map[string]any `json:"requirements,omitzero"`
 	Reset           string         `json:"reset"`
-	WarmMin         float64        `json:"warm_min"`
+	WarmMin         int64          `json:"warm_min"`
 }
 
 // PoolsResult is part of a result.
@@ -5433,49 +5479,47 @@ type PoolsResult struct {
 
 // PoolsResultPoolsItem is part of a result.
 type PoolsResultPoolsItem struct {
-	Candidates []string                          `json:"candidates,omitzero"`
-	Draining   *bool                             `json:"draining,omitzero"`
-	Error      *string                           `json:"error,omitzero"`
-	HeldBy     *string                           `json:"held_by,omitzero"`
-	IdleTtlS   *float64                          `json:"idle_ttl_s,omitzero"`
-	Max        *float64                          `json:"max,omitzero"`
-	MaxUses    *float64                          `json:"max_uses,omitzero"`
-	Members    []PoolsResultPoolsItemMembersItem `json:"members,omitzero"`
-	Name       string                            `json:"name"`
-	Next       []PoolsResultPoolsItemNextItem    `json:"next,omitzero"`
-	Park       *bool                             `json:"park,omitzero"`
-	// One of "android", "ios".
-	Platform        *string        `json:"platform,omitzero"`
-	QuarantineAfter *float64       `json:"quarantine_after,omitzero"`
-	Requirements    map[string]any `json:"requirements,omitzero"`
-	Reset           *string        `json:"reset,omitzero"`
-	// One of "admit", "hold", "backoff".
-	Verdict *string  `json:"verdict,omitzero"`
-	WarmMin *float64 `json:"warm_min,omitzero"`
+	Candidates []string `json:"candidates,omitzero"`
+	Draining   *bool    `json:"draining,omitzero"`
+	Error      *string  `json:"error,omitzero"`
+	// Nil is null or absent: both mean no value.
+	HeldBy   *string `json:"held_by,omitzero"`
+	IdleTtlS *int64  `json:"idle_ttl_s,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Max             *int64                            `json:"max,omitzero"`
+	MaxUses         *int64                            `json:"max_uses,omitzero"`
+	Members         []PoolsResultPoolsItemMembersItem `json:"members,omitzero"`
+	Name            string                            `json:"name"`
+	Next            []PoolsResultPoolsItemNextItem    `json:"next,omitzero"`
+	Park            *bool                             `json:"park,omitzero"`
+	Platform        *Platform                         `json:"platform,omitzero"`
+	QuarantineAfter *int64                            `json:"quarantine_after,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Requirements map[string]any `json:"requirements,omitzero"`
+	Reset        *string        `json:"reset,omitzero"`
+	Verdict      *Verdict       `json:"verdict,omitzero"`
+	WarmMin      *int64         `json:"warm_min,omitzero"`
 }
 
 // PoolsResultPoolsItemMembersItem is part of a result.
 type PoolsResultPoolsItemMembersItem struct {
-	Created    bool    `json:"created"`
-	Failures   float64 `json:"failures"`
-	ID         string  `json:"id"`
-	IdleSinceS float64 `json:"idle_since_s"`
-	Lost       bool    `json:"lost"`
-	Parked     bool    `json:"parked"`
-	// One of "android", "ios".
-	Platform string `json:"platform"`
-	// One of "creating", "warming", "idle", "assigned", "resetting", "quarantined", "destroying".
-	State string  `json:"state"`
-	Uses  float64 `json:"uses"`
+	Created    bool                                 `json:"created"`
+	Failures   int64                                `json:"failures"`
+	ID         string                               `json:"id"`
+	IdleSinceS int64                                `json:"idle_since_s"`
+	Lost       bool                                 `json:"lost"`
+	Parked     bool                                 `json:"parked"`
+	Platform   Platform                             `json:"platform"`
+	State      PoolsResultPoolsItemMembersItemState `json:"state"`
+	Uses       int64                                `json:"uses"`
 }
 
 // PoolsResultPoolsItemNextItem is part of a result.
 type PoolsResultPoolsItemNextItem struct {
-	// One of "boot", "park", "unpark", "shutdown", "retire", "replace".
-	Action string   `json:"action"`
-	Count  *float64 `json:"count,omitzero"`
-	ID     *string  `json:"id,omitzero"`
-	Reason *string  `json:"reason,omitzero"`
+	Action PoolsResultPoolsItemNextItemAction `json:"action"`
+	Count  *int64                             `json:"count,omitzero"`
+	ID     *string                            `json:"id,omitzero"`
+	Reason *string                            `json:"reason,omitzero"`
 }
 
 // PortReverseResult is part of a result.
@@ -5487,9 +5531,10 @@ type PortReverseResult struct {
 
 // PortReverseResultReversesItem is part of a result.
 type PortReverseResultReversesItem struct {
-	Active            *bool   `json:"active"`
-	DevicePort        float64 `json:"device_port"`
-	HostPort          float64 `json:"host_port"`
+	Active     *bool `json:"active"`
+	DevicePort int64 `json:"device_port"`
+	HostPort   int64 `json:"host_port"`
+	// Nil is null or absent: both mean no value.
 	Reachable         *bool   `json:"reachable,omitzero"`
 	Recorded          bool    `json:"recorded"`
 	UnreachableReason *string `json:"unreachable_reason,omitzero"`
@@ -5497,24 +5542,20 @@ type PortReverseResultReversesItem struct {
 
 // PrefsBatchResult is part of a result.
 type PrefsBatchResult struct {
-	// One of "untouched", "stopped", "relaunched".
-	App   string   `json:"app"`
-	Keys  []string `json:"keys"`
-	Note  *string  `json:"note,omitzero"`
-	Store string   `json:"store"`
-	// One of "now", "after_relaunch".
-	Visible string `json:"visible"`
+	App     PrefsBatchResultApp     `json:"app"`
+	Keys    []string                `json:"keys"`
+	Note    *string                 `json:"note,omitzero"`
+	Store   string                  `json:"store"`
+	Visible PrefsBatchResultVisible `json:"visible"`
 }
 
 // PrefsDeleteResult is part of a result.
 type PrefsDeleteResult struct {
-	// One of "untouched", "stopped", "relaunched".
-	App   string  `json:"app"`
-	Key   string  `json:"key"`
-	Note  *string `json:"note,omitzero"`
-	Store string  `json:"store"`
-	// One of "now", "after_relaunch".
-	Visible string `json:"visible"`
+	App     PrefsDeleteResultApp     `json:"app"`
+	Key     string                   `json:"key"`
+	Note    *string                  `json:"note,omitzero"`
+	Store   string                   `json:"store"`
+	Visible PrefsDeleteResultVisible `json:"visible"`
 }
 
 // PrefsReadResultItem is part of a result.
@@ -5529,7 +5570,7 @@ type PrefsWatchResult struct {
 	Cursor string                       `json:"cursor"`
 	Ended  *bool                        `json:"ended,omitzero"`
 	Events []PrefsWatchResultEventsItem `json:"events"`
-	Missed *float64                     `json:"missed,omitzero"`
+	Missed *int64                       `json:"missed,omitzero"`
 	Reset  *bool                        `json:"reset,omitzero"`
 }
 
@@ -5544,22 +5585,18 @@ type PrefsWatchResultEventsItem struct {
 
 // PrefsWriteResult is part of a result.
 type PrefsWriteResult struct {
-	// One of "untouched", "stopped", "relaunched".
-	App   string  `json:"app"`
-	Key   string  `json:"key"`
-	Note  *string `json:"note,omitzero"`
-	Store string  `json:"store"`
-	// One of "now", "after_relaunch".
-	Visible string `json:"visible"`
+	App     PrefsWriteResultApp     `json:"app"`
+	Key     string                  `json:"key"`
+	Note    *string                 `json:"note,omitzero"`
+	Store   string                  `json:"store"`
+	Visible PrefsWriteResultVisible `json:"visible"`
 }
 
 // PrivacyResult is part of a result.
 type PrivacyResult struct {
-	// One of "grant", "revoke", "deny", "reset", "read".
-	Action string             `json:"action"`
-	AppOps map[string]*string `json:"app_ops,omitzero"`
-	// One of "native", "stock".
-	BackendUsed    string                              `json:"backend_used"`
+	Action         PrivacyResultAction                 `json:"action"`
+	AppOps         map[string]*string                  `json:"app_ops,omitzero"`
+	BackendUsed    Backend                             `json:"backend_used"`
 	BundleID       string                              `json:"bundle_id"`
 	Commands       []string                            `json:"commands,omitzero"`
 	FallbackReason *string                             `json:"fallback_reason,omitzero"`
@@ -5568,18 +5605,21 @@ type PrivacyResult struct {
 	Permissions    map[string]*bool                    `json:"permissions,omitzero"`
 	Service        string                              `json:"service"`
 	States         map[string]PrivacyResultStatesValue `json:"states"`
-	TargetSDK      *float64                            `json:"target_sdk,omitzero"`
+	// Nil is null or absent: both mean no value.
+	TargetSDK *int64 `json:"target_sdk,omitzero"`
 }
 
 // PrivacyResultStatesValue is part of a result.
 type PrivacyResultStatesValue struct {
-	AuthValue     *float64 `json:"auth_value,omitzero"`
+	// Nil is null or absent: both mean no value.
+	AuthValue *float64 `json:"auth_value,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Authorization *float64 `json:"authorization,omitzero"`
 	Flags         []string `json:"flags,omitzero"`
-	Granted       *bool    `json:"granted,omitzero"`
-	Service       *string  `json:"service,omitzero"`
-	// One of "granted", "denied", "limited", "not_determined".
-	State string `json:"state"`
+	// Nil is null or absent: both mean no value.
+	Granted *bool                         `json:"granted,omitzero"`
+	Service *string                       `json:"service,omitzero"`
+	State   PrivacyResultStatesValueState `json:"state"`
 }
 
 // ProcessesResultItem is part of a result.
@@ -5587,11 +5627,12 @@ type ProcessesResultItem struct {
 	CPU     float64 `json:"cpu"`
 	Elapsed string  `json:"elapsed"`
 	Name    string  `json:"name"`
+	// Nil is null or absent: both mean no value.
 	Package *string `json:"package,omitzero"`
 	Path    string  `json:"path"`
-	PID     float64 `json:"pid"`
-	Ppid    float64 `json:"ppid"`
-	RssKb   float64 `json:"rss_kb"`
+	PID     int64   `json:"pid"`
+	Ppid    int64   `json:"ppid"`
+	RssKb   int64   `json:"rss_kb"`
 }
 
 // Profile is part of a result.
@@ -5609,9 +5650,8 @@ type Profile struct {
 
 // ProfileDensity is part of a result.
 type ProfileDensity struct {
-	// One of "dpi", "scale".
-	Unit  string  `json:"unit"`
-	Value float64 `json:"value"`
+	Unit  ProfileDensityUnit `json:"unit"`
+	Value float64            `json:"value"`
 }
 
 // ProfileFold is part of a result.
@@ -5623,87 +5663,85 @@ type ProfileFold struct {
 
 // ProfileResult is part of a result.
 type ProfileResult struct {
-	Already        *float64 `json:"already,omitzero"`
-	Disabled       *float64 `json:"disabled,omitzero"`
-	Enabled        *float64 `json:"enabled,omitzero"`
+	Already        *int64   `json:"already,omitzero"`
+	Disabled       *int64   `json:"disabled,omitzero"`
+	Enabled        *int64   `json:"enabled,omitzero"`
 	Failed         []string `json:"failed"`
 	Name           string   `json:"name"`
 	NotLoaded      []string `json:"not_loaded,omitzero"`
-	PostersStopped *float64 `json:"posters_stopped,omitzero"`
+	PostersStopped *int64   `json:"posters_stopped,omitzero"`
 }
 
 // ProfileVMResult is part of a result.
 type ProfileVMResult struct {
-	Dropped       float64                  `json:"dropped"`
-	DurationMs    float64                  `json:"duration_ms"`
+	Dropped       int64                    `json:"dropped"`
+	DurationMs    int64                    `json:"duration_ms"`
 	Folded        string                   `json:"folded"`
 	KernelSymbols bool                     `json:"kernel_symbols"`
 	Limits        []string                 `json:"limits"`
-	MissedRounds  float64                  `json:"missed_rounds"`
+	MissedRounds  int64                    `json:"missed_rounds"`
 	Overhead      ProfileVMResultOverhead  `json:"overhead"`
 	Platform      string                   `json:"platform"`
 	RateHz        float64                  `json:"rate_hz"`
 	Raw           string                   `json:"raw"`
 	RequestedHz   float64                  `json:"requested_hz"`
-	Rounds        float64                  `json:"rounds"`
-	Samples       float64                  `json:"samples"`
+	Rounds        int64                    `json:"rounds"`
+	Samples       int64                    `json:"samples"`
 	Shares        ProfileVMResultShares    `json:"shares"`
-	Slowed        float64                  `json:"slowed"`
+	Slowed        int64                    `json:"slowed"`
 	Top           []ProfileVMResultTopItem `json:"top"`
 	Trace         string                   `json:"trace"`
-	Unreadable    float64                  `json:"unreadable"`
-	Vcpus         float64                  `json:"vcpus"`
+	Unreadable    int64                    `json:"unreadable"`
+	Vcpus         int64                    `json:"vcpus"`
 }
 
 // ProfileVMResultOverhead is part of a result.
 type ProfileVMResultOverhead struct {
 	Fraction    float64 `json:"fraction"`
-	PerSampleNs float64 `json:"per_sample_ns"`
+	PerSampleNs int64   `json:"per_sample_ns"`
 }
 
 // ProfileVMResultShares is part of a result.
 type ProfileVMResultShares struct {
-	Idle         float64 `json:"idle"`
-	Kernel       float64 `json:"kernel"`
+	Idle         int64   `json:"idle"`
+	Kernel       int64   `json:"kernel"`
 	KernelOfBusy float64 `json:"kernel_of_busy"`
-	User         float64 `json:"user"`
+	User         int64   `json:"user"`
 }
 
 // ProfileVMResultTopItem is part of a result.
 type ProfileVMResultTopItem struct {
-	Function string `json:"function"`
-	// One of "kernel", "native", "jit", "unknown".
-	Kind        string  `json:"kind"`
-	Samples     float64 `json:"samples"`
-	ShareOfBusy float64 `json:"share_of_busy"`
+	Function    string                     `json:"function"`
+	Kind        ProfileVMResultTopItemKind `json:"kind"`
+	Samples     int64                      `json:"samples"`
+	ShareOfBusy float64                    `json:"share_of_busy"`
 }
 
 // PrototypeExportResult is part of a result.
 type PrototypeExportResult struct {
-	Bytes          float64  `json:"bytes"`
-	Device         *string  `json:"device,omitzero"`
-	DeviceRevision *float64 `json:"device_revision,omitzero"`
-	// One of "compose", "swiftui", "embed", "web".
-	Format        string    `json:"format"`
-	Frame         *string   `json:"frame,omitzero"`
-	IconsMissing  []string  `json:"icons_missing,omitzero"`
-	ID            any       `json:"id"`
-	ImagesMissing []string  `json:"images_missing,omitzero"`
-	Name          *string   `json:"name,omitzero"`
-	Package       *string   `json:"package,omitzero"`
-	Path          *string   `json:"path,omitzero"`
-	Requires      []string  `json:"requires,omitzero"`
-	Revision      *float64  `json:"revision,omitzero"`
-	Revisions     []float64 `json:"revisions,omitzero"`
-	Sha256        string    `json:"sha256"`
-	Source        *string   `json:"source,omitzero"`
-	Warnings      []string  `json:"warnings"`
+	Bytes          int64                       `json:"bytes"`
+	Device         *string                     `json:"device,omitzero"`
+	DeviceRevision *int64                      `json:"device_revision,omitzero"`
+	Format         PrototypeExportResultFormat `json:"format"`
+	Frame          *string                     `json:"frame,omitzero"`
+	IconsMissing   []string                    `json:"icons_missing,omitzero"`
+	ID             any                         `json:"id"`
+	ImagesMissing  []string                    `json:"images_missing,omitzero"`
+	Name           *string                     `json:"name,omitzero"`
+	Package        *string                     `json:"package,omitzero"`
+	Path           *string                     `json:"path,omitzero"`
+	Requires       []string                    `json:"requires,omitzero"`
+	Revision       *int64                      `json:"revision,omitzero"`
+	Revisions      []int64                     `json:"revisions,omitzero"`
+	Sha256         string                      `json:"sha256"`
+	Source         *string                     `json:"source,omitzero"`
+	Warnings       []string                    `json:"warnings"`
 }
 
 // PrototypeLaunchResult is part of a result.
 type PrototypeLaunchResult struct {
 	BackendUsed string                         `json:"backend_used"`
-	PID         float64                        `json:"pid"`
+	PID         int64                          `json:"pid"`
 	Prototype   PrototypeLaunchResultPrototype `json:"prototype"`
 }
 
@@ -5712,52 +5750,57 @@ type PrototypeLaunchResultPrototype struct {
 	AgentVersion    string   `json:"agent_version"`
 	AppInstanceID   *string  `json:"app_instance_id,omitzero"`
 	Capabilities    []string `json:"capabilities"`
-	Port            float64  `json:"port"`
-	ProtocolVersion float64  `json:"protocol_version"`
+	Port            int64    `json:"port"`
+	ProtocolVersion int64    `json:"protocol_version"`
 	Token           string   `json:"token"`
 }
 
 // PrototypeResult is part of a result.
 type PrototypeResult struct {
-	AdvancedMs *float64 `json:"advanced_ms,omitzero"`
-	// One of "native".
-	BackendUsed       string                  `json:"backend_used"`
-	Bytes             *float64                `json:"bytes,omitzero"`
-	Cleared           *float64                `json:"cleared,omitzero"`
-	Connected         *bool                   `json:"connected,omitzero"`
-	Deleted           *bool                   `json:"deleted,omitzero"`
-	Delivered         *string                 `json:"delivered,omitzero"`
-	Device            map[string]any          `json:"device,omitzero"`
-	DeviceRevision    *float64                `json:"device_revision,omitzero"`
-	Dismissed         []string                `json:"dismissed,omitzero"`
-	Ended             []string                `json:"ended,omitzero"`
-	Event             *PrototypeResultEvent   `json:"event,omitzero"`
-	Fired             *float64                `json:"fired,omitzero"`
-	ID                *string                 `json:"id,omitzero"`
-	Into              *string                 `json:"into,omitzero"`
-	Item              *string                 `json:"item,omitzero"`
-	Items             []map[string]any        `json:"items,omitzero"`
-	MediaSent         *string                 `json:"media_sent,omitzero"`
-	Path              *string                 `json:"path,omitzero"`
-	Pin               map[string]any          `json:"pin,omitzero"`
-	PinError          *string                 `json:"pin_error,omitzero"`
-	Preview           *PrototypeResultPreview `json:"preview,omitzero"`
-	Prototypes        json.RawMessage         `json:"prototypes,omitzero"`
-	Queued            *string                 `json:"queued,omitzero"`
-	Removed           []string                `json:"removed,omitzero"`
-	Restarted         *bool                   `json:"restarted,omitzero"`
-	Revision          *float64                `json:"revision,omitzero"`
-	Saved             json.RawMessage         `json:"saved,omitzero"`
-	Screen            *PrototypeResultScreen  `json:"screen,omitzero"`
-	Sha256            *string                 `json:"sha256,omitzero"`
-	Simulated         *bool                   `json:"simulated,omitzero"`
-	StoodIn           []map[string]any        `json:"stood_in,omitzero"`
-	SupportedCommands []string                `json:"supported_commands,omitzero"`
-	TimedOut          *bool                   `json:"timed_out,omitzero"`
-	Uploaded          []string                `json:"uploaded,omitzero"`
-	// One of "host_art", "ctrlproxy", "prototype_agent".
-	Via      *string  `json:"via,omitzero"`
-	WaitedMs *float64 `json:"waited_ms,omitzero"`
+	AdvancedMs  *int64          `json:"advanced_ms,omitzero"`
+	BackendUsed Backend         `json:"backend_used"`
+	Bytes       *int64          `json:"bytes,omitzero"`
+	Cleared     *int64          `json:"cleared,omitzero"`
+	Connected   *bool           `json:"connected,omitzero"`
+	Deleted     *bool           `json:"deleted,omitzero"`
+	Delivered   *string         `json:"delivered,omitzero"`
+	Device      json.RawMessage `json:"device,omitzero"`
+	// Nil is null or absent: both mean no value.
+	DeviceRevision *int64   `json:"device_revision,omitzero"`
+	Dismissed      []string `json:"dismissed,omitzero"`
+	Ended          []string `json:"ended,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Event *PrototypeResultEvent `json:"event,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Fired     *int64           `json:"fired,omitzero"`
+	ID        *string          `json:"id,omitzero"`
+	Into      *string          `json:"into,omitzero"`
+	Item      *string          `json:"item,omitzero"`
+	Items     []map[string]any `json:"items,omitzero"`
+	MediaSent *string          `json:"media_sent,omitzero"`
+	Path      *string          `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Pin        map[string]any          `json:"pin,omitzero"`
+	PinError   *string                 `json:"pin_error,omitzero"`
+	Preview    *PrototypeResultPreview `json:"preview,omitzero"`
+	Prototypes json.RawMessage         `json:"prototypes,omitzero"`
+	Queued     *string                 `json:"queued,omitzero"`
+	Removed    []string                `json:"removed,omitzero"`
+	Restarted  *bool                   `json:"restarted,omitzero"`
+	Revision   *int64                  `json:"revision,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Saved json.RawMessage `json:"saved,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Screen    *PrototypeResultScreen `json:"screen,omitzero"`
+	Sha256    *string                `json:"sha256,omitzero"`
+	Simulated *bool                  `json:"simulated,omitzero"`
+	StoodIn   []map[string]any       `json:"stood_in,omitzero"`
+	// Nil is null or absent: both mean no value.
+	SupportedCommands []string            `json:"supported_commands,omitzero"`
+	TimedOut          *bool               `json:"timed_out,omitzero"`
+	Uploaded          []string            `json:"uploaded,omitzero"`
+	Via               *PrototypeResultVia `json:"via,omitzero"`
+	WaitedMs          *int64              `json:"waited_ms,omitzero"`
 }
 
 // PrototypeResultEvent is part of a result.
@@ -5765,41 +5808,40 @@ type PrototypeResultEvent struct {
 	Kind     string  `json:"kind"`
 	Name     *string `json:"name"`
 	Payload  any     `json:"payload"`
-	Sequence float64 `json:"sequence"`
+	Sequence int64   `json:"sequence"`
 }
 
 // PrototypeResultPreview is part of a result.
 type PrototypeResultPreview struct {
-	PageURL *string  `json:"page_url,omitzero"`
-	Port    *float64 `json:"port,omitzero"`
-	Running bool     `json:"running"`
-	URL     *string  `json:"url,omitzero"`
+	PageURL *string `json:"page_url,omitzero"`
+	Port    *int64  `json:"port,omitzero"`
+	Running bool    `json:"running"`
+	URL     *string `json:"url,omitzero"`
 }
 
 // PrototypeResultPrototypesItem is part of a result.
 type PrototypeResultPrototypesItem struct {
 	Events    *PrototypeResultPrototypesItemEvents         `json:"events"`
 	ID        string                                       `json:"id"`
-	Revision  *float64                                     `json:"revision"`
+	Revision  *int64                                       `json:"revision"`
 	Revisions []PrototypeResultPrototypesItemRevisionsItem `json:"revisions"`
 	Shown     bool                                         `json:"shown"`
 }
 
 // PrototypeResultPrototypesItemEvents is part of a result.
 type PrototypeResultPrototypesItemEvents struct {
-	Dropped      float64  `json:"dropped"`
-	LastSequence *float64 `json:"last_sequence"`
-	Pending      float64  `json:"pending"`
+	Dropped      int64  `json:"dropped"`
+	LastSequence *int64 `json:"last_sequence"`
+	Pending      int64  `json:"pending"`
 }
 
 // PrototypeResultPrototypesItemRevisionsItem is part of a result.
 type PrototypeResultPrototypesItemRevisionsItem struct {
-	Bytes          float64  `json:"bytes"`
-	DeviceRevision *float64 `json:"device_revision"`
-	// One of "show", "patch".
-	Operation string  `json:"operation"`
-	Revision  float64 `json:"revision"`
-	TimeMs    float64 `json:"time_ms"`
+	Bytes          int64                                               `json:"bytes"`
+	DeviceRevision *int64                                              `json:"device_revision"`
+	Operation      PrototypeResultPrototypesItemRevisionsItemOperation `json:"operation"`
+	Revision       int64                                               `json:"revision"`
+	TimeMs         int64                                               `json:"time_ms"`
 }
 
 // PrototypeResultScreen is part of a result.
@@ -5813,21 +5855,19 @@ type PrototypeResultScreen struct {
 
 // PrototypeStampResult is part of a result.
 type PrototypeStampResult struct {
-	Assets        []string `json:"assets"`
-	AssetsMissing []string `json:"assets_missing"`
-	Bytes         float64  `json:"bytes"`
-	DurationMs    float64  `json:"duration_ms"`
-	// One of "asset", "monogram", "template".
-	Icon           string   `json:"icon"`
-	IconBackground string   `json:"icon_background"`
-	ID             string   `json:"id"`
-	Label          string   `json:"label"`
-	LinkScheme     string   `json:"link_scheme"`
-	Package        string   `json:"package"`
-	Path           string   `json:"path"`
-	Permissions    []string `json:"permissions"`
-	// One of "android".
-	Platform         string                       `json:"platform"`
+	Assets           []string                     `json:"assets"`
+	AssetsMissing    []string                     `json:"assets_missing"`
+	Bytes            int64                        `json:"bytes"`
+	DurationMs       int64                        `json:"duration_ms"`
+	Icon             PrototypeStampResultIcon     `json:"icon"`
+	IconBackground   string                       `json:"icon_background"`
+	ID               string                       `json:"id"`
+	Label            string                       `json:"label"`
+	LinkScheme       string                       `json:"link_scheme"`
+	Package          string                       `json:"package"`
+	Path             string                       `json:"path"`
+	Permissions      []string                     `json:"permissions"`
+	Platform         Platform                     `json:"platform"`
 	Sha256           string                       `json:"sha256"`
 	Signer           string                       `json:"signer"`
 	SplashBackground string                       `json:"splash_background"`
@@ -5843,28 +5883,26 @@ type PrototypeStampResultTemplate struct {
 
 // PullFileResult is part of a result.
 type PullFileResult struct {
-	Apks []PullFileResultApksItem `json:"apks,omitzero"`
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	BundleID       *string  `json:"bundle_id,omitzero"`
-	Bytes          *float64 `json:"bytes,omitzero"`
-	DevicePath     *string  `json:"device_path,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	HostPath       *string  `json:"host_path,omitzero"`
+	Apks           []PullFileResultApksItem `json:"apks,omitzero"`
+	BackendUsed    Backend                  `json:"backend_used"`
+	BundleID       *string                  `json:"bundle_id,omitzero"`
+	Bytes          *int64                   `json:"bytes,omitzero"`
+	DevicePath     *string                  `json:"device_path,omitzero"`
+	FallbackReason *string                  `json:"fallback_reason,omitzero"`
+	HostPath       *string                  `json:"host_path,omitzero"`
 }
 
 // PullFileResultApksItem is part of a result.
 type PullFileResultApksItem struct {
-	Bytes      float64 `json:"bytes"`
-	DevicePath string  `json:"device_path"`
-	HostPath   string  `json:"host_path"`
+	Bytes      int64  `json:"bytes"`
+	DevicePath string `json:"device_path"`
+	HostPath   string `json:"host_path"`
 }
 
 // PushFileResult is part of a result.
 type PushFileResult struct {
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
-	Bytes          float64 `json:"bytes"`
+	BackendUsed    Backend `json:"backend_used"`
+	Bytes          int64   `json:"bytes"`
 	DevicePath     string  `json:"device_path"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	HostPath       string  `json:"host_path"`
@@ -5879,17 +5917,17 @@ type Rate struct {
 // ReadResult is part of a result.
 type ReadResult struct {
 	Base64 string  `json:"base64"`
-	Bytes  float64 `json:"bytes"`
+	Bytes  int64   `json:"bytes"`
 	Text   *string `json:"text"`
 }
 
 // Reading is part of a result.
 type Reading struct {
-	AreaID   float64 `json:"area_id"`
-	ID       string  `json:"id"`
-	Property string  `json:"property"`
-	Status   string  `json:"status"`
-	Value    any     `json:"value"`
+	AreaID   int64  `json:"area_id"`
+	ID       string `json:"id"`
+	Property string `json:"property"`
+	Status   string `json:"status"`
+	Value    any    `json:"value"`
 }
 
 // ReadyResult is part of a result.
@@ -5907,64 +5945,129 @@ type ReadyResultCapacity struct {
 
 // ReadyResultCapacityAndroid is part of a result.
 type ReadyResultCapacityAndroid struct {
-	Free *float64 `json:"free"`
-	Max  *float64 `json:"max"`
+	Free *int64 `json:"free"`
+	Max  *int64 `json:"max"`
 }
 
 // ReadyResultCapacityIOS is part of a result.
 type ReadyResultCapacityIOS struct {
-	Free *float64 `json:"free"`
-	Max  *float64 `json:"max"`
+	Free *int64 `json:"free"`
+	Max  *int64 `json:"max"`
+}
+
+// Receipt is part of a result.
+type Receipt struct {
+	Acquisition *ReceiptAcquisition `json:"acquisition,omitzero"`
+	Label       *string             `json:"label,omitzero"`
+	Owner       *string             `json:"owner,omitzero"`
+	Profile     string              `json:"profile"`
+	Release     *ReceiptRelease     `json:"release,omitzero"`
+	Session     string              `json:"session"`
+}
+
+// ReceiptAcquisition is part of a result.
+type ReceiptAcquisition struct {
+	Admission       SessionAdmission                 `json:"admission"`
+	AdmissionWaitMs *int64                           `json:"admission_wait_ms,omitzero"`
+	APILevel        *int64                           `json:"api_level,omitzero"`
+	AppsMs          *int64                           `json:"apps_ms,omitzero"`
+	Baseline        *ReceiptAcquisitionBaseline      `json:"baseline,omitzero"`
+	BootMs          *int64                           `json:"boot_ms,omitzero"`
+	CompletedAtMs   *int64                           `json:"completed_at_ms,omitzero"`
+	CreateMs        *int64                           `json:"create_ms,omitzero"`
+	DeviceType      *string                          `json:"device_type,omitzero"`
+	Outcome         ReceiptAcquisitionOutcome        `json:"outcome"`
+	QueueMs         *int64                           `json:"queue_ms,omitzero"`
+	ReadyMs         *int64                           `json:"ready_ms,omitzero"`
+	Reasons         []string                         `json:"reasons,omitzero"`
+	ResetBaseline   *ReceiptAcquisitionResetBaseline `json:"reset_baseline,omitzero"`
+	RestoreMs       *int64                           `json:"restore_ms,omitzero"`
+	SettleMs        *int64                           `json:"settle_ms,omitzero"`
+	StartedAtMs     int64                            `json:"started_at_ms"`
+	TotalMs         *int64                           `json:"total_ms,omitzero"`
+	Verdict         *string                          `json:"verdict,omitzero"`
+}
+
+// ReceiptAcquisitionBaseline is part of a result.
+type ReceiptAcquisitionBaseline struct {
+	Golden *string                        `json:"golden,omitzero"`
+	Kind   ReceiptAcquisitionBaselineKind `json:"kind"`
+	Name   string                         `json:"name"`
+}
+
+// ReceiptAcquisitionResetBaseline is part of a result.
+type ReceiptAcquisitionResetBaseline struct {
+	Error      *string                             `json:"error,omitzero"`
+	Kind       ReceiptAcquisitionResetBaselineKind `json:"kind"`
+	Unverified *bool                               `json:"unverified,omitzero"`
+}
+
+// ReceiptRelease is part of a result.
+type ReceiptRelease struct {
+	CompletedAtMs  *int64               `json:"completed_at_ms,omitzero"`
+	Disposition    string               `json:"disposition"`
+	FallbackReason *string              `json:"fallback_reason,omitzero"`
+	Outcome        string               `json:"outcome"`
+	Phases         map[string]int64     `json:"phases,omitzero"`
+	Retired        *bool                `json:"retired,omitzero"`
+	Revert         ReceiptReleaseRevert `json:"revert"`
+	StartedAtMs    int64                `json:"started_at_ms"`
+	TotalMs        *int64               `json:"total_ms,omitzero"`
+}
+
+// ReceiptReleaseRevert is part of a result.
+type ReceiptReleaseRevert struct {
+	Diverged     int64 `json:"diverged"`
+	RevertFailed int64 `json:"revert_failed"`
+	Reverted     int64 `json:"reverted"`
 }
 
 // ReclaimResult is part of a result.
 type ReclaimResult struct {
-	Count             float64                    `json:"count"`
-	Done              *float64                   `json:"done,omitzero"`
+	Count             int64                      `json:"count"`
+	Done              *int64                     `json:"done,omitzero"`
 	DryRun            bool                       `json:"dry_run"`
 	Executed          *bool                      `json:"executed,omitzero"`
-	FreedBytes        *float64                   `json:"freed_bytes,omitzero"`
+	FreedBytes        *int64                     `json:"freed_bytes,omitzero"`
 	Kept              []ReclaimResultKeptItem    `json:"kept"`
 	NeedsConfirmation *bool                      `json:"needs_confirmation,omitzero"`
 	Next              *string                    `json:"next,omitzero"`
 	Note              string                     `json:"note"`
 	Notes             []string                   `json:"notes"`
 	PlanToken         string                     `json:"plan_token"`
-	ReclaimableBytes  float64                    `json:"reclaimable_bytes"`
+	ReclaimableBytes  int64                      `json:"reclaimable_bytes"`
 	Results           []ReclaimResultResultsItem `json:"results,omitzero"`
 	Rule              map[string]any             `json:"rule"`
 	Selected          []StorageItem              `json:"selected"`
-	// One of "replanned".
-	Status  *string  `json:"status,omitzero"`
-	Unknown []string `json:"unknown,omitzero"`
+	Status            *ReclaimResultStatus       `json:"status,omitzero"`
+	Unknown           []string                   `json:"unknown,omitzero"`
 }
 
 // ReclaimResultKeptItem is part of a result.
 type ReclaimResultKeptItem struct {
-	Bytes    *float64 `json:"bytes"`
-	ID       string   `json:"id"`
-	Kind     *string  `json:"kind"`
-	Name     string   `json:"name"`
-	Platform *string  `json:"platform"`
-	Why      string   `json:"why"`
+	Bytes    *int64  `json:"bytes"`
+	ID       string  `json:"id"`
+	Kind     *string `json:"kind"`
+	Name     string  `json:"name"`
+	Platform *string `json:"platform"`
+	Why      string  `json:"why"`
 }
 
 // ReclaimResultResultsItem is part of a result.
 type ReclaimResultResultsItem struct {
-	// One of "delete", "remove_stub", "recording_delete", "tooling_cleanup".
-	Action     string   `json:"action"`
-	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	ID         string   `json:"id"`
-	Kind       *string  `json:"kind"`
-	Platform   *string  `json:"platform"`
-	Reason     *string  `json:"reason,omitzero"`
-	Status     string   `json:"status"`
+	Action     ReclaimResultResultsItemAction `json:"action"`
+	FreedBytes *int64                         `json:"freed_bytes,omitzero"`
+	ID         string                         `json:"id"`
+	Kind       *string                        `json:"kind"`
+	Platform   *string                        `json:"platform"`
+	Reason     *string                        `json:"reason,omitzero"`
+	Status     string                         `json:"status"`
 }
 
 // Record is part of a result.
 type Record struct {
 	App         *string        `json:"app"`
-	Bytes       float64        `json:"bytes"`
+	Bytes       int64          `json:"bytes"`
 	Device      string         `json:"device"`
 	File        string         `json:"file"`
 	Format      string         `json:"format"`
@@ -5974,90 +6077,91 @@ type Record struct {
 	Path        string         `json:"path"`
 	Platform    string         `json:"platform"`
 	Summary     map[string]any `json:"summary"`
-	T0          float64        `json:"t0"`
-	T1          float64        `json:"t1"`
+	T0          int64          `json:"t0"`
+	T1          int64          `json:"t1"`
 	Tool        string         `json:"tool"`
 	ToolVersion *string        `json:"tool_version"`
 }
 
 // RecordCallsResult is part of a result.
 type RecordCallsResult struct {
-	AlreadyActive *bool    `json:"already_active,omitzero"`
-	Calls         *float64 `json:"calls,omitzero"`
-	Device        string   `json:"device"`
-	DurationMs    *float64 `json:"duration_ms,omitzero"`
-	Name          *string  `json:"name,omitzero"`
-	Plan          *string  `json:"plan,omitzero"`
-	Recording     bool     `json:"recording"`
-	StartedMs     *float64 `json:"started_ms,omitzero"`
-	Steps         *float64 `json:"steps,omitzero"`
-	Touches       *bool    `json:"touches,omitzero"`
-	Warnings      []string `json:"warnings,omitzero"`
+	AlreadyActive *bool  `json:"already_active,omitzero"`
+	Calls         *int64 `json:"calls,omitzero"`
+	Device        string `json:"device"`
+	DurationMs    *int64 `json:"duration_ms,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Name      *string  `json:"name,omitzero"`
+	Plan      *string  `json:"plan,omitzero"`
+	Recording bool     `json:"recording"`
+	StartedMs *int64   `json:"started_ms,omitzero"`
+	Steps     *int64   `json:"steps,omitzero"`
+	Touches   *bool    `json:"touches,omitzero"`
+	Warnings  []string `json:"warnings,omitzero"`
 }
 
 // RecordMarkResult is part of a result.
 type RecordMarkResult struct {
 	Marked  []RecordMarkResultMarkedItem `json:"marked,omitzero"`
-	RingTNs *float64                     `json:"ring_t_ns,omitzero"`
-	TNs     *float64                     `json:"t_ns"`
+	RingTNs *int64                       `json:"ring_t_ns,omitzero"`
+	TNs     *int64                       `json:"t_ns"`
 }
 
 // RecordMarkResultMarkedItem is part of a result.
 type RecordMarkResultMarkedItem struct {
-	ID  string  `json:"id"`
-	TNs float64 `json:"t_ns"`
+	ID  string `json:"id"`
+	TNs int64  `json:"t_ns"`
 }
 
 // RecordRingResult is part of a result.
 type RecordRingResult struct {
-	Armed    bool           `json:"armed"`
-	Bytes    *float64       `json:"bytes,omitzero"`
-	Device   string         `json:"device"`
-	Error    *string        `json:"error,omitzero"`
-	Evicted  *float64       `json:"evicted,omitzero"`
-	Fill     *float64       `json:"fill,omitzero"`
-	HeldNs   *float64       `json:"held_ns,omitzero"`
-	Logs     *bool          `json:"logs,omitzero"`
-	Markers  *float64       `json:"markers,omitzero"`
-	Note     *string        `json:"note,omitzero"`
-	Owner    *float64       `json:"owner,omitzero"`
-	Saves    *float64       `json:"saves,omitzero"`
-	Seconds  *float64       `json:"seconds,omitzero"`
-	Segments *float64       `json:"segments,omitzero"`
-	Video    map[string]any `json:"video,omitzero"`
+	Armed    bool    `json:"armed"`
+	Bytes    *int64  `json:"bytes,omitzero"`
+	Device   string  `json:"device"`
+	Error    *string `json:"error,omitzero"`
+	Evicted  *int64  `json:"evicted,omitzero"`
+	Fill     *int64  `json:"fill,omitzero"`
+	HeldNs   *int64  `json:"held_ns,omitzero"`
+	Logs     *bool   `json:"logs,omitzero"`
+	Markers  *int64  `json:"markers,omitzero"`
+	Note     *string `json:"note,omitzero"`
+	Owner    *int64  `json:"owner,omitzero"`
+	Saves    *int64  `json:"saves,omitzero"`
+	Seconds  *int64  `json:"seconds,omitzero"`
+	Segments *int64  `json:"segments,omitzero"`
+	Video    *Video  `json:"video,omitzero"`
 }
 
 // RecordSaveResult is part of a result.
 type RecordSaveResult struct {
-	Bytes      float64              `json:"bytes"`
+	Bytes      int64                `json:"bytes"`
 	Device     string               `json:"device"`
 	Dir        string               `json:"dir"`
 	ID         string               `json:"id"`
 	Keep       bool                 `json:"keep"`
-	Markers    float64              `json:"markers"`
+	Markers    int64                `json:"markers"`
 	Origin     map[string]any       `json:"origin"`
-	Segments   float64              `json:"segments"`
+	Segments   int64                `json:"segments"`
 	Span       RecordSaveResultSpan `json:"span"`
-	TfdtBaseNs float64              `json:"tfdt_base_ns"`
+	TfdtBaseNs int64                `json:"tfdt_base_ns"`
 }
 
 // RecordSaveResultSpan is part of a result.
 type RecordSaveResultSpan struct {
-	T0Ns float64 `json:"t0_ns"`
-	T1Ns float64 `json:"t1_ns"`
+	T0Ns int64 `json:"t0_ns"`
+	T1Ns int64 `json:"t1_ns"`
 }
 
 // RecordStartResult is part of a result.
 type RecordStartResult struct {
-	Bitrate       *float64 `json:"bitrate,omitzero"`
+	Bitrate       *int64   `json:"bitrate,omitzero"`
 	BitrateNote   *string  `json:"bitrate_note,omitzero"`
 	Device        string   `json:"device"`
 	Dir           string   `json:"dir"`
 	FPS           float64  `json:"fps"`
 	ID            string   `json:"id"`
-	LeaseS        *float64 `json:"lease_s"`
+	LeaseS        *int64   `json:"lease_s"`
 	LeaseToken    string   `json:"lease_token"`
-	MaxDurationS  *float64 `json:"max_duration_s"`
+	MaxDurationS  *int64   `json:"max_duration_s"`
 	MaxSize       *float64 `json:"max_size"`
 	Reason        *string  `json:"reason,omitzero"`
 	ScreenNote    *string  `json:"screen_note,omitzero"`
@@ -6067,23 +6171,23 @@ type RecordStartResult struct {
 
 // RecordStatusResult is part of a result.
 type RecordStatusResult struct {
-	Device          string                 `json:"device"`
-	Dir             *string                `json:"dir,omitzero"`
-	Elsewhere       *bool                  `json:"elsewhere,omitzero"`
-	Error           *string                `json:"error,omitzero"`
-	ID              string                 `json:"id"`
-	Keep            bool                   `json:"keep"`
-	LeaseExpiresInS *float64               `json:"lease_expires_in_s,omitzero"`
-	LeaseS          *float64               `json:"lease_s,omitzero"`
-	Markers         float64                `json:"markers"`
-	Name            string                 `json:"name"`
-	SharedEncoder   bool                   `json:"shared_encoder"`
-	Span            RecordStatusResultSpan `json:"span"`
-	// One of "recording", "finalizing", "complete", "partial".
-	State    string         `json:"state"`
-	TNs      float64        `json:"t_ns"`
-	Video    map[string]any `json:"video"`
-	Warnings []string       `json:"warnings"`
+	Device          string   `json:"device"`
+	Dir             *string  `json:"dir,omitzero"`
+	Elsewhere       *bool    `json:"elsewhere,omitzero"`
+	Error           *string  `json:"error,omitzero"`
+	ID              string   `json:"id"`
+	Keep            bool     `json:"keep"`
+	LeaseExpiresInS *float64 `json:"lease_expires_in_s,omitzero"`
+	// Nil is null or absent: both mean no value.
+	LeaseS        *int64                  `json:"lease_s,omitzero"`
+	Markers       int64                   `json:"markers"`
+	Name          string                  `json:"name"`
+	SharedEncoder bool                    `json:"shared_encoder"`
+	Span          RecordStatusResultSpan  `json:"span"`
+	State         RecordStatusResultState `json:"state"`
+	TNs           int64                   `json:"t_ns"`
+	Video         *Video                  `json:"video"`
+	Warnings      []string                `json:"warnings"`
 }
 
 // RecordStatusResult2 is part of a result.
@@ -6094,35 +6198,35 @@ type RecordStatusResult2 struct {
 
 // RecordStatusResult2TakesItem is part of a result.
 type RecordStatusResult2TakesItem struct {
-	Device          string                           `json:"device"`
-	Dir             *string                          `json:"dir,omitzero"`
-	Elsewhere       *bool                            `json:"elsewhere,omitzero"`
-	Error           *string                          `json:"error,omitzero"`
-	ID              string                           `json:"id"`
-	Keep            bool                             `json:"keep"`
-	LeaseExpiresInS *float64                         `json:"lease_expires_in_s,omitzero"`
-	LeaseS          *float64                         `json:"lease_s,omitzero"`
-	Markers         float64                          `json:"markers"`
-	Name            string                           `json:"name"`
-	SharedEncoder   bool                             `json:"shared_encoder"`
-	Span            RecordStatusResult2TakesItemSpan `json:"span"`
-	// One of "recording", "finalizing", "complete", "partial".
-	State    string         `json:"state"`
-	TNs      float64        `json:"t_ns"`
-	Video    map[string]any `json:"video"`
-	Warnings []string       `json:"warnings"`
+	Device          string   `json:"device"`
+	Dir             *string  `json:"dir,omitzero"`
+	Elsewhere       *bool    `json:"elsewhere,omitzero"`
+	Error           *string  `json:"error,omitzero"`
+	ID              string   `json:"id"`
+	Keep            bool     `json:"keep"`
+	LeaseExpiresInS *float64 `json:"lease_expires_in_s,omitzero"`
+	// Nil is null or absent: both mean no value.
+	LeaseS        *int64                            `json:"lease_s,omitzero"`
+	Markers       int64                             `json:"markers"`
+	Name          string                            `json:"name"`
+	SharedEncoder bool                              `json:"shared_encoder"`
+	Span          RecordStatusResult2TakesItemSpan  `json:"span"`
+	State         RecordStatusResult2TakesItemState `json:"state"`
+	TNs           int64                             `json:"t_ns"`
+	Video         *Video                            `json:"video"`
+	Warnings      []string                          `json:"warnings"`
 }
 
 // RecordStatusResult2TakesItemSpan is part of a result.
 type RecordStatusResult2TakesItemSpan struct {
-	T0Ns float64 `json:"t0_ns"`
-	T1Ns float64 `json:"t1_ns"`
+	T0Ns int64 `json:"t0_ns"`
+	T1Ns int64 `json:"t1_ns"`
 }
 
 // RecordStatusResultSpan is part of a result.
 type RecordStatusResultSpan struct {
-	T0Ns float64 `json:"t0_ns"`
-	T1Ns float64 `json:"t1_ns"`
+	T0Ns int64 `json:"t0_ns"`
+	T1Ns int64 `json:"t1_ns"`
 }
 
 // RecordingAttachResult is part of a result.
@@ -6139,8 +6243,8 @@ type RecordingAttachResultAttached struct {
 	Path     string  `json:"path"`
 	RecordID *string `json:"record_id,omitzero"`
 	Source   *string `json:"source,omitzero"`
-	T0Ns     float64 `json:"t0_ns"`
-	T1Ns     float64 `json:"t1_ns"`
+	T0Ns     int64   `json:"t0_ns"`
+	T1Ns     int64   `json:"t1_ns"`
 }
 
 // RecordingDeleteResult is part of a result.
@@ -6150,82 +6254,78 @@ type RecordingDeleteResult struct {
 
 // RecordingEventsResult is part of a result.
 type RecordingEventsResult struct {
-	ID         string           `json:"id"`
-	NextCursor *string          `json:"next_cursor"`
-	Redacted   bool             `json:"redacted"`
-	Rows       []map[string]any `json:"rows"`
-	Source     *string          `json:"source,omitzero"`
-	// One of "events", "logs", "network", "perf", "signposts".
-	Track    string   `json:"track"`
-	Warnings []string `json:"warnings,omitzero"`
+	ID         string                     `json:"id"`
+	NextCursor *string                    `json:"next_cursor"`
+	Redacted   bool                       `json:"redacted"`
+	Rows       []map[string]any           `json:"rows"`
+	Source     *string                    `json:"source,omitzero"`
+	Track      RecordingEventsResultTrack `json:"track"`
+	Warnings   []string                   `json:"warnings,omitzero"`
 }
 
 // RecordingExportResult is part of a result.
 type RecordingExportResult struct {
-	Audio      *bool    `json:"audio,omitzero"`
-	Bytes      float64  `json:"bytes"`
-	Clipped    *float64 `json:"clipped,omitzero"`
-	Copied     *bool    `json:"copied,omitzero"`
-	DurationNs *float64 `json:"duration_ns,omitzero"`
-	Entries    *float64 `json:"entries,omitzero"`
-	// One of "har", "perfetto", "automobile_plan", "webm", "mp4", "bundle".
-	Format   string                     `json:"format"`
-	ID       string                     `json:"id"`
-	Path     string                     `json:"path"`
-	Redacted bool                       `json:"redacted"`
-	Rows     *RecordingExportResultRows `json:"rows,omitzero"`
-	Skipped  *float64                   `json:"skipped,omitzero"`
-	StartNs  *float64                   `json:"start_ns,omitzero"`
-	Warnings []string                   `json:"warnings"`
+	Audio      *bool                       `json:"audio,omitzero"`
+	Bytes      int64                       `json:"bytes"`
+	Clipped    *int64                      `json:"clipped,omitzero"`
+	Copied     *bool                       `json:"copied,omitzero"`
+	DurationNs *int64                      `json:"duration_ns,omitzero"`
+	Entries    *int64                      `json:"entries,omitzero"`
+	Format     RecordingExportResultFormat `json:"format"`
+	ID         string                      `json:"id"`
+	Path       string                      `json:"path"`
+	Redacted   bool                        `json:"redacted"`
+	Rows       *RecordingExportResultRows  `json:"rows,omitzero"`
+	Skipped    *int64                      `json:"skipped,omitzero"`
+	StartNs    *int64                      `json:"start_ns,omitzero"`
+	Warnings   []string                    `json:"warnings"`
 }
 
 // RecordingExportResultRows is part of a result.
 type RecordingExportResultRows struct {
-	Events    float64 `json:"events"`
-	Flows     float64 `json:"flows"`
-	Logs      float64 `json:"logs"`
-	Samples   float64 `json:"samples"`
-	Signposts float64 `json:"signposts"`
+	Events    int64 `json:"events"`
+	Flows     int64 `json:"flows"`
+	Logs      int64 `json:"logs"`
+	Samples   int64 `json:"samples"`
+	Signposts int64 `json:"signposts"`
 }
 
 // RecordingFrameResult is part of a result.
 type RecordingFrameResult struct {
-	Format       *string  `json:"format,omitzero"`
-	Height       float64  `json:"height"`
-	ImageHeight  *float64 `json:"image_height,omitzero"`
-	ImageWidth   *float64 `json:"image_width,omitzero"`
-	Jpeg         *string  `json:"jpeg,omitzero"`
-	Path         *string  `json:"path,omitzero"`
-	PNG          *string  `json:"png,omitzero"`
-	RequestedTNs float64  `json:"requested_t_ns"`
-	// One of "segments", "webm".
-	Source string  `json:"source"`
-	TNs    float64 `json:"t_ns"`
-	Width  float64 `json:"width"`
+	Format       *string                    `json:"format,omitzero"`
+	Height       float64                    `json:"height"`
+	ImageHeight  *float64                   `json:"image_height,omitzero"`
+	ImageWidth   *float64                   `json:"image_width,omitzero"`
+	Jpeg         *string                    `json:"jpeg,omitzero"`
+	Path         *string                    `json:"path,omitzero"`
+	PNG          *string                    `json:"png,omitzero"`
+	RequestedTNs int64                      `json:"requested_t_ns"`
+	Source       RecordingFrameResultSource `json:"source"`
+	TNs          int64                      `json:"t_ns"`
+	Width        float64                    `json:"width"`
 }
 
 // RecordingSummary is part of a result.
 type RecordingSummary struct {
-	Device  string         `json:"device"`
-	ID      string         `json:"id"`
-	Keep    bool           `json:"keep"`
-	Label   *string        `json:"label"`
-	Markers float64        `json:"markers"`
-	Name    string         `json:"name"`
-	Origin  map[string]any `json:"origin"`
-	// One of "ios".One of "android".
-	Platform      *string              `json:"platform"`
+	Device        string               `json:"device"`
+	ID            string               `json:"id"`
+	Keep          bool                 `json:"keep"`
+	Label         *string              `json:"label"`
+	Markers       int64                `json:"markers"`
+	Name          string               `json:"name"`
+	Origin        map[string]any       `json:"origin"`
+	Platform      *Platform            `json:"platform"`
 	Span          RecordingSummarySpan `json:"span"`
-	StartedUnixMs float64              `json:"started_unix_ms"`
+	StartedUnixMs int64                `json:"started_unix_ms"`
 	State         string               `json:"state"`
-	Video         map[string]any       `json:"video"`
+	Video         *Video               `json:"video"`
 	Warnings      []string             `json:"warnings"`
 }
 
 // RecordingSummarySpan is part of a result.
 type RecordingSummarySpan struct {
-	T0Ns float64 `json:"t0_ns"`
-	T1Ns float64 `json:"t1_ns"`
+	T0Ns int64 `json:"t0_ns"`
+	T1Ns int64 `json:"t1_ns"`
 }
 
 // RecordingsResult is part of a result.
@@ -6236,21 +6336,20 @@ type RecordingsResult struct {
 
 // RelocateResult is part of a result.
 type RelocateResult struct {
-	BackendUsed *string `json:"backend_used,omitzero"`
-	Blocked     *string `json:"blocked,omitzero"`
-	Bytes       float64 `json:"bytes"`
-	Clones      bool    `json:"clones"`
-	// One of "reflink", "sparse copy", "copy".
-	Copied         *string                  `json:"copied,omitzero"`
+	BackendUsed    *string                  `json:"backend_used,omitzero"`
+	Blocked        *string                  `json:"blocked,omitzero"`
+	Bytes          int64                    `json:"bytes"`
+	Clones         bool                     `json:"clones"`
+	Copied         *RelocateResultCopied    `json:"copied,omitzero"`
 	Device         string                   `json:"device"`
 	DryRun         bool                     `json:"dry_run"`
 	Executed       bool                     `json:"executed"`
 	FallbackReason *string                  `json:"fallback_reason,omitzero"`
-	Files          float64                  `json:"files"`
-	FreeBytes      *float64                 `json:"free_bytes,omitzero"`
+	Files          int64                    `json:"files"`
+	FreeBytes      *int64                   `json:"free_bytes,omitzero"`
 	From           string                   `json:"from"`
 	KeepsHoles     bool                     `json:"keeps_holes"`
-	NeedsBytes     float64                  `json:"needs_bytes"`
+	NeedsBytes     int64                    `json:"needs_bytes"`
 	Next           *string                  `json:"next,omitzero"`
 	Note           *string                  `json:"note,omitzero"`
 	PlanToken      string                   `json:"plan_token"`
@@ -6265,20 +6364,20 @@ type RelocateResult struct {
 // RelocateResultRelocated is part of a result.
 type RelocateResultRelocated struct {
 	CheckpointFailed []string `json:"checkpoint_failed,omitzero"`
-	Checkpointed     float64  `json:"checkpointed"`
-	Files            float64  `json:"files"`
-	Links            float64  `json:"links"`
+	Checkpointed     int64    `json:"checkpointed"`
+	Files            int64    `json:"files"`
+	Links            int64    `json:"links"`
 	Reindexed        []string `json:"reindexed,omitzero"`
 	RelocateS        float64  `json:"relocate_s"`
-	Verified         float64  `json:"verified"`
+	Verified         int64    `json:"verified"`
 }
 
 // RelocateResultRepathed is part of a result.
 type RelocateResultRepathed struct {
-	Dropped float64  `json:"dropped"`
-	Files   float64  `json:"files"`
+	Dropped int64    `json:"dropped"`
+	Files   int64    `json:"files"`
 	Left    []string `json:"left"`
-	Links   float64  `json:"links"`
+	Links   int64    `json:"links"`
 }
 
 // RenameResult is part of a result.
@@ -6293,21 +6392,46 @@ type RenameResult struct {
 type RepairInputResult struct {
 	After     RepairInputResultAfter  `json:"after"`
 	Before    RepairInputResultBefore `json:"before"`
-	ElapsedMs float64                 `json:"elapsed_ms"`
+	ElapsedMs int64                   `json:"elapsed_ms"`
 }
 
 // RepairInputResultAfter is part of a result.
 type RepairInputResultAfter struct {
-	DtuhiddActive *bool `json:"dtuhidd_active"`
-	// One of "legacy", "dtuhidd", "unknown".
-	Path string `json:"path"`
+	DtuhiddActive *bool                      `json:"dtuhidd_active"`
+	Path          RepairInputResultAfterPath `json:"path"`
 }
 
 // RepairInputResultBefore is part of a result.
 type RepairInputResultBefore struct {
-	DtuhiddActive *bool `json:"dtuhidd_active"`
-	// One of "legacy", "dtuhidd", "unknown".
-	Path string `json:"path"`
+	DtuhiddActive *bool                       `json:"dtuhidd_active"`
+	Path          RepairInputResultBeforePath `json:"path"`
+}
+
+// Requirement is part of a result.
+type Requirement struct {
+	Apps        []string             `json:"apps,omitzero"`
+	FormFactor  *string              `json:"form_factor,omitzero"`
+	Hardware    *RequirementHardware `json:"hardware,omitzero"`
+	OS          *RequirementOS       `json:"os,omitzero"`
+	Platform    Platform             `json:"platform"`
+	State       *string              `json:"state,omitzero"`
+	SubPlatform *string              `json:"sub_platform,omitzero"`
+}
+
+// RequirementHardware is part of a result.
+type RequirementHardware struct {
+	Archetype *string `json:"archetype,omitzero"`
+	Exact     *string `json:"exact,omitzero"`
+	Family    *string `json:"family,omitzero"`
+}
+
+// RequirementOS is part of a result.
+type RequirementOS struct {
+	APILevel    *int64  `json:"api_level,omitzero"`
+	APILevelMin *int64  `json:"api_level_min,omitzero"`
+	Exact       *string `json:"exact,omitzero"`
+	Major       *int64  `json:"major,omitzero"`
+	Minimum     *string `json:"minimum,omitzero"`
 }
 
 // RequirementResolveResult is part of a result.
@@ -6316,78 +6440,93 @@ type RequirementResolveResult struct {
 	Device      *string                                `json:"device,omitzero"`
 	Matches     []RequirementResolveResultMatchesItem  `json:"matches"`
 	Refusal     *RequirementResolveResultRefusal       `json:"refusal,omitzero"`
-	Requirement map[string]any                         `json:"requirement,omitzero"`
+	Requirement *Requirement                           `json:"requirement,omitzero"`
 	Runtimes    []RequirementResolveResultRuntimesItem `json:"runtimes,omitzero"`
 }
 
 // RequirementResolveResultCreate is part of a result.
 type RequirementResolveResultCreate struct {
-	APILevel   *float64 `json:"api_level,omitzero"`
-	CloneOf    *string  `json:"clone_of,omitzero"`
-	FormFactor *string  `json:"form_factor,omitzero"`
-	Hardware   *string  `json:"hardware,omitzero"`
-	Runtime    *string  `json:"runtime,omitzero"`
+	APILevel   *int64  `json:"api_level,omitzero"`
+	CloneOf    *string `json:"clone_of,omitzero"`
+	FormFactor *string `json:"form_factor,omitzero"`
+	Hardware   *string `json:"hardware,omitzero"`
+	Runtime    *string `json:"runtime,omitzero"`
 }
 
 // RequirementResolveResultMatchesItem is part of a result.
 type RequirementResolveResultMatchesItem struct {
-	APILevel   *float64 `json:"api_level,omitzero"`
-	Booted     bool     `json:"booted"`
-	Device     string   `json:"device"`
-	FormFactor *string  `json:"form_factor,omitzero"`
-	Hardware   *string  `json:"hardware,omitzero"`
-	Held       bool     `json:"held"`
-	Runtime    *string  `json:"runtime,omitzero"`
+	APILevel   *int64  `json:"api_level,omitzero"`
+	Booted     bool    `json:"booted"`
+	Device     string  `json:"device"`
+	FormFactor *string `json:"form_factor,omitzero"`
+	Hardware   *string `json:"hardware,omitzero"`
+	Held       bool    `json:"held"`
+	Runtime    *string `json:"runtime,omitzero"`
 }
 
 // RequirementResolveResultRefusal is part of a result.
 type RequirementResolveResultRefusal struct {
-	Code         string   `json:"code"`
-	Message      string   `json:"message"`
-	RetryAfterMs *float64 `json:"retry_after_ms,omitzero"`
-	Retryable    bool     `json:"retryable"`
+	Code         string `json:"code"`
+	Message      string `json:"message"`
+	RetryAfterMs *int64 `json:"retry_after_ms,omitzero"`
+	Retryable    bool   `json:"retryable"`
 }
 
 // RequirementResolveResultRuntimesItem is part of a result.
 type RequirementResolveResultRuntimesItem struct {
-	APILevel *float64 `json:"api_level,omitzero"`
-	Release  *string  `json:"release,omitzero"`
-	Runtime  string   `json:"runtime"`
+	APILevel *int64  `json:"api_level,omitzero"`
+	Release  *string `json:"release,omitzero"`
+	Runtime  string  `json:"runtime"`
+}
+
+// ResetLeft is part of a result.
+type ResetLeft struct {
+	Failed  []ResetLeftFailedItem `json:"failed"`
+	Missing []string              `json:"missing"`
+}
+
+// ResetLeftFailedItem is part of a result.
+type ResetLeftFailedItem struct {
+	Error  string `json:"error"`
+	Step   string `json:"step"`
+	Target string `json:"target"`
 }
 
 // ResetResult is part of a result.
 type ResetResult struct {
-	Action          string                  `json:"action"`
-	ApplyWith       *string                 `json:"apply_with,omitzero"`
-	Apps            *float64                `json:"apps,omitzero"`
-	AppsMs          *float64                `json:"apps_ms,omitzero"`
-	AtBaseline      *bool                   `json:"at_baseline,omitzero"`
-	CaptureMs       *float64                `json:"capture_ms,omitzero"`
-	CapturedUnix    *float64                `json:"captured_unix,omitzero"`
-	Clean           *bool                   `json:"clean,omitzero"`
-	Cleared         []string                `json:"cleared,omitzero"`
-	DefaultAction   *bool                   `json:"default_action,omitzero"`
-	Device          string                  `json:"device"`
-	Failed          []ResetResultFailedItem `json:"failed,omitzero"`
-	Files           *float64                `json:"files,omitzero"`
-	FilesError      *string                 `json:"files_error,omitzero"`
-	FilesMs         *float64                `json:"files_ms,omitzero"`
-	FilesRemoved    []string                `json:"files_removed,omitzero"`
-	Forgot          *bool                   `json:"forgot,omitzero"`
-	Ignored         []string                `json:"ignored,omitzero"`
-	Kept            []string                `json:"kept,omitzero"`
-	KeptRows        []string                `json:"kept_rows,omitzero"`
-	Missing         []string                `json:"missing,omitzero"`
-	Plan            map[string]any          `json:"plan,omitzero"`
-	ReadMs          *float64                `json:"read_ms,omitzero"`
-	Record          *string                 `json:"record,omitzero"`
-	ResetMs         *float64                `json:"reset_ms,omitzero"`
-	SettingsDeleted *float64                `json:"settings_deleted,omitzero"`
-	SettingsMs      *float64                `json:"settings_ms,omitzero"`
-	SettingsPath    *string                 `json:"settings_path,omitzero"`
-	SettingsPut     *float64                `json:"settings_put,omitzero"`
-	SettingsRows    *float64                `json:"settings_rows,omitzero"`
-	Uninstalled     []string                `json:"uninstalled,omitzero"`
+	Action        string                  `json:"action"`
+	ApplyWith     *string                 `json:"apply_with,omitzero"`
+	Apps          *int64                  `json:"apps,omitzero"`
+	AppsMs        *int64                  `json:"apps_ms,omitzero"`
+	AtBaseline    *bool                   `json:"at_baseline,omitzero"`
+	CaptureMs     *int64                  `json:"capture_ms,omitzero"`
+	CapturedUnix  *int64                  `json:"captured_unix,omitzero"`
+	Clean         *bool                   `json:"clean,omitzero"`
+	Cleared       []string                `json:"cleared,omitzero"`
+	DefaultAction *bool                   `json:"default_action,omitzero"`
+	Device        string                  `json:"device"`
+	Failed        []ResetResultFailedItem `json:"failed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Files      *int64  `json:"files,omitzero"`
+	FilesError *string `json:"files_error,omitzero"`
+	FilesMs    *int64  `json:"files_ms,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FilesRemoved    []string       `json:"files_removed,omitzero"`
+	Forgot          *bool          `json:"forgot,omitzero"`
+	Ignored         []string       `json:"ignored,omitzero"`
+	Kept            []string       `json:"kept,omitzero"`
+	KeptRows        []string       `json:"kept_rows,omitzero"`
+	Missing         []string       `json:"missing,omitzero"`
+	Plan            map[string]any `json:"plan,omitzero"`
+	ReadMs          *int64         `json:"read_ms,omitzero"`
+	Record          *string        `json:"record,omitzero"`
+	ResetMs         *int64         `json:"reset_ms,omitzero"`
+	SettingsDeleted *int64         `json:"settings_deleted,omitzero"`
+	SettingsMs      *int64         `json:"settings_ms,omitzero"`
+	SettingsPath    *string        `json:"settings_path,omitzero"`
+	SettingsPut     *int64         `json:"settings_put,omitzero"`
+	SettingsRows    *int64         `json:"settings_rows,omitzero"`
+	Uninstalled     []string       `json:"uninstalled,omitzero"`
 }
 
 // ResetResultFailedItem is part of a result.
@@ -6404,15 +6543,18 @@ type RotaryResult struct {
 
 // RotateResult is part of a result.
 type RotateResult struct {
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Locked         *bool    `json:"locked,omitzero"`
-	Note           *string  `json:"note,omitzero"`
-	Orientation    *string  `json:"orientation,omitzero"`
-	Rotation       *float64 `json:"rotation,omitzero"`
-	Seconds        *float64 `json:"seconds,omitzero"`
-	Shown          *string  `json:"shown,omitzero"`
-	UserRotation   *float64 `json:"user_rotation,omitzero"`
-	Via            *string  `json:"via,omitzero"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Locked      *bool   `json:"locked,omitzero"`
+	Note        *string `json:"note,omitzero"`
+	Orientation *string `json:"orientation,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Rotation *float64 `json:"rotation,omitzero"`
+	Seconds  *float64 `json:"seconds,omitzero"`
+	Shown    *string  `json:"shown,omitzero"`
+	// Nil is null or absent: both mean no value.
+	UserRotation *float64 `json:"user_rotation,omitzero"`
+	Via          *string  `json:"via,omitzero"`
 }
 
 // RuntimesPartialResult is part of a result.
@@ -6423,9 +6565,8 @@ type RuntimesPartialResult struct {
 
 // RuntimesPartialResultMissingItem is part of a result.
 type RuntimesPartialResultMissingItem struct {
-	Error string `json:"error"`
-	// One of "ios", "android".
-	Platform string `json:"platform"`
+	Error    string   `json:"error"`
+	Platform Platform `json:"platform"`
 }
 
 // RuntimesPartialResultRuntimesItem is part of a result.
@@ -6469,9 +6610,8 @@ type SafeAreaResult struct {
 	Platform   string                      `json:"platform"`
 	Rotation   float64                     `json:"rotation"`
 	Scale      *float64                    `json:"scale"`
-	// One of "os", "measured", "model".
-	Source string  `json:"source"`
-	Width  float64 `json:"width"`
+	Source     SafeAreaResultSource        `json:"source"`
+	Width      float64                     `json:"width"`
 }
 
 // SafeAreaResultCutoutPath is part of a result.
@@ -6502,13 +6642,13 @@ type Scene struct {
 	ArrangedError *string                        `json:"arranged_error,omitzero"`
 	Camera        SceneCamera                    `json:"camera"`
 	Devices       map[string]SceneDevicesValue   `json:"devices"`
-	DurationMs    *float64                       `json:"duration_ms"`
+	DurationMs    *int64                         `json:"duration_ms"`
 	Ease          *string                        `json:"ease"`
 	Layout        string                         `json:"layout"`
 	Layouts       []string                       `json:"layouts"`
 	Members       []string                       `json:"members"`
 	Positions     map[string]ScenePositionsValue `json:"positions"`
-	Revision      float64                        `json:"revision"`
+	Revision      int64                          `json:"revision"`
 	Views         []string                       `json:"views"`
 }
 
@@ -6536,16 +6676,15 @@ type SceneCamera struct {
 
 // SceneDescribeResult is part of a result.
 type SceneDescribeResult struct {
-	Body        SceneDescribeResultBody      `json:"body"`
-	Camera      SceneDescribeResultCamera    `json:"camera"`
-	Device      *string                      `json:"device"`
-	Environment map[string]any               `json:"environment"`
-	Finish      SceneDescribeResultFinish    `json:"finish"`
-	Placement   SceneDescribeResultPlacement `json:"placement"`
-	// One of "ios", "android".
-	Platform      string                           `json:"platform"`
+	Body          SceneDescribeResultBody          `json:"body"`
+	Camera        SceneDescribeResultCamera        `json:"camera"`
+	Device        *string                          `json:"device"`
+	Environment   map[string]any                   `json:"environment"`
+	Finish        SceneDescribeResultFinish        `json:"finish"`
+	Placement     SceneDescribeResultPlacement     `json:"placement"`
+	Platform      Platform                         `json:"platform"`
 	Projection    SceneDescribeResultProjection    `json:"projection"`
-	SceneRevision float64                          `json:"scene_revision"`
+	SceneRevision int64                            `json:"scene_revision"`
 	Screens       []SceneDescribeResultScreensItem `json:"screens"`
 	Slot          SceneDescribeResultSlot          `json:"slot"`
 	Turn          SceneDescribeResultTurn          `json:"turn"`
@@ -6553,14 +6692,13 @@ type SceneDescribeResult struct {
 
 // SceneDescribeResultBody is part of a result.
 type SceneDescribeResultBody struct {
-	Foldable   bool      `json:"foldable"`
-	HingeRange []float64 `json:"hinge_range"`
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Note       string    `json:"note"`
-	SizeMm     []float64 `json:"size_mm"`
-	// One of "published", "generic".
-	Source string `json:"source"`
+	Foldable   bool                          `json:"foldable"`
+	HingeRange []float64                     `json:"hinge_range"`
+	ID         string                        `json:"id"`
+	Name       string                        `json:"name"`
+	Note       string                        `json:"note"`
+	SizeMm     []float64                     `json:"size_mm"`
+	Source     SceneDescribeResultBodySource `json:"source"`
 }
 
 // SceneDescribeResultCamera is part of a result.
@@ -6588,12 +6726,10 @@ type SceneDescribeResultFinish struct {
 
 // SceneDescribeResultPlacement is part of a result.
 type SceneDescribeResultPlacement struct {
-	// One of "main", "inner", "outer".
-	Display string `json:"display"`
-	// One of "front", "back".
-	Face     string  `json:"face"`
-	Hinge    float64 `json:"hinge"`
-	Quarters float64 `json:"quarters"`
+	Display  SceneDescribeResultPlacementDisplay `json:"display"`
+	Face     SceneDescribeResultPlacementFace    `json:"face"`
+	Hinge    float64                             `json:"hinge"`
+	Quarters float64                             `json:"quarters"`
 }
 
 // SceneDescribeResultProjection is part of a result.
@@ -6611,17 +6747,15 @@ type SceneDescribeResultProjection struct {
 
 // SceneDescribeResultScreensItem is part of a result.
 type SceneDescribeResultScreensItem struct {
-	CenterMm   []float64 `json:"center_mm"`
-	DiagonalIn float64   `json:"diagonal_in"`
-	// One of "main", "inner", "outer".
-	Display string `json:"display"`
-	// One of "front", "back".
-	Face   string    `json:"face"`
-	Live   bool      `json:"live"`
-	Ppi    float64   `json:"ppi"`
-	Px     []float64 `json:"px"`
-	RectMm []float64 `json:"rect_mm"`
-	SizeMm []float64 `json:"size_mm"`
+	CenterMm   []float64                             `json:"center_mm"`
+	DiagonalIn float64                               `json:"diagonal_in"`
+	Display    SceneDescribeResultScreensItemDisplay `json:"display"`
+	Face       SceneDescribeResultScreensItemFace    `json:"face"`
+	Live       bool                                  `json:"live"`
+	Ppi        float64                               `json:"ppi"`
+	Px         []float64                             `json:"px"`
+	RectMm     []float64                             `json:"rect_mm"`
+	SizeMm     []float64                             `json:"size_mm"`
 }
 
 // SceneDescribeResultSlot is part of a result.
@@ -6645,26 +6779,25 @@ type SceneDevicesValue struct {
 
 // ScenePlayResult is part of a result.
 type ScenePlayResult struct {
-	Calls   *float64 `json:"calls,omitzero"`
-	Devices []string `json:"devices,omitzero"`
-	Done    *float64 `json:"done,omitzero"`
-	Name    *string  `json:"name,omitzero"`
-	Played  *float64 `json:"played,omitzero"`
-	Running *bool    `json:"running,omitzero"`
-	// One of "planned", "finished", "stopped".
-	State    *string                       `json:"state,omitzero"`
-	Steps    *float64                      `json:"steps,omitzero"`
+	Calls    *int64                        `json:"calls,omitzero"`
+	Devices  []string                      `json:"devices,omitzero"`
+	Done     *int64                        `json:"done,omitzero"`
+	Name     *string                       `json:"name,omitzero"`
+	Played   *int64                        `json:"played,omitzero"`
+	Running  *bool                         `json:"running,omitzero"`
+	State    *ScenePlayResultState         `json:"state,omitzero"`
+	Steps    *int64                        `json:"steps,omitzero"`
 	Stopped  *bool                         `json:"stopped,omitzero"`
 	Stopping *bool                         `json:"stopping,omitzero"`
 	Timeline []ScenePlayResultTimelineItem `json:"timeline,omitzero"`
-	TotalMs  *float64                      `json:"total_ms,omitzero"`
+	TotalMs  *int64                        `json:"total_ms,omitzero"`
 }
 
 // ScenePlayResultTimelineItem is part of a result.
 type ScenePlayResultTimelineItem struct {
-	AtMs float64        `json:"at_ms"`
+	AtMs int64          `json:"at_ms"`
 	Set  map[string]any `json:"set"`
-	Step float64        `json:"step"`
+	Step int64          `json:"step"`
 }
 
 // ScenePoint is part of a result.
@@ -6672,7 +6805,7 @@ type ScenePoint struct {
 	At            []float64         `json:"at"`
 	Device        string            `json:"device"`
 	OnScreen      bool              `json:"on_screen"`
-	SceneRevision float64           `json:"scene_revision"`
+	SceneRevision int64             `json:"scene_revision"`
 	Screen        *ScenePointScreen `json:"screen,omitzero"`
 	Uv            []float64         `json:"uv,omitzero"`
 	X             *float64          `json:"x,omitzero"`
@@ -6681,10 +6814,9 @@ type ScenePoint struct {
 
 // ScenePointScreen is part of a result.
 type ScenePointScreen struct {
-	// One of "main", "inner", "outer".
-	Display string  `json:"display"`
-	Height  float64 `json:"height"`
-	Width   float64 `json:"width"`
+	Display ScenePointScreenDisplay `json:"display"`
+	Height  float64                 `json:"height"`
+	Width   float64                 `json:"width"`
 }
 
 // ScenePositionsValue is part of a result.
@@ -6695,32 +6827,29 @@ type ScenePositionsValue struct {
 
 // SceneRecordResult is part of a result.
 type SceneRecordResult struct {
-	Bytes      *float64 `json:"bytes,omitzero"`
-	Device     *string  `json:"device,omitzero"`
-	Done       *float64 `json:"done,omitzero"`
-	DurationMs *float64 `json:"duration_ms,omitzero"`
-	Encoder    *bool    `json:"encoder,omitzero"`
-	FPS        *float64 `json:"fps,omitzero"`
-	Frames     *float64 `json:"frames,omitzero"`
-	FramesDir  *string  `json:"frames_dir,omitzero"`
-	HandedOff  *string  `json:"handed_off,omitzero"`
-	Height     *float64 `json:"height,omitzero"`
-	Name       *string  `json:"name,omitzero"`
-	Path       *string  `json:"path,omitzero"`
-	Rendered   *float64 `json:"rendered,omitzero"`
-	// One of "software", "gpu".
-	Renderer     *string `json:"renderer,omitzero"`
-	RendererNote *string `json:"renderer_note,omitzero"`
-	Running      *bool   `json:"running,omitzero"`
-	// One of "synthetic", "live", "recording".
-	Source *string `json:"source,omitzero"`
-	// One of "planned", "finished", "stopped".
-	State    *string  `json:"state,omitzero"`
-	Steps    *float64 `json:"steps,omitzero"`
-	Stopped  *bool    `json:"stopped,omitzero"`
-	Stopping *bool    `json:"stopping,omitzero"`
-	Warnings []string `json:"warnings,omitzero"`
-	Width    *float64 `json:"width,omitzero"`
+	Bytes        *int64                     `json:"bytes,omitzero"`
+	Device       *string                    `json:"device,omitzero"`
+	Done         *int64                     `json:"done,omitzero"`
+	DurationMs   *int64                     `json:"duration_ms,omitzero"`
+	Encoder      *bool                      `json:"encoder,omitzero"`
+	FPS          *float64                   `json:"fps,omitzero"`
+	Frames       *int64                     `json:"frames,omitzero"`
+	FramesDir    *string                    `json:"frames_dir,omitzero"`
+	HandedOff    *string                    `json:"handed_off,omitzero"`
+	Height       *float64                   `json:"height,omitzero"`
+	Name         *string                    `json:"name,omitzero"`
+	Path         *string                    `json:"path,omitzero"`
+	Rendered     *int64                     `json:"rendered,omitzero"`
+	Renderer     *SceneRecordResultRenderer `json:"renderer,omitzero"`
+	RendererNote *string                    `json:"renderer_note,omitzero"`
+	Running      *bool                      `json:"running,omitzero"`
+	Source       *SceneRecordResultSource   `json:"source,omitzero"`
+	State        *SceneRecordResultState    `json:"state,omitzero"`
+	Steps        *int64                     `json:"steps,omitzero"`
+	Stopped      *bool                      `json:"stopped,omitzero"`
+	Stopping     *bool                      `json:"stopping,omitzero"`
+	Warnings     []string                   `json:"warnings,omitzero"`
+	Width        *float64                   `json:"width,omitzero"`
 }
 
 // SceneRenderResult is part of a result.
@@ -6736,7 +6865,7 @@ type SceneRenderResult struct {
 	Progress      *float64 `json:"progress,omitzero"`
 	Renderer      string   `json:"renderer"`
 	RendererNote  *string  `json:"renderer_note,omitzero"`
-	SceneRevision float64  `json:"scene_revision"`
+	SceneRevision int64    `json:"scene_revision"`
 	Width         float64  `json:"width"`
 }
 
@@ -6746,7 +6875,7 @@ type SceneSetResult struct {
 	ArrangedError *string                                 `json:"arranged_error,omitzero"`
 	Camera        SceneSetResultCamera                    `json:"camera"`
 	Devices       map[string]SceneSetResultDevicesValue   `json:"devices"`
-	DurationMs    *float64                                `json:"duration_ms"`
+	DurationMs    *int64                                  `json:"duration_ms"`
 	Ease          *string                                 `json:"ease"`
 	Fold          map[string]any                          `json:"fold,omitzero"`
 	FoldError     *string                                 `json:"fold_error,omitzero"`
@@ -6754,7 +6883,7 @@ type SceneSetResult struct {
 	Layouts       []string                                `json:"layouts"`
 	Members       []string                                `json:"members"`
 	Positions     map[string]SceneSetResultPositionsValue `json:"positions"`
-	Revision      float64                                 `json:"revision"`
+	Revision      int64                                   `json:"revision"`
 	Views         []string                                `json:"views"`
 }
 
@@ -6795,17 +6924,18 @@ type SceneSetResultPositionsValue struct {
 
 // ScreenAwakeResult is part of a result.
 type ScreenAwakeResult struct {
-	// One of "native", "stock".
-	BackendUsed          *string        `json:"backend_used,omitzero"`
-	Changed              *bool          `json:"changed,omitzero"`
-	Commands             []string       `json:"commands,omitzero"`
-	FallbackReason       *string        `json:"fallback_reason,omitzero"`
-	Note                 *string        `json:"note,omitzero"`
-	On                   bool           `json:"on"`
-	Prior                map[string]any `json:"prior,omitzero"`
-	Restored             []string       `json:"restored,omitzero"`
-	ScreenTimeoutMs      *float64       `json:"screen_timeout_ms,omitzero"`
-	StayOnWhilePluggedIn *float64       `json:"stay_on_while_plugged_in,omitzero"`
+	BackendUsed    *Backend `json:"backend_used,omitzero"`
+	Changed        *bool    `json:"changed,omitzero"`
+	Commands       []string `json:"commands,omitzero"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	Note           *string  `json:"note,omitzero"`
+	On             bool     `json:"on"`
+	// Nil is null or absent: both mean no value.
+	Prior    map[string]any `json:"prior,omitzero"`
+	Restored []string       `json:"restored,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ScreenTimeoutMs      *int64   `json:"screen_timeout_ms,omitzero"`
+	StayOnWhilePluggedIn *float64 `json:"stay_on_while_plugged_in,omitzero"`
 }
 
 // ScreenCompareResult is part of a result.
@@ -6821,12 +6951,10 @@ type ScreenCompareResult struct {
 
 // ScreenLockResult is part of a result.
 type ScreenLockResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	Commands       []string `json:"commands"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	// One of "pin", "password", "pattern", "none".
-	Lock string `json:"lock"`
+	BackendUsed    Backend              `json:"backend_used"`
+	Commands       []string             `json:"commands"`
+	FallbackReason *string              `json:"fallback_reason,omitzero"`
+	Lock           ScreenLockResultLock `json:"lock"`
 }
 
 // ScreenResult is part of a result.
@@ -6847,20 +6975,20 @@ type ScreenshotCompareResult struct {
 
 // ScreenshotCompareResult2 is part of a result.
 type ScreenshotCompareResult2 struct {
-	A                    *string                             `json:"a,omitzero"`
-	Antialiased          float64                             `json:"antialiased"`
-	B                    *string                             `json:"b,omitzero"`
-	Baseline             *string                             `json:"baseline,omitzero"`
-	BaselinePath         *string                             `json:"baseline_path,omitzero"`
-	BaselineRecordedUnix *float64                            `json:"baseline_recorded_unix,omitzero"`
-	ChangedPct           float64                             `json:"changed_pct"`
-	Compared             float64                             `json:"compared"`
-	DiffPath             *string                             `json:"diff_path,omitzero"`
-	Differing            float64                             `json:"differing"`
-	Height               float64                             `json:"height"`
-	Masks                []ScreenshotCompareResult2MasksItem `json:"masks"`
-	// One of "pixel", "ssim", "delta_e".
-	Metric           string                                    `json:"metric"`
+	A                    *string `json:"a,omitzero"`
+	Antialiased          int64   `json:"antialiased"`
+	B                    *string `json:"b,omitzero"`
+	Baseline             *string `json:"baseline,omitzero"`
+	BaselinePath         *string `json:"baseline_path,omitzero"`
+	BaselineRecordedUnix *int64  `json:"baseline_recorded_unix,omitzero"`
+	ChangedPct           float64 `json:"changed_pct"`
+	Compared             int64   `json:"compared"`
+	// Nil is null or absent: both mean no value.
+	DiffPath         *string                                   `json:"diff_path,omitzero"`
+	Differing        int64                                     `json:"differing"`
+	Height           float64                                   `json:"height"`
+	Masks            []ScreenshotCompareResult2MasksItem       `json:"masks"`
+	Metric           ScreenshotCompareResult2Metric            `json:"metric"`
 	Profile          *VisualProfile                            `json:"profile,omitzero"`
 	Recorded         *bool                                     `json:"recorded,omitzero"`
 	Regions          []ScreenshotCompareResult2RegionsItem     `json:"regions"`
@@ -6868,7 +6996,7 @@ type ScreenshotCompareResult2 struct {
 	Score            float64                                   `json:"score"`
 	Target           *ScreenshotCompareResult2Target           `json:"target,omitzero"`
 	TextChanges      []ScreenshotCompareResult2TextChangesItem `json:"text_changes,omitzero"`
-	TextChangesTotal *float64                                  `json:"text_changes_total,omitzero"`
+	TextChangesTotal *int64                                    `json:"text_changes_total,omitzero"`
 	Width            float64                                   `json:"width"`
 }
 
@@ -6882,8 +7010,7 @@ type ScreenshotCompareResult2MasksItem struct {
 
 // ScreenshotCompareResult2RegionsItem is part of a result.
 type ScreenshotCompareResult2RegionsItem struct {
-	// One of "noise", "content".
-	Kind   string                                   `json:"kind"`
+	Kind   ScreenshotCompareResult2RegionsItemKind  `json:"kind"`
 	Node   *ScreenshotCompareResult2RegionsItemNode `json:"node,omitzero"`
 	Pixels float64                                  `json:"pixels"`
 	Rect   ScreenshotCompareResult2RegionsItemRect  `json:"rect"`
@@ -6917,12 +7044,11 @@ type ScreenshotCompareResult2Target struct {
 
 // ScreenshotCompareResult2TextChangesItem is part of a result.
 type ScreenshotCompareResult2TextChangesItem struct {
-	Bounds map[string]any `json:"bounds"`
-	From   map[string]any `json:"from,omitzero"`
-	// One of "changed", "moved", "appeared", "disappeared".
-	Kind string  `json:"kind"`
-	Text string  `json:"text"`
-	Was  *string `json:"was,omitzero"`
+	Bounds Bounds                                      `json:"bounds"`
+	From   *Bounds                                     `json:"from,omitzero"`
+	Kind   ScreenshotCompareResult2TextChangesItemKind `json:"kind"`
+	Text   string                                      `json:"text"`
+	Was    *string                                     `json:"was,omitzero"`
 }
 
 // ScreenshotCompareResultTarget is part of a result.
@@ -6936,7 +7062,7 @@ type ScreenshotCompareResultTarget struct {
 // ScreenshotResult is part of a result.
 type ScreenshotResult struct {
 	BackendUsed    *string               `json:"backend_used,omitzero"`
-	CapturedNs     *float64              `json:"captured_ns,omitzero"`
+	CapturedNs     *int64                `json:"captured_ns,omitzero"`
 	Crop           *ScreenshotResultCrop `json:"crop,omitzero"`
 	FallbackReason *string               `json:"fallback_reason,omitzero"`
 	Format         *string               `json:"format,omitzero"`
@@ -6969,21 +7095,20 @@ type ScreenshotResultCropScreen struct {
 
 // ScrollResult is part of a result.
 type ScrollResult struct {
-	ElapsedMs   *float64       `json:"elapsed_ms,omitzero"`
+	ElapsedMs   *int64         `json:"elapsed_ms,omitzero"`
 	Element     map[string]any `json:"element,omitzero"`
 	Found       *bool          `json:"found,omitzero"`
-	MovedSwipes *float64       `json:"moved_swipes,omitzero"`
+	MovedSwipes *int64         `json:"moved_swipes,omitzero"`
 	ReachedEnd  *bool          `json:"reached_end,omitzero"`
-	Strokes     *float64       `json:"strokes,omitzero"`
-	Swipes      *float64       `json:"swipes,omitzero"`
+	Strokes     *int64         `json:"strokes,omitzero"`
+	Swipes      *int64         `json:"swipes,omitzero"`
 	Target      map[string]any `json:"target,omitzero"`
 	Via         *string        `json:"via,omitzero"`
 }
 
 // SDKCapabilitiesResult is part of a result.
 type SDKCapabilitiesResult struct {
-	// One of "native".
-	BackendUsed  string                            `json:"backend_used"`
+	BackendUsed  Backend                           `json:"backend_used"`
 	BundleID     string                            `json:"bundle_id"`
 	Capabilities SDKCapabilitiesResultCapabilities `json:"capabilities"`
 	Declared     []string                          `json:"declared"`
@@ -7004,11 +7129,10 @@ type SDKCapabilitiesResultCapabilitiesCapabilitiesItem struct {
 
 // SDKEventsResult is part of a result.
 type SDKEventsResult struct {
-	// One of "native".
-	BackendUsed string                      `json:"backend_used"`
+	BackendUsed Backend                     `json:"backend_used"`
 	Connected   bool                        `json:"connected"`
 	Cursor      *string                     `json:"cursor"`
-	Dropped     float64                     `json:"dropped"`
+	Dropped     int64                       `json:"dropped"`
 	Events      []SDKEventsResultEventsItem `json:"events"`
 }
 
@@ -7017,38 +7141,37 @@ type SDKEventsResultEventsItem struct {
 	BundleID string         `json:"bundle_id"`
 	Event    map[string]any `json:"event"`
 	Kind     string         `json:"kind"`
-	Seq      float64        `json:"seq"`
+	Seq      int64          `json:"seq"`
 }
 
 // SDKMatch is part of a result.
 type SDKMatch struct {
 	Fix       *string          `json:"fix,omitzero"`
 	Installed []map[string]any `json:"installed,omitzero"`
-	Platform  *string          `json:"platform,omitzero"`
-	Reason    *string          `json:"reason,omitzero"`
-	Runtime   *string          `json:"runtime,omitzero"`
-	SDK       *string          `json:"sdk,omitzero"`
-	SDKBuild  *string          `json:"sdk_build,omitzero"`
-	// One of "match", "substitute", "missing", "unknown".
-	Status string `json:"status"`
-	Xcode  string `json:"xcode"`
+	// Nil is null or absent: both mean no value.
+	Platform *string `json:"platform,omitzero"`
+	Reason   *string `json:"reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Runtime  *string        `json:"runtime,omitzero"`
+	SDK      *string        `json:"sdk,omitzero"`
+	SDKBuild *string        `json:"sdk_build,omitzero"`
+	Status   SDKMatchStatus `json:"status"`
+	Xcode    string         `json:"xcode"`
 }
 
 // SDKRequestResult is part of a result.
 type SDKRequestResult struct {
-	// One of "native".
-	BackendUsed string `json:"backend_used"`
-	Body        any    `json:"body"`
-	BundleID    string `json:"bundle_id"`
-	Device      string `json:"device"`
-	Kind        string `json:"kind"`
-	Process     string `json:"process"`
+	BackendUsed Backend `json:"backend_used"`
+	Body        any     `json:"body"`
+	BundleID    string  `json:"bundle_id"`
+	Device      string  `json:"device"`
+	Kind        string  `json:"kind"`
+	Process     string  `json:"process"`
 }
 
 // SeedResult is part of a result.
 type SeedResult struct {
-	// One of "native", "stock".
-	BackendUsed    string             `json:"backend_used"`
+	BackendUsed    Backend            `json:"backend_used"`
 	FallbackReason *string            `json:"fallback_reason,omitzero"`
 	Inserted       SeedResultInserted `json:"inserted"`
 	Namespace      string             `json:"namespace"`
@@ -7058,18 +7181,18 @@ type SeedResult struct {
 
 // SeedResultInserted is part of a result.
 type SeedResultInserted struct {
-	Calendar *float64 `json:"calendar,omitzero"`
-	CallLog  *float64 `json:"call_log,omitzero"`
-	Contacts *float64 `json:"contacts,omitzero"`
-	SmsInbox *float64 `json:"sms_inbox,omitzero"`
+	Calendar *int64 `json:"calendar,omitzero"`
+	CallLog  *int64 `json:"call_log,omitzero"`
+	Contacts *int64 `json:"contacts,omitzero"`
+	SmsInbox *int64 `json:"sms_inbox,omitzero"`
 }
 
 // SeedResultRemoved is part of a result.
 type SeedResultRemoved struct {
-	Calendar *float64 `json:"calendar,omitzero"`
-	CallLog  *float64 `json:"call_log,omitzero"`
-	Contacts *float64 `json:"contacts,omitzero"`
-	SmsInbox *float64 `json:"sms_inbox,omitzero"`
+	Calendar *int64 `json:"calendar,omitzero"`
+	CallLog  *int64 `json:"call_log,omitzero"`
+	Contacts *int64 `json:"contacts,omitzero"`
+	SmsInbox *int64 `json:"sms_inbox,omitzero"`
 }
 
 // SelectResult is part of a result.
@@ -7093,8 +7216,7 @@ type SensorResult2 struct {
 
 // SessionCloseResult is part of a result.
 type SessionCloseResult struct {
-	// One of "reuse", "create".
-	Admission     string                         `json:"admission"`
+	Admission     SessionAdmission               `json:"admission"`
 	AlreadyClosed *bool                          `json:"already_closed,omitzero"`
 	Clean         bool                           `json:"clean"`
 	Cleared       []string                       `json:"cleared,omitzero"`
@@ -7102,27 +7224,25 @@ type SessionCloseResult struct {
 	Created       *bool                          `json:"created,omitzero"`
 	Device        string                         `json:"device"`
 	Failed        []SessionCloseResultFailedItem `json:"failed,omitzero"`
-	FilesRemoved  []string                       `json:"files_removed,omitzero"`
-	Installed     []string                       `json:"installed,omitzero"`
-	Label         *string                        `json:"label,omitzero"`
-	Lease         SessionCloseResultLease        `json:"lease"`
-	Liveness      SessionCloseResultLiveness     `json:"liveness"`
-	Owner         string                         `json:"owner"`
-	// One of "android", "ios".
-	Platform    string         `json:"platform"`
-	Receipt     map[string]any `json:"receipt"`
-	Released    bool           `json:"released"`
-	Requirement map[string]any `json:"requirement"`
-	Reset       bool           `json:"reset"`
-	ResetError  *string        `json:"reset_error,omitzero"`
-	ResetLeft   map[string]any `json:"reset_left,omitzero"`
-	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
-	ResetReason *string `json:"reset_reason,omitzero"`
-	Session     string  `json:"session"`
-	// One of "closed", "failed".
-	State             string         `json:"state"`
-	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
-	Uninstalled       []string       `json:"uninstalled,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FilesRemoved      []string                   `json:"files_removed,omitzero"`
+	Installed         []string                   `json:"installed,omitzero"`
+	Label             *string                    `json:"label,omitzero"`
+	Lease             SessionCloseResultLease    `json:"lease"`
+	Liveness          SessionCloseResultLiveness `json:"liveness"`
+	Owner             string                     `json:"owner"`
+	Platform          Platform                   `json:"platform"`
+	Receipt           Receipt                    `json:"receipt"`
+	Released          bool                       `json:"released"`
+	Requirement       Requirement                `json:"requirement"`
+	Reset             bool                       `json:"reset"`
+	ResetError        *string                    `json:"reset_error,omitzero"`
+	ResetLeft         *ResetLeft                 `json:"reset_left,omitzero"`
+	ResetReason       *ResetReason               `json:"reset_reason,omitzero"`
+	Session           string                     `json:"session"`
+	State             SessionCloseResultState    `json:"state"`
+	SystemAlertPolicy map[string]any             `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string                   `json:"uninstalled,omitzero"`
 }
 
 // SessionCloseResultFailedItem is part of a result.
@@ -7139,10 +7259,10 @@ type SessionCloseResultLease struct {
 
 // SessionCloseResultLiveness is part of a result.
 type SessionCloseResultLiveness struct {
-	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
-	IdleS      float64  `json:"idle_s"`
-	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+	HeartbeatS *int64 `json:"heartbeat_s,omitzero"`
+	IdleS      int64  `json:"idle_s"`
+	OneShot    bool   `json:"one_shot"`
+	OwnerGoneS *int64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionHeartbeatResult is part of a result.
@@ -7152,26 +7272,23 @@ type SessionHeartbeatResult struct {
 
 // SessionOpenResult is part of a result.
 type SessionOpenResult struct {
-	// One of "reuse", "create".
-	Admission string                    `json:"admission"`
-	Artifacts map[string]any            `json:"artifacts,omitzero"`
-	Created   *bool                     `json:"created,omitzero"`
-	Device    string                    `json:"device"`
-	Installed []string                  `json:"installed,omitzero"`
-	Label     *string                   `json:"label,omitzero"`
-	Lease     SessionOpenResultLease    `json:"lease"`
-	Liveness  SessionOpenResultLiveness `json:"liveness"`
-	MCP       *SessionOpenResultMCP     `json:"mcp,omitzero"`
-	Owner     string                    `json:"owner"`
-	// One of "android", "ios".
-	Platform    string                   `json:"platform"`
-	Receipt     SessionOpenResultReceipt `json:"receipt"`
-	Replayed    *bool                    `json:"replayed,omitzero"`
-	Requirement map[string]any           `json:"requirement"`
-	Session     string                   `json:"session"`
-	// One of "open".
-	State             string         `json:"state"`
-	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
+	Admission         SessionAdmission          `json:"admission"`
+	Artifacts         map[string]any            `json:"artifacts,omitzero"`
+	Created           *bool                     `json:"created,omitzero"`
+	Device            string                    `json:"device"`
+	Installed         []string                  `json:"installed,omitzero"`
+	Label             *string                   `json:"label,omitzero"`
+	Lease             SessionOpenResultLease    `json:"lease"`
+	Liveness          SessionOpenResultLiveness `json:"liveness"`
+	MCP               *SessionOpenResultMCP     `json:"mcp,omitzero"`
+	Owner             string                    `json:"owner"`
+	Platform          Platform                  `json:"platform"`
+	Receipt           Receipt                   `json:"receipt"`
+	Replayed          *bool                     `json:"replayed,omitzero"`
+	Requirement       Requirement               `json:"requirement"`
+	Session           string                    `json:"session"`
+	State             SessionOpenResultState    `json:"state"`
+	SystemAlertPolicy map[string]any            `json:"system_alert_policy,omitzero"`
 }
 
 // SessionOpenResultLease is part of a result.
@@ -7181,10 +7298,10 @@ type SessionOpenResultLease struct {
 
 // SessionOpenResultLiveness is part of a result.
 type SessionOpenResultLiveness struct {
-	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
-	IdleS      float64  `json:"idle_s"`
-	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+	HeartbeatS *int64 `json:"heartbeat_s,omitzero"`
+	IdleS      int64  `json:"idle_s"`
+	OneShot    bool   `json:"one_shot"`
+	OwnerGoneS *int64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionOpenResultMCP is part of a result.
@@ -7194,49 +7311,37 @@ type SessionOpenResultMCP struct {
 	URL       string  `json:"url"`
 }
 
-// SessionOpenResultReceipt is part of a result.
-type SessionOpenResultReceipt struct {
-	Acquisition map[string]any `json:"acquisition,omitzero"`
-	Profile     string         `json:"profile"`
-	Release     map[string]any `json:"release,omitzero"`
-	Session     string         `json:"session"`
-}
-
 // SessionStatusResult is part of a result.
 type SessionStatusResult struct {
-	// One of "reuse", "create".
-	Admission    *string                         `json:"admission,omitzero"`
-	Clean        *bool                           `json:"clean,omitzero"`
-	Cleared      []string                        `json:"cleared,omitzero"`
-	CloseReason  *string                         `json:"close_reason,omitzero"`
-	Device       string                          `json:"device"`
-	Failed       []SessionStatusResultFailedItem `json:"failed,omitzero"`
-	FilesRemoved []string                        `json:"files_removed,omitzero"`
-	Label        *string                         `json:"label,omitzero"`
-	Lease        SessionStatusResultLease        `json:"lease"`
-	Liveness     SessionStatusResultLiveness     `json:"liveness"`
-	Owner        string                          `json:"owner"`
-	// One of "android", "ios".
-	Platform    string         `json:"platform"`
-	Receipt     map[string]any `json:"receipt"`
-	Released    *bool          `json:"released,omitzero"`
-	Requirement map[string]any `json:"requirement"`
-	Reset       *bool          `json:"reset,omitzero"`
-	ResetError  *string        `json:"reset_error,omitzero"`
-	ResetLeft   map[string]any `json:"reset_left,omitzero"`
-	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
-	ResetReason *string `json:"reset_reason,omitzero"`
-	Session     string  `json:"session"`
-	// One of "open", "closed", "failed".
-	State             string         `json:"state"`
-	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
-	Uninstalled       []string       `json:"uninstalled,omitzero"`
+	Admission   *SessionAdmission               `json:"admission,omitzero"`
+	Clean       *bool                           `json:"clean,omitzero"`
+	Cleared     []string                        `json:"cleared,omitzero"`
+	CloseReason *string                         `json:"close_reason,omitzero"`
+	Device      string                          `json:"device"`
+	Failed      []SessionStatusResultFailedItem `json:"failed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FilesRemoved      []string                    `json:"files_removed,omitzero"`
+	Label             *string                     `json:"label,omitzero"`
+	Lease             SessionStatusResultLease    `json:"lease"`
+	Liveness          SessionStatusResultLiveness `json:"liveness"`
+	Owner             string                      `json:"owner"`
+	Platform          Platform                    `json:"platform"`
+	Receipt           Receipt                     `json:"receipt"`
+	Released          *bool                       `json:"released,omitzero"`
+	Requirement       Requirement                 `json:"requirement"`
+	Reset             *bool                       `json:"reset,omitzero"`
+	ResetError        *string                     `json:"reset_error,omitzero"`
+	ResetLeft         *ResetLeft                  `json:"reset_left,omitzero"`
+	ResetReason       *ResetReason                `json:"reset_reason,omitzero"`
+	Session           string                      `json:"session"`
+	State             SessionStatusResultState    `json:"state"`
+	SystemAlertPolicy map[string]any              `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string                    `json:"uninstalled,omitzero"`
 }
 
 // SessionStatusResult2 is part of a result.
 type SessionStatusResult2 struct {
-	// One of "opening".
-	State string `json:"state"`
+	State SessionStatusResult2State `json:"state"`
 }
 
 // SessionStatusResultFailedItem is part of a result.
@@ -7253,10 +7358,10 @@ type SessionStatusResultLease struct {
 
 // SessionStatusResultLiveness is part of a result.
 type SessionStatusResultLiveness struct {
-	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
-	IdleS      float64  `json:"idle_s"`
-	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+	HeartbeatS *int64 `json:"heartbeat_s,omitzero"`
+	IdleS      int64  `json:"idle_s"`
+	OneShot    bool   `json:"one_shot"`
+	OwnerGoneS *int64 `json:"owner_gone_s,omitzero"`
 }
 
 // SessionTokenResult is part of a result.
@@ -7266,7 +7371,7 @@ type SessionTokenResult struct {
 	MCP     SessionTokenResultMCP `json:"mcp"`
 	Session string                `json:"session"`
 	Tools   []string              `json:"tools"`
-	TtlS    *float64              `json:"ttl_s,omitzero"`
+	TtlS    *int64                `json:"ttl_s,omitzero"`
 }
 
 // SessionTokenResultMCP is part of a result.
@@ -7286,18 +7391,16 @@ type SessionWatchResult struct {
 
 // SessionWatchResultEventsItem is part of a result.
 type SessionWatchResultEventsItem struct {
-	AtMs   float64 `json:"at_ms"`
-	Clean  *bool   `json:"clean,omitzero"`
-	Device string  `json:"device"`
-	// One of "opened", "closed", "lapsed", "device_lost", "recovered".
-	Event string  `json:"event"`
-	Label *string `json:"label,omitzero"`
-	Owner string  `json:"owner"`
-	// One of "android", "ios".
-	Platform    string  `json:"platform"`
-	Reason      *string `json:"reason,omitzero"`
-	ResetReason *string `json:"reset_reason,omitzero"`
-	Session     string  `json:"session"`
+	AtMs        int64                             `json:"at_ms"`
+	Clean       *bool                             `json:"clean,omitzero"`
+	Device      string                            `json:"device"`
+	Event       SessionWatchResultEventsItemEvent `json:"event"`
+	Label       *string                           `json:"label,omitzero"`
+	Owner       string                            `json:"owner"`
+	Platform    Platform                          `json:"platform"`
+	Reason      *string                           `json:"reason,omitzero"`
+	ResetReason *string                           `json:"reset_reason,omitzero"`
+	Session     string                            `json:"session"`
 }
 
 // SessionsResult is part of a result.
@@ -7307,33 +7410,30 @@ type SessionsResult struct {
 
 // SessionsResultSessionsItem is part of a result.
 type SessionsResultSessionsItem struct {
-	// One of "reuse", "create".
-	Admission    *string                                `json:"admission,omitzero"`
-	Clean        *bool                                  `json:"clean,omitzero"`
-	Cleared      []string                               `json:"cleared,omitzero"`
-	CloseReason  *string                                `json:"close_reason,omitzero"`
-	Device       string                                 `json:"device"`
-	Failed       []SessionsResultSessionsItemFailedItem `json:"failed,omitzero"`
-	FilesRemoved []string                               `json:"files_removed,omitzero"`
-	Label        *string                                `json:"label,omitzero"`
-	Lease        SessionsResultSessionsItemLease        `json:"lease"`
-	Liveness     SessionsResultSessionsItemLiveness     `json:"liveness"`
-	Owner        string                                 `json:"owner"`
-	// One of "android", "ios".
-	Platform    string         `json:"platform"`
-	Receipt     map[string]any `json:"receipt"`
-	Released    *bool          `json:"released,omitzero"`
-	Requirement map[string]any `json:"requirement"`
-	Reset       *bool          `json:"reset,omitzero"`
-	ResetError  *string        `json:"reset_error,omitzero"`
-	ResetLeft   map[string]any `json:"reset_left,omitzero"`
-	// One of "no_baseline", "baseline_mismatch", "reset_failed", "reset_incomplete", "device_gone", "remote".
-	ResetReason *string `json:"reset_reason,omitzero"`
-	Session     string  `json:"session"`
-	// One of "open", "closed", "failed".
-	State             string         `json:"state"`
-	SystemAlertPolicy map[string]any `json:"system_alert_policy,omitzero"`
-	Uninstalled       []string       `json:"uninstalled,omitzero"`
+	Admission   *SessionAdmission                      `json:"admission,omitzero"`
+	Clean       *bool                                  `json:"clean,omitzero"`
+	Cleared     []string                               `json:"cleared,omitzero"`
+	CloseReason *string                                `json:"close_reason,omitzero"`
+	Device      string                                 `json:"device"`
+	Failed      []SessionsResultSessionsItemFailedItem `json:"failed,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FilesRemoved      []string                           `json:"files_removed,omitzero"`
+	Label             *string                            `json:"label,omitzero"`
+	Lease             SessionsResultSessionsItemLease    `json:"lease"`
+	Liveness          SessionsResultSessionsItemLiveness `json:"liveness"`
+	Owner             string                             `json:"owner"`
+	Platform          Platform                           `json:"platform"`
+	Receipt           Receipt                            `json:"receipt"`
+	Released          *bool                              `json:"released,omitzero"`
+	Requirement       Requirement                        `json:"requirement"`
+	Reset             *bool                              `json:"reset,omitzero"`
+	ResetError        *string                            `json:"reset_error,omitzero"`
+	ResetLeft         *ResetLeft                         `json:"reset_left,omitzero"`
+	ResetReason       *ResetReason                       `json:"reset_reason,omitzero"`
+	Session           string                             `json:"session"`
+	State             SessionsResultSessionsItemState    `json:"state"`
+	SystemAlertPolicy map[string]any                     `json:"system_alert_policy,omitzero"`
+	Uninstalled       []string                           `json:"uninstalled,omitzero"`
 }
 
 // SessionsResultSessionsItemFailedItem is part of a result.
@@ -7350,41 +7450,38 @@ type SessionsResultSessionsItemLease struct {
 
 // SessionsResultSessionsItemLiveness is part of a result.
 type SessionsResultSessionsItemLiveness struct {
-	HeartbeatS *float64 `json:"heartbeat_s,omitzero"`
-	IdleS      float64  `json:"idle_s"`
-	OneShot    bool     `json:"one_shot"`
-	OwnerGoneS *float64 `json:"owner_gone_s,omitzero"`
+	HeartbeatS *int64 `json:"heartbeat_s,omitzero"`
+	IdleS      int64  `json:"idle_s"`
+	OneShot    bool   `json:"one_shot"`
+	OwnerGoneS *int64 `json:"owner_gone_s,omitzero"`
 }
 
 // SetUIStateResult is part of a result.
 type SetUIStateResult struct {
-	// One of "native", "stock".
-	BackendUsed    *string                      `json:"backend_used,omitzero"`
-	Changed        float64                      `json:"changed"`
+	BackendUsed    *Backend                     `json:"backend_used,omitzero"`
+	Changed        int64                        `json:"changed"`
 	FallbackReason *string                      `json:"fallback_reason,omitzero"`
 	Fields         []SetUIStateResultFieldsItem `json:"fields"`
 	Set            bool                         `json:"set"`
-	WaitedMs       float64                      `json:"waited_ms"`
+	WaitedMs       int64                        `json:"waited_ms"`
 }
 
 // SetUIStateResultFieldsItem is part of a result.
 type SetUIStateResultFieldsItem struct {
-	Changed bool    `json:"changed"`
-	Error   *string `json:"error,omitzero"`
-	// One of "text".One of "switch".One of "wheel".One of "menu".
-	Kind         *string        `json:"kind"`
-	Normalized   *bool          `json:"normalized,omitzero"`
-	NotAttempted *bool          `json:"not_attempted,omitzero"`
-	Observed     *string        `json:"observed,omitzero"`
-	Ok           bool           `json:"ok"`
-	Selector     map[string]any `json:"selector"`
-	Verified     *bool          `json:"verified"`
+	Changed      bool                            `json:"changed"`
+	Error        *string                         `json:"error,omitzero"`
+	Kind         *SetUIStateResultFieldsItemKind `json:"kind"`
+	Normalized   *bool                           `json:"normalized,omitzero"`
+	NotAttempted *bool                           `json:"not_attempted,omitzero"`
+	Observed     *string                         `json:"observed,omitzero"`
+	Ok           bool                            `json:"ok"`
+	Selector     map[string]any                  `json:"selector"`
+	Verified     *bool                           `json:"verified"`
 }
 
 // SetpropResult is part of a result.
 type SetpropResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
+	BackendUsed    Backend  `json:"backend_used"`
 	Commands       []string `json:"commands"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	Key            string   `json:"key"`
@@ -7394,28 +7491,31 @@ type SetpropResult struct {
 
 // SettingsResult is part of a result.
 type SettingsResult struct {
-	Count   *float64 `json:"count,omitzero"`
-	Deleted *bool    `json:"deleted,omitzero"`
-	Key     *string  `json:"key,omitzero"`
-	// One of "system", "secure", "global".
-	Namespace string             `json:"namespace"`
-	Settings  map[string]*string `json:"settings,omitzero"`
-	// One of "current".
-	User  json.RawMessage `json:"user,omitzero"`
-	Value *string         `json:"value,omitzero"`
+	Count *int64 `json:"count,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Deleted   *bool                   `json:"deleted,omitzero"`
+	Key       *string                 `json:"key,omitzero"`
+	Namespace SettingsResultNamespace `json:"namespace"`
+	Settings  map[string]*string      `json:"settings,omitzero"`
+	// A string is one of "current".
+	User json.RawMessage `json:"user,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Value *string `json:"value,omitzero"`
 }
 
 // SettleResult is part of a result.
 type SettleResult struct {
-	// One of "native", "stock".
-	BackendUsed      *string  `json:"backend_used,omitzero"`
+	BackendUsed *Backend `json:"backend_used,omitzero"`
+	// Nil is null or absent: both mean no value.
 	BackgroundCPUPct *float64 `json:"background_cpu_pct,omitzero"`
 	BackgroundCPUS   *float64 `json:"background_cpu_s,omitzero"`
-	CPUPct           *float64 `json:"cpu_pct,omitzero"`
-	CPUS             *float64 `json:"cpu_s,omitzero"`
-	FallbackReason   *string  `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
+	CPUPct         *float64 `json:"cpu_pct,omitzero"`
+	CPUS           *float64 `json:"cpu_s,omitzero"`
+	FallbackReason *string  `json:"fallback_reason,omitzero"`
+	// Nil is null or absent: both mean no value.
 	ForegroundCPUPct *float64 `json:"foreground_cpu_pct,omitzero"`
-	Procs            *float64 `json:"procs,omitzero"`
+	Procs            *int64   `json:"procs,omitzero"`
 	SettleS          float64  `json:"settle_s"`
 	UIError          *string  `json:"ui_error,omitzero"`
 	UIReady          *bool    `json:"ui_ready,omitzero"`
@@ -7424,138 +7524,133 @@ type SettleResult struct {
 
 // ShakeResult is part of a result.
 type ShakeResult struct {
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
+	BackendUsed    Backend `json:"backend_used"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 }
 
 // Shape is part of a result.
 type Shape struct {
 	BundleID  *string          `json:"bundle_id,omitzero"`
-	DownKbps  float64          `json:"down_kbps"`
-	LatencyMs float64          `json:"latency_ms"`
+	DownKbps  int64            `json:"down_kbps"`
+	LatencyMs int64            `json:"latency_ms"`
 	LossPct   float64          `json:"loss_pct"`
 	Offline   bool             `json:"offline"`
-	PortBase  float64          `json:"port_base"`
-	PortCount float64          `json:"port_count"`
+	PortBase  int64            `json:"port_base"`
+	PortCount int64            `json:"port_count"`
 	Rules     []ShapeRulesItem `json:"rules"`
-	UpKbps    float64          `json:"up_kbps"`
+	UpKbps    int64            `json:"up_kbps"`
 }
 
 // ShapeRulesItem is part of a result.
 type ShapeRulesItem struct {
-	DownKbps  *float64 `json:"down_kbps"`
-	LatencyMs *float64 `json:"latency_ms"`
+	DownKbps  *int64   `json:"down_kbps"`
+	LatencyMs *int64   `json:"latency_ms"`
 	LossPct   *float64 `json:"loss_pct"`
 	Offline   *bool    `json:"offline"`
 	Pattern   string   `json:"pattern"`
-	UpKbps    *float64 `json:"up_kbps"`
+	UpKbps    *int64   `json:"up_kbps"`
 }
 
 // ShareSheetResult is part of a result.
 type ShareSheetResult struct {
-	// One of "native", "stock".
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	Choices        []string `json:"choices,omitzero"`
-	Closed         *bool    `json:"closed,omitzero"`
-	Collapsed      *bool    `json:"collapsed,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	// One of "android_intentresolver", "android_legacy", "ios_activity_view_controller".
-	Kind     *string                       `json:"kind,omitzero"`
-	Selected map[string]any                `json:"selected,omitzero"`
-	Targets  []ShareSheetResultTargetsItem `json:"targets,omitzero"`
+	BackendUsed    *Backend                      `json:"backend_used,omitzero"`
+	Choices        []string                      `json:"choices,omitzero"`
+	Closed         *bool                         `json:"closed,omitzero"`
+	Collapsed      *bool                         `json:"collapsed,omitzero"`
+	FallbackReason *string                       `json:"fallback_reason,omitzero"`
+	Kind           *ShareSheetResultKind         `json:"kind,omitzero"`
+	Selected       map[string]any                `json:"selected,omitzero"`
+	Targets        []ShareSheetResultTargetsItem `json:"targets,omitzero"`
 }
 
 // ShareSheetResultTargetsItem is part of a result.
 type ShareSheetResultTargetsItem struct {
-	AppID  *string        `json:"app_id,omitzero"`
-	Bounds map[string]any `json:"bounds"`
-	// One of "app", "direct", "action".
-	Kind      string         `json:"kind"`
-	Label     string         `json:"label"`
-	Position  map[string]any `json:"position,omitzero"`
-	Suggested *bool          `json:"suggested,omitzero"`
-	Title     string         `json:"title"`
+	AppID     *string                         `json:"app_id,omitzero"`
+	Bounds    Bounds                          `json:"bounds"`
+	Kind      ShareSheetResultTargetsItemKind `json:"kind"`
+	Label     string                          `json:"label"`
+	Position  map[string]any                  `json:"position,omitzero"`
+	Suggested *bool                           `json:"suggested,omitzero"`
+	Title     string                          `json:"title"`
 }
 
 // ShutdownAllResult is part of a result.
 type ShutdownAllResult struct {
 	Devices  []ShutdownAllResultDevicesItem `json:"devices"`
-	Failed   float64                        `json:"failed"`
-	Left     float64                        `json:"left"`
+	Failed   int64                          `json:"failed"`
+	Left     int64                          `json:"left"`
 	Ok       bool                           `json:"ok"`
-	Stopped  float64                        `json:"stopped"`
-	Stopping float64                        `json:"stopping"`
-	WithinS  float64                        `json:"within_s"`
+	Stopped  int64                          `json:"stopped"`
+	Stopping int64                          `json:"stopping"`
+	WithinS  int64                          `json:"within_s"`
 }
 
 // ShutdownAllResultDevicesItem is part of a result.
 type ShutdownAllResultDevicesItem struct {
-	Error *string  `json:"error,omitzero"`
-	Ms    *float64 `json:"ms,omitzero"`
-	Name  string   `json:"name"`
-	// One of "android", "ios".
-	Platform string  `json:"platform"`
-	Reason   *string `json:"reason,omitzero"`
-	// One of "stopped", "left", "stopping", "failed".
-	State     string  `json:"state"`
-	SyncError *string `json:"sync_error,omitzero"`
-	Synced    *bool   `json:"synced,omitzero"`
-	UDID      string  `json:"udid"`
-	Writing   *bool   `json:"writing,omitzero"`
+	Error     *string                           `json:"error,omitzero"`
+	Ms        *int64                            `json:"ms,omitzero"`
+	Name      string                            `json:"name"`
+	Platform  Platform                          `json:"platform"`
+	Reason    *string                           `json:"reason,omitzero"`
+	State     ShutdownAllResultDevicesItemState `json:"state"`
+	SyncError *string                           `json:"sync_error,omitzero"`
+	Synced    *bool                             `json:"synced,omitzero"`
+	UDID      string                            `json:"udid"`
+	Writing   *bool                             `json:"writing,omitzero"`
 }
 
 // ShutdownResult is part of a result.
 type ShutdownResult struct {
-	Already        *bool    `json:"already,omitzero"`
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Killed         *float64 `json:"killed,omitzero"`
-	Swept          *float64 `json:"swept,omitzero"`
-	SyncError      *string  `json:"sync_error,omitzero"`
-	Synced         *bool    `json:"synced,omitzero"`
+	Already        *bool   `json:"already,omitzero"`
+	BackendUsed    *string `json:"backend_used,omitzero"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	Killed         *int64  `json:"killed,omitzero"`
+	Swept          *int64  `json:"swept,omitzero"`
+	SyncError      *string `json:"sync_error,omitzero"`
+	Synced         *bool   `json:"synced,omitzero"`
 }
 
 // SignpostsResult is part of a result.
 type SignpostsResult struct {
-	BackendUsed    *string                `json:"backend_used,omitzero"`
-	Device         string                 `json:"device"`
-	Dropped        map[string]any         `json:"dropped,omitzero"`
-	DurationMs     *float64               `json:"duration_ms,omitzero"`
-	Events         *float64               `json:"events,omitzero"`
-	FallbackReason *string                `json:"fallback_reason,omitzero"`
-	Filters        map[string]any         `json:"filters,omitzero"`
-	Intervals      *float64               `json:"intervals,omitzero"`
-	Kinds          []map[string]any       `json:"kinds,omitzero"`
-	Limits         []string               `json:"limits,omitzero"`
-	Lines          *float64               `json:"lines,omitzero"`
-	Listed         []map[string]any       `json:"listed,omitzero"`
-	LongLines      *float64               `json:"long_lines,omitzero"`
-	On             bool                   `json:"on"`
-	Open           json.RawMessage        `json:"open,omitzero"`
-	Platform       string                 `json:"platform"`
-	Predicate      *string                `json:"predicate,omitzero"`
-	Record         *string                `json:"record,omitzero"`
-	Series         *SignpostsResultSeries `json:"series,omitzero"`
-	Signposts      *float64               `json:"signposts,omitzero"`
-	StartedMs      *float64               `json:"started_ms,omitzero"`
-	StreamEnded    *bool                  `json:"stream_ended,omitzero"`
-	TraceFile      *string                `json:"trace_file,omitzero"`
-	UnpairedEnds   *float64               `json:"unpaired_ends,omitzero"`
-	Via            *string                `json:"via,omitzero"`
+	BackendUsed    *string          `json:"backend_used,omitzero"`
+	Device         string           `json:"device"`
+	Dropped        map[string]any   `json:"dropped,omitzero"`
+	DurationMs     *int64           `json:"duration_ms,omitzero"`
+	Events         *int64           `json:"events,omitzero"`
+	FallbackReason *string          `json:"fallback_reason,omitzero"`
+	Filters        map[string]any   `json:"filters,omitzero"`
+	Intervals      *int64           `json:"intervals,omitzero"`
+	Kinds          []map[string]any `json:"kinds,omitzero"`
+	Limits         []string         `json:"limits,omitzero"`
+	Lines          *int64           `json:"lines,omitzero"`
+	Listed         []map[string]any `json:"listed,omitzero"`
+	LongLines      *int64           `json:"long_lines,omitzero"`
+	On             bool             `json:"on"`
+	Open           json.RawMessage  `json:"open,omitzero"`
+	Platform       string           `json:"platform"`
+	Predicate      *string          `json:"predicate,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Record      *string                `json:"record,omitzero"`
+	Series      *SignpostsResultSeries `json:"series,omitzero"`
+	Signposts   *int64                 `json:"signposts,omitzero"`
+	StartedMs   *int64                 `json:"started_ms,omitzero"`
+	StreamEnded *bool                  `json:"stream_ended,omitzero"`
+	// Nil is null or absent: both mean no value.
+	TraceFile    *string `json:"trace_file,omitzero"`
+	UnpairedEnds *int64  `json:"unpaired_ends,omitzero"`
+	Via          *string `json:"via,omitzero"`
 }
 
 // SignpostsResultSeries is part of a result.
 type SignpostsResultSeries struct {
 	Error   *string `json:"error"`
-	Refused float64 `json:"refused"`
-	Written float64 `json:"written"`
+	Refused int64   `json:"refused"`
+	Written int64   `json:"written"`
 }
 
 // SiriResult is part of a result.
 type SiriResult struct {
-	// One of "native".
-	BackendUsed string `json:"backend_used"`
+	BackendUsed Backend `json:"backend_used"`
 }
 
 // SmsResult is part of a result.
@@ -7567,8 +7662,7 @@ type SmsResult struct {
 
 // StandInsResult is part of a result.
 type StandInsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                       `json:"backend_used"`
+	BackendUsed    Backend                      `json:"backend_used"`
 	FallbackReason *string                      `json:"fallback_reason,omitzero"`
 	StandIns       []StandInsResultStandInsItem `json:"stand_ins"`
 }
@@ -7595,29 +7689,27 @@ type StartupTimeResult struct {
 	MinMs                float64                      `json:"min_ms"`
 	OSTransitionMedianMs *float64                     `json:"os_transition_median_ms,omitzero"`
 	P90Ms                float64                      `json:"p90_ms"`
-	Runs                 float64                      `json:"runs"`
+	Runs                 int64                        `json:"runs"`
 	SamplesMs            []float64                    `json:"samples_ms"`
 }
 
 // StartupTimeResultFullyDrawn is part of a result.
 type StartupTimeResultFullyDrawn struct {
-	MedianMs  *float64   `json:"median_ms"`
-	Missing   float64    `json:"missing"`
-	P90Ms     *float64   `json:"p90_ms"`
-	SamplesMs []*float64 `json:"samples_ms"`
+	MedianMs  *float64 `json:"median_ms"`
+	Missing   int64    `json:"missing"`
+	P90Ms     *float64 `json:"p90_ms"`
+	SamplesMs []*int64 `json:"samples_ms"`
 }
 
 // StatusBarResult is part of a result.
 type StatusBarResult struct {
-	// One of "native", "stock".
-	BackendUsed    string  `json:"backend_used"`
+	BackendUsed    Backend `json:"backend_used"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 }
 
 // StatusBarResult2 is part of a result.
 type StatusBarResult2 struct {
-	// One of "native", "stock".
-	BackendUsed    *string        `json:"backend_used,omitzero"`
+	BackendUsed    *Backend       `json:"backend_used,omitzero"`
 	FallbackReason *string        `json:"fallback_reason,omitzero"`
 	Overridden     bool           `json:"overridden"`
 	Overrides      map[string]any `json:"overrides"`
@@ -7625,33 +7717,29 @@ type StatusBarResult2 struct {
 
 // StorageItem is part of a result.
 type StorageItem struct {
-	// One of "delete", "remove_stub", "recording_delete", "tooling_cleanup".
-	Action             *string  `json:"action,omitzero"`
-	Broken             *string  `json:"broken,omitzero"`
-	Bytes              *float64 `json:"bytes,omitzero"`
-	CreatedBy          *string  `json:"created_by,omitzero"`
-	DependsOn          *string  `json:"depends_on,omitzero"`
-	DependsOnInstalled *bool    `json:"depends_on_installed,omitzero"`
-	Home               *string  `json:"home,omitzero"`
-	ID                 string   `json:"id"`
-	InUse              *bool    `json:"in_use"`
-	InUseBy            []string `json:"in_use_by,omitzero"`
-	Kept               bool     `json:"kept"`
-	// One of "device".One of "image".One of "runtime".One of "snapshot".One of "recording".One of "cache".
-	Kind *string `json:"kind"`
-	// One of "inventory", "mtime".
-	LastUsedFrom *string  `json:"last_used_from,omitzero"`
-	LastUsedUnix *float64 `json:"last_used_unix,omitzero"`
-	Linked       []string `json:"linked,omitzero"`
-	Name         string   `json:"name"`
-	Path         *string  `json:"path,omitzero"`
-	// One of "android".One of "ios".
-	Platform     *string  `json:"platform"`
-	PrivateBytes *float64 `json:"private_bytes,omitzero"`
-	Protected    *string  `json:"protected,omitzero"`
-	Reclaimable  *bool    `json:"reclaimable,omitzero"`
-	Source       string   `json:"source"`
-	UsedBy       []string `json:"used_by,omitzero"`
+	Action             *StorageItemAction       `json:"action,omitzero"`
+	Broken             *string                  `json:"broken,omitzero"`
+	Bytes              *int64                   `json:"bytes,omitzero"`
+	CreatedBy          *string                  `json:"created_by,omitzero"`
+	DependsOn          *string                  `json:"depends_on,omitzero"`
+	DependsOnInstalled *bool                    `json:"depends_on_installed,omitzero"`
+	Home               *string                  `json:"home,omitzero"`
+	ID                 string                   `json:"id"`
+	InUse              *bool                    `json:"in_use"`
+	InUseBy            []string                 `json:"in_use_by,omitzero"`
+	Kept               bool                     `json:"kept"`
+	Kind               *StorageItemKind         `json:"kind"`
+	LastUsedFrom       *StorageItemLastUsedFrom `json:"last_used_from,omitzero"`
+	LastUsedUnix       *int64                   `json:"last_used_unix,omitzero"`
+	Linked             []string                 `json:"linked,omitzero"`
+	Name               string                   `json:"name"`
+	Path               *string                  `json:"path,omitzero"`
+	Platform           *Platform                `json:"platform"`
+	PrivateBytes       *int64                   `json:"private_bytes,omitzero"`
+	Protected          *string                  `json:"protected,omitzero"`
+	Reclaimable        *bool                    `json:"reclaimable,omitzero"`
+	Source             string                   `json:"source"`
+	UsedBy             []string                 `json:"used_by,omitzero"`
 }
 
 // StorageMarkResult is part of a result.
@@ -7669,44 +7757,45 @@ type StorageMarkResultMarksValue struct {
 
 // StorageResult is part of a result.
 type StorageResult struct {
-	Bytes            float64                             `json:"bytes"`
+	Bytes            *int64                              `json:"bytes,omitzero"`
 	Items            []StorageItem                       `json:"items"`
 	Note             string                              `json:"note"`
 	Notes            []string                            `json:"notes"`
-	NowUnix          float64                             `json:"now_unix"`
-	PrivateBytes     float64                             `json:"private_bytes"`
-	ReclaimableBytes float64                             `json:"reclaimable_bytes"`
+	NowUnix          int64                               `json:"now_unix"`
+	PrivateBytes     int64                               `json:"private_bytes"`
+	ReclaimableBytes *int64                              `json:"reclaimable_bytes,omitzero"`
 	RuntimeAdvice    []StorageResultRuntimeAdviceItem    `json:"runtime_advice,omitzero"`
+	Sizes            *bool                               `json:"sizes,omitzero"`
 	Suggestions      []StorageResultSuggestionsItem      `json:"suggestions"`
 	Totals           map[string]StorageResultTotalsValue `json:"totals"`
 }
 
 // StorageResultRuntimeAdviceItem is part of a result.
 type StorageResultRuntimeAdviceItem struct {
-	Bytes        *float64 `json:"bytes,omitzero"`
+	Bytes        *int64   `json:"bytes,omitzero"`
 	Estimate     bool     `json:"estimate"`
 	How          string   `json:"how"`
 	IDs          []string `json:"ids"`
 	Kind         string   `json:"kind"`
-	MountedBytes *float64 `json:"mounted_bytes,omitzero"`
+	MountedBytes *int64   `json:"mounted_bytes,omitzero"`
 	Overlaps     *string  `json:"overlaps,omitzero"`
 	Title        string   `json:"title"`
 }
 
 // StorageResultSuggestionsItem is part of a result.
 type StorageResultSuggestionsItem struct {
-	Bytes float64        `json:"bytes"`
-	Count float64        `json:"count"`
+	Bytes int64          `json:"bytes"`
+	Count int64          `json:"count"`
 	Rule  map[string]any `json:"rule"`
 	Title string         `json:"title"`
 }
 
 // StorageResultTotalsValue is part of a result.
 type StorageResultTotalsValue struct {
-	Bytes            float64 `json:"bytes"`
-	Count            float64 `json:"count"`
-	PrivateBytes     float64 `json:"private_bytes"`
-	ReclaimableBytes float64 `json:"reclaimable_bytes"`
+	Bytes            *int64 `json:"bytes,omitzero"`
+	Count            int64  `json:"count"`
+	PrivateBytes     int64  `json:"private_bytes"`
+	ReclaimableBytes *int64 `json:"reclaimable_bytes,omitzero"`
 }
 
 // Store is part of a result.
@@ -7720,13 +7809,13 @@ type Store struct {
 
 // StreamStartResult is part of a result.
 type StreamStartResult struct {
-	Bitrate      float64  `json:"bitrate"`
+	Bitrate      int64    `json:"bitrate"`
 	BitrateNote  *string  `json:"bitrate_note,omitzero"`
 	Device       string   `json:"device"`
 	FPS          float64  `json:"fps"`
 	Input        *bool    `json:"input,omitzero"`
 	InputNote    *string  `json:"input_note,omitzero"`
-	LeaseTtlS    float64  `json:"lease_ttl_s"`
+	LeaseTtlS    int64    `json:"lease_ttl_s"`
 	MaxSize      *float64 `json:"max_size"`
 	Reason       *string  `json:"reason,omitzero"`
 	ScreenNote   *string  `json:"screen_note,omitzero"`
@@ -7742,17 +7831,16 @@ type StreamStatusResult struct {
 	Input           bool                           `json:"input"`
 	InputNote       *string                        `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                        `json:"lease_expires_in_s"`
-	LeaseTtlS       float64                        `json:"lease_ttl_s"`
+	LeaseTtlS       int64                          `json:"lease_ttl_s"`
 	Name            string                         `json:"name"`
 	Platform        string                         `json:"platform"`
 	Reason          *string                        `json:"reason,omitzero"`
 	Stages          []StreamStatusResultStagesItem `json:"stages"`
-	// One of "starting", "running", "ended".
-	State        string                  `json:"state"`
-	Stats        StreamStatusResultStats `json:"stats"`
-	StreamID     string                  `json:"stream_id"`
-	WhipResource *string                 `json:"whip_resource"`
-	WhipURL      string                  `json:"whip_url"`
+	State           StreamStatusResultState        `json:"state"`
+	Stats           StreamStatusResultStats        `json:"stats"`
+	StreamID        string                         `json:"stream_id"`
+	WhipResource    *string                        `json:"whip_resource"`
+	WhipURL         string                         `json:"whip_url"`
 }
 
 // StreamStatusResultStagesItem is part of a result.
@@ -7764,18 +7852,18 @@ type StreamStatusResultStagesItem struct {
 // StreamStatusResultStats is part of a result.
 type StreamStatusResultStats struct {
 	BitrateBps         *float64 `json:"bitrate_bps"`
-	BitrateEstimateBps *float64 `json:"bitrate_estimate_bps"`
-	Bytes              float64  `json:"bytes"`
-	Encoded            float64  `json:"encoded"`
-	Fir                float64  `json:"fir"`
+	BitrateEstimateBps *int64   `json:"bitrate_estimate_bps"`
+	Bytes              int64    `json:"bytes"`
+	Encoded            int64    `json:"encoded"`
+	Fir                int64    `json:"fir"`
 	FPS                *float64 `json:"fps"`
-	Heartbeats         float64  `json:"heartbeats"`
-	InputErrors        float64  `json:"input_errors"`
-	InputEvents        float64  `json:"input_events"`
-	Keyframes          float64  `json:"keyframes"`
+	Heartbeats         int64    `json:"heartbeats"`
+	InputErrors        int64    `json:"input_errors"`
+	InputEvents        int64    `json:"input_events"`
+	Keyframes          int64    `json:"keyframes"`
 	LastInputError     *string  `json:"last_input_error,omitzero"`
-	Pli                float64  `json:"pli"`
-	Sent               float64  `json:"sent"`
+	Pli                int64    `json:"pli"`
+	Sent               int64    `json:"sent"`
 }
 
 // StreamStopResult is part of a result.
@@ -7786,17 +7874,16 @@ type StreamStopResult struct {
 	Input           bool                         `json:"input"`
 	InputNote       *string                      `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                      `json:"lease_expires_in_s"`
-	LeaseTtlS       float64                      `json:"lease_ttl_s"`
+	LeaseTtlS       int64                        `json:"lease_ttl_s"`
 	Name            string                       `json:"name"`
 	Platform        string                       `json:"platform"`
 	Reason          *string                      `json:"reason,omitzero"`
 	Stages          []StreamStopResultStagesItem `json:"stages"`
-	// One of "starting", "running", "ended".
-	State        string                `json:"state"`
-	Stats        StreamStopResultStats `json:"stats"`
-	StreamID     string                `json:"stream_id"`
-	WhipResource *string               `json:"whip_resource"`
-	WhipURL      string                `json:"whip_url"`
+	State           StreamStopResultState        `json:"state"`
+	Stats           StreamStopResultStats        `json:"stats"`
+	StreamID        string                       `json:"stream_id"`
+	WhipResource    *string                      `json:"whip_resource"`
+	WhipURL         string                       `json:"whip_url"`
 }
 
 // StreamStopResultStagesItem is part of a result.
@@ -7808,18 +7895,18 @@ type StreamStopResultStagesItem struct {
 // StreamStopResultStats is part of a result.
 type StreamStopResultStats struct {
 	BitrateBps         *float64 `json:"bitrate_bps"`
-	BitrateEstimateBps *float64 `json:"bitrate_estimate_bps"`
-	Bytes              float64  `json:"bytes"`
-	Encoded            float64  `json:"encoded"`
-	Fir                float64  `json:"fir"`
+	BitrateEstimateBps *int64   `json:"bitrate_estimate_bps"`
+	Bytes              int64    `json:"bytes"`
+	Encoded            int64    `json:"encoded"`
+	Fir                int64    `json:"fir"`
 	FPS                *float64 `json:"fps"`
-	Heartbeats         float64  `json:"heartbeats"`
-	InputErrors        float64  `json:"input_errors"`
-	InputEvents        float64  `json:"input_events"`
-	Keyframes          float64  `json:"keyframes"`
+	Heartbeats         int64    `json:"heartbeats"`
+	InputErrors        int64    `json:"input_errors"`
+	InputEvents        int64    `json:"input_events"`
+	Keyframes          int64    `json:"keyframes"`
 	LastInputError     *string  `json:"last_input_error,omitzero"`
-	Pli                float64  `json:"pli"`
-	Sent               float64  `json:"sent"`
+	Pli                int64    `json:"pli"`
+	Sent               int64    `json:"sent"`
 }
 
 // StreamsResultItem is part of a result.
@@ -7828,17 +7915,16 @@ type StreamsResultItem struct {
 	Input           bool                          `json:"input"`
 	InputNote       *string                       `json:"input_note,omitzero"`
 	LeaseExpiresInS float64                       `json:"lease_expires_in_s"`
-	LeaseTtlS       float64                       `json:"lease_ttl_s"`
+	LeaseTtlS       int64                         `json:"lease_ttl_s"`
 	Name            string                        `json:"name"`
 	Platform        string                        `json:"platform"`
 	Reason          *string                       `json:"reason,omitzero"`
 	Stages          []StreamsResultItemStagesItem `json:"stages"`
-	// One of "starting", "running", "ended".
-	State        string                 `json:"state"`
-	Stats        StreamsResultItemStats `json:"stats"`
-	StreamID     string                 `json:"stream_id"`
-	WhipResource *string                `json:"whip_resource"`
-	WhipURL      string                 `json:"whip_url"`
+	State           StreamsResultItemState        `json:"state"`
+	Stats           StreamsResultItemStats        `json:"stats"`
+	StreamID        string                        `json:"stream_id"`
+	WhipResource    *string                       `json:"whip_resource"`
+	WhipURL         string                        `json:"whip_url"`
 }
 
 // StreamsResultItemStagesItem is part of a result.
@@ -7850,38 +7936,37 @@ type StreamsResultItemStagesItem struct {
 // StreamsResultItemStats is part of a result.
 type StreamsResultItemStats struct {
 	BitrateBps         *float64 `json:"bitrate_bps"`
-	BitrateEstimateBps *float64 `json:"bitrate_estimate_bps"`
-	Bytes              float64  `json:"bytes"`
-	Encoded            float64  `json:"encoded"`
-	Fir                float64  `json:"fir"`
+	BitrateEstimateBps *int64   `json:"bitrate_estimate_bps"`
+	Bytes              int64    `json:"bytes"`
+	Encoded            int64    `json:"encoded"`
+	Fir                int64    `json:"fir"`
 	FPS                *float64 `json:"fps"`
-	Heartbeats         float64  `json:"heartbeats"`
-	InputErrors        float64  `json:"input_errors"`
-	InputEvents        float64  `json:"input_events"`
-	Keyframes          float64  `json:"keyframes"`
+	Heartbeats         int64    `json:"heartbeats"`
+	InputErrors        int64    `json:"input_errors"`
+	InputEvents        int64    `json:"input_events"`
+	Keyframes          int64    `json:"keyframes"`
 	LastInputError     *string  `json:"last_input_error,omitzero"`
-	Pli                float64  `json:"pli"`
-	Sent               float64  `json:"sent"`
+	Pli                int64    `json:"pli"`
+	Sent               int64    `json:"sent"`
 }
 
 // SwipeResult is part of a result.
 type SwipeResult struct {
 	BackendUsed    *string        `json:"backend_used,omitzero"`
-	ElapsedMs      *float64       `json:"elapsed_ms,omitzero"`
+	ElapsedMs      *int64         `json:"elapsed_ms,omitzero"`
 	Element        map[string]any `json:"element,omitzero"`
 	FallbackReason *string        `json:"fallback_reason,omitzero"`
 	Found          *bool          `json:"found,omitzero"`
-	MovedSwipes    *float64       `json:"moved_swipes,omitzero"`
+	MovedSwipes    *int64         `json:"moved_swipes,omitzero"`
 	ReachedEnd     *bool          `json:"reached_end,omitzero"`
-	Swipes         *float64       `json:"swipes,omitzero"`
+	Swipes         *int64         `json:"swipes,omitzero"`
 	Target         map[string]any `json:"target,omitzero"`
 }
 
 // SystemAlertPolicyResult is part of a result.
 type SystemAlertPolicyResult struct {
 	Match []SystemAlertPolicyResultMatchItem `json:"match"`
-	// One of "off", "report", "allow", "deny", "allow_once".
-	Mode string `json:"mode"`
+	Mode  SystemAlertPolicyResultMode        `json:"mode"`
 }
 
 // SystemAlertPolicyResultMatchItem is part of a result.
@@ -7893,9 +7978,8 @@ type SystemAlertPolicyResultMatchItem struct {
 
 // SystemAlertResult is part of a result.
 type SystemAlertResult struct {
-	Alert *SystemAlertResultAlert `json:"alert"`
-	// One of "native", "stock".
-	BackendUsed    string                    `json:"backend_used"`
+	Alert          *SystemAlertResultAlert   `json:"alert"`
+	BackendUsed    Backend                   `json:"backend_used"`
 	FallbackReason *string                   `json:"fallback_reason,omitzero"`
 	Pressed        *SystemAlertResultPressed `json:"pressed,omitzero"`
 	Via            *string                   `json:"via,omitzero"`
@@ -7903,35 +7987,33 @@ type SystemAlertResult struct {
 
 // SystemAlertResultAlert is part of a result.
 type SystemAlertResultAlert struct {
-	Buttons []SystemAlertResultAlertButtonsItem `json:"buttons"`
-	// One of "anr", "crash", "permission", "location", "paste", "chooser", "other".
-	Kind          string   `json:"kind"`
-	Message       *string  `json:"message"`
-	Process       *string  `json:"process,omitzero"`
-	SystemProcess bool     `json:"system_process"`
-	Title         *string  `json:"title"`
-	Window        *float64 `json:"window"`
+	Buttons       []SystemAlertResultAlertButtonsItem `json:"buttons"`
+	Kind          SystemAlertResultAlertKind          `json:"kind"`
+	Message       *string                             `json:"message"`
+	Process       *string                             `json:"process,omitzero"`
+	SystemProcess bool                                `json:"system_process"`
+	Title         *string                             `json:"title"`
+	Window        *int64                              `json:"window"`
 }
 
 // SystemAlertResultAlertButtonsItem is part of a result.
 type SystemAlertResultAlertButtonsItem struct {
-	Bounds map[string]any `json:"bounds"`
-	ID     *string        `json:"id,omitzero"`
-	Key    string         `json:"key"`
-	// One of "allow", "allow_once", "deny", "other".
-	Kind   string  `json:"kind"`
-	Label  *string `json:"label"`
-	Window float64 `json:"window"`
+	Bounds *Bounds                               `json:"bounds"`
+	ID     *string                               `json:"id,omitzero"`
+	Key    string                                `json:"key"`
+	Kind   SystemAlertResultAlertButtonsItemKind `json:"kind"`
+	Label  *string                               `json:"label"`
+	Window int64                                 `json:"window"`
 }
 
 // SystemAlertResultPressed is part of a result.
 type SystemAlertResultPressed struct {
-	Bounds map[string]any `json:"bounds"`
-	ID     *string        `json:"id,omitzero"`
-	Key    string         `json:"key"`
-	Kind   string         `json:"kind"`
-	Label  *string        `json:"label"`
-	Window float64        `json:"window"`
+	Bounds *Bounds `json:"bounds"`
+	ID     *string `json:"id,omitzero"`
+	Key    string  `json:"key"`
+	Kind   string  `json:"kind"`
+	Label  *string `json:"label"`
+	Window int64   `json:"window"`
 }
 
 // SystemResult is part of a result.
@@ -7941,9 +8023,8 @@ type SystemResult struct {
 	Brightness      *float64                    `json:"brightness"`
 	BrightnessAuto  *bool                       `json:"brightness_auto"`
 	Commands        []string                    `json:"commands"`
-	// One of "off".One of "priority".One of "alarms".One of "none".
-	Dnd             *string  `json:"dnd"`
-	ScreenTimeoutMs *float64 `json:"screen_timeout_ms"`
+	Dnd             *SystemResultDnd            `json:"dnd"`
+	ScreenTimeoutMs *int64                      `json:"screen_timeout_ms"`
 }
 
 // SystemResultAnimationScales is part of a result.
@@ -7955,22 +8036,20 @@ type SystemResultAnimationScales struct {
 
 // TapResult is part of a result.
 type TapResult struct {
-	AfterLaunch    map[string]any `json:"after_launch,omitzero"`
-	BackendUsed    *string        `json:"backend_used,omitzero"`
-	Checked        *bool          `json:"checked,omitzero"`
-	FallbackReason *string        `json:"fallback_reason,omitzero"`
-	// One of "already-checked".
-	Skipped *string        `json:"skipped,omitzero"`
-	Target  map[string]any `json:"target,omitzero"`
+	AfterLaunch    map[string]any    `json:"after_launch,omitzero"`
+	BackendUsed    *string           `json:"backend_used,omitzero"`
+	Checked        *bool             `json:"checked,omitzero"`
+	FallbackReason *string           `json:"fallback_reason,omitzero"`
+	Skipped        *TapResultSkipped `json:"skipped,omitzero"`
+	Target         map[string]any    `json:"target,omitzero"`
 }
 
 // TasksResult is part of a result.
 type TasksResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                 `json:"backend_used"`
-	Count          float64                `json:"count"`
+	BackendUsed    Backend                `json:"backend_used"`
+	Count          int64                  `json:"count"`
 	FallbackReason *string                `json:"fallback_reason,omitzero"`
-	ResumedTask    *float64               `json:"resumed_task"`
+	ResumedTask    *int64                 `json:"resumed_task"`
 	Tasks          []TasksResultTasksItem `json:"tasks"`
 }
 
@@ -7979,19 +8058,19 @@ type TasksResultTasksItem struct {
 	Activities   []TasksResultTasksItemActivitiesItem `json:"activities"`
 	Affinity     *string                              `json:"affinity"`
 	Bounds       *TasksResultTasksItemBounds          `json:"bounds"`
-	ID           float64                              `json:"id"`
+	ID           int64                                `json:"id"`
 	Mode         *string                              `json:"mode"`
 	Package      *string                              `json:"package"`
 	Resumed      bool                                 `json:"resumed"`
 	RootActivity *string                              `json:"root_activity"`
 	TopActivity  *string                              `json:"top_activity"`
-	User         *float64                             `json:"user"`
+	User         *int64                               `json:"user"`
 }
 
 // TasksResultTasksItemActivitiesItem is part of a result.
 type TasksResultTasksItemActivitiesItem struct {
-	Component string  `json:"component"`
-	Index     float64 `json:"index"`
+	Component string `json:"component"`
+	Index     int64  `json:"index"`
 }
 
 // TasksResultTasksItemBounds is part of a result.
@@ -8013,8 +8092,8 @@ type TerminateResult struct {
 
 // ThumbnailResult is part of a result.
 type ThumbnailResult struct {
-	AgeMs        *float64 `json:"age_ms,omitzero"`
-	CapturedMs   *float64 `json:"captured_ms"`
+	AgeMs        *int64   `json:"age_ms,omitzero"`
+	CapturedMs   *int64   `json:"captured_ms"`
 	Device       string   `json:"device"`
 	Height       *float64 `json:"height,omitzero"`
 	Label        string   `json:"label"`
@@ -8029,80 +8108,74 @@ type ThumbnailResult struct {
 
 // ToolingApplyResult is part of a result.
 type ToolingApplyResult struct {
-	Done              float64 `json:"done"`
-	Method            string  `json:"method"`
-	NeedsConfirmation bool    `json:"needs_confirmation"`
-	Note              *string `json:"note,omitzero"`
-	NoteEmulator      *string `json:"note_emulator,omitzero"`
-	// One of "android".
-	Platform   string           `json:"platform"`
-	PolicyNote *string          `json:"policy_note,omitzero"`
-	Results    []map[string]any `json:"results"`
+	Done              int64            `json:"done"`
+	Method            string           `json:"method"`
+	NeedsConfirmation bool             `json:"needs_confirmation"`
+	Note              *string          `json:"note,omitzero"`
+	NoteEmulator      *string          `json:"note_emulator,omitzero"`
+	Platform          Platform         `json:"platform"`
+	PolicyNote        *string          `json:"policy_note,omitzero"`
+	Results           []map[string]any `json:"results"`
 }
 
 // ToolingCheckResult is part of a result.
 type ToolingCheckResult struct {
-	Apple     map[string]any                    `json:"apple,omitzero"`
-	Channel   *string                           `json:"channel,omitzero"`
-	CheckedAt float64                           `json:"checked_at"`
-	Errors    []string                          `json:"errors,omitzero"`
-	Host      *string                           `json:"host,omitzero"`
-	Items     []ToolingCheckResultItemsItem     `json:"items"`
-	Manifests []ToolingCheckResultManifestsItem `json:"manifests,omitzero"`
-	Note      *string                           `json:"note,omitzero"`
-	Offline   *bool                             `json:"offline,omitzero"`
-	// One of "android".
-	Platform    string  `json:"platform"`
-	Stale       bool    `json:"stale"`
-	StaleReason *string `json:"stale_reason,omitzero"`
-	Updates     float64 `json:"updates"`
+	Apple       map[string]any                    `json:"apple,omitzero"`
+	Channel     *string                           `json:"channel,omitzero"`
+	CheckedAt   int64                             `json:"checked_at"`
+	Errors      []string                          `json:"errors,omitzero"`
+	Host        *string                           `json:"host,omitzero"`
+	Items       []ToolingCheckResultItemsItem     `json:"items"`
+	Manifests   []ToolingCheckResultManifestsItem `json:"manifests,omitzero"`
+	Note        *string                           `json:"note,omitzero"`
+	Offline     *bool                             `json:"offline,omitzero"`
+	Platform    Platform                          `json:"platform"`
+	Stale       bool                              `json:"stale"`
+	StaleReason *string                           `json:"stale_reason,omitzero"`
+	Updates     int64                             `json:"updates"`
 }
 
 // ToolingCheckResultItemsItem is part of a result.
 type ToolingCheckResultItemsItem struct {
-	Channel string `json:"channel"`
-	// One of "install", "setting".
-	ChannelFrom string  `json:"channel_from"`
-	ID          string  `json:"id"`
-	Installed   *string `json:"installed"`
-	// One of "simee", "sdkmanager".
-	InstalledBy *string `json:"installed_by,omitzero"`
-	// One of "system_image", "platform_tools", "renderer".
-	Kind    string                             `json:"kind"`
-	License *string                            `json:"license,omitzero"`
-	Newest  *ToolingCheckResultItemsItemNewest `json:"newest,omitzero"`
-	Note    *string                            `json:"note,omitzero"`
-	Pinned  bool                               `json:"pinned"`
-	Reason  *string                            `json:"reason,omitzero"`
-	// One of "up_to_date", "update", "ahead", "unknown".
-	Status string `json:"status"`
+	Channel     string                                  `json:"channel"`
+	ChannelFrom ToolingCheckResultItemsItemChannelFrom  `json:"channel_from"`
+	ID          string                                  `json:"id"`
+	Installed   *string                                 `json:"installed"`
+	InstalledBy *ToolingCheckResultItemsItemInstalledBy `json:"installed_by,omitzero"`
+	Kind        ToolingCheckResultItemsItemKind         `json:"kind"`
+	License     *string                                 `json:"license,omitzero"`
+	Newest      *ToolingCheckResultItemsItemNewest      `json:"newest,omitzero"`
+	Note        *string                                 `json:"note,omitzero"`
+	Pinned      bool                                    `json:"pinned"`
+	Reason      *string                                 `json:"reason,omitzero"`
+	Status      ToolingCheckResultItemsItemStatus       `json:"status"`
 }
 
 // ToolingCheckResultItemsItemNewest is part of a result.
 type ToolingCheckResultItemsItemNewest struct {
-	ArchiveBytes float64 `json:"archive_bytes"`
-	Channel      string  `json:"channel"`
-	Revision     string  `json:"revision"`
+	ArchiveBytes int64  `json:"archive_bytes"`
+	Channel      string `json:"channel"`
+	Revision     string `json:"revision"`
 }
 
 // ToolingCheckResultManifestsItem is part of a result.
 type ToolingCheckResultManifestsItem struct {
-	AgeSecs *float64 `json:"age_secs"`
-	URL     string   `json:"url"`
+	AgeSecs *int64 `json:"age_secs"`
+	URL     string `json:"url"`
 }
 
 // ToolingCleanupResult is part of a result.
 type ToolingCleanupResult struct {
-	AlreadyDone       *float64                             `json:"already_done,omitzero"`
+	AlreadyDone       *int64                               `json:"already_done,omitzero"`
 	AVDHomeWarnings   []string                             `json:"avd_home_warnings"`
 	AVDHomes          []map[string]any                     `json:"avd_homes"`
 	Candidates        []ToolingCleanupResultCandidatesItem `json:"candidates"`
-	CompactableBytes  float64                              `json:"compactable_bytes"`
-	DeviceBytes       float64                              `json:"device_bytes"`
-	Done              *float64                             `json:"done,omitzero"`
+	CompactableBytes  int64                                `json:"compactable_bytes"`
+	DeviceBytes       int64                                `json:"device_bytes"`
+	Done              *int64                               `json:"done,omitzero"`
 	DryRun            bool                                 `json:"dry_run"`
 	Executed          *bool                                `json:"executed,omitzero"`
-	FreedBytes        *float64                             `json:"freed_bytes,omitzero"`
+	FreedBytes        *int64                               `json:"freed_bytes,omitzero"`
 	Kept              []ToolingCleanupResultKeptItem       `json:"kept"`
 	Method            string                               `json:"method"`
 	NeedsConfirmation *bool                                `json:"needs_confirmation,omitzero"`
@@ -8110,29 +8183,25 @@ type ToolingCleanupResult struct {
 	Next              *string                              `json:"next,omitzero"`
 	Note              *string                              `json:"note,omitzero"`
 	PlanToken         string                               `json:"plan_token"`
-	// One of "android".
-	Platform         string                            `json:"platform"`
-	PolicyNote       *string                           `json:"policy_note,omitzero"`
-	ReclaimableBytes float64                           `json:"reclaimable_bytes"`
-	Results          []ToolingCleanupResultResultsItem `json:"results,omitzero"`
-	// One of "replanned".
-	Status *string `json:"status,omitzero"`
+	Platform          Platform                             `json:"platform"`
+	PolicyNote        *string                              `json:"policy_note,omitzero"`
+	ReclaimableBytes  int64                                `json:"reclaimable_bytes"`
+	Results           []ToolingCleanupResultResultsItem    `json:"results,omitzero"`
+	Status            *ToolingCleanupResultStatus          `json:"status,omitzero"`
 }
 
 // ToolingCleanupResultCandidatesItem is part of a result.
 type ToolingCleanupResultCandidatesItem struct {
-	Bytes  *float64 `json:"bytes,omitzero"`
-	Device bool     `json:"device"`
-	Home   *string  `json:"home,omitzero"`
-	ID     string   `json:"id"`
-	// One of "system_image", "renderer", "golden", "orphan_avd_dir", "avd", "staged", "previous", "partial_download".
-	Kind         string   `json:"kind"`
-	LastUsedUnix *float64 `json:"last_used_unix,omitzero"`
-	Path         string   `json:"path"`
-	PolicyID     string   `json:"policy_id"`
-	Reason       string   `json:"reason"`
-	// One of "compact", "delete".
-	Step string `json:"step"`
+	Bytes        *int64                                 `json:"bytes,omitzero"`
+	Device       bool                                   `json:"device"`
+	Home         *string                                `json:"home,omitzero"`
+	ID           string                                 `json:"id"`
+	Kind         ToolingCleanupResultCandidatesItemKind `json:"kind"`
+	LastUsedUnix *int64                                 `json:"last_used_unix,omitzero"`
+	Path         string                                 `json:"path"`
+	PolicyID     string                                 `json:"policy_id"`
+	Reason       string                                 `json:"reason"`
+	Step         ToolingCleanupResultCandidatesItemStep `json:"step"`
 }
 
 // ToolingCleanupResultKeptItem is part of a result.
@@ -8145,53 +8214,50 @@ type ToolingCleanupResultKeptItem struct {
 
 // ToolingCleanupResultResultsItem is part of a result.
 type ToolingCleanupResultResultsItem struct {
-	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind"`
-	Path       string   `json:"path"`
-	Reason     *string  `json:"reason,omitzero"`
-	Status     string   `json:"status"`
-	Step       string   `json:"step"`
+	FreedBytes *int64  `json:"freed_bytes,omitzero"`
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	Path       string  `json:"path"`
+	Reason     *string `json:"reason,omitzero"`
+	Status     string  `json:"status"`
+	Step       string  `json:"step"`
 }
 
 // ToolingImagesResult is part of a result.
 type ToolingImagesResult struct {
-	ABI *string `json:"abi,omitzero"`
-	// One of "list", "install", "remove".
-	Action      string                          `json:"action"`
-	Done        *float64                        `json:"done,omitzero"`
-	DryRun      *bool                           `json:"dry_run,omitzero"`
-	Executed    *bool                           `json:"executed,omitzero"`
-	FreedBytes  *float64                        `json:"freed_bytes,omitzero"`
-	FromProject *bool                           `json:"from_project,omitzero"`
-	Images      []ToolingImagesResultImagesItem `json:"images,omitzero"`
-	LicenseNote *string                         `json:"license_note,omitzero"`
-	// One of "tooling_images".
-	Method            string  `json:"method"`
-	NeedsConfirmation *bool   `json:"needs_confirmation,omitzero"`
-	NeedsLicense      *bool   `json:"needs_license,omitzero"`
-	Next              *string `json:"next,omitzero"`
-	Note              *string `json:"note,omitzero"`
-	PlanToken         *string `json:"plan_token,omitzero"`
-	// One of "android".
-	Platform     string                           `json:"platform"`
-	PolicyNote   *string                          `json:"policy_note,omitzero"`
-	Project      *ToolingImagesResultProject      `json:"project,omitzero"`
-	ProjectError *string                          `json:"project_error,omitzero"`
-	Results      []ToolingImagesResultResultsItem `json:"results,omitzero"`
-	// One of "replanned".
-	Status *string `json:"status,omitzero"`
+	ABI               *string                          `json:"abi,omitzero"`
+	Action            ToolingImagesResultAction        `json:"action"`
+	Done              *int64                           `json:"done,omitzero"`
+	DryRun            *bool                            `json:"dry_run,omitzero"`
+	Executed          *bool                            `json:"executed,omitzero"`
+	FreedBytes        *int64                           `json:"freed_bytes,omitzero"`
+	FromProject       *bool                            `json:"from_project,omitzero"`
+	Images            []ToolingImagesResultImagesItem  `json:"images,omitzero"`
+	LicenseNote       *string                          `json:"license_note,omitzero"`
+	Method            ToolingImagesResultMethod        `json:"method"`
+	NeedsConfirmation *bool                            `json:"needs_confirmation,omitzero"`
+	NeedsLicense      *bool                            `json:"needs_license,omitzero"`
+	Next              *string                          `json:"next,omitzero"`
+	Note              *string                          `json:"note,omitzero"`
+	PlanToken         *string                          `json:"plan_token,omitzero"`
+	Platform          Platform                         `json:"platform"`
+	PolicyNote        *string                          `json:"policy_note,omitzero"`
+	Project           *ToolingImagesResultProject      `json:"project,omitzero"`
+	ProjectError      *string                          `json:"project_error,omitzero"`
+	Results           []ToolingImagesResultResultsItem `json:"results,omitzero"`
+	Status            *ToolingImagesResultStatus       `json:"status,omitzero"`
 }
 
 // ToolingImagesResultImagesItem is part of a result.
 type ToolingImagesResultImagesItem struct {
-	ABI      *string  `json:"abi"`
-	API      *string  `json:"api"`
-	Bytes    *float64 `json:"bytes,omitzero"`
-	InUse    *bool    `json:"in_use"`
-	Name     *string  `json:"name"`
-	Package  string   `json:"package"`
-	Path     *string  `json:"path,omitzero"`
+	ABI     *string `json:"abi"`
+	API     *string `json:"api"`
+	Bytes   *int64  `json:"bytes,omitzero"`
+	InUse   *bool   `json:"in_use"`
+	Name    *string `json:"name"`
+	Package string  `json:"package"`
+	Path    *string `json:"path,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Revision *string  `json:"revision,omitzero"`
 	Tag      *string  `json:"tag"`
 	UsedBy   []string `json:"used_by"`
@@ -8213,37 +8279,35 @@ type ToolingImagesResultProjectImagesItem struct {
 
 // ToolingImagesResultResultsItem is part of a result.
 type ToolingImagesResultResultsItem struct {
-	Bytes      *float64 `json:"bytes,omitzero"`
-	FreedBytes *float64 `json:"freed_bytes,omitzero"`
-	ID         string   `json:"id"`
-	Image      string   `json:"image"`
-	Path       *string  `json:"path,omitzero"`
-	Reason     *string  `json:"reason,omitzero"`
-	Status     string   `json:"status"`
+	Bytes      *int64  `json:"bytes,omitzero"`
+	FreedBytes *int64  `json:"freed_bytes,omitzero"`
+	ID         string  `json:"id"`
+	Image      string  `json:"image"`
+	Path       *string `json:"path,omitzero"`
+	Reason     *string `json:"reason,omitzero"`
+	Status     string  `json:"status"`
 }
 
 // ToolingInstallResult is part of a result.
 type ToolingInstallResult struct {
-	Done              float64 `json:"done"`
-	Method            string  `json:"method"`
-	NeedsConfirmation bool    `json:"needs_confirmation"`
-	Note              *string `json:"note,omitzero"`
-	// One of "android".
-	Platform   string           `json:"platform"`
-	PolicyNote *string          `json:"policy_note,omitzero"`
-	Results    []map[string]any `json:"results"`
+	Done              int64            `json:"done"`
+	Method            string           `json:"method"`
+	NeedsConfirmation bool             `json:"needs_confirmation"`
+	Note              *string          `json:"note,omitzero"`
+	Platform          Platform         `json:"platform"`
+	PolicyNote        *string          `json:"policy_note,omitzero"`
+	Results           []map[string]any `json:"results"`
 }
 
 // ToolingInventoryResult is part of a result.
 type ToolingInventoryResult struct {
-	Apple           map[string]any                       `json:"apple,omitzero"`
-	AVDHomeWarnings []string                             `json:"avd_home_warnings"`
-	AVDHomes        []ToolingInventoryResultAVDHomesItem `json:"avd_homes"`
-	Bytes           *float64                             `json:"bytes,omitzero"`
-	Items           []ToolingInventoryResultItemsItem    `json:"items"`
-	Note            *string                              `json:"note,omitzero"`
-	// One of "android".
-	Platform              string                                       `json:"platform"`
+	Apple                 map[string]any                               `json:"apple,omitzero"`
+	AVDHomeWarnings       []string                                     `json:"avd_home_warnings"`
+	AVDHomes              []ToolingInventoryResultAVDHomesItem         `json:"avd_homes"`
+	Bytes                 *int64                                       `json:"bytes,omitzero"`
+	Items                 []ToolingInventoryResultItemsItem            `json:"items"`
+	Note                  *string                                      `json:"note,omitzero"`
+	Platform              Platform                                     `json:"platform"`
 	RendererLib64         *string                                      `json:"renderer_lib64"`
 	RendererOverrideError *string                                      `json:"renderer_override_error"`
 	RendererSource        *ToolingInventoryResultRendererSource        `json:"renderer_source"`
@@ -8261,33 +8325,32 @@ type ToolingInventoryResultAVDHomesItem struct {
 
 // ToolingInventoryResultItemsItem is part of a result.
 type ToolingInventoryResultItemsItem struct {
-	Bytes          *float64                                 `json:"bytes,omitzero"`
-	Empty          *bool                                    `json:"empty,omitzero"`
-	Encoders       *ToolingInventoryResultItemsItemEncoders `json:"encoders,omitzero"`
-	Entries        *float64                                 `json:"entries,omitzero"`
-	Found          *bool                                    `json:"found,omitzero"`
-	Home           *string                                  `json:"home,omitzero"`
-	ID             string                                   `json:"id"`
-	Image          *string                                  `json:"image,omitzero"`
-	ImageInstalled *bool                                    `json:"image_installed,omitzero"`
-	InUse          *bool                                    `json:"in_use"`
-	InUseBy        []string                                 `json:"in_use_by"`
-	// One of "simee", "sdkmanager".
-	InstalledBy *string `json:"installed_by,omitzero"`
-	// One of "system_image", "renderer", "ffmpeg", "sdk_emulator", "platform_tools", "downloads", "avd", "orphan_avd_dir", "golden".
-	Kind         string   `json:"kind"`
-	LastUsedUnix *float64 `json:"last_used_unix,omitzero"`
-	Loaded       *bool    `json:"loaded,omitzero"`
-	Managed      bool     `json:"managed"`
-	Note         *string  `json:"note,omitzero"`
-	// One of "env", "path".
-	Origin       *string          `json:"origin,omitzero"`
-	Partial      []string         `json:"partial,omitzero"`
-	Path         string           `json:"path"`
-	ReferencedBy []map[string]any `json:"referenced_by"`
-	Revision     *string          `json:"revision,omitzero"`
-	Staged       []string         `json:"staged,omitzero"`
-	Usable       *bool            `json:"usable,omitzero"`
+	Bytes    *int64                                   `json:"bytes,omitzero"`
+	Empty    *bool                                    `json:"empty,omitzero"`
+	Encoders *ToolingInventoryResultItemsItemEncoders `json:"encoders,omitzero"`
+	Entries  *int64                                   `json:"entries,omitzero"`
+	Found    *bool                                    `json:"found,omitzero"`
+	Home     *string                                  `json:"home,omitzero"`
+	ID       string                                   `json:"id"`
+	// Nil is null or absent: both mean no value.
+	Image *string `json:"image,omitzero"`
+	// Nil is null or absent: both mean no value.
+	ImageInstalled *bool                                       `json:"image_installed,omitzero"`
+	InUse          *bool                                       `json:"in_use"`
+	InUseBy        []string                                    `json:"in_use_by"`
+	InstalledBy    *ToolingInventoryResultItemsItemInstalledBy `json:"installed_by,omitzero"`
+	Kind           ToolingInventoryResultItemsItemKind         `json:"kind"`
+	LastUsedUnix   *int64                                      `json:"last_used_unix,omitzero"`
+	Loaded         *bool                                       `json:"loaded,omitzero"`
+	Managed        bool                                        `json:"managed"`
+	Note           *string                                     `json:"note,omitzero"`
+	Origin         *ToolingInventoryResultItemsItemOrigin      `json:"origin,omitzero"`
+	Partial        []string                                    `json:"partial,omitzero"`
+	Path           string                                      `json:"path"`
+	ReferencedBy   []map[string]any                            `json:"referenced_by"`
+	Revision       *string                                     `json:"revision,omitzero"`
+	Staged         []string                                    `json:"staged,omitzero"`
+	Usable         *bool                                       `json:"usable,omitzero"`
 }
 
 // ToolingInventoryResultItemsItemEncoders is part of a result.
@@ -8298,14 +8361,12 @@ type ToolingInventoryResultItemsItemEncoders struct {
 
 // ToolingInventoryResultRendererSource is part of a result.
 type ToolingInventoryResultRendererSource struct {
-	ForkPin   *string                                       `json:"fork_pin"`
-	Installed ToolingInventoryResultRendererSourceInstalled `json:"installed"`
-	// One of "prebuilt", "fork".
-	Preference string  `json:"preference"`
-	Reason     *string `json:"reason"`
-	// One of "prebuilt".One of "fork".One of "override".
-	Selected *string  `json:"selected"`
-	Skipped  []string `json:"skipped"`
+	ForkPin    *string                                        `json:"fork_pin"`
+	Installed  ToolingInventoryResultRendererSourceInstalled  `json:"installed"`
+	Preference ToolingInventoryResultRendererSourcePreference `json:"preference"`
+	Reason     *string                                        `json:"reason"`
+	Selected   *ToolingInventoryResultRendererSourceSelected  `json:"selected"`
+	Skipped    []string                                       `json:"skipped"`
 }
 
 // ToolingInventoryResultRendererSourceInstalled is part of a result.
@@ -8316,17 +8377,16 @@ type ToolingInventoryResultRendererSourceInstalled struct {
 
 // ToolingInventoryResultRunningItem is part of a result.
 type ToolingInventoryResultRunningItem struct {
-	AVD string `json:"avd"`
-	// One of "simee", "stock".
-	Emulator string  `json:"emulator"`
-	PID      float64 `json:"pid"`
-	Serial   string  `json:"serial"`
+	AVD      string                                    `json:"avd"`
+	Emulator ToolingInventoryResultRunningItemEmulator `json:"emulator"`
+	PID      int64                                     `json:"pid"`
+	Serial   string                                    `json:"serial"`
 }
 
 // ToolingInventoryResultTotalsValue is part of a result.
 type ToolingInventoryResultTotalsValue struct {
-	Bytes *float64 `json:"bytes,omitzero"`
-	Count float64  `json:"count"`
+	Bytes *int64 `json:"bytes,omitzero"`
+	Count int64  `json:"count"`
 }
 
 // ToolingPinResult is part of a result.
@@ -8362,41 +8422,36 @@ type ToolingPolicyResultLock struct {
 	Drift    []ToolingPolicyResultLockDriftItem `json:"drift,omitzero"`
 	Error    *string                            `json:"error,omitzero"`
 	Exists   bool                               `json:"exists"`
-	Packages *float64                           `json:"packages"`
+	Packages *int64                             `json:"packages"`
 	Path     string                             `json:"path"`
 }
 
 // ToolingPolicyResultLockDriftItem is part of a result.
 type ToolingPolicyResultLockDriftItem struct {
-	ID        string  `json:"id"`
-	Installed *string `json:"installed"`
-	// One of "missing", "different", "unknown".
-	Kind   string `json:"kind"`
-	Locked string `json:"locked"`
+	ID        string                               `json:"id"`
+	Installed *string                              `json:"installed"`
+	Kind      ToolingPolicyResultLockDriftItemKind `json:"kind"`
+	Locked    string                               `json:"locked"`
 }
 
 // ToolingPolicyResultPolicy is part of a result.
 type ToolingPolicyResultPolicy struct {
-	// One of "ask", "auto", "never".
-	Apply string `json:"apply"`
-	// One of "ask", "auto", "never".
-	Delete string `json:"delete"`
-	// One of "ask", "auto", "never".
-	Download string  `json:"download"`
-	Window   *string `json:"window"`
+	Apply    ToolingPolicyResultPolicyApply    `json:"apply"`
+	Delete   ToolingPolicyResultPolicyDelete   `json:"delete"`
+	Download ToolingPolicyResultPolicyDownload `json:"download"`
+	Window   *string                           `json:"window"`
 }
 
 // ToolingRollbackResult is part of a result.
 type ToolingRollbackResult struct {
-	Done              float64 `json:"done"`
-	Method            string  `json:"method"`
-	NeedsConfirmation bool    `json:"needs_confirmation"`
-	Note              *string `json:"note,omitzero"`
-	NoteEmulator      *string `json:"note_emulator,omitzero"`
-	// One of "android".
-	Platform   string           `json:"platform"`
-	PolicyNote *string          `json:"policy_note,omitzero"`
-	Results    []map[string]any `json:"results"`
+	Done              int64            `json:"done"`
+	Method            string           `json:"method"`
+	NeedsConfirmation bool             `json:"needs_confirmation"`
+	Note              *string          `json:"note,omitzero"`
+	NoteEmulator      *string          `json:"note_emulator,omitzero"`
+	Platform          Platform         `json:"platform"`
+	PolicyNote        *string          `json:"policy_note,omitzero"`
+	Results           []map[string]any `json:"results"`
 }
 
 // ToolingSDKResult is part of a result.
@@ -8428,12 +8483,13 @@ type ToolingSetupPlanResult struct {
 	Note      *string                              `json:"note,omitzero"`
 	Notes     []string                             `json:"notes"`
 	PlanToken string                               `json:"plan_token"`
-	// One of "ios", "android".
-	Platform string                            `json:"platform"`
-	Prompts  *float64                          `json:"prompts,omitzero"`
-	Steps    []ToolingSetupPlanResultStepsItem `json:"steps"`
-	Target   *ToolingSetupPlanResultTarget     `json:"target,omitzero"`
-	Whpx     *ToolingSetupPlanResultWhpx       `json:"whpx,omitzero"`
+	Platform  Platform                             `json:"platform"`
+	Prompts   *int64                               `json:"prompts,omitzero"`
+	Steps     []ToolingSetupPlanResultStepsItem    `json:"steps"`
+	// Nil is null or absent: both mean no value.
+	Target *ToolingSetupPlanResultTarget `json:"target,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Whpx *ToolingSetupPlanResultWhpx `json:"whpx,omitzero"`
 }
 
 // ToolingSetupPlanResultDetected is part of a result.
@@ -8470,6 +8526,7 @@ type ToolingSetupPlanResultLicensesItem struct {
 
 // ToolingSetupPlanResultStepsItem is part of a result.
 type ToolingSetupPlanResultStepsItem struct {
+	// Nil is null or absent: both mean no value.
 	Accepts  *string        `json:"accepts,omitzero"`
 	Action   map[string]any `json:"action,omitzero"`
 	Command  string         `json:"command"`
@@ -8489,9 +8546,8 @@ type ToolingSetupPlanResultTarget struct {
 
 // ToolingSetupPlanResultWhpx is part of a result.
 type ToolingSetupPlanResultWhpx struct {
-	Reason string `json:"reason"`
-	// One of "enabled", "restart_pending", "feature_off", "firmware_off".
-	State string `json:"state"`
+	Reason string                          `json:"reason"`
+	State  ToolingSetupPlanResultWhpxState `json:"state"`
 }
 
 // ToolingSetupResult is part of a result.
@@ -8499,7 +8555,7 @@ type ToolingSetupResult struct {
 	Blocked          *string                                  `json:"blocked,omitzero"`
 	Complete         *bool                                    `json:"complete,omitzero"`
 	Detected         map[string]any                           `json:"detected,omitzero"`
-	Done             *float64                                 `json:"done,omitzero"`
+	Done             *int64                                   `json:"done,omitzero"`
 	Executed         bool                                     `json:"executed"`
 	Licenses         []map[string]any                         `json:"licenses,omitzero"`
 	LicensesAccepted []ToolingSetupResultLicensesAcceptedItem `json:"licenses_accepted,omitzero"`
@@ -8508,19 +8564,18 @@ type ToolingSetupResult struct {
 	Note             *string                                  `json:"note,omitzero"`
 	Notes            []string                                 `json:"notes,omitzero"`
 	PlanToken        string                                   `json:"plan_token"`
-	// One of "ios", "android".
-	Platform string                          `json:"platform"`
-	Results  []ToolingSetupResultResultsItem `json:"results,omitzero"`
-	// One of "replanned", "complete", "needs_restart", "needs_license", "declined", "failed", "cancelled".
-	Status  *string          `json:"status,omitzero"`
-	Steps   []map[string]any `json:"steps,omitzero"`
-	Stopped *string          `json:"stopped,omitzero"`
-	Target  map[string]any   `json:"target,omitzero"`
+	Platform         Platform                                 `json:"platform"`
+	Results          []ToolingSetupResultResultsItem          `json:"results,omitzero"`
+	Status           *ToolingSetupResultStatus                `json:"status,omitzero"`
+	Steps            []map[string]any                         `json:"steps,omitzero"`
+	Stopped          *string                                  `json:"stopped,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Target map[string]any `json:"target,omitzero"`
 }
 
 // ToolingSetupResultLicensesAcceptedItem is part of a result.
 type ToolingSetupResultLicensesAcceptedItem struct {
-	AcceptedAt float64 `json:"accepted_at"`
+	AcceptedAt int64   `json:"accepted_at"`
 	Build      *string `json:"build"`
 	LicenseID  *string `json:"license_id"`
 	Name       string  `json:"name"`
@@ -8530,26 +8585,24 @@ type ToolingSetupResultLicensesAcceptedItem struct {
 
 // ToolingSetupResultResultsItem is part of a result.
 type ToolingSetupResultResultsItem struct {
-	Command    string  `json:"command"`
-	Exit       *string `json:"exit,omitzero"`
-	ID         *string `json:"id,omitzero"`
-	OutputTail *string `json:"output_tail,omitzero"`
-	Reason     *string `json:"reason,omitzero"`
-	// One of "done", "already_done", "needs_terminal", "needs_sign_in", "needs_restart", "needs_license", "declined", "failed", "cancelled", "not_run".
-	Status string `json:"status"`
+	Command    string                              `json:"command"`
+	Exit       *string                             `json:"exit,omitzero"`
+	ID         *string                             `json:"id,omitzero"`
+	OutputTail *string                             `json:"output_tail,omitzero"`
+	Reason     *string                             `json:"reason,omitzero"`
+	Status     ToolingSetupResultResultsItemStatus `json:"status"`
 }
 
 // ToolingStageResult is part of a result.
 type ToolingStageResult struct {
-	Done              float64 `json:"done"`
-	Method            string  `json:"method"`
-	NeedsConfirmation bool    `json:"needs_confirmation"`
-	Note              *string `json:"note,omitzero"`
-	NoteEmulator      *string `json:"note_emulator,omitzero"`
-	// One of "android".
-	Platform   string           `json:"platform"`
-	PolicyNote *string          `json:"policy_note,omitzero"`
-	Results    []map[string]any `json:"results"`
+	Done              int64            `json:"done"`
+	Method            string           `json:"method"`
+	NeedsConfirmation bool             `json:"needs_confirmation"`
+	Note              *string          `json:"note,omitzero"`
+	NoteEmulator      *string          `json:"note_emulator,omitzero"`
+	Platform          Platform         `json:"platform"`
+	PolicyNote        *string          `json:"policy_note,omitzero"`
+	Results           []map[string]any `json:"results"`
 }
 
 // ToolingXcodeResult is part of a result.
@@ -8567,7 +8620,7 @@ type ToolingXcodeResult2 struct {
 	Available      []ToolingXcodeResult2AvailableItem `json:"available,omitzero"`
 	AvailableError *string                            `json:"available_error,omitzero"`
 	Installed      []ToolingXcodeResult2InstalledItem `json:"installed"`
-	Limit          float64                            `json:"limit"`
+	Limit          int64                              `json:"limit"`
 	Origin         *string                            `json:"origin,omitzero"`
 	Source         string                             `json:"source"`
 	UnreadablePins []string                           `json:"unreadable_pins,omitzero"`
@@ -8639,21 +8692,20 @@ type ToolingXcodeResultPin struct {
 
 // TouchLatencyResult is part of a result.
 type TouchLatencyResult struct {
-	// One of "tap", "swipe".
-	Gesture  string   `json:"gesture"`
-	MaxMs    *float64 `json:"max_ms"`
-	MedianMs *float64 `json:"median_ms"`
-	Missed   float64  `json:"missed"`
-	N        float64  `json:"n"`
-	P90Ms    *float64 `json:"p90_ms"`
-	P99Ms    *float64 `json:"p99_ms"`
-	X        float64  `json:"x"`
-	Y        float64  `json:"y"`
+	Gesture  TouchLatencyResultGesture `json:"gesture"`
+	MaxMs    *float64                  `json:"max_ms"`
+	MedianMs *float64                  `json:"median_ms"`
+	Missed   int64                     `json:"missed"`
+	N        int64                     `json:"n"`
+	P90Ms    *float64                  `json:"p90_ms"`
+	P99Ms    *float64                  `json:"p99_ms"`
+	X        float64                   `json:"x"`
+	Y        float64                   `json:"y"`
 }
 
 // TraceNode is part of a result.
 type TraceNode struct {
-	Calls     float64  `json:"calls"`
+	Calls     int64    `json:"calls"`
 	CPUMs     float64  `json:"cpu_ms"`
 	File      *string  `json:"file"`
 	Name      string   `json:"name"`
@@ -8665,24 +8717,26 @@ type TraceNode struct {
 
 // TraceResult is part of a result.
 type TraceResult struct {
+	// Nil is null or absent: both mean no value.
 	App            *string `json:"app,omitzero"`
 	Artifact       *string `json:"artifact,omitzero"`
 	BackendUsed    *string `json:"backend_used,omitzero"`
-	Bytes          float64 `json:"bytes"`
+	Bytes          int64   `json:"bytes"`
 	Device         string  `json:"device"`
 	Dir            *string `json:"dir,omitzero"`
 	FallbackReason *string `json:"fallback_reason,omitzero"`
 	Format         string  `json:"format"`
 	ID             string  `json:"id"`
 	Kind           string  `json:"kind"`
-	OpenWith       *string `json:"open_with,omitzero"`
-	Path           string  `json:"path"`
-	// One of "ios", "android".
-	Platform    string  `json:"platform"`
-	Summary     any     `json:"summary,omitzero"`
-	T0          float64 `json:"t0"`
-	T1          float64 `json:"t1"`
-	Tool        string  `json:"tool"`
+	// Nil is null or absent: both mean no value.
+	OpenWith *string  `json:"open_with,omitzero"`
+	Path     string   `json:"path"`
+	Platform Platform `json:"platform"`
+	Summary  any      `json:"summary,omitzero"`
+	T0       int64    `json:"t0"`
+	T1       int64    `json:"t1"`
+	Tool     string   `json:"tool"`
+	// Nil is null or absent: both mean no value.
 	ToolVersion *string `json:"tool_version,omitzero"`
 }
 
@@ -8690,17 +8744,16 @@ type TraceResult struct {
 type TraceStartResult struct {
 	App            *string  `json:"app"`
 	BackendUsed    string   `json:"backend_used"`
-	BufferMb       *float64 `json:"buffer_mb,omitzero"`
+	BufferMb       *int64   `json:"buffer_mb,omitzero"`
 	Categories     []string `json:"categories,omitzero"`
 	Device         string   `json:"device"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
 	MaxS           float64  `json:"max_s"`
-	// One of "ios", "android".
-	Platform  string   `json:"platform"`
-	StartedMs *float64 `json:"started_ms"`
-	State     string   `json:"state"`
-	Template  *string  `json:"template,omitzero"`
-	TraceID   string   `json:"trace_id"`
+	Platform       Platform `json:"platform"`
+	StartedMs      *int64   `json:"started_ms"`
+	State          string   `json:"state"`
+	Template       *string  `json:"template,omitzero"`
+	TraceID        string   `json:"trace_id"`
 }
 
 // TracesResult is part of a result.
@@ -8712,81 +8765,80 @@ type TracesResult struct {
 type TracesResultTracesItem struct {
 	App         *string  `json:"app"`
 	BackendUsed string   `json:"backend_used"`
-	BufferMb    *float64 `json:"buffer_mb,omitzero"`
+	BufferMb    *int64   `json:"buffer_mb,omitzero"`
 	Categories  []string `json:"categories,omitzero"`
 	Device      string   `json:"device"`
 	MaxS        float64  `json:"max_s"`
-	// One of "ios", "android".
-	Platform  string   `json:"platform"`
-	StartedMs *float64 `json:"started_ms"`
-	State     string   `json:"state"`
-	Template  *string  `json:"template,omitzero"`
-	TraceID   string   `json:"trace_id"`
+	Platform    Platform `json:"platform"`
+	StartedMs   *int64   `json:"started_ms"`
+	State       string   `json:"state"`
+	Template    *string  `json:"template,omitzero"`
+	TraceID     string   `json:"trace_id"`
 }
 
 // TrafficResultItem is part of a result.
 type TrafficResultItem struct {
-	BytesIn  float64  `json:"bytes_in"`
-	BytesOut float64  `json:"bytes_out"`
-	PID      *float64 `json:"pid"`
-	Process  string   `json:"process"`
-	UID      *float64 `json:"uid,omitzero"`
+	BytesIn  int64  `json:"bytes_in"`
+	BytesOut int64  `json:"bytes_out"`
+	PID      *int64 `json:"pid"`
+	Process  string `json:"process"`
+	UID      *int64 `json:"uid,omitzero"`
 }
 
 // TypeResult is part of a result.
 type TypeResult struct {
-	BackendUsed       *string `json:"backend_used,omitzero"`
-	ClipboardRestored *bool   `json:"clipboard_restored,omitzero"`
-	FallbackReason    *string `json:"fallback_reason,omitzero"`
-	HardwareKeyboard  *string `json:"hardware_keyboard,omitzero"`
-	Inserted          *string `json:"inserted,omitzero"`
-	KeyboardProfile   *string `json:"keyboard_profile,omitzero"`
-	// One of "ime", "ime_keys".
-	Mode        *string  `json:"mode,omitzero"`
-	NotRestored []string `json:"not_restored,omitzero"`
-	Note        *string  `json:"note,omitzero"`
-	Reason      *string  `json:"reason,omitzero"`
-	SettleMs    *float64 `json:"settle_ms,omitzero"`
-	Warning     *string  `json:"warning,omitzero"`
+	BackendUsed       *string         `json:"backend_used,omitzero"`
+	ClipboardRestored *bool           `json:"clipboard_restored,omitzero"`
+	FallbackReason    *string         `json:"fallback_reason,omitzero"`
+	HardwareKeyboard  *string         `json:"hardware_keyboard,omitzero"`
+	Inserted          *string         `json:"inserted,omitzero"`
+	KeyboardProfile   *string         `json:"keyboard_profile,omitzero"`
+	Mode              *TypeResultMode `json:"mode,omitzero"`
+	NotRestored       []string        `json:"not_restored,omitzero"`
+	Note              *string         `json:"note,omitzero"`
+	Reason            *string         `json:"reason,omitzero"`
+	SettleMs          *int64          `json:"settle_ms,omitzero"`
+	Warning           *string         `json:"warning,omitzero"`
 }
 
 // UIUpdatesResult is part of a result.
 type UIUpdatesResult struct {
 	App        string                        `json:"app"`
-	DurationMs float64                       `json:"duration_ms"`
+	DurationMs int64                         `json:"duration_ms"`
 	Exact      bool                          `json:"exact"`
-	Frames     *float64                      `json:"frames"`
+	Frames     *int64                        `json:"frames"`
 	Framework  string                        `json:"framework"`
 	Limits     []string                      `json:"limits"`
 	Nodes      []UIUpdatesResultNodesItem    `json:"nodes"`
-	Passes     *float64                      `json:"passes"`
+	Passes     *int64                        `json:"passes"`
 	PerFrame   []UIUpdatesResultPerFrameItem `json:"per_frame"`
 	Platform   string                        `json:"platform"`
 	Record     *string                       `json:"record"`
-	Skips      *float64                      `json:"skips"`
+	Skips      *int64                        `json:"skips"`
 	Source     string                        `json:"source"`
-	Truncated  float64                       `json:"truncated"`
+	Truncated  int64                         `json:"truncated"`
 	UpdateMs   *float64                      `json:"update_ms"`
-	Updates    float64                       `json:"updates"`
+	Updates    int64                         `json:"updates"`
 }
 
 // UIUpdatesResultNodesItem is part of a result.
 type UIUpdatesResultNodesItem struct {
-	Cause   map[string]float64 `json:"cause,omitzero"`
-	Causes  []string           `json:"causes"`
-	File    *string            `json:"file"`
-	Line    *float64           `json:"line"`
-	Name    string             `json:"name"`
-	Skips   *float64           `json:"skips"`
-	TotalMs *float64           `json:"total_ms"`
-	Updates float64            `json:"updates"`
+	// Nil is null or absent: both mean no value.
+	Cause   map[string]int64 `json:"cause,omitzero"`
+	Causes  []string         `json:"causes"`
+	File    *string          `json:"file"`
+	Line    *int64           `json:"line"`
+	Name    string           `json:"name"`
+	Skips   *int64           `json:"skips"`
+	TotalMs *float64         `json:"total_ms"`
+	Updates int64            `json:"updates"`
 }
 
 // UIUpdatesResultPerFrameItem is part of a result.
 type UIUpdatesResultPerFrameItem struct {
 	TMs      float64 `json:"t_ms"`
 	UpdateMs float64 `json:"update_ms"`
-	Updates  float64 `json:"updates"`
+	Updates  int64   `json:"updates"`
 }
 
 // UninstallResult is part of a result.
@@ -8817,64 +8869,89 @@ type UnlinkResultTeardownItem struct {
 type UnparkResult struct {
 	AnswerMs       *float64 `json:"answer_ms,omitzero"`
 	ClockError     *string  `json:"clock_error,omitzero"`
-	ClockSteppedMs *float64 `json:"clock_stepped_ms,omitzero"`
+	ClockSteppedMs *int64   `json:"clock_stepped_ms,omitzero"`
 	ContMs         float64  `json:"cont_ms"`
-	Continued      *float64 `json:"continued,omitzero"`
+	Continued      *int64   `json:"continued,omitzero"`
 	Device         string   `json:"device"`
 	Errors         []string `json:"errors,omitzero"`
-	FrozenMs       *float64 `json:"frozen_ms,omitzero"`
-	Gone           *float64 `json:"gone,omitzero"`
-	Parked         bool     `json:"parked"`
-	ParkedS        *float64 `json:"parked_s"`
-	Ready          *bool    `json:"ready,omitzero"`
-	ReadyError     *string  `json:"ready_error,omitzero"`
-	ReadyMs        *float64 `json:"ready_ms"`
-	Recovered      *float64 `json:"recovered,omitzero"`
-	Skipped        *float64 `json:"skipped,omitzero"`
-	StaleRecord    *bool    `json:"stale_record,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FrozenMs    *int64   `json:"frozen_ms,omitzero"`
+	Gone        *int64   `json:"gone,omitzero"`
+	Parked      bool     `json:"parked"`
+	ParkedS     *float64 `json:"parked_s"`
+	Ready       *bool    `json:"ready,omitzero"`
+	ReadyError  *string  `json:"ready_error,omitzero"`
+	ReadyMs     *float64 `json:"ready_ms"`
+	Recovered   *int64   `json:"recovered,omitzero"`
+	Skipped     *int64   `json:"skipped,omitzero"`
+	StaleRecord *bool    `json:"stale_record,omitzero"`
 }
 
 // Usage is part of a result.
 type Usage struct {
-	CPUPct                Rate     `json:"cpu_pct"`
-	DiskReadBytesPerS     Rate     `json:"disk_read_bytes_per_s"`
-	DiskWriteBytesPerS    Rate     `json:"disk_write_bytes_per_s"`
-	EnergyW               *Rate    `json:"energy_w"`
-	FootprintBytes        *float64 `json:"footprint_bytes"`
-	FormFactor            *string  `json:"form_factor,omitzero"`
-	GuestRamResidentBytes *float64 `json:"guest_ram_resident_bytes,omitzero"`
-	ID                    string   `json:"id"`
-	// One of "simulator", "emu", "emulator".
-	Kind          *string  `json:"kind,omitzero"`
-	Links         []string `json:"links,omitzero"`
-	Name          *string  `json:"name,omitzero"`
-	PID           *float64 `json:"pid,omitzero"`
-	PIDs          float64  `json:"pids"`
-	Platform      *string  `json:"platform,omitzero"`
-	ResidentBytes *float64 `json:"resident_bytes"`
-	SubPlatform   *string  `json:"sub_platform,omitzero"`
+	CPUPct             Rate   `json:"cpu_pct"`
+	DiskReadBytesPerS  Rate   `json:"disk_read_bytes_per_s"`
+	DiskWriteBytesPerS Rate   `json:"disk_write_bytes_per_s"`
+	EnergyW            *Rate  `json:"energy_w"`
+	FootprintBytes     *int64 `json:"footprint_bytes"`
+	// Nil is null or absent: both mean no value.
+	FormFactor *string `json:"form_factor,omitzero"`
+	// Nil is null or absent: both mean no value.
+	GuestRamResidentBytes *int64     `json:"guest_ram_resident_bytes,omitzero"`
+	ID                    string     `json:"id"`
+	Kind                  *UsageKind `json:"kind,omitzero"`
+	Links                 []string   `json:"links,omitzero"`
+	Name                  *string    `json:"name,omitzero"`
+	PID                   *int64     `json:"pid,omitzero"`
+	PIDs                  int64      `json:"pids"`
+	Platform              *string    `json:"platform,omitzero"`
+	ResidentBytes         *int64     `json:"resident_bytes"`
+	// Nil is null or absent: both mean no value.
+	SubPlatform *string `json:"sub_platform,omitzero"`
 }
 
 // UsersResult is part of a result.
 type UsersResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                 `json:"backend_used"`
-	Count          float64                `json:"count"`
-	Current        *float64               `json:"current"`
+	BackendUsed    Backend                `json:"backend_used"`
+	Count          int64                  `json:"count"`
+	Current        *int64                 `json:"current"`
 	FallbackReason *string                `json:"fallback_reason,omitzero"`
 	Users          []UsersResultUsersItem `json:"users"`
 }
 
 // UsersResultUsersItem is part of a result.
 type UsersResultUsersItem struct {
-	Current   bool     `json:"current"`
-	FlagNames []string `json:"flag_names"`
-	Flags     float64  `json:"flags"`
-	ID        float64  `json:"id"`
-	// One of "full", "guest", "profile", "restricted", "demo", "system".
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Running bool   `json:"running"`
+	Current   bool                     `json:"current"`
+	FlagNames []string                 `json:"flag_names"`
+	Flags     int64                    `json:"flags"`
+	ID        int64                    `json:"id"`
+	Kind      UsersResultUsersItemKind `json:"kind"`
+	Name      string                   `json:"name"`
+	Running   bool                     `json:"running"`
+}
+
+// Video is part of a result.
+type Video struct {
+	// Nil is null or absent: both mean no value.
+	Bytes *int64 `json:"bytes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Codec   *string `json:"codec,omitzero"`
+	Dropped *int64  `json:"dropped,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FPSMax     *int64 `json:"fps_max,omitzero"`
+	Heartbeats *int64 `json:"heartbeats,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Height    *int64 `json:"height,omitzero"`
+	Keyframes *int64 `json:"keyframes,omitzero"`
+	// Nil is null or absent: both mean no value.
+	MaxSize       *int64   `json:"max_size,omitzero"`
+	Progress      *float64 `json:"progress,omitzero"`
+	Segments      *int64   `json:"segments,omitzero"`
+	SharedEncoder *bool    `json:"shared_encoder,omitzero"`
+	State         *string  `json:"state,omitzero"`
+	Units         *int64   `json:"units,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Width *int64 `json:"width,omitzero"`
 }
 
 // VisionResult is part of a result.
@@ -8897,63 +8974,58 @@ type VisualProfile struct {
 
 // WaitForAppStateResult is part of a result.
 type WaitForAppStateResult struct {
-	// One of "native", "stock".
-	BackendUsed    string   `json:"backend_used"`
-	BundleID       string   `json:"bundle_id"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Matched        bool     `json:"matched"`
-	PID            *float64 `json:"pid"`
-	Running        bool     `json:"running"`
-	// One of "foreground", "background", "suspended", "terminated".
-	State     string  `json:"state"`
-	Suspended *bool   `json:"suspended"`
-	WaitedMs  float64 `json:"waited_ms"`
+	BackendUsed    Backend         `json:"backend_used"`
+	BundleID       string          `json:"bundle_id"`
+	FallbackReason *string         `json:"fallback_reason,omitzero"`
+	Matched        bool            `json:"matched"`
+	PID            *int64          `json:"pid"`
+	Running        bool            `json:"running"`
+	State          AppProcessState `json:"state"`
+	Suspended      *bool           `json:"suspended"`
+	WaitedMs       int64           `json:"waited_ms"`
 }
 
 // WaitForResult is part of a result.
 type WaitForResult struct {
-	// One of "native", "stock".
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	Count          *float64 `json:"count,omitzero"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	// One of "appear", "disappear", "clickable", "focused", "text_equals", "count_stable", "stable".
-	For      string         `json:"for"`
-	Matched  bool           `json:"matched"`
-	OnScreen []string       `json:"on_screen,omitzero"`
-	Polls    float64        `json:"polls"`
-	Reason   *string        `json:"reason,omitzero"`
-	Target   map[string]any `json:"target,omitzero"`
-	WaitedMs float64        `json:"waited_ms"`
+	BackendUsed    *Backend         `json:"backend_used,omitzero"`
+	Count          *int64           `json:"count,omitzero"`
+	FallbackReason *string          `json:"fallback_reason,omitzero"`
+	For            WaitForResultFor `json:"for"`
+	Matched        bool             `json:"matched"`
+	OnScreen       []string         `json:"on_screen,omitzero"`
+	Polls          int64            `json:"polls"`
+	Reason         *string          `json:"reason,omitzero"`
+	Target         map[string]any   `json:"target,omitzero"`
+	WaitedMs       int64            `json:"waited_ms"`
 }
 
 // WaitIdleResult is part of a result.
 type WaitIdleResult struct {
-	// One of "native", "stock".
-	BackendUsed    *string  `json:"backend_used,omitzero"`
+	BackendUsed    *Backend `json:"backend_used,omitzero"`
 	BundleID       *string  `json:"bundle_id,omitzero"`
 	Criterion      *string  `json:"criterion,omitzero"`
 	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	FirstFrameMs   *float64 `json:"first_frame_ms,omitzero"`
-	Frames         *float64 `json:"frames,omitzero"`
-	Height         *float64 `json:"height,omitzero"`
-	Ignored        []string `json:"ignored,omitzero"`
-	Path           *string  `json:"path,omitzero"`
-	PNG            *string  `json:"png,omitzero"`
-	Polls          *float64 `json:"polls,omitzero"`
-	WaitedMs       float64  `json:"waited_ms"`
-	Width          *float64 `json:"width,omitzero"`
+	// Nil is null or absent: both mean no value.
+	FirstFrameMs *int64   `json:"first_frame_ms,omitzero"`
+	Frames       *int64   `json:"frames,omitzero"`
+	Height       *float64 `json:"height,omitzero"`
+	Ignored      []string `json:"ignored,omitzero"`
+	Path         *string  `json:"path,omitzero"`
+	PNG          *string  `json:"png,omitzero"`
+	Polls        *int64   `json:"polls,omitzero"`
+	WaitedMs     int64    `json:"waited_ms"`
+	Width        *float64 `json:"width,omitzero"`
 }
 
 // WakeAndUnlockResult is part of a result.
 type WakeAndUnlockResult struct {
-	// One of "native", "stock".
-	BackendUsed    string         `json:"backend_used"`
-	FallbackReason *string        `json:"fallback_reason,omitzero"`
-	State          map[string]any `json:"state"`
-	Steps          []string       `json:"steps"`
-	Unlocked       bool           `json:"unlocked"`
-	WasAsleep      bool           `json:"was_asleep"`
-	WasLocked      bool           `json:"was_locked"`
+	BackendUsed    Backend                        `json:"backend_used"`
+	FallbackReason *string                        `json:"fallback_reason,omitzero"`
+	State          map[string]any                 `json:"state"`
+	Steps          []WakeAndUnlockResultStepsItem `json:"steps"`
+	Unlocked       bool                           `json:"unlocked"`
+	WasAsleep      bool                           `json:"was_asleep"`
+	WasLocked      bool                           `json:"was_locked"`
 }
 
 // WatchResult is part of a result.
@@ -8968,55 +9040,54 @@ type WatchResult struct {
 
 // WatchResultScreenshot is part of a result.
 type WatchResultScreenshot struct {
-	BackendUsed    *string  `json:"backend_used,omitzero"`
-	CapturedNs     float64  `json:"captured_ns"`
-	FallbackReason *string  `json:"fallback_reason,omitzero"`
-	Height         float64  `json:"height"`
-	PNG            *string  `json:"png,omitzero"`
-	Seq            float64  `json:"seq"`
-	SkewMs         *float64 `json:"skew_ms"`
-	Width          float64  `json:"width"`
+	BackendUsed    *string `json:"backend_used,omitzero"`
+	CapturedNs     int64   `json:"captured_ns"`
+	FallbackReason *string `json:"fallback_reason,omitzero"`
+	Height         float64 `json:"height"`
+	PNG            *string `json:"png,omitzero"`
+	Seq            int64   `json:"seq"`
+	SkewMs         *int64  `json:"skew_ms"`
+	Width          float64 `json:"width"`
 }
 
 // WearResult is part of a result.
 type WearResult struct {
-	Ambient WearResultAmbient `json:"ambient"`
-	// One of "native", "stock".
-	BackendUsed    string             `json:"backend_used"`
+	Ambient        WearResultAmbient  `json:"ambient"`
+	BackendUsed    Backend            `json:"backend_used"`
 	FallbackReason *string            `json:"fallback_reason,omitzero"`
 	Surface        *WearResultSurface `json:"surface,omitzero"`
 }
 
 // WearResultAmbient is part of a result.
 type WearResultAmbient struct {
-	Reached *bool `json:"reached"`
-	// One of "on".One of "off".
-	Requested   *string `json:"requested"`
-	Wakefulness *string `json:"wakefulness"`
+	Reached     *bool                       `json:"reached"`
+	Requested   *WearResultAmbientRequested `json:"requested"`
+	Wakefulness *string                     `json:"wakefulness"`
 }
 
 // WearResultSurface is part of a result.
 type WearResultSurface struct {
-	Active    *WearResultSurfaceActive         `json:"active,omitzero"`
+	Active *WearResultSurfaceActive `json:"active,omitzero"`
+	// Nil is null or absent: both mean no value.
 	Applied   *bool                            `json:"applied,omitzero"`
 	Command   *string                          `json:"command,omitzero"`
 	Favorites []WearResultSurfaceFavoritesItem `json:"favorites,omitzero"`
-	Index     *float64                         `json:"index,omitzero"`
+	Index     *int64                           `json:"index,omitzero"`
 	Providers []string                         `json:"providers,omitzero"`
-	Result    *float64                         `json:"result,omitzero"`
+	Result    *int64                           `json:"result,omitzero"`
 	Shown     *bool                            `json:"shown,omitzero"`
 }
 
 // WearResultSurfaceActive is part of a result.
 type WearResultSurfaceActive struct {
-	Fallback   bool     `json:"fallback"`
-	FavoriteID *float64 `json:"favorite_id"`
-	Package    string   `json:"package"`
+	Fallback   bool   `json:"fallback"`
+	FavoriteID *int64 `json:"favorite_id"`
+	Package    string `json:"package"`
 }
 
 // WearResultSurfaceFavoritesItem is part of a result.
 type WearResultSurfaceFavoritesItem struct {
-	FavoriteID float64                                   `json:"favorite_id"`
+	FavoriteID int64                                     `json:"favorite_id"`
 	Package    string                                    `json:"package"`
 	Slots      []WearResultSurfaceFavoritesItemSlotsItem `json:"slots"`
 }
@@ -9024,30 +9095,29 @@ type WearResultSurfaceFavoritesItem struct {
 // WearResultSurfaceFavoritesItemSlotsItem is part of a result.
 type WearResultSurfaceFavoritesItemSlotsItem struct {
 	Provider *string `json:"provider"`
-	Slot     float64 `json:"slot"`
+	Slot     int64   `json:"slot"`
 	Type     float64 `json:"type"`
 }
 
 // WidgetsResult is part of a result.
 type WidgetsResult struct {
-	// One of "native", "stock".
-	BackendUsed    string                       `json:"backend_used"`
-	Count          *float64                     `json:"count,omitzero"`
+	BackendUsed    Backend                      `json:"backend_used"`
+	Count          *int64                       `json:"count,omitzero"`
 	FallbackReason *string                      `json:"fallback_reason,omitzero"`
 	Host           *WidgetsResultHost           `json:"host,omitzero"`
-	ID             *float64                     `json:"id,omitzero"`
+	ID             *int64                       `json:"id,omitzero"`
 	OnHomeScreen   *bool                        `json:"on_home_screen,omitzero"`
 	Provider       *string                      `json:"provider,omitzero"`
 	Providers      []WidgetsResultProvidersItem `json:"providers,omitzero"`
 	Removed        *bool                        `json:"removed,omitzero"`
-	Skipped        *float64                     `json:"skipped,omitzero"`
+	Skipped        *int64                       `json:"skipped,omitzero"`
 	Widgets        []WidgetsResultWidgetsItem   `json:"widgets,omitzero"`
 }
 
 // WidgetsResultHost is part of a result.
 type WidgetsResultHost struct {
-	ID      float64 `json:"id"`
-	Package string  `json:"package"`
+	ID      int64  `json:"id"`
+	Package string `json:"package"`
 }
 
 // WidgetsResultProvidersItem is part of a result.
@@ -9058,8 +9128,8 @@ type WidgetsResultProvidersItem struct {
 	Package        string                              `json:"package"`
 	Provider       string                              `json:"provider"`
 	ResizeMode     float64                             `json:"resize_mode"`
-	UpdatePeriodMs float64                             `json:"update_period_ms"`
-	User           float64                             `json:"user"`
+	UpdatePeriodMs int64                               `json:"update_period_ms"`
+	User           int64                               `json:"user"`
 	Zombie         bool                                `json:"zombie"`
 }
 
@@ -9079,48 +9149,47 @@ type WidgetsResultProvidersItemMinResize struct {
 
 // WidgetsResultWidgetsItem is part of a result.
 type WidgetsResultWidgetsItem struct {
-	Bounds     map[string]any                `json:"bounds,omitzero"`
-	Class      *string                       `json:"class,omitzero"`
-	Host       *WidgetsResultWidgetsItemHost `json:"host,omitzero"`
-	ID         *float64                      `json:"id,omitzero"`
-	Name       *string                       `json:"name,omitzero"`
-	Provider   *string                       `json:"provider,omitzero"`
-	SimeeBound *bool                         `json:"simee_bound,omitzero"`
-	Texts      []string                      `json:"texts,omitzero"`
-	User       *float64                      `json:"user,omitzero"`
+	Bounds map[string]any                `json:"bounds,omitzero"`
+	Class  *string                       `json:"class,omitzero"`
+	Host   *WidgetsResultWidgetsItemHost `json:"host,omitzero"`
+	ID     *int64                        `json:"id,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Name *string `json:"name,omitzero"`
+	// Nil is null or absent: both mean no value.
+	Provider   *string  `json:"provider,omitzero"`
+	SimeeBound *bool    `json:"simee_bound,omitzero"`
+	Texts      []string `json:"texts,omitzero"`
+	User       *int64   `json:"user,omitzero"`
 }
 
 // WidgetsResultWidgetsItemHost is part of a result.
 type WidgetsResultWidgetsItemHost struct {
-	ID      float64 `json:"id"`
-	Package string  `json:"package"`
+	ID      int64  `json:"id"`
+	Package string `json:"package"`
 }
 
 // WindowModeResult is part of a result.
 type WindowModeResult struct {
-	Attempts []WindowModeResultAttemptsItem `json:"attempts"`
-	// One of "native", "stock".
-	BackendUsed    string                  `json:"backend_used"`
-	Bounds         *WindowModeResultBounds `json:"bounds"`
-	Changed        bool                    `json:"changed"`
-	FallbackReason *string                 `json:"fallback_reason,omitzero"`
-	Method         *string                 `json:"method,omitzero"`
-	// One of "fullscreen", "freeform", "pip", "split".
-	Mode           string                        `json:"mode"`
-	Package        *string                       `json:"package"`
-	PreviousMode   *string                       `json:"previous_mode"`
-	Restore        []WindowModeResultRestoreItem `json:"restore,omitzero"`
-	SettingsBefore map[string]*string            `json:"settings_before,omitzero"`
-	Task           float64                       `json:"task"`
-	WindowingMode  *string                       `json:"windowing_mode"`
+	Attempts       []WindowModeResultAttemptsItem `json:"attempts"`
+	BackendUsed    Backend                        `json:"backend_used"`
+	Bounds         *WindowModeResultBounds        `json:"bounds"`
+	Changed        bool                           `json:"changed"`
+	FallbackReason *string                        `json:"fallback_reason,omitzero"`
+	Method         *string                        `json:"method,omitzero"`
+	Mode           WindowModeResultMode           `json:"mode"`
+	Package        *string                        `json:"package"`
+	PreviousMode   *string                        `json:"previous_mode"`
+	Restore        []WindowModeResultRestoreItem  `json:"restore,omitzero"`
+	SettingsBefore map[string]*string             `json:"settings_before,omitzero"`
+	Task           int64                          `json:"task"`
+	WindowingMode  *string                        `json:"windowing_mode"`
 }
 
 // WindowModeResultAttemptsItem is part of a result.
 type WindowModeResultAttemptsItem struct {
-	Command string  `json:"command"`
-	Detail  *string `json:"detail,omitzero"`
-	// One of "ok", "failed", "not_reached".
-	Outcome string `json:"outcome"`
+	Command string                              `json:"command"`
+	Detail  *string                             `json:"detail,omitzero"`
+	Outcome WindowModeResultAttemptsItemOutcome `json:"outcome"`
 }
 
 // WindowModeResultBounds is part of a result.
@@ -9133,26 +9202,22 @@ type WindowModeResultBounds struct {
 
 // WindowModeResultRestoreItem is part of a result.
 type WindowModeResultRestoreItem struct {
-	// One of "put", "delete".
-	Action string `json:"action"`
-	Key    string `json:"key"`
-	// One of "global".
-	Namespace string  `json:"namespace"`
-	Value     *string `json:"value,omitzero"`
+	Action    WindowModeResultRestoreItemAction    `json:"action"`
+	Key       string                               `json:"key"`
+	Namespace WindowModeResultRestoreItemNamespace `json:"namespace"`
+	Value     *string                              `json:"value,omitzero"`
 }
 
 // WsFrame is part of a result.
 type WsFrame struct {
-	AtMs       float64  `json:"at_ms"`
-	Body       *Body    `json:"body,omitzero"`
-	CloseCode  *float64 `json:"close_code,omitzero"`
-	Compressed *bool    `json:"compressed,omitzero"`
-	// One of "up", "down".
-	Dir       string  `json:"dir"`
-	Error     *string `json:"error,omitzero"`
-	Fragments float64 `json:"fragments"`
-	// One of "text", "binary", "ping", "pong", "close", "invalid".
-	Opcode         string  `json:"opcode"`
-	PayloadDropped *bool   `json:"payload_dropped,omitzero"`
-	Size           float64 `json:"size"`
+	AtMs           int64         `json:"at_ms"`
+	Body           *Body         `json:"body,omitzero"`
+	CloseCode      *int64        `json:"close_code,omitzero"`
+	Compressed     *bool         `json:"compressed,omitzero"`
+	Dir            WsFrameDir    `json:"dir"`
+	Error          *string       `json:"error,omitzero"`
+	Fragments      int64         `json:"fragments"`
+	Opcode         WsFrameOpcode `json:"opcode"`
+	PayloadDropped *bool         `json:"payload_dropped,omitzero"`
+	Size           int64         `json:"size"`
 }
