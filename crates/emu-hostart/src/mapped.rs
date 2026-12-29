@@ -419,6 +419,7 @@ fn one(apk: &Path, dir: &Path, now: SystemTime, canceled: &dyn Fn() -> bool) -> 
 const OF: &str = "of";
 
 /// How old an APK's last change has to be: another one so soon after it could have the same time.
+#[cfg(unix)]
 const SETTLED: Duration = Duration::from_secs(2);
 
 /// What an APK is told by without reading it. The time of its last change is the system's own: writing to a file sets it, and no
