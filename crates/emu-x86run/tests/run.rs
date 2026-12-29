@@ -1114,7 +1114,11 @@ fn an_address_that_moves_keeps_its_block() {
     let mut guest = Numbers::new();
     let mut last = vec![None; run.len()];
     let mut chance = 1u32;
-    for n in 1..2000 {
+    for n in 1..4000 {
+        // From the start now and then: once all have a place, none moves any more.
+        if n % 100 == 0 {
+            guest.rig.area.flush(Flush::Page { va: page, pcid: 0 });
+        }
         chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let i = (chance >> 16) as usize % run.len();
         guest.set(run[i], n);
