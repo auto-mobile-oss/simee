@@ -1338,7 +1338,7 @@ twice in a row on one AVD, and each boot reached `sys.boot_completed`. That is t
 | Android XR headset, API 34 (`google-xr`) | yes | none in 4 boots. On KVM, System UI crashed twice in 1 of 2 boots and Android restarted each time; not explained yet |
 
 The other x86_64 images of Google's lists from API 34 on, 2026-12-27, on the same kind of runners with 4 GB: 42 of these 45 booted, each
-twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
+twice in a row on one AVD, and `emu` refused 3. First boots took 43 to 250 seconds (median 117), second boots 28 to 145 (median 48).
 
 | Image | Draws | Crashes |
 | --- | --- | --- |
@@ -1359,8 +1359,7 @@ twice in a row on one AVD, and `emu` refuses 3. First boots took 43 to 250 secon
 | Automotive, API 36.1 (`android-automotive-playstore`, `android-automotive-ps16k`) | yes | none |
 | Automotive, API 35 extension 15 (`android-automotive-playstore`) | yes, until the crash in 1 of 2 boots | the car service in both boots ("Not registered power policy ID"), and the audio service in one, as on a slow host (above) |
 | Android XR headset, API 34 (`android-xr-v3-playstore`, `android-xr-preview-playstore`) | yes | Bluetooth in the first boot of each, when its start took longer than its limit, and Settings in 1 of 2 boots of each |
-| Automotive, API 34 extension 9 (`android-automotive-playstore`), and API 34 `android-desktop` | refused | they draw with the host's GL, which simee has none of on Linux ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)) |
-| AI glasses, API 36 (`ai-glasses`) | refused | the same |
+| Automotive, API 34 extension 9 (`android-automotive-playstore`); API 34 `android-desktop`; AI glasses, API 36 (`ai-glasses`) | refused then | they boot with KVM since #6013 ([more](#api-29-to-33-on-x86-64-linux)) |
 
 In 1 of 2 boots of three images with 16 KB pages (API 37.1 `google_apis_ps16k`, API 38.0 beta 2 `google_apis_playstore_ps16k` and the
 canary), a screenshot taken as soon as Android called Settings displayed, 10 to 22 seconds after it was started, was black. One taken later in the same boot was
@@ -3551,7 +3550,34 @@ builds whose tables were checked; `GuestRam::cover` replaces the guest's view of
 
 ### API 29 to 33 on x86-64 Linux
 
-@@OLD@@
+These guests draw with the GLES encoder: the image's GLES driver sends each call to the renderer, which draws it with the host's GL
+(#6013). simee's own renderer has a GL there, ANGLE on lavapipe; Google's comes without what API 29 to 32 need. Those four levels
+send their calls over the goldfish `opengles` pipe, and the renderer's `stream_renderer_gl_channel_*` functions (from release
+`simee-2026.12.31`) take them. API 33 sends them over virtio-gpu.
+
+First boots of a fresh AVD on GitHub runners with KVM (4 vCPUs, 4 GB), 2026-12-29, one each. "Video" is color bars played in the guest
+and compared in the host's and the guest's pictures (`scripts/android-decode-check.sh`):
+
+| Image | Boots and draws | Video |
+|---|---|---|
+| API 29 `default`, `google_apis` | yes | right |
+| API 29 `google_apis_playstore` | yes | not checked |
+| API 30 `default`, `google_apis` | yes | right |
+| API 30 `google_apis_playstore` | yes | not checked |
+| API 31 `default`; API 32 `google_apis`; API 33 `default`, `google_apis` | yes | right |
+| API 31 `google_apis`, `google_apis_playstore`; API 33 `google_apis_playstore`, `android-automotive`, `android-wear` | yes | not checked since the fix below |
+| API 34 `android-desktop`, API 36 `ai-glasses` (GLES encoder too) | yes | right |
+
+They were at `sys.boot_completed` after 13 to 35 seconds. No process crashed but the decoder below.
+
+- **Video on API 31 to 33** needs the renderer's YUV cache, which their images ask for: without it the image's decoder crashes. `emu`
+  keeps that cache from guests on ANGLE before API 36 unless it can fix their allocator (#4723). Guests on the encoder have it.
+- **Composition** is Vulkan's on Linux, where a Mac uses GL for these guests because Vulkan's drew their videos solid green (#1542).
+  On lavapipe the pictures were right.
+- **API 29 and 30** take their boot settings on the kernel's command line, and `androidboot.boot_devices` names two devices on this board.
+  `emu` joins them with a comma; with a space init sees one, links no partition by name, and Android restarts every 6 seconds.
+- **Sound** on API 29, 30 and 31 is stock's Intel HDA card, at 00:18.0 here (#6080).
+- **arm64 Linux** has no such GL, so `emu` still refuses these images there.
 
 ### API 34 on x86-64 Linux
 
