@@ -18,26 +18,26 @@ releases=https://www.nasm.us/pub/nasm/releasebuilds/$version
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/simee-nasm.XXXXXX")
 
 case "$(uname -s)" in
-Linux)
-  trap 'rm -rf "$work"' EXIT
-  "$here/fetch-verified.sh" "$releases/nasm-$version.tar.xz" "$source_sha256" "$work/nasm.tar.xz"
-  tar -xJf "$work/nasm.tar.xz" -C "$work"
-  (
-    cd "$work/nasm-$version"
-    ./configure >/dev/null
-    make -j"$(nproc)" nasm >/dev/null
-  )
-  sudo install -m 755 "$work/nasm-$version/nasm" /usr/local/bin/nasm
-  nasm -v
-  ;;
-MINGW* | MSYS*)
-  "$here/fetch-verified.sh" "$releases/win64/nasm-$version-win64.zip" "$win64_sha256" "$work/nasm.zip"
-  unzip -q "$work/nasm.zip" -d "$work"
-  "$work/nasm-$version/nasm.exe" -v
-  cygpath -w "$work/nasm-$version" >>"${GITHUB_PATH:?run it in a GitHub Actions job}"
-  ;;
-*)
-  echo "nasm.sh: no pinned nasm for $(uname -s)" >&2
-  exit 1
-  ;;
+  Linux)
+    trap 'rm -rf "$work"' EXIT
+    "$here/fetch-verified.sh" "$releases/nasm-$version.tar.xz" "$source_sha256" "$work/nasm.tar.xz"
+    tar -xJf "$work/nasm.tar.xz" -C "$work"
+    (
+      cd "$work/nasm-$version"
+      ./configure >/dev/null
+      make -j"$(nproc)" nasm >/dev/null
+    )
+    sudo install -m 755 "$work/nasm-$version/nasm" /usr/local/bin/nasm
+    nasm -v
+    ;;
+  MINGW* | MSYS*)
+    "$here/fetch-verified.sh" "$releases/win64/nasm-$version-win64.zip" "$win64_sha256" "$work/nasm.zip"
+    unzip -q "$work/nasm.zip" -d "$work"
+    "$work/nasm-$version/nasm.exe" -v
+    cygpath -w "$work/nasm-$version" >>"${GITHUB_PATH:?run it in a GitHub Actions job}"
+    ;;
+  *)
+    echo "nasm.sh: no pinned nasm for $(uname -s)" >&2
+    exit 1
+    ;;
 esac
