@@ -262,6 +262,7 @@ fn reads(host: &Host<'_>, apk: Option<&Path>) -> Vec<PathBuf> {
     let f = host.framework;
     let mut paths = vec![host.runtime.root().to_owned(), host.native.dir.clone()];
     paths.extend(apk.map(Path::to_owned));
+    paths.extend(apk.map(|a| a.with_extension(mapped::NOTE)).filter(|note| note.is_file()));
     paths.extend(host.runtime.boot_dir().map(Path::to_owned));
     paths.extend(f.boot_jars.iter().map(|(_, jar)| jar.clone()));
     paths.extend(f.native_lib.parent().map(Path::to_owned));
@@ -325,9 +326,16 @@ pub fn run(req: &Request<'_>) -> Result<launch::Outcome> {
     if spans::on() {
         put(SPANS_ASKED, std::env::var(SPANS_TEXT).unwrap_or_default().as_bytes())?;
     }
+    let runtime = req.host.runtime.build().release;
+    let copies = mapped::only_true_notes(req.apk, runtime)?;
     let out = start(&req.host, req.work, &args, Some(req.apk), req.live.map(|l| l.socket), &req.limits)?;
     if spans::on() {
         spans::add(spans::parse(&launch::read_text(&req.work.join(SPANS_TAKEN), MAX_SPANS)?, "app"));
+    }
+    // The app's process can write in that folder too. All it can claim is that an APK of its own was checked, never another
+    // file, and the note is simee's to write, where the app can't.
+    if let Err(e) = launch::read_text(&req.work.join(OPENED), MAX_OPENED).and_then(|opened| mapped::checked(&copies, &opened, runtime)) {
+        eprintln!("simee: the app's code will be checked again at its next start: {e}");
     }
     Ok(out)
 }
@@ -340,6 +348,10 @@ const SPANS_TAKEN: &str = "spans.jsonl";
 const MAX_SPANS: u64 = 64 << 20;
 /// The variable the texts are taken from.
 const SPANS_TEXT: &str = "SIMEE_CALL_SPANS_TEXT";
+
+/// In a run's folder, the APKs whose code ART opened, a line each; missing when the app didn't get that far.
+const OPENED: &str = "opened.txt";
+const MAX_OPENED: u64 = 1 << 20;
 
 /// Starts the program in `work`, over the runner.
 fn start(
